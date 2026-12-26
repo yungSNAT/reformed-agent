@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Routes the Webapp page calls whilst it starts that need no session or profile method: the
 //! machine's UI preferences, the desktop plugins folder, the local model runtime (off), the
 //! legacy session owner stamp (nothing to stamp) and the default working folder.

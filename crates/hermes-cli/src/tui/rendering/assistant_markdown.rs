@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn render_assistant_markdown_lines(
     content: &str,
     styles: &crate::theme::ResolvedStyles,

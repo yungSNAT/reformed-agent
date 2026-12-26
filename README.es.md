@@ -244,6 +244,8 @@ Las pruebas de gobernanza de paridad usan pytest 9.2.0; si el Python de ese ento
 
 Se distribuye bajo la licencia MIT. Consulta [LICENSE](./LICENSE), [NOTICE](./NOTICE) y [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
 
+Según la licencia MIT, toda copia, bifurcación, portación o obra derivada asistida por IA que incluya partes sustanciales de Reformed Agent debe conservar los avisos de derechos de autor y el aviso de permiso MIT de [LICENSE](./LICENSE), junto con los avisos de atribución originales aplicables en [NOTICE](./NOTICE). Conservar los encabezados `SPDX-License-Identifier` y de derechos de autor en cada archivo facilita mantener la procedencia; copiar partes sustanciales sin los avisos exigidos por la licencia MIT no está permitido. Los subdirectorios con su propia licencia (como `third_party/rustsec-patches/` y `skills/productivity/powerpoint/LICENSE.txt`) se rigen por sus propios términos.
+
 ---
 
 <p align="center"><sub>Post tenebras lux.<br>Hecho por <a href="https://github.com/yungSNAT">yungSNAT</a>. <i>Ad gloriam eius, non meam.</i></sub></p>

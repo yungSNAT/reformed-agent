@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn discover_bedrock_model_ids_returns_empty_without_credentials() {
     let dir = tempfile::tempdir().expect("tempdir");

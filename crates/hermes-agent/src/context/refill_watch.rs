@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Rapid-refill guard: stop electing compactions that buy only a few tool turns of headroom.
 //!
 //! A compaction that lands barely under the threshold passes as effective,

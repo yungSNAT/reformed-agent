@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider key-variable resolution, picker row formatting and model-switch parsing.
 
 use hermes_config::{GatewayConfig, LlmProviderConfig};

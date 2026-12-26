@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Non-blocking onboarding state detection and dismissal.
 //!
 //! Onboarding is always exposed as a non-blocking inline banner/drawer (`blocking: false`) so

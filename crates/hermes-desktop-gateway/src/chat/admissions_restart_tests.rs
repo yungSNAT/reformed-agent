@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Admissions after a restart, the stored text, the store's files and lock, and resends: the
 //! rest of the admissions tests, with their helpers.
 

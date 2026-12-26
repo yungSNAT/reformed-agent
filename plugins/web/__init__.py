@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 # Bundled web search providers — plugins/web/.
 #
 # Each subdirectory follows the image_gen plugin layout:

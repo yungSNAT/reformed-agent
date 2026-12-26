@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Independent offline verifier for canonical NDJSON decision ledgers (C2C-3).
 //!
 //! Operates strictly on raw ledger bytes, optional content-addressed artifacts beneath

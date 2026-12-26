@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Hermes-managed Node.js resolver.
 //!
 //! Upstream Python prefers a Hermes-managed portable Node/npm before PATH so

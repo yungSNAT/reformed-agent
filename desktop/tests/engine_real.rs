@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real-engine integration tests exercising `reformed desktop-gateway --private` through both
 //! `engine::Supervisor` and the Tauri v2 `owned` lifecycle.
 //!

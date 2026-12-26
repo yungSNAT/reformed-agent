@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 pub const DEFAULT_NOUS_PORTAL_URL: &str = "https://portal.nousresearch.com";
 pub const DEFAULT_NOUS_INFERENCE_URL: &str = "https://inference-api.nousresearch.com/v1";
 pub const DEFAULT_NOUS_CLIENT_ID: &str = "hermes-cli";

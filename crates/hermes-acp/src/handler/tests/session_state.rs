@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn test_load_session_replays_persisted_history_to_client() {
     let handler = make_handler();

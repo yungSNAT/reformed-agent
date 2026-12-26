@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Local-native gateway PTY terminal RPC handlers (`terminal.*`, PR M4).
 //!
 //! Restricted to native local host connections (`conn.host_input && conn.origin == Origin::Local`)

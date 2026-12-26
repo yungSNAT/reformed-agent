@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn read_env_key_treats_empty_values_as_missing() {
     let tmp = tempfile::tempdir().expect("tempdir");

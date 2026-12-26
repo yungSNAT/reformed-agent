@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};

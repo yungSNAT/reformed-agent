@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::tests::wait_until_last_byte;
 use super::*;
 use crate::local::tests::{

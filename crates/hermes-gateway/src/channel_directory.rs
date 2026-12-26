@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Channel directory cache for discovery, display, and human-friendly lookup.
 //!
 //! The cache lives at `$HERMES_HOME/channel_directory.json` and mirrors the

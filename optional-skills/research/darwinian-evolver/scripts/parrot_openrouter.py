@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """
 parrot_openrouter: same as the upstream `parrot` example but the LLM call goes
 through OpenRouter (OpenAI SDK) instead of Anthropic native. Lets us run an

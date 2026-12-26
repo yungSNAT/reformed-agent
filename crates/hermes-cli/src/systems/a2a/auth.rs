@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bind validation, constant-time Bearer auth and loopback `Host`/`Origin` guards.
 
 use std::net::IpAddr;

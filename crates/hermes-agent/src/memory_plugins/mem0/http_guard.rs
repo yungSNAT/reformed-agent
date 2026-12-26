@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared hardened blocking HTTP transport, base URL validation, client
 //! pooling, credential redaction, and bounded response reading for memory
 //! provider plugins.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! HTTP reachability probe client builder and bound-auth attachment for `hermes mcp test`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

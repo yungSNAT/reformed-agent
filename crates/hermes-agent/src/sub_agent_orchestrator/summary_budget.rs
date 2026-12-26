@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Caps the delegated results one parent turn gets back, so a fan-out of
 //! subagents cannot fill the parent's context window.
 //!

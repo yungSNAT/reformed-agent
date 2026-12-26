@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 
 pub(super) const REGISTRY_ERROR_BODY_MAX_BYTES: usize = 64 * 1024;

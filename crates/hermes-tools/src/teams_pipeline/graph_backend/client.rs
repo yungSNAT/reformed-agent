@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::*;
 use super::retry::{
     compute_retry_delay, exponential_backoff, is_retryable_graph_status,

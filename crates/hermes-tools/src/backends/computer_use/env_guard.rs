@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Subprocess environment scrubbing and pipe helpers for `cua-driver`.
 //!
 //! `cua-driver` is a desktop automation helper process that only needs OS

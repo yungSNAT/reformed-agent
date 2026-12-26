@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Matrix Client-Server API adapter.
 //!
 //! Full-featured adapter supporting messaging, media, sync loop with exponential

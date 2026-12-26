@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! First-class runtime runbooks for common operator recovery paths.
 //!
 //! The CLI exposes these through `/runbook`; this tool makes the same catalog

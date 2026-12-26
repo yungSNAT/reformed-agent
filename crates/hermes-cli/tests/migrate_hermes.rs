@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `hermes migrate` end to end on a fixture Hermes home with fake secrets.
 
 use assert_cmd::Command;

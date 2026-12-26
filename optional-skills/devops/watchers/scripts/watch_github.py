@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Watch GitHub activity — issues, pulls, releases, or commits — with dedup.
 
 Usage (via cron with --no-agent):

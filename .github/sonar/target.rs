@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Choose the revision from the Actions API, never from a PR artifact.
 use super::{command, sha, Result};
 use std::env;

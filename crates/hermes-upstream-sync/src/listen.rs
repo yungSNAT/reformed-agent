@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `listen`: the GitHub webhook receiver (`serve_webhook` in the script).
 //!
 //! Stricter than the script, which gave every connection a thread with no

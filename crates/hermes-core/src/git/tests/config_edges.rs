@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn git_helper_edge_cases_cover_paths_home_and_head_parsing() {
     assert_eq!(lexical_parent(Path::new("standalone.conf")), PathBuf::new());

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn qqbot_extract_i64_accepts_number_or_string() {
     let numeric = serde_json::json!({ "status": 2 });

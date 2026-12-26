@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Strict Webhook V2, pinned-scheme authentication, and HTTP header/framing parser.
 
 use std::collections::HashMap;

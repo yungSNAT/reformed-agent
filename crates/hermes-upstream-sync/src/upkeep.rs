@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The upkeep issues the worker opens after a sync
 //! (`maybe_create_upkeep_commit_issues` in the script): one issue per commit
 //! of the push that has none yet, recorded in a state file so that a commit

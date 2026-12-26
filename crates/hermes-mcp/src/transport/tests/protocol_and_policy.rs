@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn test_http_transport_new() {
     let transport = HttpTransport::new("http://localhost:8080/mcp", None);

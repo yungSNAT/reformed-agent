@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! What a tool can learn of the agent that called it.
 
 use hermes_core::traits::{tool_call_forbids_cloud, with_tool_call_cloud_forbidden};

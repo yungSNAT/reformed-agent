@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """User OAuth helper for the Google Chat gateway adapter.
 
 Google Chat's ``media.upload`` REST endpoint hard-rejects service-account

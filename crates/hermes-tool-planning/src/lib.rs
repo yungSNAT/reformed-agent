@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Runtime tool-planning helpers for resolving per-platform toolset configuration.
 
 #![cfg_attr(

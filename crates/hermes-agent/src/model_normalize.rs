@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider-aware model identifier normalization.
 //!
 //! The CLI accepts user-facing model names, catalog slugs, and provider-prefixed

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! End-to-end tool tests ensuring `write_file`, `patch` (replace and V4A)
 //! and hashline edits cannot inject, alter or remove `security.tool_guard` in
 //! the active profile's `config.yaml`, whilst ordinary settings stay editable.

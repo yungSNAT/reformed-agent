@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Owned hardened async HTTP transport for dashboard OIDC requests.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

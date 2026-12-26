@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Behavior-level parity contract for Reformed Agent command + TUI surfaces.
 //! Port of `scripts/run-behavioral-parity-suite.py`.
 

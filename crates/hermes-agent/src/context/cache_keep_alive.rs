@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Keep-alive requests that hold an idle session's cached prompt prefix.
 //!
 //! Off unless `prompt_caching.keep_alive.max_pings` is above 0: each

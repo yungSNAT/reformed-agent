@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The shape every REST route group builds on: who the guard admitted ([`Caller`]), the state a
 //! handler may read ([`Api`]), the extractor that carries both ([`Ctx`]) and the group list
 //! ([`GROUPS`]) that `router()` merges behind the credential guard.

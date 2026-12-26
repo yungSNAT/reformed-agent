@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 pub fn classify_bedrock_error(message: &str) -> BedrockErrorClass {
     let lower = message.to_ascii_lowercase();
     if lower.contains("input is too long")

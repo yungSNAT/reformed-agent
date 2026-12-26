@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider/model routing and LLM backend construction.
 //!
 //! This crate is intentionally below `hermes-cli`: provider/auth routing tests

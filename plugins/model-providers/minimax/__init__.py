@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """MiniMax provider profiles (international + China).
 
 Both use anthropic_messages api_mode — their inference_base_url

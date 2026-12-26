@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Pixel art converter — Floyd-Steinberg dithering with preset or named palette.
 
 Named hardware palettes (NES, GameBoy, PICO-8, C64, etc.) ported from

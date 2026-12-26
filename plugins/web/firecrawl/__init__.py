@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Firecrawl web search + extract plugin — bundled, auto-loaded.
 
 Largest single plugin in this PR. Captures everything the previous

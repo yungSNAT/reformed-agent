@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::fts::{ensure_fts_schema, is_index_damage, FTS_SCHEMA};
 use super::{HolographicMemoryPlugin, SCHEMA};
 use crate::memory_manager::MemoryProviderPlugin;

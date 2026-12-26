@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Backend selection helpers ported from `tools/tool_backend_helpers.py`
 //! and `utils.py::env_var_enabled` / `is_truthy_value`.
 

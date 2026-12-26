@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn restore_creates_directories_skips_links_and_counts_external_files() {
     let sandbox = tempfile::tempdir().unwrap();

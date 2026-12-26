@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::*;
 use super::views_and_meta::parse_slack_composite_thread_ref;
 use super::views_and_meta::validate_slack_title;

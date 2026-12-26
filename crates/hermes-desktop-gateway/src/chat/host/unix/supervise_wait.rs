@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[cfg(target_os = "linux")]
 use std::future::Future;
 #[cfg(target_os = "linux")]

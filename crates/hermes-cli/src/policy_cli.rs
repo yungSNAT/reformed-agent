@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! CLI inspection and validation for machine-level managed policy (`T3C-3` / PR 03).
 //!
 //! Exposes `reformed policy [status | effective | validate --file <path>] [--json]`

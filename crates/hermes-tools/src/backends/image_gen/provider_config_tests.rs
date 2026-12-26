@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 
 const CHILD_HOME: &str = "HERMES_IMAGE_CONFIG_FIXTURE_HOME";

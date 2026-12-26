@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Descriptor-anchored filesystem operations and bounded file-open helpers (C2C-3).
 //!
 //! On Unix, `export_root` itself and every subcomponent (`artifacts`, `sha256`, `<digest>`)

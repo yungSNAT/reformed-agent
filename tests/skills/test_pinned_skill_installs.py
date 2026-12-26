@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Skill setup scripts install pinned, hash-checked packages.
 
 Each test runs a setup script with a PATH that holds only the system tools it

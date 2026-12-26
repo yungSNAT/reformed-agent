@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `HERMES_DISABLE_FILE_STATE_GUARD=1` turns off `write_file`'s refusal to
 //! replace a file the session has not read. Its own test binary, as it sets
 //! a variable every test in the process would see.

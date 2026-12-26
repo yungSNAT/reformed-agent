@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Rebuild worker-git.json: what scripts/upstream_webhook_sync.py's Git
 reads, `gh` calls and CLI drift check return, write and run for each case
 in worker-git.inputs.json.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Office Open XML text documents and presentations: DOCX and PPTX.
 
 use super::archive::{part_path, Package};

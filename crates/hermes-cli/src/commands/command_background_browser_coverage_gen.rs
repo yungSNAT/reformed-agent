@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 
 fn write_file(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Generic webhook platform adapter.
 //!
 //! Receives incoming HTTP webhooks with HMAC-SHA256 signature verification

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Process killers aimed at the gateway's own image (`pkill reformed`, `killall -9 hermes`,
 //! `taskkill /F /IM reformed.exe`, `Stop-Process -Name reformed`): they carry no `gateway` token yet
 //! stop the gateway. Upstream's interpreter-kill branch, with the gateway binaries as the images.

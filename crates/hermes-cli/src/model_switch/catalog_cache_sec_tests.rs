@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use crate::fs_bounded::tests::make_test_link;
 use crate::test_env_lock;

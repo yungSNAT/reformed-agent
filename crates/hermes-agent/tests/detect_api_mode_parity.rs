@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Parity contract tests for `detect_api_mode_for_url` covering direct
 //! Anthropic, OpenAI, xAI, third-party `/anthropic` gateways and lookalike host rejection.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Headless Tauri v2 `mock_builder()` tests covering all Phase 1 and Phase 2 IPC commands.
 
 use std::fs;

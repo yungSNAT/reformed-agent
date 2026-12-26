@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! ACP tool metadata helpers.
 //!
 //! These helpers keep ACP tool events compact but informative for clients.

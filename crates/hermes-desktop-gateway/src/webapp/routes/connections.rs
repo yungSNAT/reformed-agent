@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The machine's saved gateways and the relay that carries the Webapp's REST calls to them.
 //!
 //! Upstream at the pin: `hermes_cli/gateway_connections.py` (the store),

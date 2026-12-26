@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use futures::StreamExt;
 use hermes_agent::provider::{GenericProvider, HttpTransportPolicy};
 use hermes_config::{GatewayConfig, LlmProviderConfig};

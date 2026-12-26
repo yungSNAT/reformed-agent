@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! CLI argument parsing using clap (Requirement 9.7).
 //!
 //! Defines the command-line interface for the hermes binaries.

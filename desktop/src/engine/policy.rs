@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Restart backoff policy and deterministic clock seam for the child engine supervisor.
 
 use std::sync::mpsc::Receiver;

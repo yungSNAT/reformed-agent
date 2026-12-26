@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Each request: 60,000 Haiku prompt tokens, $0.006.
 struct SixMilliDollarHaiku {
     calls: std::sync::atomic::AtomicUsize,

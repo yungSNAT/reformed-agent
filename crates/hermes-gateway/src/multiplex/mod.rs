@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! One gateway serving several profiles (`gateway.multiplex_profiles`): which profiles the default
 //! profile's gateway would serve, the `gateway.profile_routes` that send chats to another profile,
 //! and the read-only plan `reformed gateway migrate --multiplex --dry-run` prints.

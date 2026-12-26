@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Entry points that let tests drive single steps of the metadata and work tree walks.
 
 use std::collections::{BTreeSet, HashSet};

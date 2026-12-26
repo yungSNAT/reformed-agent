@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Python-specific lookaround helpers for exfiltration rules (`py_read_secrets_file` and
 //! `python_os_environ`).
 

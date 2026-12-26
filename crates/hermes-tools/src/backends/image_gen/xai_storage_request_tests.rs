@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::xai_storage_tests::{
     expiry_refusal, is_storage_filename, retention_unset, storage_from, storage_refusal,
 };

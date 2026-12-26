@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The nightly elite gate and its launchd commands, run in a sandbox with fake
 //! `cargo` and `launchctl` on `PATH` and a throwaway git repository. Each case
 //! records stdout, stderr, the exit code, every file written and every fake

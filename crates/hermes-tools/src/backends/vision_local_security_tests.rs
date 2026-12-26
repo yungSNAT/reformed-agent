@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::guard::{
     detect_image_mime_from_bytes, expand_local_tilde_with, read_bounded_bytes,
     read_local_image_data_url, resolve_deepest_existing_ancestor, validate_local_image_path_syntax,

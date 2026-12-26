@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 struct GatedCompletionPersistence {
     file: FileJobPersistence,
     gate_all_saves: std::sync::atomic::AtomicBool,

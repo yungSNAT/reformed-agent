@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Discord Bot API platform adapter.
 pub struct DiscordAdapter {
     base: BasePlatformAdapter,

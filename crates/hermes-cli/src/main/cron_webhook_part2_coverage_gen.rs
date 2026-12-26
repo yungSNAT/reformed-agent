@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
         #[tokio::test]
         async fn cron_job_lifecycle_persists_edits_and_status() {
             let Some(state) = isolated_state(&[], |stdout| {

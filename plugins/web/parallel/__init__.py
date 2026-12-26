@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Parallel.ai web search + extract plugin — bundled, auto-loaded.
 
 First plugin in this repo to expose an async :meth:`extract` — Parallel's

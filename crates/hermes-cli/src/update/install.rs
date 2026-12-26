@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Putting a verified binary in place: the update lock, extraction straight into the
 //! staging file, the start-up check, the rollback link and the atomic rename.
 

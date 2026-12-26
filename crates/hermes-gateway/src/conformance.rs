@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared behaviour contract for platform adapters, compiled for tests only.
 //!
 //! Each adapter supplies a [`Subject`] that builds the adapter against a fake

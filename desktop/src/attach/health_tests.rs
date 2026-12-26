@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The version check against a scripted health answer: another version is refused for good, and
 //! an answer that is missing, slow, too long or not a version is not.
 

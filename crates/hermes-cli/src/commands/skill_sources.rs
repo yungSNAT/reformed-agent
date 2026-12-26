@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Which sources the `skills` commands accept. Everything here runs before a request is sent.
 
 use hermes_core::AgentError;

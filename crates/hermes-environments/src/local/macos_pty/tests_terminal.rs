@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use crate::local::tests::{
     assert_wait_exited, clean_test_backend, started_session_id, wait_for_process_log,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded async subprocess execution with kill-on-drop and per-stream output caps.
 
 use std::future::Future;

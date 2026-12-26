@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Cross-platform computer-use tool.
 //!
 //! This is a Rust-native, model-agnostic wrapper around `cua-driver`'s MCP

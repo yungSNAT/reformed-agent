@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Gateway orchestrator: starts, stops, and routes messages to platform adapters.
 //!
 //! Implements the full message flow:

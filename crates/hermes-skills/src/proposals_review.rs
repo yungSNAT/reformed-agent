@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Revision-bound review listing, bounded diff retrieval and optimistic reject/approve helpers
 //! for [`SkillProposalStore`] (PR M2).
 

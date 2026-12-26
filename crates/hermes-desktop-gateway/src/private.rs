@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! A private launch: the gateway as the child of one local client, such as a desktop app, which
 //! starts it with a pipe as standard input.
 //!

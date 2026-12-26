@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! SQLite pre-open hardening and bounded subprocess execution guards for `/backup`.
 
 use std::collections::BTreeMap;

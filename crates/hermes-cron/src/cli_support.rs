@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Helpers for CLI / tooling: build a [`CronScheduler`] backed by disk + a minimal LLM.
 //!
 //! This fallback scheduler is suitable for CRUD/status operations and tests.

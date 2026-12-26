@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Tests for a swap that cannot put the old folder back and one that cannot
 //! keep a plugin disabled.
 

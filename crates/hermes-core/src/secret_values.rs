@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The secret values this process holds, matched exactly.
 //!
 //! Pattern redaction finds text shaped like a credential, so a secret with no

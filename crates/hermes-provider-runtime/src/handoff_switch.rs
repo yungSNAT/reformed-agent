@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider-switch and context-exhaustion handoff orchestration (`T3C-2`).
 //!
 //! Coordinates destination capability checks, cloud-escalation enforcement,

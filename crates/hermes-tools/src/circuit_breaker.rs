@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! BeforeToolCall circuit breaker with independent per-tool and global state machines,
 //! generation-safe probe ownership, bounded time-windowed identical-call loop detection,
 //! and RAII admission guards.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::compress_fencing::{
     chat_msg, seed_long_history, setup_fencing_gateway, wait_for_fence, FencingPauseHook,
 };

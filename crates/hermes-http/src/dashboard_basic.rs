@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Rust-native username/password dashboard authentication provider.
 //!
 //! Ports upstream `plugins/dashboard_auth/basic/__init__.py` with RFC 7914 scrypt

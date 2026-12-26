@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """google_meet plugin — let the agent join a Meet call, transcribe it, follow up.
 
 Transcribe mode spawns a headless Chromium via Playwright, joins the Meet URL,

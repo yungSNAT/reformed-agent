@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Connect-time DNS-pinning `reqwest::dns::Resolve` and opaque safe client.
 //!
 //! Resolves each hostname once per new connection inside [`SafePublicDnsResolver`],

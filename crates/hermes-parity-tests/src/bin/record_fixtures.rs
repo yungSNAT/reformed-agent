@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Print comparison cases for `fixtures/`, recorded from a Hermes Python checkout at
 //! `../hermes-agent` beside this repository when one exists. See `hermes_parity_tests::recorder`.
 

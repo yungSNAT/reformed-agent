@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn is_remote_resource_source(value: &str) -> bool {
     REMOTE_RESOURCE_PREFIXES
         .iter()

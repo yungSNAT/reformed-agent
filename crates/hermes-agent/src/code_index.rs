@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Workspace code indexing and repo-map rendering for always-on context.
 //!
 //! This module keeps a lightweight in-memory index of source files and

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sub-agent results that never reached a finished parent turn.
 //!
 //! Each lineage record keeps its child's answer until a parent turn receives

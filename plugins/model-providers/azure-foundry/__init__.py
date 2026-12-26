@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Azure AI Foundry provider profile.
 
 Azure Foundry exposes an OpenAI-compatible endpoint; users supply their own

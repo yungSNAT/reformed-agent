@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The browser-hosted Desktop (Webapp) on the local runtime's own listener (upstream
 //! gateway/webapp_listener.py and hermes_cli/web_routers/webapp.py at v0.23.2).
 //!

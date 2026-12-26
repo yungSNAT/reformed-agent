@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unix control socket discovery: owner and mode refusals, stale sockets, and bounded replies.
 
 use std::io::BufRead;

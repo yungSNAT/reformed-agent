@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[async_trait]
 impl<T: CloudBrowserSession> BrowserBackend for T {
     async fn navigate(&self, url: &str) -> Result<String, ToolError> {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Coverage tests for `commands/hermes_migrate.rs`.
 //
 // Lines not covered here: 127-129 run only on Windows. 136, 141-144, 149-154

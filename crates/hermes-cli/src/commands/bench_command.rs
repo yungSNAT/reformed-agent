@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Built-in offline micro-benchmark (`reformed bench`) measuring config load,
 //! skill-guard scanning, secret redaction throughput and binary footprint with
 //! zero network access and deterministic output.

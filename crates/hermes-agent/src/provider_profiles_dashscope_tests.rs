@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::alias_tests::ScopedEnv;
 use super::{
     apply_profile_to_body, canonical_provider_profile_id, dashscope_preserve_thinking_extras,

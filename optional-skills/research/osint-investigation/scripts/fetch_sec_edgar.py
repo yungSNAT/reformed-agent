@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Fetch SEC EDGAR filings index for a given CIK or company name.
 
 SEC requires a User-Agent header with contact info. Set SEC_USER_AGENT,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Source guards for the Rust runtime: no placeholder markers and no Python
 //! execution paths. `scripts/check-runtime-placeholders.sh` and
 //! `scripts/check-rust-runtime-no-python.sh` run these tests.

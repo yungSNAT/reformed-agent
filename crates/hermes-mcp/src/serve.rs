@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Hermes MCP Serve — expose messaging conversations as MCP tools.
 //!
 //! Mirrors the Python `mcp_serve.py`. Starts a stdio MCP server that lets any

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Public data types for per-turn Git checkpoint capture and crash-recoverable revert.
 
 use std::path::PathBuf;

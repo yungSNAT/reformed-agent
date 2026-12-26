@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::download::download_parent_dir;
 use super::retry_tests::{direct_provider, fast_client, oauth_provider, spawn_raw_http_server};
 use super::*;

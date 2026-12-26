@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
 #[allow(clippy::too_many_arguments)]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Comprehensive unit tests for Markdown parsing, HTML escaping, and XSS URL blocking.
 
 use super::InlineNode;

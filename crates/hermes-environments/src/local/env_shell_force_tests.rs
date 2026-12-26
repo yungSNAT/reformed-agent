@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{
     is_forceable_subprocess_env, scrub_subprocess_env, should_strip_subprocess_env, LocalBackend,
     TokioCommand,

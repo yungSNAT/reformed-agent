@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Authoritative shared model-capability and provider-specific reasoning registry (`V1-2`).
 //!
 //! Distinguishes canonical model identifiers and aliases, provider availability,

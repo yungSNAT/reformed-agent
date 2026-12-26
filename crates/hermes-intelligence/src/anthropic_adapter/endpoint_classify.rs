@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Strict RFC 3986 / WHATWG URL host and path-segment endpoint classification.
 //!
 //! Replaces substring `.contains(...)` checks so spoofed paths, lookalike

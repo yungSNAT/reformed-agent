@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn reasoning_display_flag() -> &'static std::sync::atomic::AtomicBool {
     static SHOW_REASONING: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);

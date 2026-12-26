@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::super::git::open_repo;
 use super::super::super::git_mount::{
     mount_overlaps_refused, parse_mountinfo, read_self_mountinfo, MountInfo,

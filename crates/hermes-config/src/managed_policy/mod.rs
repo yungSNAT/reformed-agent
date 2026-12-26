@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Machine-level fail-closed managed policy (`T3C-3` / PR 02).
 //!
 //! Enforces a strict, typed `schema_version = 1` policy file loaded from an

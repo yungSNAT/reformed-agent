@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! How the worker runs `git` and `gh`: as the script's
 //! `subprocess.run([...], cwd=repo_root, text=True, capture_output=True)`,
 //! an argument vector with no shell and the environment passed through

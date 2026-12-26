@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real web tool backends: Exa/Tavily/Firecrawl/xAI/SearXNG/Brave/DDG/Keenable/Perplexity search,
 //! Firecrawl/Tavily extract, Tavily crawl, and local fallbacks.
 

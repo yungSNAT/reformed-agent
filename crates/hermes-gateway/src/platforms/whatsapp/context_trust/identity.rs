@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! WhatsApp identity parsing, trust normalization, and prompt-safe sanitization.
 
 use serde_json::Value;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Build only from the workflow's trusted revision. No Cargo workspace, build
 //! scripts or dependencies are loaded from the source under analysis.
 mod measure;

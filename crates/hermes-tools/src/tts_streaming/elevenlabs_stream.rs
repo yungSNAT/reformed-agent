@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! ElevenLabs streaming synthesis.
 //!
 //! Python's `stream_tts_to_speaker` uses the ElevenLabs SDK

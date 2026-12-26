@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 import { logForDebugging } from '../utils/debug.js'
 
 import { type DOMElement, markDirty } from './dom.js'

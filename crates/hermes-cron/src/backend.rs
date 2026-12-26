@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real [`CronjobBackend`] implementation backed by [`CronScheduler`].
 //!
 //! This backend bridges the `cronjob` agent tool (from `hermes-tools`) to the

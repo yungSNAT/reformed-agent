@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Typed session listing, history loading, and streaming Markdown AST translation.
 
 use std::collections::HashMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sink dispatch helpers for `publish-automation-summary`.
 
 use std::fs::{self, OpenOptions};

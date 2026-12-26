@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 import assert from "node:assert/strict";
 import test from "node:test";
 import { info, openDesktop, settle, standby } from "./shell.mjs";

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Offers to test a typed chat bot token before it is saved.
 
 use std::io::{self, BufRead, Write};

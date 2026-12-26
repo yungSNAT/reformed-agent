@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! An install from before the rename keeps its home `~/.hermes-agent-ultra`: the
 //! benchmark runner uses it on every start and never creates the new home.
 

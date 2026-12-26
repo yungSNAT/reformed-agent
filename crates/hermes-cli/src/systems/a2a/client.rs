@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! SSRF-guarded outbound A2A JSON-RPC 2.0 HTTP client.
 
 use std::fmt;

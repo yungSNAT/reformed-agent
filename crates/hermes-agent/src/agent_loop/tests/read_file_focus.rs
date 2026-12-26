@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{finalizer_task_focus_requires_retry, Message, ToolCall};
 use hermes_core::FunctionCall;
 use serde_json::json;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The CLI drift check the worker runs after a sync
 //! (`maybe_check_cli_surface_drift` in the script): this fork's CLI
 //! surface at `HEAD` against upstream's, written to

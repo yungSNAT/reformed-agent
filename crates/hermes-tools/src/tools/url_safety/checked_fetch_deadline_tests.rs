@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::tests::{client_for, spawn_http_sequence, test_opts};
 use super::*;
 use crate::tools::url_safety::dns_resolver::{SafePublicDnsResolver, DEFAULT_CONNECT_TIMEOUT};

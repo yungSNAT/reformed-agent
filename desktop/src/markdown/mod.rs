@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Pure-Rust Markdown parser, URL sanitiser, and XSS-safe HTML renderer.
 
 mod block;

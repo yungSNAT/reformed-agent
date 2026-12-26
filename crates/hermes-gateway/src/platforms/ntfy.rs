@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! ntfy push-notification platform adapter.
 //!
 //! The adapter subscribes to `{server}/{topic}/json` and publishes replies with

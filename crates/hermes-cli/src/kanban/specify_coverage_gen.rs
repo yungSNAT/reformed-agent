@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Unit tests for the Kanban specify module. Coverage targets: argument
 // parsing, config validation, specifier client construction, reply size
 // limits, worker error mapping and the empty-board path.

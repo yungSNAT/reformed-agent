@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unix directory-fd-relative (`openat`/`mkdirat`/`linkat`/`renameat`/`unlinkat`/`fdopendir`) primitives.
 
 use std::ffi::{CStr, CString};

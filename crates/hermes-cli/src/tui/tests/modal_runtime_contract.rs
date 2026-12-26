@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn picker_confirmation_updates_personality_and_keeps_question_answers_as_drafts() {
     if !crate::isolated_test_profile::enter(

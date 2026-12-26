@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Toolset system (Requirement 5)
 //!
 //! Manages named groups of tools (toolsets) with:

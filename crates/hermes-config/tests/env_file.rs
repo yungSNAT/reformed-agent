@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The `.env` helpers other crates call: one key's write or removal, the round-trip check and
 //! the values start-up would load.
 

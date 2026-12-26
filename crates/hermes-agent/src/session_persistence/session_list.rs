@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// A stored session as a sidebar lists it: its own row's fields and the start of its first user
 /// message, nothing else from its messages.
 #[derive(Debug, Clone, PartialEq, Eq)]

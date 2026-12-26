@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // The subprocess uses HOME to isolate OS-level discovery of profiles.
 #![cfg(unix)]
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Manifest digest, size and SQLite header verification for snapshot backup/restore.
 
 use std::collections::BTreeMap;

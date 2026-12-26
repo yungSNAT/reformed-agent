@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::byterover::ByteRoverPlugin;
 use super::config_io::{tests::EnvGuard, TEST_ENV_LOCK};
 use super::hindsight::HindsightPlugin;

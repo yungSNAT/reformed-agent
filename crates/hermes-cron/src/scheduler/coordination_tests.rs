@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 async fn wait_for_idle(scheduler: &CronScheduler, id: &str) {
     tokio::time::timeout(StdDuration::from_secs(5), async {
         while scheduler.running_job_ids.lock().unwrap().contains(id) {

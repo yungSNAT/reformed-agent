@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{persist_gateway_result, SessionPersistence};
 use hermes_core::{AgentError, AgentResult, FunctionCall, Message, MessageRole, ToolCall};
 use rusqlite::Connection;

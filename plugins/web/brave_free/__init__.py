@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Brave Search (free tier) plugin — bundled, auto-loaded.
 
 Mirrors the ``plugins/image_gen/openai/`` layout: ``provider.py`` holds the

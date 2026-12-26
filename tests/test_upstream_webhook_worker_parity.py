@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """The worker's golden fixtures still match the script.
 
 worker-pure.json: each case's expected value is what

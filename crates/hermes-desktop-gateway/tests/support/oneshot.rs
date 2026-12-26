@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The `llm.oneshot` tests' gateway and scripted OpenAI-compatible model, which keeps each
 //! request body and holds a prompt containing `SLOW` until the test lets it through.
 

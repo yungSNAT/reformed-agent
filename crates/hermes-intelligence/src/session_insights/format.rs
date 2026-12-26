@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Terminal & gateway formatters for [`InsightsReport`].
 //!
 //! Mirrors `agent.insights.InsightsEngine.format_terminal` and

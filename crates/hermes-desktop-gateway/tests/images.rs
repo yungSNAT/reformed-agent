@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `image.attach` (an image named by a path on the gateway's host, as the terminal UI and a
 //! local desktop send it) and `image.detach` (a removed attachment chip). The model is a
 //! scripted OpenAI-compatible endpoint that keeps each request body.

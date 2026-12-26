@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! XSS-safe HTML serialiser for parsed Markdown blocks.
 
 use std::fmt::Write;

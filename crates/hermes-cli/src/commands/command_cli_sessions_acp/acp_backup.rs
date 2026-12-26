@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 const ACP_MULTIMODAL_PREFIX: &str = "__hermes_acp_parts_json__:";
 
 fn looks_like_openai_parts(parts: &[serde_json::Value]) -> bool {

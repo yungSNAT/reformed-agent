@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! OpenDocument text, presentations and spreadsheets: ODT, ODP and ODS.
 
 use quick_xml::events::BytesStart;

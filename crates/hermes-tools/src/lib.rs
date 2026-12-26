@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! # hermes-tools
 //!
 //! Tool registry, toolset system, and tool implementations for Hermes Agent.

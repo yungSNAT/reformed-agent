@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Fail when required upstream surface files are missing locally. Port of
 //! `scripts/run-upstream-surface-coverage-gate.py`.
 

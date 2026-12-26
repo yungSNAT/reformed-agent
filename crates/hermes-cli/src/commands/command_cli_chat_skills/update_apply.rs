@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Installs the updates `hermes skills update` found, and keeps the skills the user has edited.
 
 use std::collections::BTreeSet;

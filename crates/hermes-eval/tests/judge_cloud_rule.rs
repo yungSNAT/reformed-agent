@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The judge sends a task and its output to a model service. A profile that forbids the cloud leaves
 //! it one on this computer. One test, as it sets the environment of this process.
 

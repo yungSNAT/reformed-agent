@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Crash-safe external write receipt journal and post-restart reconciliation.
 //!
 //! Records every side-effecting external write intent (`InFlight`) durably

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `approval` request params and answers for the `access` (folder) and `network` (site) kinds.
 
 use hermes_desktop_gateway::approval::{

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Fail when the repository tracks source in another language or another ecosystem's manifest.
 //!
 //! The gate walks every file tracked at the head (`git ls-files`), so an edit, a rename or a

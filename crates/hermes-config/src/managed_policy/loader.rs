@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Fail-closed OS-trusted managed policy loader and injectable filesystem seam.
 
 use std::path::{Path, PathBuf};

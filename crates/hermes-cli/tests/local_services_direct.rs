@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! A request to a service on this computer never goes to the proxy the environment names; every
 //! other request still does. Only child processes get the proxy variables.
 

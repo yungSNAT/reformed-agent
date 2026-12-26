@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! HTTPS downloads held in memory, limited in size and to GitHub's release hosts.
 
 use std::time::Duration;

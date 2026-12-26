@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use crate::tools::url_safety::dns_resolver::DEFAULT_CONNECT_TIMEOUT;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};

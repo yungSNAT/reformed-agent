@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Pinned provenance and unconditional revocation admission for skills.
 //!
 //! Extends the OS-trusted managed-policy boundary (`hermes_config::managed_policy::PolicyFs`)

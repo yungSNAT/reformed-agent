@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 impl App {
     /// Attach a streaming handle (used by TUI mode).
     pub fn set_stream_handle(&mut self, handle: Option<StreamHandle>) {

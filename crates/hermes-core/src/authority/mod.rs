@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Centralised execution authority and field-specific opaque identifier contract (V1-1B).
 //!
 //! `V1-1B` owns all authoritative execution-permission decisions; `C2C-3` attaches

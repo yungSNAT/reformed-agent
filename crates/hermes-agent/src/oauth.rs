@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! OAuth credential management for provider integrations.
 //!
 //! This module provides a lightweight token cache with auto-refresh support.

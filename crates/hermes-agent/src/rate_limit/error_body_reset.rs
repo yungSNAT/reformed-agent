@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Rate-limit reset extraction from 429 error bodies and expired-wait fallback resolution.
 //!
 //! Extracts positive, bounded retry waits from JSON error envelopes (including nested

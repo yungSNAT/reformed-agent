@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The Webapp bundle and how its files are served, confined to the bundle's root.
 //!
 //! The bundle is packaged only: `HERMES_WEBAPP_DIST` names a prebuilt folder holding

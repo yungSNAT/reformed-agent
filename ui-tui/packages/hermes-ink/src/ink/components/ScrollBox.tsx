@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 import '../global.d.ts'
 
 import React, { type PropsWithChildren, type Ref, useImperativeHandle, useRef, useState } from 'react'

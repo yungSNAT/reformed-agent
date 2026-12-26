@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Opt-in hashline read/edit addressing (`[tools] hashline_edit = false`).
 //!
 //! Uses a full-file SHA-256 `file_revision` precondition alongside compact

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Stateless one-shot LLM helpers for UI/runtime chores.
 //!
 //! A one-shot call runs outside a conversation. It never appends to session

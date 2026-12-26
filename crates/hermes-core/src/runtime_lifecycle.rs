@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Trusted terminal OSC 7501/7577 formatting, untrusted OSC stripping,
 //! cron presentation/thread continuity policies and update `--force` invariants (`V1-3C`).
 

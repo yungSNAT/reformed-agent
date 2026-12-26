@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 import {execFileSync} from 'node:child_process';
 import type {PrismTheme} from 'prism-react-renderer';
 import type {Options as DocsOptions} from '@docusaurus/plugin-content-docs';

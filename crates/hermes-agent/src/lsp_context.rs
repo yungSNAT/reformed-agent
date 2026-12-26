@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! LSP-style context injection hooks.
 //!
 //! This module augments the conversation with diagnostics + symbol/reference

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn test_compact_slash_command_reduces_history() {
     let handler = make_handler();

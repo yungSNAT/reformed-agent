@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `provider.verify_key`: privileged local-only API-key and local-Ollama connectivity verification.
 //!
 //! Enforces the effective `[safety].cloud_escalation` and `HERMES_CLOUD_ESCALATION` policy,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Edges of the guard: data-sink masking, Python job scripts, the depth limit, mentions before
 //! runs, budget boundaries, read boundaries and cloud paths. Every file is synthetic and lives in a
 //! temporary directory.

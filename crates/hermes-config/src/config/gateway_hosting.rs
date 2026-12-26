@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// `gateway:` in `config.yaml`: one gateway serving several profiles. Only
 /// `reformed gateway migrate --multiplex --dry-run` reads it so far; the gateway
 /// still serves one profile a process whatever it says.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Atomic per-source token cache state and single-flight refresh coalescing for Vertex AI.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

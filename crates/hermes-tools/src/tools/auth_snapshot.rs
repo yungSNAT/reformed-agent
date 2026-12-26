@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Read-only authentication and provider gate snapshots.
 //!
 //! `/auth verify` and `/auth refresh` may hydrate or rotate runtime

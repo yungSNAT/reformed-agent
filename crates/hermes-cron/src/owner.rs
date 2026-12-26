@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Caller-scoped ownership and fail-closed fire-time authorisation for cron jobs.
 
 use std::collections::HashSet;

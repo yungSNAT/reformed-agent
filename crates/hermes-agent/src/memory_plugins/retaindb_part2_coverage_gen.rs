@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn self_model_rendering_edge_cases() {
     if run_isolated("self_model_rendering_edge_cases") {

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Named RGB palettes for pixel_art() and pixel_art_video().
 
 Palette RGB values sourced from pixel-art-studio (MIT License)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compare cited upstream behaviour with the checkout's Rust test evidence.
 
 use std::collections::{BTreeMap, BTreeSet};

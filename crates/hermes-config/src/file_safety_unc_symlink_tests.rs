@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Windows UNC/NT symlink, junction and canonicalization stop-boundary tests for `file_safety`.
 
 use super::*;

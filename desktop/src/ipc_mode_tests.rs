@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unit IPC tests covering shared token-mode, ticket-mode, disconnect-during-init,
 //! and lock-serialized stream emission.
 

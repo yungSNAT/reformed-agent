@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Registers all built-in tool handlers into a ToolRegistry.
 //!
 //! This is the Rust equivalent of Python's `_discover_tools()` in `model_tools.py`.

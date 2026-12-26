@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! ACP server (JSON-RPC over stdin/stdout).
 //!
 //! Full implementation with:

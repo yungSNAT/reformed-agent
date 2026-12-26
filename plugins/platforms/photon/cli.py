@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """
 ``hermes photon ...`` CLI subcommands — registered by the plugin via
 ``ctx.register_cli_command()``.

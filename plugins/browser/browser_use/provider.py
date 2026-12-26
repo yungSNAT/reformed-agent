@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Browser Use cloud browser provider — plugin form.
 
 Subclasses :class:`agent.browser_provider.BrowserProvider` (the plugin-facing

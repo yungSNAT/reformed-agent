@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Socket pump tests over in-memory streams: ordering, pacing, keepalive and shutdown.
 
 use std::io::{self, Cursor, Read, Write};

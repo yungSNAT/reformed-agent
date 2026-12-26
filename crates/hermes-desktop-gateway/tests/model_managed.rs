@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `reload.env` under an administrator-pinned managed `.env`. Its own test binary: it sets
 //! `HERMES_MANAGED_DIR` for the whole process.
 

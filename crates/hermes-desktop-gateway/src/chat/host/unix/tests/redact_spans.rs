@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::redact::{redact_text_with_budget, RedactedCapture};
 
 /// Inputs from earlier reviews, each with the secrets in it.

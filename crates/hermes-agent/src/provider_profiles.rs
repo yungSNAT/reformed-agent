@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Rust-native request-profile contracts for OpenAI-compatible providers.
 //!
 //! Upstream Python keeps this behavior in provider plugin profiles. Reformed Agent

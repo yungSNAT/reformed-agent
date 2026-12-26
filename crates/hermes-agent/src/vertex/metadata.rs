@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compute Engine metadata probing/fetching and bounded `gcloud` project lookup.
 
 use std::ffi::OsString;

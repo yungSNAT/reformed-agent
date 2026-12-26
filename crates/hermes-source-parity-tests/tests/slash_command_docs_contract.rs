@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Keeps `website/docs/reference/slash-commands.md` in step with the slash
 //! commands that the command line and the messaging gateway accept.
 

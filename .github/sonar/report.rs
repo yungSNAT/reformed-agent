@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Validate coverage from the unprivileged test jobs.
 use std::env;
 use std::fs::{self, File};

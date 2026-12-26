@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! C2C-1 thin harness presentation profile and turn_resource_meter config tests.
 
 use hermes_config::{

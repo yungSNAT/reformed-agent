@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Structured credential-field redaction for JSON/repr objects, uppercase
 //! environment assignments, password assignments, and lowercase YAML/TOML/INI
 //! configuration lines.

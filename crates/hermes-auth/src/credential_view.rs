@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Secret-safe credential read models and redacted secret wrappers (`T3C-5`).
 //!
 //! Ensures credentials passed to status endpoints, diagnostics, logs or UI

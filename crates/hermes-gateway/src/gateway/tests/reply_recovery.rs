@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 async fn recovery_gateway(home: &Path, adapter: Arc<dyn PlatformAdapter>) -> Gateway {
     let mut dm_manager = DmManager::with_pair_behavior();
     dm_manager.authorize_user("user1");

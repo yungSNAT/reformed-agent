@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Tools in desktop turns: a turn runs a safe command and reports it with `tool.start` and
 //! `tool.complete`, and keeps the tools' data in the gateway's home; a stop keeps what the turn's
 //! tools already did, ends a running command, or closes a call that has not finished. Command

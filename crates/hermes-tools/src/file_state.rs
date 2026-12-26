@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! What each agent session has seen of each local file, so `write_file` can
 //! refuse to replace content the session never saw whole, or that changed on
 //! disk since it did, and `patch` can warn when its target changed since the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Mid-turn steering markers.
 //!
 //! Hermes appends active `/steer` guidance to the end of a tool result because

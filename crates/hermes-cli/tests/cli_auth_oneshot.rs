@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! One-shot prompts that recover from a rejected OAuth token. OAuth discovery uses the Unix home
 //! directory, which the fixture sets via HOME.
 #![cfg(unix)]

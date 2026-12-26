@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Private connect-time DNS-pinning HTTP GET client for `@url` context references.
 
 use std::error::Error as StdError;

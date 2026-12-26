@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The gateway's launchd service (macOS): its labels and the plist `gateway install` writes.
 
 use std::path::Path;

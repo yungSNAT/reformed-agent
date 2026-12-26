@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Output verification for benchmark tasks.
 //!
 //! A [`Verifier`] is the component that decides whether an agent's final

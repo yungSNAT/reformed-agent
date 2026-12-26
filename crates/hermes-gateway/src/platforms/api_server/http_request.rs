@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 const API_MAX_HEADER_BYTES: usize = 16 * 1024;
 const API_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const API_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);

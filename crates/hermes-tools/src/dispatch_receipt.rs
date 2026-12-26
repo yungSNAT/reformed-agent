@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Write-receipt fencing runtime, active-intent tracking, and settlement.
 
 use std::collections::HashSet;

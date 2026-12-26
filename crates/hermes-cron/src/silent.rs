@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Silent-completion control-marker detection shared by cron runner and
 //! gateway/CLI delivery paths.
 

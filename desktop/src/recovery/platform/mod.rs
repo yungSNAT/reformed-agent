@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Owner-only creation of the turn record where the platform supports it.
 
 use std::fs::OpenOptions;

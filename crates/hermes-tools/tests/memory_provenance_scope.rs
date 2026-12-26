@@ -1,4 +1,7 @@
-﻿//! Integration tests for PR M3: traceable memory provenance, personal vs project scope
+﻿// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
+//! Integration tests for PR M3: traceable memory provenance, personal vs project scope
 //! separation, workspace containment, optimistic revisions and concurrent locked updates.
 
 use std::sync::Arc;

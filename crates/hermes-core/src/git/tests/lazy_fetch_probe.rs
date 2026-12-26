@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// A stand-in `git` that, like git before 2.45, rejects `--no-lazy-fetch`,
 /// records each call in `log` and runs the real git after `prelude`.
 #[cfg(unix)]

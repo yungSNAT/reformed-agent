@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Profile home discovery and fail-closed handling for incomplete `profiles/` enumeration.
 
 use std::path::{Path, PathBuf};

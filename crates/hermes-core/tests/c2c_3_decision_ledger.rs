@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Integration tests for C2C-3 canonical NDJSON decision ledger, content-addressed
 //! artifacts, external checkpoint anchoring, concurrency, and fail-closed verification.
 

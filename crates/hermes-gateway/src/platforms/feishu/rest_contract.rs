@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use serde_json::json;
 use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};

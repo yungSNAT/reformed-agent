@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Model and reasoning-effort settings for a chat, and provider keys, held by the gateway.
 
 use serde::Deserialize;

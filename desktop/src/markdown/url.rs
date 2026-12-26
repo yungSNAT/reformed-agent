@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Strict URL sanitiser for Markdown links.
 
 /// Sanitises a Markdown link destination. Allows only `https://`, `http://`, `mailto:`,

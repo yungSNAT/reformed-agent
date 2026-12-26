@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn acp_mcp_servers_param_that_is_not_an_array_is_ignored() {
     let params = json!({"mcp_servers": {"name": "files", "command": "/bin/mcp"}});

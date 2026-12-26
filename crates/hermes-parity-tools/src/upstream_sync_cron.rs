@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The cron entry point for `sync-upstream` and its crontab installer.
 //! Ports of `scripts/cron-upstream-sync.sh` (kept as a shim, since installed
 //! crontab lines name it) and `scripts/install-upstream-sync-cron.sh`.

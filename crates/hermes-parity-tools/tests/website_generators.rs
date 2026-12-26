@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Parity cases for the docs site generators: each output must match, byte
 //! for byte, what the retired Python scripts wrote for the same fixture tree
 //! (`tests/fixtures/{website,skill-docs}/expected`), apart from the extraction

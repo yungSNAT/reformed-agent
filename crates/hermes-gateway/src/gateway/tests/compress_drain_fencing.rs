@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::compress_fencing::{chat_msg, latest_user_text, sent_for, setup_fencing_gateway};
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};

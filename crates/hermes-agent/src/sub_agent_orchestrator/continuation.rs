@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Durable subagent continuation records, independent resource budgets and
 //! monotonic execution-authority revalidation on resume (`V1-3B`).
 

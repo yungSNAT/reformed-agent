@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn emit_command_output(app: &mut App, text: impl Into<String>) {
     let rendered = text.into();
     if app.stream_handle.is_some() {

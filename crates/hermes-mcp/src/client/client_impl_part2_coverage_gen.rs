@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn sampling_rejections_do_not_invoke_callback() {
     let mut client = McpClient::new(unconfigured_server());

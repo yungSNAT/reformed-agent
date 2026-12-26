@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::expand_env_refs_in_str;
 use super::ConfigError;
 use crate::python_yaml_compat::{canonical_custom_provider_name, model_default};

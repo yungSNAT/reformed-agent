@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use hermes_config::GatewayConfig;
 use hermes_tool_planning::configured_platform_toolsets;
 

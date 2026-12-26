@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Environment helper shared by this crate's tests.
 
 /// Take this after the managed gateway lock and before creating any environment guards.

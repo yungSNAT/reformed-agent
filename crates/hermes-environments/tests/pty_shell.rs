@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! PTY mode runs its command under `sh -c`, as standard mode does, whatever
 //! `$SHELL` is (fish rejects POSIX `x=1`), and reports the command's exit
 //! status. This file changes `SHELL`, so it holds one test.

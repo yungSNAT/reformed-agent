@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Tool policy engine for centralized pre-dispatch governance.
 //!
 //! This module provides a lightweight policy gate used by `ToolRegistry` to

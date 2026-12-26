@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Moves reasoning that a model writes inside its reply, as `<think>...</think>`,
 //! out of the visible text and into the reasoning channel.
 

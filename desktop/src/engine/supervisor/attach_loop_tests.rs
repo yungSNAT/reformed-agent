@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared-gateway attach loop: fresh tickets per attempt, stale-loss immunity, loopback-only
 //! targets, permanent refusals and the restart backoff.
 

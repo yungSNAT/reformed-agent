@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The install's profiles as a remote Hermes Desktop lists them: `GET /api/profiles` (Electron's
 //! connection roster and the Bots roster read it) and `profiles.list`, in upstream's row shapes
 //! (hermes_cli/web_routers/profiles.py `_profile_to_dict`, tui_gateway/methods_profiles.py).

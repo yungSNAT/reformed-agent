@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Rebuild worker-loop.json: what scripts/upstream_webhook_sync.py's
 worker_loop does with the queue rows of each case in worker-loop.inputs.json.
 

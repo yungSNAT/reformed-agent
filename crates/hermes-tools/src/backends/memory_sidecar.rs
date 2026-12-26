@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sidecar loading, validation, deterministic provisional IDs, crash-safe two-phase
 //! persistence, and content-fingerprint reconciliation for `memory_meta.v1.json`.
 

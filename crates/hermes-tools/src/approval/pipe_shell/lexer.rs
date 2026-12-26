@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! A bash lexer for the pipe-to-shell check: one left-to-right pass that
 //! turns a command into words, operators and nested frames (`$(...)`,
 //! backticks, `<(...)`, `>(...)`, subshells and here-document bodies), so

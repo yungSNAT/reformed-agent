@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Search backend HTTP error sanitisation and result-list extraction.
 //!
 //! Search providers never reflect raw upstream HTTP error bodies (which may

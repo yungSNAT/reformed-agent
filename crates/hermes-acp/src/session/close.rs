@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `session/close` in the session manager: the session leaves the manager at
 //! once, and a turn it was running ends as a cancelled turn.
 

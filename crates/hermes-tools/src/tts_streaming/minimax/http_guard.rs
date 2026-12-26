@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Endpoint validation, hardened HTTP client construction, bounded body reads,
 //! and credential redaction for the MiniMax TTS backend.
 

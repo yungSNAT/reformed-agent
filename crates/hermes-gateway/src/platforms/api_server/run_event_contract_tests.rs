@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn api_run_snapshot_keeps_waiting_after_nonterminal_events() {
     let run_id = "run_fixture";

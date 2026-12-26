@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Publish automation summaries with ContextLattice-first sink fallback.
 //! Port of `scripts/publish_automation_summary.py`.
 

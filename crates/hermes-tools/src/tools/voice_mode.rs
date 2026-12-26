@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Voice mode toggle.
 //!
 //! Maintains a process-wide atomic flag reflecting whether voice mode

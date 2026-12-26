@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Strict HTTP/1.x framing, monotonic request deadlines and listener serving.
 
 use std::io::{self, ErrorKind, Read, Write};

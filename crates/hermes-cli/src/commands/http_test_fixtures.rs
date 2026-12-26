@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Loopback HTTP fixtures shared by the skill-resolution and autopilot tests.
 
 pub(super) async fn closed_loopback_base_url() -> String {

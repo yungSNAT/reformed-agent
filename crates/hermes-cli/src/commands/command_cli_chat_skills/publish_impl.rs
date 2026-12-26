@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use std::path::Path;
 
 const SKILLS_HUB_PUBLISH_URL: &str = "https://agentskills.io/api/v1/skills";

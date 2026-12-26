@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Nous Portal credentials across `portal`, `auth` and `secrets` commands against a loopback portal.
 
 #[path = "support/cli_output.rs"]

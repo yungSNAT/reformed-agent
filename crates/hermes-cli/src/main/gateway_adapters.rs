@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 include!("gateway_adapters_helpers.rs");
 
 #[cfg(feature = "gateway-api-server")]

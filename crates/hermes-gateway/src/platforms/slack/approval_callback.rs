@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Callback parsing and binding validation helpers for Slack approval actions.
 
 use super::approval_cards::SlackApprovalChoice;

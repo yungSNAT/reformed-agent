@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Compresses the bundled YAML locale catalogues with raw deflate at build time.
 
 use std::fs;

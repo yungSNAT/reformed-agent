@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Hardened internal Git checkpoint primitives (`T3C-1`).
 //!
 //! Captures, diffs and restores bounded workspace snapshots using isolated

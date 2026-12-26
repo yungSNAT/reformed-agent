@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unix (Linux/macOS) handle-bound `openat` managed policy trust verification.
 
 use std::ffi::{CString, OsStr};

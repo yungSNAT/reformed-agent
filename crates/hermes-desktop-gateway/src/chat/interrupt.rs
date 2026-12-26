@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `session.interrupt`: the desktop's Stop. It ends the session's running turn within
 //! [`GRACE`]: the agent is asked to stop where it can keep what it did (between the model's
 //! chunks, or once its tools return; a running command is ended, see `tools.rs`), and the

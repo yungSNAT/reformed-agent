@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Verification of the bearer token that Google sends with each inbound event.
 //!
 //! Google documents 2 token types for Chat apps. With an endpoint URL as the audience,

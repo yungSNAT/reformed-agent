@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Python `run_agent.py` alignment helpers (budget pressure, history hygiene).
 //!
 //! # Phase A — contract scenarios (mirrors Python tests)

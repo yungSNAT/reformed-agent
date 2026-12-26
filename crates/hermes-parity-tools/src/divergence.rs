@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Validate intentional-divergence registry quality and review freshness.
 //! Port of `scripts/validate-intentional-divergence.py`.
 

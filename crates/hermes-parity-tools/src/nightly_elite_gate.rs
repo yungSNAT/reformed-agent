@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Run the nightly elite validation gate on local `main`.
 //! Port of `scripts/run-nightly-elite-gate.sh`.
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::*;
 
 use crate::relay::http_guard::{read_bounded_json, PLATFORM_JSON_MAX_BYTES};

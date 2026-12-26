@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded, diagnostic-preserving presentation normalizer for terminal tool output (B4.1).
 //!
 //! Applies only to human/model-facing terminal output after ANSI stripping and secret

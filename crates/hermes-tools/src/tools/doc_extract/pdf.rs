@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! PDF text, parsed on a bounded thread.
 
 use std::sync::atomic::{AtomicBool, Ordering};

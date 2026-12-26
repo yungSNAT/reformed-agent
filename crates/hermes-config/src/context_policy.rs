@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! C2C-2 explicit file-backed state mode and compaction policy configuration.
 
 use serde::{Deserialize, Serialize};

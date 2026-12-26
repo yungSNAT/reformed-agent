@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Pure deterministic portable provider/model handoff builder (`T3C-2`).
 //!
 //! Transforms durable conversation state into a budgeted, provider-neutral

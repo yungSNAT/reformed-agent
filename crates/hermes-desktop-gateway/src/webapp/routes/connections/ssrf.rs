@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! URL normalisation, SSRF address filtering, and listener self-dial guards for gateway relays.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `bash_on_path` picks the `bash.exe` that `bash()` starts on Windows. PATH
 //! values are built with the host's separator, so these run on every host.
 

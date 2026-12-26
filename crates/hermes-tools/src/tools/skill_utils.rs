@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Skill utility functions for parsing, discovering, and managing skills.
 //!
 //! Provides helpers for YAML frontmatter extraction, skill directory scanning,

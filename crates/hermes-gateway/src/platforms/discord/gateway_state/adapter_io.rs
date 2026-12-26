@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 const DISCORD_REST_JSON_BODY_LIMIT_BYTES: usize = 1024 * 1024;
 const DISCORD_REST_ERROR_BODY_LIMIT_BYTES: usize = 8 * 1024;
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! UTC instants in the text forms the workspace wrote while it used chrono,
 //! so stored records, file names and output keep their exact shape.
 

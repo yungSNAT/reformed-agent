@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The turn record: written once per turn in this profile's home, holding identifiers only, and
 //! removed only when the gateway settles the turn or the user dismisses its notice.
 

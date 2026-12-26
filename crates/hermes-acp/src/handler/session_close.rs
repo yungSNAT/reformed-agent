@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `session/close`: the editor is done with one session but keeps running.
 //!
 //! The session leaves the manager, so later prompts for it are refused, its

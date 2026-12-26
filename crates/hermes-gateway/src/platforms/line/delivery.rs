@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Outbound LINE Messaging API calls: batching, reply-token fallback and error mapping.
 //!
 //! Pushes carry no retry key, so a resend after a timeout or 5xx can duplicate a message.

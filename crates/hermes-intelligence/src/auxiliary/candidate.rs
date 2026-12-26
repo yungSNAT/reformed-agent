@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider candidates and chain construction.
 //!
 //! A [`ProviderCandidate`] is a *recipe* for instantiating an

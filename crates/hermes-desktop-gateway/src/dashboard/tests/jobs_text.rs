@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! What becomes of the text that a job file holds.
 
 use hermes_cron::persistence::JobFiles;

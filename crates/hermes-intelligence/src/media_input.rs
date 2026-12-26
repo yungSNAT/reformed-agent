@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Native audio and video input capability, wire-mode selection, and duration-based
 //! context token pricing (GPT-6.3 Astra and peers).
 

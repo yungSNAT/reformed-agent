@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! # hermes-parity-tests
 //!
 //! Week 0 **parity proof chain**: JSON fixtures (recorded from or verified against

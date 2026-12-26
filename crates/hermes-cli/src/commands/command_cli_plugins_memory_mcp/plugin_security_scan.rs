@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Symlink-safe, bounded static security scanner for plugin directories.
 //!
 //! Threat model: assumes a stable checkout under trusted parent directories.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Reads one HTTP request from `listener`, body included, and answers
 /// `reply`; returns the request's head, lower-cased. The reply says
 /// `Connection: close`, as the connection is dropped after it: a client

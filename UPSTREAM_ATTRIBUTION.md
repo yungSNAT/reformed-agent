@@ -46,6 +46,14 @@ git log --oneline origin/main..upstream/main | head -100
 git diff --name-status origin/main...upstream/main
 ```
 
+## Downstream Attribution
+
+Reformed Agent is distributed under the MIT License (`LICENSE`). Reuse is permitted on one condition: all copies or substantial portions of the software must retain the copyright notices and MIT permission notice from `LICENSE`, alongside the applicable upstream notices in `NOTICE`.
+
+This requirement applies to forks, adaptations, ports and AI-assisted rewrites that copy substantial portions from this repository. Contributors and automated tools should preserve per-file `SPDX-License-Identifier` and copyright headers and include the required notices from `LICENSE` and `NOTICE`. Copying substantial portions without those notices is not permitted under the MIT License.
+
+Subdirectories carrying their own licence files (`third_party/rustsec-patches/` and `skills/productivity/powerpoint/LICENSE.txt`) remain under their respective terms.
+
 ## Legal Note
 
 Use of upstream-referenced content must remain within the terms of each source repository's license and attribution requirements. This repository does not claim upstream ownership.

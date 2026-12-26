@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Per-chat mute store behind the gateway's `/mute` toggle.
 //!
 //! While a chat is muted the gateway drops ordinary messages there before any

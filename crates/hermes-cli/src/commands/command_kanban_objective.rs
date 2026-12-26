@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn render_kanban_status(board: &KanbanBoard) -> String {
     let mut out = String::new();
     let _ = writeln!(

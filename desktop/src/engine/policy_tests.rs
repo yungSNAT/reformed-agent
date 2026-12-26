@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unit and subprocess regression tests for managed-policy forwarding, relative profile path
 //! resolution, admissions-lock/volatile-queue refusal, and probe-excluded runtime measurement.
 

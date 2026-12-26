@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `generate-skill-docs`: writes one docs page per skill under
 //! `website/docs/user-guide/skills/<bundled|optional>/<category>/`, the 2
 //! catalog pages under `website/docs/reference/`, and the Skills block of

@@ -28,6 +28,18 @@ Hermes Agent Ultra (https://github.com/sheawinkler/hermes-agent-ultra). The
 notice above is Ultra's and is kept unchanged. Credit for work written before
 the fork stays with its authors.
 
+Copyright (c) 2026 Reformed Agent contributors. Reformed Agent is distributed
+under the MIT License (see LICENSE). Any redistribution, fork, port, rewrite or
+AI-assisted derivative that copies or adapts substantial portions of this
+repository must preserve the copyright notices and MIT permission notice from
+LICENSE, together with the applicable upstream attribution notices in this
+file. Copying or porting substantial portions from this repository without
+retaining those notices breaches the MIT License.
+
+Subdirectories with their own licence files remain under their respective
+terms, including third_party/rustsec-patches/ and
+skills/productivity/powerpoint/LICENSE.txt.
+
 Hermes Agent
 ------------
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The Windows walk for [`super::resolve`]: every component after the volume root is opened
 //! inside the handle of the folder before it.
 

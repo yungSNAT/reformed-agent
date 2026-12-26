@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bound Slack Block Kit approval prompt state and callback verification.
 
 use std::collections::btree_map::Entry;

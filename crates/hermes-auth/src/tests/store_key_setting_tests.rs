@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! What the user sees, profiles and processes, and the setting that turns the credential store
 //! on or off. The fake credential store and helpers are in `store_key_tests`.
 

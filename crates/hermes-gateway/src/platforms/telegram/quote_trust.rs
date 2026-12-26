@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Trust classification and safe framing for Telegram replied/quoted context.
 //!
 //! When an authorized user replies to an earlier message in Telegram, the

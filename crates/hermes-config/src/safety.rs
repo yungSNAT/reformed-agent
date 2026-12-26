@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The profile's cloud rule, `safety.cloud_escalation`: whether a model call may leave this
 //! computer.
 

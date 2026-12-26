@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Integration tests for offline `reformed audit verify-ledger` CLI command (C2C-3).
 
 use std::fs;

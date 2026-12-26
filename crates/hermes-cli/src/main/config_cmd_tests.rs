@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{
     create_migrated_config, ensure_migration_target_absent, resolve_editor_command,
     run_config_edit, run_config_migrate,

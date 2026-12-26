@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Read-only integration control-plane snapshots.
 //!
 //! The CLI exposes `/integrations status|all|auth|providers|gateway|memory|repair|snapshot`.

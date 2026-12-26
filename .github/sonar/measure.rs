@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! A green gate and a project percentage alone do not prove Rust import.
 use super::{command, sha, Result};
 use std::collections::{HashMap, HashSet};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! No-follow filesystem operations, permission policy and streaming Git blob hashing (`T3C-1`).
 
 use std::fs::{File, OpenOptions};

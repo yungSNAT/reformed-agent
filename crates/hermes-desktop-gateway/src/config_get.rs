@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `config.get {key}`: read-only settings for Hermes Desktop and the terminal UI, as upstream's
 //! tui_gateway/methods_config.py answers them. Values come from the served home's
 //! `config.yaml` (with any managed overlay) at each call, so an edit shows without a restart;

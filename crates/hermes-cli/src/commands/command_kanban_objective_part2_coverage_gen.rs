@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn planner_modes_parse_aliases_and_emit_canonical_names() {
     if run_isolated("planner_modes_parse_aliases_and_emit_canonical_names") {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `safety.cloud_escalation: never` and the models that Ollama runs on its own servers.
 
 use hermes_config::{GatewayConfig, LlmProviderConfig};

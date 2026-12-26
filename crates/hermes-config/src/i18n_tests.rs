@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Catalogue parity, language resolution, overlays, placeholders and the call sites that
 //! read the catalogue.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Parses a Cursor `.mdc`/`.md` rule file: strips YAML frontmatter so metadata
 /// never leaks into memory entries, and prefixes entries from scoped rules
 /// (`alwaysApply: false` or non-empty `globs`) with an explicit scope tag.

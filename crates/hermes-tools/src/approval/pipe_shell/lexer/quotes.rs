@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Quoting, parameter expansion, ANSI-C decoding and here-document scanning
 //! for the shared bash lexer.
 

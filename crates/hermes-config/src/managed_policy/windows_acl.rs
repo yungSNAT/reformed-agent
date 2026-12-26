@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Windows owner, DACL, ACE and variable-length SID bounds verification.
 
 use std::ptr::null_mut;

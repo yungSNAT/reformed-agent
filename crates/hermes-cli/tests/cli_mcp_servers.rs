@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Stdio MCP servers listed in config.yaml must contribute their tools to CLI
 //! sessions. This binary is both the test and, started with `SERVE_FLAG`, the
 //! MCP server the test configures, so it runs without the libtest harness.

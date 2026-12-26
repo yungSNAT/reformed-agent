@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::redirect_guard::CROSS_ORIGIN_REDIRECT_ERR_PREFIX;
 use super::redirect_test_helpers::{
     assert_chain_refused, assert_cross_port_completion_and_stream, assert_guard_err,

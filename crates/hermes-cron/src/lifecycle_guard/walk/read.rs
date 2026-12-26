@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded script reads: device, cloud and SQLite paths refused unopened, a size cap, a time
 //! limit and binary detection.
 

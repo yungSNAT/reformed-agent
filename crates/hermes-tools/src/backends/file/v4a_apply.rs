@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! V4A patches for the `patch` tool: which shape a call carries, the write
 //! guard every named path meets, and an all-or-nothing local apply.
 

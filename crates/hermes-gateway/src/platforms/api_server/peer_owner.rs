@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bind-address policy and Linux loopback peer-UID ownership verification.
 //!
 //! When the API server binds to loopback without an `auth_token`, Linux

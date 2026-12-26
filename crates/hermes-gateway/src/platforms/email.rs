@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Email adapter: IMAP for receiving, SMTP for sending.
 //!
 //! Uses SMTP over TLS for sending (see `smtp.rs`) and TLS+TCP for IMAP

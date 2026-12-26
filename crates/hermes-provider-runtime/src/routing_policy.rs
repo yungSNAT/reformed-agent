@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Capability-checked provider routing policy composed strictly downstream of
 //! [`ZdrPolicy`] and [`CloudEscalationPolicy`].
 //!

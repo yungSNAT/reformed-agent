@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `/diff`: git changes in the working directory (upstream
 //! `tools/working_diff.py` and the CLI's `_handle_diff_command`).
 //!

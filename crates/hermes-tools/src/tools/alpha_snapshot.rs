@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Read-only alpha objective and mission runtime snapshots.
 //!
 //! The CLI owns mutation-capable `/objective` and `/mission` slash commands.

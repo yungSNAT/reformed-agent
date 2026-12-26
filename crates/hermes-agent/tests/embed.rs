@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The embedding facade: a host program builds an agent from a provider and its own tools, and
 //! the agent sees only what the host gives it.
 

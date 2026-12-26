@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Audit and optionally repair Hermes background job queue manifests.
 //! Port of `scripts/audit_background_queue.py`.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unified auth module: PKCE helpers, token store, and refresh manager.
 
 #![cfg_attr(

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Outbound Google Chat API calls: threading, pacing and error mapping.
 
 use std::time::Duration;

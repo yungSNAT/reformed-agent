@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use std::sync::Arc;
 
 use hermes_agent::agent_loop::{AgentConfig, AgentLoop, ToolRegistry};

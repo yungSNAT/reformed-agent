@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Fast-path help output for bare `--help` / `-h` invocations so non-TTY
 //! callers return immediately without spawning the 8 MiB runtime thread,
 //! building the Clap command tree, or starting the multi-threaded Tokio runtime.

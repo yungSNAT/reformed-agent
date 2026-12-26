@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use hermes_cron::persistence::JobFiles;
 use hermes_cron::{CronJob, CronJobOwner, DeliverConfig, DeliverTarget, JobStatus};
 use jiff::{SignedDuration, Timestamp};

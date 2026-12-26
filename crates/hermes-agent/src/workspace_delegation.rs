@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Destination-scoped session workspace moves and per-session delegation pause control.
 
 use std::collections::HashMap;

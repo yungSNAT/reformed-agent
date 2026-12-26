@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Kills a running script's process group when a signal ends this process.
 
 use std::sync::atomic::{AtomicI32, Ordering};

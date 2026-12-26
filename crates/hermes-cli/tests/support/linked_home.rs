@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The fixture for the CLI's and the HTTP server's `linked_home` tests, which
 //! include this file with `#[path]`.
 

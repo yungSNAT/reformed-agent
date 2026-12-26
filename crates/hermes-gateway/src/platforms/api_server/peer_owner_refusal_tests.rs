@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Refusal-path tests for tokenless loopback peer checks: the explained 403,
 //! ordering before any request read, half-closed clients and the live lookup.
 

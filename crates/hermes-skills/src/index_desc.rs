@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded `skills.index_desc_limit` formatting and cache invalidation (`V1-2`).
 
 /// Default maximum characters retained per skill description in the index.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 include!("app_impl/session_snapshots.rs");
 include!("app_impl/objective_runtime.rs");
 include!("app_impl/auth_context.rs");

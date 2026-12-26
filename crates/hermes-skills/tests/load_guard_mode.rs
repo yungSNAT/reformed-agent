@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `HERMES_SKILL_LOAD_GUARD_MODE` governs scanning of skills loaded from disk
 //! and leaves install and creation scanning on `HERMES_SKILL_GUARD_MODE`.
 //!

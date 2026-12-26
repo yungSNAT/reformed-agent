@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Credential file protection — prevents tools from reading or writing
 //! sensitive credential files, and scans content for leaked secrets.
 //!

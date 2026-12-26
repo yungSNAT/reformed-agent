@@ -244,6 +244,8 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-par
 
 本项目以 MIT 许可证发布。见 [LICENSE](./LICENSE)、[NOTICE](./NOTICE) 和 [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md)。
 
+依据 MIT 许可证，任何包含 Reformed Agent 实质性部分的复制品、分支、移植版本或由 AI 辅助生成的衍生作品，均须保留 [LICENSE](./LICENSE) 中的版权声明与 MIT 许可声明，以及 [NOTICE](./NOTICE) 中适用的上游归属声明。保留各源码文件顶部的 `SPDX-License-Identifier` 与版权头有助于维持来源可追溯；在未保留上述 MIT 必要声明的情况下复制实质性部分不受许可。带有独立许可证文件的子目录（如 `third_party/rustsec-patches/` 和 `skills/productivity/powerpoint/LICENSE.txt`）仍适用其各自条款。
+
 ---
 
 <p align="center"><sub>Post tenebras lux.<br>作者：<a href="https://github.com/yungSNAT">yungSNAT</a>。<i>Ad gloriam eius, non meam.</i></sub></p>

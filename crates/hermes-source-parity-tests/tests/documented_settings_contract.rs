@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Every setting a guide names must exist in the code.
 //!
 //! A setting is upper-case words joined by underscores. In the guides it counts

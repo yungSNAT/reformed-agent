@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Discovery of the profile's shared persistent gateway and its one-use tickets, ported from
 //! the legacy desktop's `engine/attach.rs`.
 //!

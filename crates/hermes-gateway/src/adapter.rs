@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Platform adapter trait re-export and base implementation.
 //!
 //! Re-exports `PlatformAdapter` from `hermes-core` and provides a

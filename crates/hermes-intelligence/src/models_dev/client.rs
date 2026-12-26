@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `ModelsDevClient` — the main entry point for the models.dev registry.
 //!
 //! Mirrors the Python module-level functions in `agent/models_dev.py` but

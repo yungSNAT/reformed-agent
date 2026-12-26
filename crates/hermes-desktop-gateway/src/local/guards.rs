@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded I/O, accept concurrency, and loopback origin guards for local mode.
 
 #[cfg(unix)]

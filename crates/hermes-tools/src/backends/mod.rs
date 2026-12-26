@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real backend implementations for tool handlers.
 //!
 //! Each submodule provides a concrete implementation of a backend trait

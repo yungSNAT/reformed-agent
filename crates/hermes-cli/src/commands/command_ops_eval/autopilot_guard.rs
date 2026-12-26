@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 
 const AUTOPILOT_PROBE_STREAM_MAX_BYTES: usize = 256 * 1024;

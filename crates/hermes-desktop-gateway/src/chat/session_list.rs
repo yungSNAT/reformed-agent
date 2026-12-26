@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `session.list`: the stored sessions of the served home for a sidebar or picker, newest start
 //! first, a page at a time. Each entry is `{id, title, preview, started_at, updated_at,
 //! message_count, source}` and the reply is `{sessions, next_offset}`, where `next_offset` is

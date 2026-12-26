@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded invariant coverage: tool registry consistency
 //! **Validates: Requirements 4.1, 4.2, 4.3**
 //!

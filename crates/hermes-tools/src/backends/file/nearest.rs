@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Closest-span hint for a patch whose search text was not found.
 //!
 //! Scores every window of the file with as many lines as the search text,

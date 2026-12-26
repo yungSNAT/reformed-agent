@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Ownership during a supervised launch. A running child's files can change
 //! without changing the bots it is already serving.
 use std::collections::BTreeMap;

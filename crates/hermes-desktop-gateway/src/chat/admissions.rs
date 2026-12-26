@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Prompts recorded before they are accepted. Each prompt's admission is a row in
 //! `desktop_admissions.db` in the Hermes home, written before the client is told the prompt was
 //! taken, moved to `started` before its turn calls the model and settled before its last event.

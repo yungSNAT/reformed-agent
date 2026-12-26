@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Event parsing tests on recorded webhook and Pub/Sub payloads.
 
 use base64::engine::general_purpose::STANDARD;

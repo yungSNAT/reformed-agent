@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """xAI Web Search — plugin form.
 
 Routes ``web_search`` tool calls through xAI's agentic Web Search tool

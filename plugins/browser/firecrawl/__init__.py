@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Firecrawl cloud browser plugin — bundled, auto-loaded.
 
 Distinct from ``plugins/web/firecrawl/`` (the web search/extract/crawl

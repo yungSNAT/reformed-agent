@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider entry selection across case siblings and aliases, and `llm.oneshot` key updates.
 
 mod model_support;

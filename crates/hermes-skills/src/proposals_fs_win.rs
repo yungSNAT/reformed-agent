@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Windows kernel handle-anchored (`NtCreateFile` + `NtSetInformationFile` + `GetFileInformationByHandleEx` + `FlushFileBuffers`) primitives.
 
 use std::ffi::c_void;

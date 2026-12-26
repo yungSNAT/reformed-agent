@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     #[test]
     fn runtime_provider_model_selection_trims_explicit_parts_and_prefers_them() {
         assert_eq!(

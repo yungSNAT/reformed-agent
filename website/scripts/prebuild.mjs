@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Runs before docusaurus build/start. It copies the root llms.txt into the site,
 // and the installers with a SHA-256 file each.
 //

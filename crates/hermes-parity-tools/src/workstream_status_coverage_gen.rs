@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Unit tests for the file-reading, JSON, workstream and Markdown helpers in
 // `workstream_status.rs`. Code that needs git (`skill_counts`, `build_workstreams`,
 // `run`) is not exercised here.

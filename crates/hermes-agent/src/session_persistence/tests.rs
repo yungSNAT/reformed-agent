@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use hermes_core::time::rfc3339;
 use hermes_core::{FunctionCall, Message, ToolCall};

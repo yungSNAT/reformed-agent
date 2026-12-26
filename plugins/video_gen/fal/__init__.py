@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """FAL.ai video generation backend.
 
 User-facing surface: pick a **model family** (e.g. "Pixverse v6",

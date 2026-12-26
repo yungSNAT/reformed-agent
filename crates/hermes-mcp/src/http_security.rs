@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared HTTP endpoint validation, redirect policies, SSRF public-IP pinning,
 //! and bounded body readers for `hermes-mcp`.
 

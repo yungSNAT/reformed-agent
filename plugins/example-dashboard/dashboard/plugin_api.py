@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Example dashboard plugin — backend API routes.
 
 Mounted at /api/plugins/example/ by the dashboard plugin system.

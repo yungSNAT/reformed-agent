@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Regression tests for Alcuin PR #1057 review findings:
 //! - P1-1: `config.set model` followed by effort-only `session.defaults.update` preserves model.
 //! - P1-2: `Conn::authorize` preserves upstream wire codes for null/empty `session_id`.

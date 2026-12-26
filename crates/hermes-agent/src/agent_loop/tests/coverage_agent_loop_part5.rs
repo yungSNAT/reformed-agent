@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 mod coverage_agent_loop_part5 {
     use super::coverage_agent_loop::{
         base_cfg, make_schema, make_tc, poisoned_mutex, resp, with_trace, QueueProvider,

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Search NYC property records via ACRIS (Automated City Register Information System).
 
 Uses the city's Socrata-backed open data API. No auth required for read access.

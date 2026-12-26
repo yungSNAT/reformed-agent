@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn replay_accepts_empty_domain_sources_but_rejects_non_iterable_values() {
     for source in ["{}", r#"{"domains":"abc"}"#, r#"{"domains":{"id":"x"}}"#] {

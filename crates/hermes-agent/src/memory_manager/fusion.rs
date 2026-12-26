@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Memory recall fusion, entity-graph enrichment, and bounded trace logging.
 
 use std::collections::{HashMap, HashSet, VecDeque};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Configuration, state, and structured trip types for [`super::CircuitBreaker`].
 
 use std::time::{Duration, Instant};

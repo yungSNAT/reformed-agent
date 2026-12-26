@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The profile's cloud rule, `safety.cloud_escalation`, at the command line and in scheduled jobs.
 //! The provider `mock` stands in for the cloud: the rule refuses it as an unknown name, and with
 //! the rule off its calls reach a scripted server on this computer and nothing else.

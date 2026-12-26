@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #![cfg(target_os = "linux")]
 
 #[path = "support/picker_pty.rs"]

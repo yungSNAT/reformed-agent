@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Interrupt mechanism for the agent loop.
 //!
 //! Provides a thread-safe interrupt controller that allows external threads

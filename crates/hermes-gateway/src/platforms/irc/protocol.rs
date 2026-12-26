@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Pure-Rust IRC RFC 1459/2812 protocol parsing, formatting and sanitisation helpers.
 
 use crate::gateway::IncomingMessage;

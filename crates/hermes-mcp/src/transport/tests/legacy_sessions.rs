@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn client_uses_the_negotiated_version_for_subsequent_http_requests() {
     use crate::client::{McpClient, McpServerConfig};

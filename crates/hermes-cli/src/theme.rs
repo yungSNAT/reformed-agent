@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Theme / skin engine (Requirement 9.8).
 //!
 //! Defines color themes and text styles for the TUI. Supports loading

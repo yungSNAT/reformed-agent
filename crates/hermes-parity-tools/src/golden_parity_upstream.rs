@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Static upstream slash-command extraction for `run-golden-parity-harness`.
 //! Crates ban spawning Python (`runtime_source_guards`), so `hermes_cli/commands.py`
 //! is parsed statically after stripping `#` comments and Python docstrings.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use async_trait::async_trait;
 use hermes_core::ToolError;
 use reqwest::{redirect::Policy, Client, Response};

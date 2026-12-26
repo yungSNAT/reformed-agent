@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Single-pass O(n) HTML comment, raw-text (`<script>`/`<style>`), and tag stripper.
 //!
 //! Handles HTML5 comments, bogus comments, attribute quoting, `<script>`

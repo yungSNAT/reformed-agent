@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Webhook V2 cryptographic, strict-framing, scheme-pinning, and SQLite durable replay tests.
 
 #![cfg(feature = "webhook")]

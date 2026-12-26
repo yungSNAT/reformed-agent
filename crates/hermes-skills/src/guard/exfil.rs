@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Upstream `tools/skills_guard.py` exfiltration rules (`env_exfil_curl` lives in `guard.rs`).
 //!
 //! Every pattern matches case-insensitively, as upstream compiles with `re.IGNORECASE`. The

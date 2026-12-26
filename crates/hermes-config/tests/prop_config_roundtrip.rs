@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded invariant coverage: config serialization roundtrip consistency
 //! **Validates: Requirements 19.1, 19.2, 19.3, 19.4, 2.6**
 //!

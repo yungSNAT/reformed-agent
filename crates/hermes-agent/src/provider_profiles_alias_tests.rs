@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{
     canonical_store_provider_id, normalize_runtime_provider_name, provider_base_url_from_env,
     provider_default_base_url, CANONICAL_STORE_PROVIDER_IDS, GEMINI_OPENAI_BASE_URL,

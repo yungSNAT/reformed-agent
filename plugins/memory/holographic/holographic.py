@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Holographic Reduced Representations (HRR) with phase encoding.
 
 HRRs are a vector symbolic architecture for encoding compositional structure

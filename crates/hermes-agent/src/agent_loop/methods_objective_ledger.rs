@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn objective_ledger_decision(objective_state: &str) -> &'static str {
     match objective_state {
         "advancing" => "promote",

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! models.dev registry integration.
 //!
 //! Port of Python `agent.models_dev` (670 LoC). Fetches the community

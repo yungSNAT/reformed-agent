@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #![cfg(unix)]
 //! Count fields read as Python's `int()` did in the retired gate scripts:
 //! a missing key takes the default, but null, a list or "3.5" stops the run.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! A cron script asks the profile's tool guard before it runs, as a model can
 //! schedule one through the cronjob tool. One test, as it sets `HERMES_HOME`
 //! for this process.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn auxiliary_main_runtime_requires_a_provider_and_model() {
     let config = GatewayConfig::default();

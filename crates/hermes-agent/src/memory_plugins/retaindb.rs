@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! RetainDB memory provider — cloud long-term memory API.
 //!
 //! Mirrors Python `plugins/memory/retaindb/__init__.py` (core memory + ingest).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compact per-turn resource accounting meter (C2C-1).
 //!
 //! Records input, output and cached tokens, tool-call counts and elapsed wall

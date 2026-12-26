@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Regression tests for write-barrier edge cases (bot-prefixed/underscore credentials,
 //! U+2061..=U+2064 invisible controls, Unicode-escaped JSON envelopes, standalone § lines),
 //! deterministic provisional IDs, sidecar scope/duplicate validation and Unicode search.

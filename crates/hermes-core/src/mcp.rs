@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use serde::{Deserialize, Serialize};
 
 /// The wire format and handshake selected for a local MCP server.

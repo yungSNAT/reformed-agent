@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Reads a `session.resume` reply about one recorded submission. Every field is untrusted: a
 //! reply that disagrees with the record about its session, submission, admission or gateway
 //! epoch confirms nothing.

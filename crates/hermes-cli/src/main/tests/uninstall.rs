@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     /// Runs `body` with `HOME` set to a fresh folder and neither home variable set.
     fn with_clean_home(body: impl FnOnce(&std::path::Path)) {
         let _guard = env_lock();

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """OpenCode provider profiles (Zen + Go).
 
 Both use per-model api_mode routing:

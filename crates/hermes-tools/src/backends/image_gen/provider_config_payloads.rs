@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn selected_image_provider() -> Option<&'static str> {
     for key in [
         "HERMES_IMAGE_GEN_PROVIDER",

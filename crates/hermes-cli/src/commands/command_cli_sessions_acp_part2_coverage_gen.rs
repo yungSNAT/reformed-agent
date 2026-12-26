@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 async fn reports(home: &Path) {
     for action in ["list", "stats", "prune", "browse"] {
         handle_cli_sessions(options(action)).await.unwrap();

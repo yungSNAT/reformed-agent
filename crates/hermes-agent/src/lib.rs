@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! # hermes-agent
 //!
 //! Core agent loop engine — orchestrates LLM calls, tool execution, and

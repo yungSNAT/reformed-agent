@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{
     command_on_path, handle_cli_mcp, remove_reliquary_mcp_profile, upsert_reliquary_mcp_profile,
     upsert_sentrux_mcp_profile, write_mcp_servers_with_yaml_rollback, RELIQUARY_MCP_COMMAND,

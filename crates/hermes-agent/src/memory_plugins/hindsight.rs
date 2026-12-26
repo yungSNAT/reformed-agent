@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Hindsight memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for Hindsight — long-term memory with

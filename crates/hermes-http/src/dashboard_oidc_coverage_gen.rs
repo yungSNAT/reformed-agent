@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::cookies::{clear_cookie, redirect_with_cookie, sign_cookie, verify_signed_json};
 use super::*;
 use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};

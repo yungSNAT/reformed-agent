@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Document text for `read_file`: Jupyter notebooks, Office Open XML (DOCX,
 //! XLSX, PPTX), OpenDocument (ODT, ODS, ODP), EPUB and PDF, parsed in-process
 //! from bytes. Input size, archive expansion, sheet size, text size and PDF

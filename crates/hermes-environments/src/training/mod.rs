@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Training / benchmark loops.
 //!
 //! This module is a **skeleton**: wire up SWE-bench, TBLite, Terminal-Bench 2, and

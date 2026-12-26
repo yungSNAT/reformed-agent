@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared checked HTTP GET with manual redirects, single monotonic deadline,
 //! bounded body streaming, and secret-free diagnostics.
 

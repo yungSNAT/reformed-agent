@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded invariant coverage: ReasoningContent multi-format parsing
 //! **Validates: Requirement 2.7**
 //!

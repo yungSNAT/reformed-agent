@@ -331,6 +331,13 @@
       "ticket": 305
     },
     {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
       "classification": "functional",
       "owner": "sheawinkler",
       "path": "plugins/browser",
@@ -1095,6 +1102,13 @@
     },
     {
       "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/discord/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
       "owner": "sheawinkler",
       "path": "plugins/platforms/discord/adapter.py",
       "rationale": "The remaining shared diff is whitespace-only and does not change Discord adapter behavior; runtime message filtering remains covered by Discord gateway tests.",
@@ -1106,6 +1120,13 @@
       "path": "plugins/platforms/discord/voice_mixer.py",
       "ticket": 3524,
       "rationale": "Compared b51fbc73 with a6d60eda: upstream inherited discord.AudioSource, dropped unused name/is_speech slots and resolved ffmpeg via resolve_ffmpeg_executable without changing mixing math. crates/hermes-gateway/src/voice_mixer.rs matches the 48 kHz stereo s16le 20 ms frame geometry, padding, fade-in, ducking, duck-release ramp and clamping/truncation towards zero, and provides synth_ambient_pcm (11 unit tests); Python decode_to_pcm and discord.AudioSource glue stay outside the dependency-free Rust mixer."
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/google_chat/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
     },
     {
       "classification": "intentional_divergence",
@@ -1137,10 +1158,24 @@
     },
     {
       "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/irc/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
       "owner": "sheawinkler",
       "path": "plugins/platforms/irc/adapter.py",
       "rationale": "The shared diff is behavior-equivalent tuple membership in IRC boolean and numeric-code guards; standalone send behavior remains covered by IRC adapter tests.",
       "ticket": 304
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/line/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
     },
     {
       "classification": "intentional_divergence",
@@ -1178,6 +1213,13 @@
       "ticket": 25
     },
     {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/simplex/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "plugins/platforms/simplex/adapter.py",
@@ -1190,6 +1232,13 @@
       "path": "plugins/platforms/simplex/plugin.yaml",
       "rationale": "The SimpleX plugin metadata describes the upstream Python adapter package; Ultra does not load Python platform plugins in the Rust-only runtime, and the SimpleX adapter source is already tracked as reference-only divergence.",
       "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/teams/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
     },
     {
       "classification": "intentional_divergence",

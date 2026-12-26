@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Run consolidated ELITE sync gates and emit a single pass/fail report.
 //! Port of `scripts/run-elite-sync-gate.py`.
 

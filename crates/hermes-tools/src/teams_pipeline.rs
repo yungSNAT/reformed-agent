@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Rust-native Microsoft Teams meeting summary pipeline.
 //!
 //! This module ports the Teams pipeline runtime into Rust. The Python plugin

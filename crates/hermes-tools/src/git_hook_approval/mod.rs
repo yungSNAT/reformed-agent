@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compare Git hook observations across a single approval attempt.
 //!
 //! A comparison cannot authorise execution. Files and configuration can change

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Agent Client Protocol (ACP) adapter.
 //!
 //! Implements the ACP JSON-RPC interface so that Hermes can be controlled

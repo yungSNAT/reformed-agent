@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `prompt_caching.cache_ttl: auto`: a chat a person types into moves to the
 //! 1-hour cache tier at its first run after its 5-minute entry expired, and
 //! stays there; sub-agents and machine-paced platforms stay on `5m`.

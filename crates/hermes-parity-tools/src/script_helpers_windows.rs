@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Windows process-tree kill for `script_helpers`. Mutation testing runs on
 //! Linux, where this file is not compiled, so `.cargo/mutants.toml` excludes it.
 

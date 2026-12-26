@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Smart model router — selects the best model for a given prompt and requirements.
 //!
 //! Requirement 16.1

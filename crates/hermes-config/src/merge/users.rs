@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Who a bot answers, when more than one settings file says so.
 
 use serde_yaml::{Mapping, Value as Yaml};

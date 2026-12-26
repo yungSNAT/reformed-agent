@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Parsing child engine output and redacting token-shaped material from captured logs.
 
 use std::time::Duration;

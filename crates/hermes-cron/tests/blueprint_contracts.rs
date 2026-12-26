@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use std::{collections::BTreeMap, path::PathBuf};
 
 use hermes_cron::blueprints::blueprint_slash_command;

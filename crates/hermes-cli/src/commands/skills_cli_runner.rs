@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Runs a `/skills` subcommand through the CLI binary with capped output.
 //!
 //! Read-only actions get a time limit; actions that install, update or sync

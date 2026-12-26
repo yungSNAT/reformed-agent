@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Stopping the loop: once `Tools::stop` is set, the running child's group
 //! is killed, a row whose sync did not finish goes back to `pending` with
 //! its attempt not counted, a row whose sync finished keeps its own status

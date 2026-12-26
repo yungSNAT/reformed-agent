@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn audit_fixture() -> SkillHubInstalledEntry {
     serde_json::from_value(json!({
         "name": "calendar",

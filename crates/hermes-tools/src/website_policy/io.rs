@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded regular-file loaders for website policy config and shared
 //! blocklist/allowlist files. A symlinked file is followed to its target,
 //! which must then be a regular file within the size cap.

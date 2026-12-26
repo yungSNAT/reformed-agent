@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 pub const REFORMED_CROSS_WIDTH: u16 = 29;
 pub const REFORMED_CROSS_HEIGHT: u16 = 17;
 // Composed and validated with ApollinaireASCII.

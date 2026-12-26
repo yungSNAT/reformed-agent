@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Spotify Web API tools.
 //!
 //! These handlers port the upstream bundled Spotify plugin into the Rust

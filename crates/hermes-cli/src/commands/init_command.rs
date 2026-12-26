@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `/init`: the prompt that asks the agent to write or update the project's
 //! AGENTS.md (upstream `hermes_cli/init_command.py`).
 

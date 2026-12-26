@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The plugin sources the record accepts. Git's own URL parsing has corners
 //! where the host it connects to is not the one a reader sees, so only a small
 //! plain grammar is accepted and the source is rebuilt from its parts: the

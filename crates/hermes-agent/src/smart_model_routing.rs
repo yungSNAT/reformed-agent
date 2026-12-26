@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Python `agent.smart_model_routing` parity: cheap-route detection and `resolve_turn_route` structure.
 //!
 //! Baseline: `NousResearch/hermes-agent` tag `v2026.4.13`.

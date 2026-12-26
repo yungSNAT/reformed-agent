@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// The launchd service `gateway status`, `stop` and `uninstall` act on, and what `install`
 /// does, for each selected home and each set of installed plists. The earlier release's service
 /// runs on the earlier home, so only that home acts on it or refuses a second service beside

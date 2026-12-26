@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn history_includes_web_tool(messages: &[Message]) -> bool {
     messages.iter().any(|m| {
         if !matches!(m.role, MessageRole::Tool) {

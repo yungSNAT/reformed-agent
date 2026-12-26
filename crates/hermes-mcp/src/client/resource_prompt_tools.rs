@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Exposes an MCP server's advertised resources and prompts as callable tools
 //! in `ToolRegistry` alongside the server's regular tools.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 export const LARGE_PASTE = { chars: 8000, lines: 80 }
 
 export const LIVE_RENDER_MAX_CHARS = 16_000

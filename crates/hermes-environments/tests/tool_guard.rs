@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The profile's tool guard stops local commands and file writes before they
 //! happen, refuses them when it fails, and stays in force when the config
 //! loses it. One test, as it sets `HERMES_HOME` for this process.

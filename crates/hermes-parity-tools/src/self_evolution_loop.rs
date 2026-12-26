@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Run an integrated self-evolution loop and emit actionable recommendations.
 //! Port of `scripts/run-self-evolution-loop.py`.
 

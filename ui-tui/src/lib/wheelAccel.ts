@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Wheel-scroll acceleration state machine.
 //
 // One event = 1 row feels sluggish on trackpads (200+ ev/s) and sustained

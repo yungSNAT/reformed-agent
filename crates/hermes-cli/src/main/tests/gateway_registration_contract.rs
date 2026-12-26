@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[cfg(feature = "gateway-telegram")]
 #[tokio::test]
 async fn telegram_registration_keeps_the_stopped_polling_sidecar_alive_until_cancelled() {

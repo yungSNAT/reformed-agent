@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use serde_json::{Map, Value};
 
 const TOP_LEVEL_FORBIDDEN_KEYS: &[&str] = &["allOf", "oneOf", "anyOf", "enum", "not"];

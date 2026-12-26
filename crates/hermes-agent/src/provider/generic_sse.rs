@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Typed OpenAI-compatible Server-Sent Events (SSE) stream parsing for
 //! `GenericProvider`.
 

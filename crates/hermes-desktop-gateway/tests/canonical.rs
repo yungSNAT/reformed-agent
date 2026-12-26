@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The canonical wire, `hermes-gateway-v1`, as upstream Hermes Desktop v0.23.2 speaks it on a
 //! native dial (apps/desktop/src/api/canonical-protocol.ts `openGatewaySocket`): the one-use
 //! ticket rides as the `hermes-gateway-ticket.<ticket>` subprotocol beside `hermes-gateway-v1`,

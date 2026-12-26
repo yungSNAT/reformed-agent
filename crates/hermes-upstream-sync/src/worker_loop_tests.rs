@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The worker loop against `tests/fixtures/worker-loop.json`: for each case,
 //! the queue rows the script left and every command it ran, rebuilt by
 //! `gen_worker_loop.py` (checked by

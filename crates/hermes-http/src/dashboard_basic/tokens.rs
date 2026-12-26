@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Stateless HMAC-SHA256 session tokens for dashboard basic authentication.
 //!
 //! Wire format matches upstream `plugins/dashboard_auth/basic/__init__.py`:

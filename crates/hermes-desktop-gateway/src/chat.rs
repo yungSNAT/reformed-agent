@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Chat for Hermes Desktop: `session.create`, `file.attach`, `prompt.submit` and the reply
 //! streamed back as `message.start`, `message.delta` and `message.complete` events, saved to
 //! the sessions database the CLI uses.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Shared entity-name normalization helpers (stdlib-only).
 
 Used by entity_resolution.py and timing_analysis.py.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     #[test]
     fn provider_env_var_maps_stepfun() {
         assert_eq!(provider_env_var("stepfun"), Some("STEPFUN_API_KEY"));

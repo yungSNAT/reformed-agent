@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // FPS counter overlay (HERMES_TUI_FPS=1). Zero-cost when disabled.
 
 import { Text } from '@hermes/ink'

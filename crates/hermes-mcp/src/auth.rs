@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! MCP OAuth Authentication (Requirement 14.4)
 //!
 //! Provides authentication for remote MCP servers:

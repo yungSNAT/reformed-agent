@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Raw pre-trim validation for Vertex project/region, metadata authorities, and OAuth endpoints.
 
 use std::net::{Ipv4Addr, Ipv6Addr};

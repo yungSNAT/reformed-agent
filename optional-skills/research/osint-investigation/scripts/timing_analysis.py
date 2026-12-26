@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Permutation test for donation/contract timing correlation (stdlib-only).
 
 For each (donor, vendor) pair, compute the mean number of days between each

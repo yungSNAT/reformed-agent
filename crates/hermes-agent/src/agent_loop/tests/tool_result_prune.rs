@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Records each prompt and answers "done", after first asking for
 /// `first_calls` when set.
 #[derive(Default)]

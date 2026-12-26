@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Replacing a plugin must replace all its contributions in the original slot.
 use super::*;
 use serde_json::json;

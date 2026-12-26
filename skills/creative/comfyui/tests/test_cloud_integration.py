@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Integration tests against the live Comfy Cloud API.
 
 These tests are auto-skipped when COMFY_CLOUD_API_KEY is not set.

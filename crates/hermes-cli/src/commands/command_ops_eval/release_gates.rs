@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn report_path_with_stamp(repo_root: &Path, prefix: &str) -> PathBuf {
     repo_root
         .join(".sync-reports")

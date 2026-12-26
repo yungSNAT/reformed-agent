@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Copilot / GitHub Models provider profile.
 
 Copilot uses per-model api_mode routing:

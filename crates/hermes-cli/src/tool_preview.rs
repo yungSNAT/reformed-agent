@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compatibility re-export for CLI tool-preview presentation helpers.
 
 pub use hermes_cli_ui::tool_preview::{

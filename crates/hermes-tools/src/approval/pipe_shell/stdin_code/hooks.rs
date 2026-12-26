@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Program-name helpers, write-target tracking and code-loading hook checks.
 
 use super::super::lexer::{Op, Token, Word};

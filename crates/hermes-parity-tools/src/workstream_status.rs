@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Report the local evidence and remaining rows for workstreams WS2–WS8.
 
 use std::collections::{BTreeMap, BTreeSet};

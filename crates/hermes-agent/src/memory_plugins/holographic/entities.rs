@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Transactional fact persistence and wildcard-safe entity resolution
 //! for the holographic memory provider plugin.
 

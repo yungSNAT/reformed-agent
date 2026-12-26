@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn apply_cli_runtime_overrides(config: &mut GatewayConfig, cli: &Cli) {
     if let Some(ref model) = cli.model {
         config.model = Some(model.clone());

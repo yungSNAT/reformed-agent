@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Provider-neutral history sanitization and unit rendering (`T3C-2`).
 //!
 //! Historical entries are strictly non-authoritative: they are never emitted as

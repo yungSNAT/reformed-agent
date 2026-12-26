@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Speech-to-text transcription through OpenAI-compatible and Voxtral
 //! `/audio/transcriptions` endpoints, with optional Nous-managed gateway
 //! routing for OpenAI audio.

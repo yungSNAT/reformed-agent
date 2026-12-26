@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Local-file exfiltration and URL/SSRF safety guards for the vision backend.
 
 use std::io::Read;

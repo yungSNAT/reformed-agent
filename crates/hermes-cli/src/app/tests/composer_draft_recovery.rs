@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn composer_drafts_keep_unreadable_or_invalid_data() {
     let tmp = tempfile::tempdir().unwrap();

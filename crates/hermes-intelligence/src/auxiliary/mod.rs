@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Auxiliary client — multi-provider router for cheap side tasks.
 //!
 //! Mirrors the Python [`agent.auxiliary_client`] module: every consumer (title

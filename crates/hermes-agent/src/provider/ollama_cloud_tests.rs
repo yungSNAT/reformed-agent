@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Under a local-only transport, a model that Ollama would run on its own servers is never asked.
 
 use super::redirect_test_helpers::{mount_any_ok, openai_ok_body};

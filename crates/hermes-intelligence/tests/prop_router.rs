@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Bounded invariant coverage: smart model router satisfies constraints
 //! **Validates: Requirement 16.1**
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// The main agent loop.
 ///
 /// Owns the configuration, a tool registry, and an LLM provider.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `/approvals`, `/autoprune`, `/battery` and `/refine`: profile settings saved to config.yaml,
 //! and the memory/skill review run on demand.
 

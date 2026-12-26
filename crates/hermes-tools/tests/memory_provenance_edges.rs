@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Edge-case, schema-version, content-fingerprint reconciliation, symlink/nofollow and
 //! default-trait tests for PR M3 traceable memory provenance and scope separation.
 

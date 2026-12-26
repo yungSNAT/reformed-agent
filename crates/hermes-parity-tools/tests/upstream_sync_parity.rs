@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The upstream sync commands, run in a sandbox with fake `cargo`, `gh` and
 //! `crontab` on `PATH`, an `upstream` and an `origin` bare repository and a
 //! work clone. Each case records stdout, stderr, the exit code, every fake

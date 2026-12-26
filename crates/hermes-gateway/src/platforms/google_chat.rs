@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Google Chat pure-Rust platform adapter.
 //!
 //! Send-only for now: the CLI has no route that passes events to

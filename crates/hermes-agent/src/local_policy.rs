@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Local-first cloud escalation policy and strict loopback endpoint validation.
 
 use std::borrow::Cow;

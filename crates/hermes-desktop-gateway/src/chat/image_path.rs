@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Safe host-path parsing and handle-relative, no-follow traversal for `image.attach`.
 
 use std::path::{Component, Path, PathBuf};

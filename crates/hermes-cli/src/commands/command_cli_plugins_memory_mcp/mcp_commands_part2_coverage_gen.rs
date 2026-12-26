@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn mcp_test_rejects_invalid_http_url_during_config_load() {
     let sandbox = McpSandbox::new();

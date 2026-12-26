@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! MCP Client (Requirement 14.1-14.3)
 //!
 //! Connects to external MCP servers, discovers their tools, and

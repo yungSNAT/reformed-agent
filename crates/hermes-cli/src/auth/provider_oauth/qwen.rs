@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 const MAX_QWEN_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
 const QWEN_OAUTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const QWEN_OAUTH_DEFAULT_TIMEOUT_SECONDS: f64 = 30.0;

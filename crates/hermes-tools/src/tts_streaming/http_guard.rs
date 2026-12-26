@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Hardened HTTP endpoint validation, redirect-free client construction, and
 //! bounded response body readers shared across `hermes-tools`.
 

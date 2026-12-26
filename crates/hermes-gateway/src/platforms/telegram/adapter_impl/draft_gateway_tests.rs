@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::tests::{draft_adapter, mount_json, requests_for};
 use super::*;
 use crate::gateway::{GatewayConfig, IncomingMessage};

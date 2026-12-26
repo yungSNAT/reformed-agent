@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Regression tests for extended Slack, AWS/GitLab/webhook prefixes and Australian TFN redaction.
 
 use super::{au_tfn, redact_sensitive_text, IPV4_RE, PHONE_RE};

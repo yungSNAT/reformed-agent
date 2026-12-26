@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Browserless login: the parent test plays the browser and the token endpoint.
 const LOGIN_EXPECTED_ACCESS: &str = "HERMES_GEMINI_COVERAGE_EXPECTED_ACCESS";
 

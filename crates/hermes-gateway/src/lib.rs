@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! # hermes-gateway
 //!
 //! Message gateway and platform adapters for the Hermes Agent system.

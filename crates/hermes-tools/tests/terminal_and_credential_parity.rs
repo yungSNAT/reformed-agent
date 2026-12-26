@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Parity contract tests for terminal null/missing command guards and
 //! Google Workspace skill credential file mounts.
 

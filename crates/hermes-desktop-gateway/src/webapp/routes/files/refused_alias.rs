@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Aliases of refused trees that pathname and folder-identity checks miss: a hard link of a file
 //! inside a refused folder, and (on Linux) a mount of part of one.
 

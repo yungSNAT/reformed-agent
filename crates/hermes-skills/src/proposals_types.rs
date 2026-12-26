@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Types, errors, identifier validation and byte-faithful unified diffing for skill proposals.
 
 use std::fmt;

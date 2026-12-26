@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! V1-1C MCP boundary hardening: fail-closed tool argument validation,
 //! untrusted-server approval gating and model-visible invisible-Unicode
 //! sanitization (defence-in-depth; not a general prompt-injection defence).

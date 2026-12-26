@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::credential_fields::{
     is_credential_key, mask_token, may_have_assignment_key, may_have_password_key,
     redact_config_assignments, redact_env_assignments, redact_json_fields,

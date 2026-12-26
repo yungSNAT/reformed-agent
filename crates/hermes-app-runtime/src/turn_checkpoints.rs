@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Per-turn Git checkpoint capture, diff inspection and journalled crash-recoverable
 //! coordinated revert (`T3C-1` / PR 10 & PR 11).
 //!

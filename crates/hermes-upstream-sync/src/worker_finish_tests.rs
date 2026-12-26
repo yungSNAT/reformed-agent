@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Whether the sync finished, against the loop: once it has, nothing that
 //! fails after it sends the row back to `pending`; until it has, the row
 //! is retried. Uses the fake `bash` of `tests/fixtures/worker-loop.json`.

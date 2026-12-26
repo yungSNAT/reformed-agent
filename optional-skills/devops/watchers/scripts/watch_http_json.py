@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Watch any JSON endpoint that returns a list of objects; dedup by ID field.
 
 Usage (via cron with --no-agent):

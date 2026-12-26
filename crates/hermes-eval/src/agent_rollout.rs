@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! [`TaskRollout`](crate::runner::TaskRollout) implementation backed by [`hermes_agent::AgentLoop`].
 //!
 //! Enable with `--features agent-loop`. Callers construct [`AgentLoop`](hermes_agent::AgentLoop)

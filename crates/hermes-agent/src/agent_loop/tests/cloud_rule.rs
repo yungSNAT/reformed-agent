@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     /// A loop with a provider of each kind: `mock` stands in for the cloud.
     fn cloud_rule_agent(cloud_escalation: CloudEscalationPolicy) -> AgentLoop {
         let provider = |url: &str| RuntimeProviderConfig {

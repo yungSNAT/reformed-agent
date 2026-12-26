@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! E2E：真实 `hermes gateway start` 子进程 + 磁盘上的 cron 任务 + `webhooks.json`，
 //! 调度器 tick 后由 gateway 侧车向 WireMock 投递 `cron_job_finished` JSON。
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::super::{
     find_target_meta_mut, scoped_add, scoped_trace, DeliveryOutcome, DeliveryRecord,
 };

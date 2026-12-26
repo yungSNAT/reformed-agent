@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Full-text index of the holographic memory provider: creation, readiness check and repair.
 
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};

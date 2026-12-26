@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Automation Blueprints for cron jobs.
 //!
 //! A blueprint is a typed, parameterized template that fills into a normal

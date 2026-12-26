@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """CLI commands for the google_meet plugin.
 
 Wires ``hermes meet <subcommand>``:

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The battery level `/battery` puts in the TUI status bar: read from sysfs on Linux and
 //! `GetSystemPowerStatus` on Windows. Other platforms have no reader here.
 

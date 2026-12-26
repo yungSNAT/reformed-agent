@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Focused CLI-surface parity drift gate against upstream.
 //! Port of `scripts/run-differential-parity-gate.py`.
 

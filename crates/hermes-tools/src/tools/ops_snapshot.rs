@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Read-only operational snapshots for agent-callable diagnostics.
 //!
 //! `/ops status` and `/qos status` are operator-facing slash surfaces. This

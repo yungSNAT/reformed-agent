@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sentence-boundary aware buffer used by the streaming TTS pipeline.
 //!
 //! Ported from the inline logic in Python's `stream_tts_to_speaker`:

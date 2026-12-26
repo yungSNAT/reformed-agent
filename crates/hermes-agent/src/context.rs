@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Context management for conversation history.
 //!
 //! The `ContextManager` tracks messages, enforces budget constraints on the

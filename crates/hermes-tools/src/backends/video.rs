@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real video backend: sample video frames with ffmpeg and analyze with vision.
 
 use std::ffi::OsStr;

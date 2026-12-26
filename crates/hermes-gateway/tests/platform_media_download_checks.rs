@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Platform adapters' media downloads (`download_media_url`): the URL and
 //! every redirect hop pass the shared `url_safety` check before the adapter
 //! connects to them.

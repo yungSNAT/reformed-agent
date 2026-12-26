@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Commands that the Docker, SSH and Singularity backends hand to a shell, and
 //! file content sent to them on standard input instead.
 //!

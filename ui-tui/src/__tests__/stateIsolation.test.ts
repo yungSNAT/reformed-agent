@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { patchTurnState, resetTurnState } from '../app/turnStore.js'

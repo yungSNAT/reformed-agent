@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The profile's cloud rule, `safety.cloud_escalation`, as an agent reads it.
 
 use hermes_agent::local_policy::config_for_home;

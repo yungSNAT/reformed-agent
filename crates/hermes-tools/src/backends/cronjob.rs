@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real cronjob backend: delegates to hermes-cron scheduler.
 //!
 //! This backend provides the interface for cron job management.

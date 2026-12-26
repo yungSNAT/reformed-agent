@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Attaching to a shared persistent gateway without taking ownership of its process, ported
 //! from the legacy desktop's `AttachLoop`.
 //!

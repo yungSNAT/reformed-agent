@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Headless Tauri v2 tests for owned child gateway startup, auto-connect, disconnect-restart,
 //! mid-handshake shutdown, and graceful exit reaping.
 

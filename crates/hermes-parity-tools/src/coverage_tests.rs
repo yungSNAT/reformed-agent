@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Index syntactically declared Rust tests and follow split test modules.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! WhatsApp Business Cloud API adapter.
 //!
 //! Implements the `PlatformAdapter` trait for WhatsApp using the Cloud API.

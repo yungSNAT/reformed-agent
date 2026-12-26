@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[async_trait]
 impl ImageGenBackend for FalImageGenBackend {
     async fn generate(&self, request: ImageGenerateRequest) -> Result<String, ToolError> {

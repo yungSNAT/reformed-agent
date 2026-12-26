@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The Webapp's start-up routes through the full local runtime: who may call them, and what the
 //! Webapp-only routes do for a signed-in browser.
 #![cfg(unix)]

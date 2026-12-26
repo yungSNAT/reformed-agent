@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Render or update README upstream sync status block from `.sync-reports`.
 //! Port of `scripts/generate-readme-sync-status.py`.
 

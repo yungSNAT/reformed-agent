@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The managed scope's `config.yaml` for security readers. The shared loader
 //! skips a managed file it cannot use, with a warning, and the profile's values
 //! then stand; these readers refuse instead, as the file may pin a restriction.

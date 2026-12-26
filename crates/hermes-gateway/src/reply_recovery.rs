@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Replies a gateway restart would otherwise lose.
 //!
 //! Before a turn runs, the gateway writes one record per turn under

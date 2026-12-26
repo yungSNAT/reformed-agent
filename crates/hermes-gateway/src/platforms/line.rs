@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! LINE Messaging API pure-Rust platform adapter.
 //!
 //! Verified on recorded fixtures only (not live-tested against LINE's production API).

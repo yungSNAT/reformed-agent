@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sensitive data redaction — removes API keys, passwords, emails, phones,
 //! credit card numbers, and IP addresses from text and messages.
 //!

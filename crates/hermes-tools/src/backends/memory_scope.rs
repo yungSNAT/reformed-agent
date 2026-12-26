@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Trusted workspace binding, strict project-memory path containment and profile-local
 //! keyed HMAC-SHA-256 provenance hashing (zero extra dependencies, MIT-licensed).
 

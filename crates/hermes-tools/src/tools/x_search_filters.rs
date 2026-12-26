@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `x_search` filter checks, run before any request because xAI accepts
 //! malformed dates silently and bills the call.
 

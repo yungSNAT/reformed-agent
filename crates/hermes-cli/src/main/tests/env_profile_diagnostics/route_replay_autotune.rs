@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn route_health_filters_sorts_and_summarises_the_same_entries() {
     let dir = tempfile::tempdir().unwrap();

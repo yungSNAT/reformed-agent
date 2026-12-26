@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Whole-input and history-replay checks for shell and interpreter stdin.
 
 use super::super::lexer::{complete_tokens, tokens, Op, Token, Word};

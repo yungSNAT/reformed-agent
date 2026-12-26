@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `hermes [--profile P] gateway ensure --json`, the command upstream Hermes Desktop v0.23.2
 //! runs to start or find its local backend (apps/desktop/electron/local-gateway.ts), with
 //! upstream's verdict, exit codes and `gateway run` owner (hermes_cli/gateway_runtime_cli.py).

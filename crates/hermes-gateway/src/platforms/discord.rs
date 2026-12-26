@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Discord Bot API adapter.
 //!
 //! Implements the `PlatformAdapter` trait for Discord using the REST API

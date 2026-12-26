@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// A profile in a temporary home with no managed overlay and no attendance, session or yolo
 /// markers; `write` replaces its config.yaml.
 struct SavedModeProfile {

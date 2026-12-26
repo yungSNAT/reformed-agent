@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Real browser backend: CDP (Chrome DevTools Protocol) via WebSocket.
 //!
 //! This backend connects to a running Chrome/Chromium instance via CDP

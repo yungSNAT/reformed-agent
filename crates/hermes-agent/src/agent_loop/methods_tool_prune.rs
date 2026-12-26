@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 impl AgentLoop {
     /// The cache tier in force (see [`crate::context::cache_tier::effective`]).
     fn prompt_cache_ttl(&self) -> hermes_config::PromptCacheTtl {

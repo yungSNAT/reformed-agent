@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """xAI Grok-Imagine video generation backend.
 
 Surface: text-to-video and image-to-video (animate an input image)

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compare Git trees and patch equivalence across local and upstream history.
 
 use std::cmp::Reverse;

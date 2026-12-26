@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Primary runtime that fails every request with a retryable error and
 /// records the model each request asked for.
 #[derive(Default)]

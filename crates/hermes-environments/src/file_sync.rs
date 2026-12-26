@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! File synchronization between local and remote environments.
 //!
 //! Provides bidirectional file sync between the local filesystem and a

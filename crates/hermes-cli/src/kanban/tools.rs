@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Kanban tools: the structured surface a dispatched worker uses for its own
 //! task, and an opted-in orchestrator session uses to route work.
 //!

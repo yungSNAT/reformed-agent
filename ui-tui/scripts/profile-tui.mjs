@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /* global Buffer, console, process, setImmediate */
 import inspector from 'node:inspector'
 import { performance } from 'node:perf_hooks'

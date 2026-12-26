@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Which tools a desktop turn is offered: only the allowlisted tools and the terminal, which is
 //! bound to the session's approvals and to the stop. Every other registered tool is withheld, and
 //! a call the model makes to one anyway is refused before anything runs. A turn starts no review

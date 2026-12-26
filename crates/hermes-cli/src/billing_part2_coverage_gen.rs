@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn limit_falls_back_to_logged_out_on_auth_error() {
     if run_isolated("limit_falls_back_to_logged_out_on_auth_error") {

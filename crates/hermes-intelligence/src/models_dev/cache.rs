@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Disk cache for the models.dev registry.
 //!
 //! Mirrors `_load_disk_cache` / `_save_disk_cache` in `agent/models_dev.py`

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::redirect_test_helpers::{mount_redirect, send_completion};
 use super::*;
 use crate::providers_extra::{KimiProvider, MiniMaxProvider, NousProvider, QwenProvider};

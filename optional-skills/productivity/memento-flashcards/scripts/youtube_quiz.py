@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Fetch YouTube transcripts for Memento quiz generation.
 
 Requires: pip install youtube-transcript-api

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Next run times pinned from the chrono and `cron` crate implementation, so
 //! a change of date library or cron parser keeps every schedule's runs.
 

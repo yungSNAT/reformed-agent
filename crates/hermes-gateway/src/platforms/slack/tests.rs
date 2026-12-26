@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use std::sync::{Mutex, MutexGuard};
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /** Appended to `/model` args from the TUI picker for session scope; stripped in `session` slash before `config.set`. */
 export const TUI_SESSION_MODEL_FLAG = '--tui-session'
 

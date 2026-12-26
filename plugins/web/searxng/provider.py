@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """SearXNG search — plugin form.
 
 Subclasses :class:`agent.web_search_provider.WebSearchProvider`. Same JSON

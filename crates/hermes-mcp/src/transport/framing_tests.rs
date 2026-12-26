@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Stdio framing: the MCP specification's one-message-per-line form and the
 //! older Content-Length form, on the client and on `hermes mcp serve`.
 

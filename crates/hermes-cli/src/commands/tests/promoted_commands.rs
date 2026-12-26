@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     #[tokio::test]
     async fn cli_reload_skills_reports_snapshot_and_queues_note() {
         let _guard = test_env_lock::lock_async().await;

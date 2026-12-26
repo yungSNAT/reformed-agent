@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `FileTokenStore::new` against the real credential store, as a release build opens it.
 //! Ignored by default because it writes to the store of the user who runs it; it deletes its
 //! entry before asserting. Run with

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Cross-platform message format conversion.
 //!
 //! Re-exports the format conversion functions from `markdown_split` for

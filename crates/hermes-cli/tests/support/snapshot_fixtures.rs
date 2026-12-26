@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared fixtures for the skills snapshot tests, which include this file with `#[path]`.
 #![allow(dead_code)]
 

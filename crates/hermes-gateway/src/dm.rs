@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! DM (Direct Message) pairing mechanism (Requirement 7.9).
 //!
 //! Handles authorization decisions when an unregistered user sends a

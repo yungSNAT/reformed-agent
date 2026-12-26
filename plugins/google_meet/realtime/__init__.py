@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Realtime speech subpackage for the google_meet plugin (v2).
 
 Provides a thin OpenAI Realtime API client and a file-queue speaker

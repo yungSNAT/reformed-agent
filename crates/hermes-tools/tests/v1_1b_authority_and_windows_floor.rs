@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Integration tests for V1-1B centralised execution authority, unattended ship-code
 //! guards, Windows approval floor, token-preserving wrappers, and fail-closed auditing.
 

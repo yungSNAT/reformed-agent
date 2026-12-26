@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Targeted coverage tests for Webhook V2 header edge cases, clock/store fail-closed paths and oversized heads.
 
 #![cfg(feature = "webhook")]

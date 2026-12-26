@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn agent_turn_continues_past_acknowledgements_and_pairs_textual_tool_results() {
     const TOOL_REPLY: &str = "The fixture note is ready.";

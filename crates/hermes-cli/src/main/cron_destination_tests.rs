@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Google Chat, LINE, WhatsApp Cloud and IRC destinations, from `cron create` to delivery.
 
 use super::*;

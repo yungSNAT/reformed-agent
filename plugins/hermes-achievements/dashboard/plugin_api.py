@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Hermes Achievements contributors (see plugins/hermes-achievements/LICENSE)
+
 """Hermes Achievements dashboard plugin backend.
 
 Mounted at /api/plugins/hermes-achievements/ by Hermes dashboard.

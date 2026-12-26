@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[tokio::test]
 async fn runtime_and_gateway_cron_builders_isolate_inbox_to_selected_config_dir() {
     let _guard = env_lock_async().await;

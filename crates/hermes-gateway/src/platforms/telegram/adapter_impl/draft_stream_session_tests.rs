@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::tests::{
     draft_adapter, immediate_config, mount_json, mount_json_once, mount_status_once, requests_for,
     with_warn_subscriber,

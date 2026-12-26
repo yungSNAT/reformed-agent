@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Non-UI application runtime policy and agent configuration.
 //!
 //! This crate stays below `hermes-cli`: tests for agent configuration and

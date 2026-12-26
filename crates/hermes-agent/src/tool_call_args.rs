@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Tool-call argument normalization and repair.
 //!
 //! Some OpenAI-compatible providers stream or return malformed argument JSON

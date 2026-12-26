@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use hermes_cron::JobStatus;
 
 use super::jobs::{assert_says, assert_silent, job, text};

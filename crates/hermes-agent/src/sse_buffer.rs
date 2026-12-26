@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Splits a server-sent-events byte stream into event blocks.
 
 use hermes_core::{secret_values::mask_with, AgentError};

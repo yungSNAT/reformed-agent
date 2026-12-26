@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Narrowing-only authorization grants with monotonic delegation and revocation (`T3C-5`).
 //!
 //! Enforces `G_child ⊆ G_parent` across scopes, session boundaries, expiration,

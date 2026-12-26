@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! ACP event types for bridging agent progress to the ACP client.
 //!
 //! Provides callback factories that bridge agent events (tool progress,

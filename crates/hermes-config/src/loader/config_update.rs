@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Serialise profile edits across processes, including those using a symlink.
 use super::{
     check_no_follow_leaf, create_profile_temp_file, editable_config, io_to_config_error,

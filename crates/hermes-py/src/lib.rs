@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The parts of Python's behaviour the ported scripts' output depends on:
 //! `json.loads` and `json.dumps` byte for byte (`indent=2` or compact,
 //! `ensure_ascii`, `sort_keys`), `str()` of a parsed JSON value,

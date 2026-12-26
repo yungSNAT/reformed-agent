@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{enforce_message_size, is_event_stream, sse_event_fields, SseResponseFinder};
 use crate::http_request_headers::{add_protocol_headers, protocol_owned_header, ParameterHeader};
 use crate::McpError;

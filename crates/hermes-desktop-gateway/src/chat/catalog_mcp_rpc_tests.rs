@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unit tests for `plugins.catalog.lookup`, `connectors.catalog`,
 //! `connectors.list` and `mcp.servers.status`.
 

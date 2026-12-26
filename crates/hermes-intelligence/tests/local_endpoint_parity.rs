@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Parity contract tests for `is_local_endpoint` across local container,
 //! loopback, private, IPv6 and remote endpoint URLs.
 

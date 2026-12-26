@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Coverage tests closing all V1-1B approval, authority_guards and terminal branches.
 
 use std::sync::Arc;

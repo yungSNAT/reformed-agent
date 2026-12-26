@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Session-stop cancellation tombstones for persisted subagent continuations.
 //!
 //! When an owning parent session stops, pending continuation records for that

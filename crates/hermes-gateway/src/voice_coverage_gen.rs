@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::*;
 use crate::test_child::run_isolated_in_module;
 use std::sync::{Mutex as StdMutex, MutexGuard, OnceLock};

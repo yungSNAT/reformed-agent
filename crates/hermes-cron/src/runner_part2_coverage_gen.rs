@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn build_script_augmented_prompt_failure_formats() {
     if run_isolated("build_script_augmented_prompt_failure_formats") {

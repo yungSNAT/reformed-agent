@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Transactional SQLite-backed replay store scoped to `(profile, route, digest)`.
 //!
 //! Uses `WAL` journaling + `PRAGMA synchronous = FULL` + `BEGIN IMMEDIATE`

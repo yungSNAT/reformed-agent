@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """xAI web search plugin — bundled, auto-loaded.
 
 Mirrors the ``plugins/web/brave_free/`` layout: ``provider.py`` holds the

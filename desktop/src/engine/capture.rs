@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Short startup probes only. The supervisor owns the pipe, even if a
 //! descendant outlives the command. Dropping the read cancels it in place.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Replace the whole document with `GatewayConfig`, omitting `home_dir`.
 /// For read-modify-write operations use [`UserConfigEdit`] to preserve unknown
 /// fields and detect another writer between reading and saving.

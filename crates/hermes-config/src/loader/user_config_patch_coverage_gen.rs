@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Tests are nested in `loader::user_config_patch::coverage_gen` so the test filter
 // `loader::user_config_patch::coverage_gen::` matches them, whatever the actual
 // parent module path is.

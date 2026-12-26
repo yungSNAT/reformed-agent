@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Path lexical normalization, Windows NT/UNC guards and bounded symlink-chain resolution.
 
 use std::collections::{HashMap, HashSet};

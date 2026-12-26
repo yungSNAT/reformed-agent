@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn codex_cloudflare_headers_match_codex_cli_rs_contract() {
     let token = codex_jwt_with_account(Some("acct-abc-999"));

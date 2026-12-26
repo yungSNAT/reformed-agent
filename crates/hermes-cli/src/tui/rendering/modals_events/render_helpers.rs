@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Render slash-command completions as a popup over the conversation panel.
 fn render_completions_popup(
     frame: &mut Frame,

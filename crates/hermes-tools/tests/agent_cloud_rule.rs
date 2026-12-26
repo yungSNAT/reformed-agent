@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! An agent whose own rule forbids the cloud, such as one of a chat that was moved to a stricter
 //! profile, forbids it to the tools it calls too, although the settings of this process allow it.
 //! One test, as it sets the environment of this process.

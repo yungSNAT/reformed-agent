@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! OpenAI Responses API (Codex) protocol implementation.
 //!
 //! The Responses API (`POST /v1/responses`) is used by OpenAI Codex and similar

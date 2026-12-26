@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Data types for traceable memory provenance, personal/project scope separation and
 //! optimistic concurrency fencing.
 

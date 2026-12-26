@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Crash-durable journal & checkpoint-index persistence, OS-backed exclusive session locking
 //! and ownership validation.
 //!

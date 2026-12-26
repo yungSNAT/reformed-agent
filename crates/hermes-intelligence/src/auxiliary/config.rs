@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Per-task auxiliary configuration.
 //!
 //! Resolution priority (matches the Python `_resolve_task_provider_model`):

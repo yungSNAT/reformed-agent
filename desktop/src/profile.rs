@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Profile directory selection, override expansion, and implicit upstream-link refusal
 //! matching `hermes-config` before single-instance lock acquisition or child launch.
 

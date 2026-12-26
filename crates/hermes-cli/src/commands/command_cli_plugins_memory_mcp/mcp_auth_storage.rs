@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Anchored, handle-pinned storage and protected staging for `mcp_auth.json`.
 //!
 //! Anchors directory resolution at the operator-selected config directory,

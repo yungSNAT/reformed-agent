@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Paginated Slack `conversations.replies` fetching for thread context.
 
 use hermes_core::errors::GatewayError;

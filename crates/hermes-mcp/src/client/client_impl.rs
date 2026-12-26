@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
 const STDIO_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const STDIO_CANCEL_TIMEOUT: Duration = Duration::from_secs(1);

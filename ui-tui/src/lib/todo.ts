@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 import type { TodoItem } from '../types.js'
 
 export type TodoTone = 'active' | 'body' | 'dim'

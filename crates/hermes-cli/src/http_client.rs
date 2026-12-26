@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! HTTP client helpers shared by the Skills Hub commands and the ContextLattice
 //! status probe.
 

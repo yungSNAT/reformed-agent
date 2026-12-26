@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Gateway configuration: the top-level config struct and its sub-types.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Compile-time per-RPC authorization scope inventory (`T3C-5`).
 //!
 //! Every externally callable JSON-RPC method served by `hermes-desktop-gateway`

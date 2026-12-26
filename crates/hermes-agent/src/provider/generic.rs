@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// A generic LLM provider that can be configured for any OpenAI-compatible API.
 ///
 /// This is the primary provider used by the agent loop. It supports

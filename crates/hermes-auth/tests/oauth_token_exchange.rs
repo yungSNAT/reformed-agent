@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use base64::Engine;
 use hermes_auth::{
     exchange_authorization_code, exchange_refresh_token, OAuth2ClientAuthMethod, OAuth2Endpoints,

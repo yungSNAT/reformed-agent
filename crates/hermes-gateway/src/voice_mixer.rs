@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Dependency-free PCM voice mixer for gateway voice channels.
 //!
 //! The mixer produces Discord-native 48 kHz stereo s16le 20 ms frames. It is

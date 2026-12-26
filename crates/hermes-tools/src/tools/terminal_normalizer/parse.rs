@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
     if !cmd.contains("\\\n") {
         return std::borrow::Cow::Borrowed(cmd);

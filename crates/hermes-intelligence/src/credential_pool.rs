@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Persistent multi-credential pool for same-provider failover.
 //!
 //! Manages multiple API keys per provider with round-robin, fill-first,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Exercise the same named pipe as the installed CLI, with no configured adapters.
 #![cfg(windows)]
 

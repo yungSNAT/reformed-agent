@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `@` context reference preprocessing.
 //!
 //! Rust port of Python `agent/context_references.py` with the same security

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Fail-closed Linux `/proc/self/mountinfo` parser and backing-filesystem
 //! bind-mount alias resolution for `reformed uninstall`.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::entities::{
     add_fact_tx, find_entity_id, increment_retrieval_counts, insert_or_fetch_entity,
     list_facts_query, record_feedback_tx, remove_fact_tx, resolve_entity, update_fact_tx,

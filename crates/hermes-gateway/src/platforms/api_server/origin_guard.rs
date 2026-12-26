@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Host and Origin check for requests to a server that has no auth token.
 //!
 //! A web page can make the user's browser send requests to a loopback server,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The local CI runner (`run-repo-ci` in hermes-parity-tools) mirrors the hosted
 //! workflow's gates, and both compare against the pinned upstream revision.
 //! That the runner runs every hosted `test`-job gate, whole and in the old

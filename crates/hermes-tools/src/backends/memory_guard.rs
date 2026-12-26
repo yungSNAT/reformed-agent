@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Write-barrier scanning for persistent memory entries (`MEMORY.md` and `USER.md`).
 //!
 //! Blocks invisible Unicode characters, prompt-injection or exfiltration payloads,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sequence similarity and prefiltered fuzzy-patch line matching helpers.
 //!
 //! Applies exact O(1) length-bound prefilters and common prefix/suffix trimming

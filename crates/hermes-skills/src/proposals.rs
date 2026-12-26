@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Exact-revision reviewable skill proposals staged outside live discovery.
 //!
 //! V1 targets root-level skills (`<skills_root>/<skill_id>/SKILL.md`) and fails closed

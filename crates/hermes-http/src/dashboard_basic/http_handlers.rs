@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Axum HTTP handlers for dashboard basic auth login, refresh, status and logout.
 
 use std::fmt;

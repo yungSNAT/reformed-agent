@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn recommendations_slow_and_degraded_context() {
     if run_isolated("recommendations_slow_and_degraded_context") {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #![cfg(all(unix, feature = "gateway-api-server"))]
 
 #[path = "support/isolated_hermes.rs"]

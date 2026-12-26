@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Versioned, cross-process-locked traceable memory metadata store and scope separation
 //! (`personal` vs `project`) with runtime-generated provenance and optimistic revisions.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Credential-safe environment construction for spawned subprocesses.
 //!
 //! Terminal execution paths may opt specific keys through a configured

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! MCP Server (Requirement 14.4)
 //!
 //! Exposes hermes-agent tools as MCP tools to external clients.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Runtime availability checks for terminal-backed tools.
 //!
 //! These checks mirror the upstream terminal requirements gate without making

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Preserve the targeted test filter when graph_objective.rs is included
 // directly in command_kanban_objective rather than declared as a module.
 mod commands {

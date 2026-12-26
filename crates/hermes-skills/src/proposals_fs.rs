@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Crash-durable, symlink-safe, handle-anchored filesystem primitives and globally exclusive
 //! OS-kernel per-skill mutation locks for skill proposals.
 //!

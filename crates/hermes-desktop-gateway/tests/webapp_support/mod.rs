@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The local runtime with the Webapp serving, and the callers that reach it, for the Webapp
 //! route tests.
 #![allow(dead_code)]

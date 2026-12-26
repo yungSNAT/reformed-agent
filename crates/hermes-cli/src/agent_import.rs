@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! `reformed import-agent`: bring another coding agent's setup into this
 //! home, after the importer in the official `agent-importers` plugin
 //! (NousResearch/hermes-official-plugins@471acd3b, `agent-importers/importer.py`,

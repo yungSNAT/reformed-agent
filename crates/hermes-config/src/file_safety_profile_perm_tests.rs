@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Filesystem permission and spy-FS probing boundary tests for `file_safety`.
 
 #[cfg(unix)]

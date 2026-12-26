@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 /// Answers "done" with a cached-prefix usage and records each request's
 /// message count and output cap.
 struct LifecycleProvider {

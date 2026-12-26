@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The profiles a remote Hermes Desktop lists (`GET /api/profiles`, `profiles.list`) and the bot
 //! roster it pushes (`bot_relay.roster.sync`), with the refusals first.
 

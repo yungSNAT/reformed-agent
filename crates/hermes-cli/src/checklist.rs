@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Curses-style interactive multi-select checklist.
 //!
 //! Ported from Python `hermes_cli/curses_ui.py`.

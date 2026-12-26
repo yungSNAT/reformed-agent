@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 tokio::task_local! {
     static ENDING_MEMORY_FLUSH: std::cell::RefCell<Vec<tokio::task::JoinHandle<()>>>;
 }

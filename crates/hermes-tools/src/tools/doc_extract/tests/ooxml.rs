@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::opendoc::fails_at_the_text_budget;
 use super::{docx_of, zip_of};
 use crate::tools::doc_extract::ooxml::{docx, pptx};

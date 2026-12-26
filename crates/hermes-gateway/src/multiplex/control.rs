@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! What `reformed --profile <name> gateway stop|start|restart|status` tells the supervising
 //! gateway, through files in that profile's home, and the status file the supervisor keeps in
 //! the default profile's home. Files keep it the same on every platform and need no listener.

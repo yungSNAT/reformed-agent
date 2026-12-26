@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Durable per-session model and reasoning-effort defaults (`session.defaults.get`,
 //! `session.defaults.update`) and immutable per-turn model/effort snapshots.
 //!

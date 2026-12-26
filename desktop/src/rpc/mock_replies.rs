@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Mock JSON-RPC method handlers for the in-process loopback `hermes-gateway-v1` test server.
 
 use std::time::Duration;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Cases ported from the legacy desktop's recovery tests: the gateway's reply decides, and a
 //! reply that disagrees with the record confirms nothing.
 

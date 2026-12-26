@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Tests for local-native `skills.proposals.*` RPC authorization, pagination, diff caps and
 //! revision-bound approve/reject.
 

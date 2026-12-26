@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::{
     computer_use_install_hint, render_computer_use_health_report, run_computer_use, run_config,
     run_tools, AgentError, Cli,

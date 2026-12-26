@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Fail-closed Zero Data Retention (ZDR) policy and final-boundary provider enforcement.
 //!
 //! Provider ZDR is a routing and upstream-retention contract enforced at the final

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! One test per control at least: each asserts the exact status and headers, so a mutant that
 //! loosens a check fails here. Requests go over a real socket, so `Host`, `Origin` and lengths are
 //! exactly what a browser or an attacker could send.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 mod refine_review {
     use super::coverage_agent_loop::{base_cfg, make_schema};
     use super::*;

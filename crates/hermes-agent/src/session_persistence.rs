@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Session persistence — save and load conversation sessions.
 //!
 //! Provides SQLite-backed session storage with optional FTS5 indexing for search,

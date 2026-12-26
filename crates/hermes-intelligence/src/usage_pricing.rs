@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Usage pricing — per-model pricing data, cost calculation, and formatting.
 //!
 //! Ported from `agent/usage_pricing.py`.

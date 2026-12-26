@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Headless Tauri v2 IPC integration tests using `tauri::test::mock_builder()` and a real
 //! in-process loopback `hermes-gateway-v1` WebSocket server.
 

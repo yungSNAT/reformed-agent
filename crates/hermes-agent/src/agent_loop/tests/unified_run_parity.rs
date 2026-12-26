@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Golden dual-mode behavioral regression tests verifying that `AgentLoop::run`
 //! and `AgentLoop::run_stream(Some(...))` produce identical outcomes through the
 //! unified `run_core` driver across normal completion, tool calls, semantic retry,

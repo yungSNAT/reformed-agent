@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::confined_fs::{ConfinedFsError, RestoredFileMeta};
 use super::tests::{open_tar_gz, write_tar_gz};
 use super::*;

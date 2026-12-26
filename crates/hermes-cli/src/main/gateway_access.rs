@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -> String {
     if let Some(model) = &ctx.model {
         if model.contains(':') {

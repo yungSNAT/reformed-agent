@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Unit and subprocess tests for durable prompt-store readiness acknowledgement (`durable.rs`
 //! and `Supervisor` gating `EngineState::Running` on database recovery + lock ownership).
 

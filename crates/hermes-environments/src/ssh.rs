@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! SSH terminal backend – executes commands on a remote host via SSH.
 
 use async_trait::async_trait;

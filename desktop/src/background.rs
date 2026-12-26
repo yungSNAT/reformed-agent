@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The legacy desktop's per-profile choice. Only an explicit yes authorises startup.
 
 use std::io;

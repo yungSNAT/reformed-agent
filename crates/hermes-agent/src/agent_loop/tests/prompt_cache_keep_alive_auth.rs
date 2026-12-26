@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     // Keep-alives whose credential lapsed whilst the session idled. They use
     // real time: the token exchange is network I/O, which paused time would
     // skip past to its timeout.

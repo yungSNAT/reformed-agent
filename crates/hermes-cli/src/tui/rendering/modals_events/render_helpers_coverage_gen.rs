@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use crate::tui::{fit_status_line, fuzzy_subsequence_score, hard_wrap_segments, truncate_chars};
 
 #[test]

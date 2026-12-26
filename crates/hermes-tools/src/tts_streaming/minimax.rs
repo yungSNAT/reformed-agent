@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! MiniMax `t2a_v2` HTTP backend.
 //!
 //! The response body contains hex-encoded audio bytes under

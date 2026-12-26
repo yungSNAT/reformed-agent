@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Four-level operator permission modes and monotonic permission envelopes (`T3C-4`).
 //!
 //! Composes directly onto [`super::ExecutionAuthority`] so every frontend and

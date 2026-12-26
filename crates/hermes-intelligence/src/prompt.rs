@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Prompt builder — constructs system prompts incorporating personality, skills,
 //! tools, context files, memory, and user profile. Also adds cache markers.
 //!

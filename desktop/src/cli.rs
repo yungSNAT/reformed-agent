@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Command-line argument parsing performed before Tauri or WebView startup.
 
 use std::ffi::OsString;

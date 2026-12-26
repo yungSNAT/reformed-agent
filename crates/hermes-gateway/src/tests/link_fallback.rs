@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! What an adapter does once a remote image is uploaded and the message that shows it fails.
 
 use hermes_core::traits::PlatformAdapter;

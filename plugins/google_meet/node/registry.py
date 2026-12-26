@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Local JSON registry of approved remote meet nodes.
 
 Lives at ``$HERMES_HOME/workspace/meetings/nodes.json``. The gateway

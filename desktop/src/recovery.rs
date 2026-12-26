@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Interrupted-turn recovery, ported from the legacy desktop's `bridge/recovery.rs`.
 //!
 //! Before `prompt.submit` the window records `{profile, session_id, submission_id,

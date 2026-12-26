@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Integration tests for gateway workspace project-instruction pinning and
 //! restricted / capability-downgraded session exclusion (PR M5).
 

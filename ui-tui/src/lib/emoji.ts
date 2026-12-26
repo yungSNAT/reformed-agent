@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 const VS15 = 0xfe0e
 const VS16 = 0xfe0f
 const KEYCAP = 0x20e3

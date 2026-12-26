@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Local storage usage breakdown for `reformed storage [--json]` and
 //! `/backup storage|status [--json]`.
 

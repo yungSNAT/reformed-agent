@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Tests for the home a snapshot command resolves and for what a restore checks first.
 
 use super::state_tests::state_of;

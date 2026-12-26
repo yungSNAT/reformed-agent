@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! The saved gateways and relay routes through the full local runtime: who may call them, and
 //! that a signed-in Webapp tab reaches them.
 #![cfg(unix)]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! HTTP URL hygiene, loopback client pinning, and bounded response-body readers
 //! shared by the relay connector and gateway platform adapters.
 

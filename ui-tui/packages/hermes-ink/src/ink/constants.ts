@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Shared frame interval for render throttling and animations (~60fps).
 export const FRAME_INTERVAL_MS = 16
 

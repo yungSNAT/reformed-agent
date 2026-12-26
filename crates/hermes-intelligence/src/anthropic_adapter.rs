@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Anthropic Messages API adapter for Hermes Agent.
 //!
 //! Translates between Hermes's internal OpenAI-style message format and

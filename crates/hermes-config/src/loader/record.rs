@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Publish a recovery marker without overwriting another window's turn.
 use super::{
     atomic_temp_path, check_no_follow_leaf, create_temp_file, io_to_config_error,

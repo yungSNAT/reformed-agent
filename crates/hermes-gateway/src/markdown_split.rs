@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Markdown-safe message splitting.
 //!
 //! Splits text at safe boundaries without breaking code blocks, links,

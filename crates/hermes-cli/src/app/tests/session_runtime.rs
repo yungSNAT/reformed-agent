@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
     use std::sync::mpsc::{channel, RecvTimeoutError};

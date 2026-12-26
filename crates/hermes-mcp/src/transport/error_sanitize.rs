@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Sanitisation and bounded truncation of non-success MCP HTTP response bodies.
 //!
 //! Invisible/control characters and credentials are removed from the full

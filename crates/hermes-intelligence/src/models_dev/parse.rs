@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Lossy JSON → typed-struct converters for the models.dev registry.
 //!
 //! These mirror `_parse_model_info`, `_parse_provider_info`, and

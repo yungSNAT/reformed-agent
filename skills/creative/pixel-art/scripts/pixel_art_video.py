@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 """Pixel art video — overlay procedural animations onto a source image.
 
 Takes any image (typically pre-processed with pixel_art()) and overlays

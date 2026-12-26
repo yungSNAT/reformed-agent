@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 include!("command_cli_plugins_memory_mcp/plugins.rs");
 
 use hermes_agent::plugin_provenance::shown;

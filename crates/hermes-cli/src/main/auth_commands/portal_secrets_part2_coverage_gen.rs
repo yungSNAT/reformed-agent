@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 // Login, logout and status paths that need a disposable profile: they read
 // HOME and HERMES_HOME, so each runs in an isolated child process.
 

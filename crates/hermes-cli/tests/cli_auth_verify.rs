@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! OAuth status and verification against cached state and loopback token services.
 
 #[path = "support/cli_output.rs"]

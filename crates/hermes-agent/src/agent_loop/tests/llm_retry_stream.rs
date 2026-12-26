@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
     #[tokio::test]
     async fn call_llm_with_retry_strips_provider_prefix_for_primary_and_fallback_models() {
         use futures::stream::BoxStream;

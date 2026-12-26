@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 #[test]
 fn list_memories_success_fallback_and_failure() {
     if run_isolated("list_memories_success_fallback_and_failure") {

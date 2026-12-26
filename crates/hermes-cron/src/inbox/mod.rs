@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! SQLite-backed, owner-scoped durable profile Inbox for scheduled cron jobs.
 //!
 //! Enforces strict `(profile_id, owner_key)` isolation derived from a

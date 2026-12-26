@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Record comparison cases for `fixtures/` from the Python reference.
 //!
 //! The checkpoint-manager cases need no Python: the harness helpers mirror upstream's

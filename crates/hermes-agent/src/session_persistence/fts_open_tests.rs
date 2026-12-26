@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use super::SessionPersistence;
 use hermes_core::Message;
 use std::sync::atomic::{AtomicUsize, Ordering};

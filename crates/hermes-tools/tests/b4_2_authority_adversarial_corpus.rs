@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! B4.2 ExecutionAuthority & protected-path adversarial regression corpus.
 //!
 //! Exercises the existing `ExecutionAuthority` command guard (`check_all_command_guards_with_authority`)

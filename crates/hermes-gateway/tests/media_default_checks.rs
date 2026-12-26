@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Media cache downloads with the default setting, private URLs refused.
 //!
 //! The shared `url_safety` check caches `HERMES_ALLOW_PRIVATE_URLS` for the

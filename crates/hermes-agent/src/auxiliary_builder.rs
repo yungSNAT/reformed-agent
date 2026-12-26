@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Wires the abstract [`AuxiliaryClient`] (defined in `hermes-intelligence`)
 //! to concrete [`LlmProvider`] implementations from this crate.
 //!

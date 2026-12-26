@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Events emitted when a cron job finishes (for gateway HTTP webhooks, metrics, etc.).
 
 use hermes_core::{AgentResult, MessageRole};

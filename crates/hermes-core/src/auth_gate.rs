@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Shared OAuth runtime gate helpers.
 //!
 //! CLI slash commands and agent-callable tools use these primitives so provider

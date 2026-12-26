@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 pub fn load_objective_profile() -> Result<ObjectiveProfile, AgentError> {
     ensure_alpha_runtime_bootstrap(false)?;
     read_json_file(&objective_profile_path())

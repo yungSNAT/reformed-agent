@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! A foreground command must not read the agent's own stdin, which under ACP
 //! or `mcp serve` carries the JSON-RPC stream. This file holds one test so it
 //! can replace the test process's stdin without affecting other tests.

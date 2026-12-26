@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 use tokio::sync::{Mutex, MutexGuard};
 
 // A Tokio mutex so async tests can hold the guard across `.await`.

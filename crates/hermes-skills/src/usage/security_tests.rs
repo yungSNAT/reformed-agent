@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Focused security regression tests for skill usage and lockfile confinement.
 
 use std::collections::BTreeMap;

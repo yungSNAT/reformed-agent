@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Integration tests for PR M2 `SkillProposalStore` revision_sha256, bounded pagination,
 //! diff byte caps and revision-bound approve/reject fencing.
 

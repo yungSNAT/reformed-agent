@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Google OAuth2 credential loading and access-token minting for Vertex AI.
 //!
 //! Performs the documented Google OAuth2 protocols for service-account JWT

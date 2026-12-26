@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 async fn invoke_auth_fixture(args: &[&str]) -> Result<(), AgentError> {
     use clap::Parser;
     let cli = Cli::try_parse_from(

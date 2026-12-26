@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Reformed Agent contributors and upstream authors (see LICENSE and NOTICE)
+
 //! Poison-safe synchronization helpers for [`std::sync::Mutex`] and [`std::sync::RwLock`].
 //!
 //! Recovering a poisoned lock guard avoids cascading panics across threads when
