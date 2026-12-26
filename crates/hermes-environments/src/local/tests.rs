@@ -877,6 +877,32 @@ async fn unpaged_local_read_preserves_mixed_line_endings_and_final_newline() {
 }
 
 #[tokio::test]
+async fn paged_reads_preserve_blank_lines_and_accept_extreme_bounds() {
+    let directory = tempdir().unwrap();
+    let target = directory.path().join("page.txt");
+    tokio::fs::write(&target, "α\r\n\r\nβ\nγ\r\n")
+        .await
+        .unwrap();
+    let path = target.to_str().unwrap();
+    let backend = LocalBackend::default();
+    for (offset, limit, expected) in [
+        (None, Some(0), ""),
+        (None, Some(2), "α\n"),
+        (Some(1), Some(2), "\nβ"),
+        (Some(2), Some(u64::MAX), "β\nγ"),
+        (Some(u64::MAX), None, ""),
+    ] {
+        assert_eq!(
+            backend.read_file(path, offset, limit).await.unwrap(),
+            expected
+        );
+    }
+
+    tokio::fs::write(&target, b"valid\n\xff").await.unwrap();
+    assert!(backend.read_file(path, None, Some(1)).await.is_err());
+}
+
+#[tokio::test]
 async fn local_read_error_identifies_the_missing_fixture() {
     let directory = tempdir().unwrap();
     let missing = directory.path().join("missing-notes.txt");

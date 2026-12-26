@@ -1907,6 +1907,8 @@ fn find_embedded_assignment_start(value: &str) -> Option<usize> {
                     return Some(i);
                 }
             }
+            // No shorter uppercase suffix of `i..j` can pass once `i..j` fails.
+            i = j;
         }
         i += 1;
     }
@@ -2473,17 +2475,23 @@ pub fn load_from_yaml(path: &Path) -> Result<GatewayConfig, ConfigError> {
     Ok(load_from_yaml_inner(path, true)?.1)
 }
 
-fn load_from_yaml_preserving_env_refs(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    Ok(load_from_yaml_inner(path, false)?.1)
-}
-
 /// The file as [`GatewayConfig`] reads it, before and after the defaults fill what it leaves out.
 fn load_from_yaml_inner(
     path: &Path,
     expand_env_refs: bool,
 ) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    let mut root: serde_yaml::Value = read_yaml_root(&contents)?;
+    let (_, root, config) = load_yaml_text_inner(&contents, expand_env_refs)?;
+    Ok((root, config))
+}
+
+/// Parses YAML text into `(raw_before_normalize, normalized_root, config)`.
+fn load_yaml_text_inner(
+    contents: &str,
+    expand_env_refs: bool,
+) -> Result<(Option<serde_yaml::Value>, serde_yaml::Value, GatewayConfig), ConfigError> {
+    let mut root: serde_yaml::Value = read_yaml_root(contents)?;
+    let raw = (!expand_env_refs).then(|| root.clone());
     let api_key_env_sources = if expand_env_refs {
         let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
@@ -2506,7 +2514,7 @@ fn load_from_yaml_inner(
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
-    Ok((root, config))
+    Ok((raw, root, config))
 }
 
 fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
@@ -2723,14 +2731,26 @@ pub fn load_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> 
     }
 }
 
-/// Load and validate a user config without expanding environment references.
-/// A missing file is an error, even if it disappeared after a metadata check.
-pub fn load_existing_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    let mut cfg = load_from_yaml_preserving_env_refs(path)?;
+/// Parse and validate YAML user config text without expanding environment references.
+/// Returns the YAML value as parsed (before key normalisation) alongside the validated config.
+pub fn user_config_from_text(
+    text: &str,
+) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
+    let (raw, _, mut cfg) = load_yaml_text_inner(text, false)?;
     normalize_platform_aliases(&mut cfg);
     normalize_provider_secrets(&mut cfg);
     validate_config(&cfg)?;
-    Ok(cfg)
+    Ok((
+        raw.expect("raw YAML captured when expand_env_refs is false"),
+        cfg,
+    ))
+}
+
+/// Load and validate a user config without expanding environment references.
+/// A missing file is an error, even if it disappeared after a metadata check.
+pub fn load_existing_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> {
+    let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
+    user_config_from_text(&contents).map(|(_, cfg)| cfg)
 }
 
 fn normalize_provider_secrets(config: &mut GatewayConfig) {
