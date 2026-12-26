@@ -251,12 +251,13 @@ mod tests {
             "/bin/bash"
         );
         let shell = posix_shell("/bin/bash").unwrap();
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             assert!(is_local_absolute_path(&shell), "{shell}");
             assert!(Path::new(&shell).is_file(), "{shell}");
-        } else {
-            assert_eq!(shell, "/bin/bash");
         }
+        #[cfg(not(windows))]
+        assert_eq!(shell, "/bin/bash");
     }
 
     #[test]
