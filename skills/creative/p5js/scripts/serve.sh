@@ -13,16 +13,30 @@
 PORT="${1:-8080}"
 DIR="${2:-.}"
 
+case "$PORT" in
+  ''|0*|*[!0-9]*|??????*)
+    echo "Error: invalid port '$PORT' (expected 1-65535)" >&2
+    exit 1
+    ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  echo "Error: invalid port '$PORT' (expected 1-65535)" >&2
+  exit 1
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Error: python3 is required for the local loopback server" >&2
+  exit 1
+fi
+ABS_DIR="$(CDPATH= cd -- "$DIR" && pwd)" || {
+  echo "Error: directory not accessible: $DIR" >&2
+  exit 1
+}
+
 echo "=== p5.js Dev Server ==="
-echo "Serving: $(cd "$DIR" && pwd)"
-echo "URL:     http://localhost:$PORT"
+echo "Serving: $ABS_DIR"
+echo "URL:     http://127.0.0.1:$PORT"
 echo "Press Ctrl+C to stop"
 echo ""
 
-cd "$DIR" && python3 -m http.server "$PORT" 2>/dev/null || {
-  echo "Python3 not found. Trying Node.js..."
-  npx serve -l "$PORT" "$DIR" 2>/dev/null || {
-    echo "Error: Need python3 or npx (Node.js) for local server"
-    exit 1
-  }
-}
+CDPATH= cd -- "$ABS_DIR" || exit 1
+exec python3 -m http.server "$PORT" --bind 127.0.0.1

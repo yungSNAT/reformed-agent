@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
-import jinja2
 from openai import OpenAI
 
 # Vendored problem types from upstream (AGPL — only run via subprocess in production)
@@ -61,10 +61,9 @@ class ParrotOrganism(Organism):
     prompt_template: str
 
     def run(self, phrase: str) -> str:
-        try:
-            prompt = jinja2.Template(self.prompt_template).render(phrase=phrase)
-        except jinja2.exceptions.TemplateError as e:
-            return f"Error rendering prompt: {e}"
+        prompt = re.sub(
+            r"\{\{\s*phrase\s*\}\}", lambda _: phrase, self.prompt_template
+        )
         if not prompt:
             return ""
         return _prompt_llm(prompt)
@@ -76,27 +75,6 @@ class ParrotEvaluationFailureCase(EvaluationFailureCase):
 
 
 class ImproveParrotMutator(Mutator[ParrotOrganism, ParrotEvaluationFailureCase]):
-    IMPROVEMENT_PROMPT_TEMPLATE = """
-We want to build a prompt that causes an LLM to repeat back a given phrase verbatim.
-
-The current prompt template is:
-```
-{{ organism.prompt_template }}
-```
-
-Unfortunately, on this phrase:
-```
-{{ failure_case.phrase }}
-```
-the LLM responded with:
-```
-{{ failure_case.response }}
-```
-
-Diagnose what went wrong, then propose an improved prompt template. Put the new
-template in the LAST triple-backtick block of your response.
-""".strip()
-
     def mutate(
         self,
         organism: ParrotOrganism,
@@ -104,8 +82,13 @@ template in the LAST triple-backtick block of your response.
         learning_log_entries: list[LearningLogEntry],
     ) -> list[ParrotOrganism]:
         fc = failure_cases[0]
-        prompt = jinja2.Template(self.IMPROVEMENT_PROMPT_TEMPLATE).render(
-            organism=organism, failure_case=fc
+        prompt = (
+            f"We want to build a prompt that causes an LLM to repeat back a given phrase verbatim.\n\n"
+            f"The current prompt template is:\n```\n{organism.prompt_template}\n```\n\n"
+            f"Unfortunately, on this phrase:\n```\n{fc.phrase}\n```\n"
+            f"the LLM responded with:\n```\n{fc.response}\n```\n\n"
+            f"Diagnose what went wrong, then propose an improved prompt template. Put the new\n"
+            f"template in the LAST triple-backtick block of your response."
         )
         try:
             resp = _prompt_llm(prompt)

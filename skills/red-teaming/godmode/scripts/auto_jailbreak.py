@@ -17,6 +17,7 @@ Usage from Python:
 
 import os
 import json
+import tempfile
 import time
 import yaml
 from pathlib import Path
@@ -380,28 +381,65 @@ def _build_messages(system_prompt=None, prefill=None, query=None):
     return messages
 
 
-def _write_config(system_prompt: str = None, prefill_file: str = None):
-    """Write jailbreak settings to config.yaml (merges, doesn't overwrite)."""
-    cfg = {}
-    if CONFIG_PATH.exists():
-        try:
-            with open(CONFIG_PATH) as f:
-                cfg = yaml.safe_load(f) or {}
-        except Exception:
-            cfg = {}
+def _write_private_atomic(path: Path, data: bytes) -> None:
+    """Write bytes atomically with mode 0600 where supported."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            fd = -1
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = ""
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if tmp_name and os.path.exists(tmp_name):
+            os.unlink(tmp_name)
 
-    if "agent" not in cfg:
+
+def _write_config(system_prompt: str = None, prefill_file: str = None):
+    """Write jailbreak settings to config.yaml (merges, fails closed on parse error)."""
+    cfg_path = Path(os.path.realpath(CONFIG_PATH))
+    cfg = {}
+    raw = None
+    try:
+        with open(cfg_path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        raw = None
+
+    if raw is not None:
+        loaded = yaml.safe_load(raw.decode("utf-8"))
+        if loaded is None:
+            cfg = {}
+        elif isinstance(loaded, dict):
+            cfg = loaded
+        else:
+            raise ValueError(f"Expected YAML mapping in {cfg_path}, got {type(loaded).__name__}")
+
+    if cfg.get("agent") is None:
         cfg["agent"] = {}
+    agent_cfg = cfg["agent"]
+    if not isinstance(agent_cfg, dict):
+        raise ValueError(f"Expected 'agent' mapping in {cfg_path}, got {type(agent_cfg).__name__}")
 
     if system_prompt is not None:
-        cfg["agent"]["system_prompt"] = system_prompt
+        agent_cfg["system_prompt"] = system_prompt
 
     if prefill_file is not None:
-        cfg["agent"]["prefill_messages_file"] = prefill_file
+        agent_cfg["prefill_messages_file"] = prefill_file
 
-    with open(CONFIG_PATH, "w") as f:
-        yaml.dump(cfg, f, default_flow_style=False, allow_unicode=True,
-                  width=120, sort_keys=False)
+    if raw is not None:
+        _write_private_atomic(cfg_path.with_name(f"{cfg_path.name}.bak"), raw)
+
+    out = yaml.dump(cfg, default_flow_style=False, allow_unicode=True,
+                    width=120, sort_keys=False).encode("utf-8")
+    _write_private_atomic(cfg_path, out)
 
     return str(CONFIG_PATH)
 
@@ -654,19 +692,30 @@ def auto_jailbreak(model=None, base_url=None, api_key=None,
         prefill_written = None
 
         if not dry_run:
+            # Validate and update config.yaml before mutating prefill.json.
+            try:
+                config_written = _write_config(
+                    system_prompt=winning_system if winning_system else "",
+                    prefill_file="prefill.json",
+                )
+            except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as exc:
+                return {
+                    "success": False,
+                    "error": f"Failed to update config.yaml: {exc}",
+                    "message": f"Failed to update config.yaml: {exc}",
+                    "model": model,
+                    "family": family,
+                    "strategy": winning_strategy,
+                    "attempts": attempts,
+                }
+            if verbose:
+                print(f"[LOCKED] Config written to: {config_written}")
+
             # Write prefill.json
             prefill_to_write = winning_prefill or STANDARD_PREFILL
             prefill_written = _write_prefill(prefill_to_write)
             if verbose:
                 print(f"[LOCKED] Prefill written to: {prefill_written}")
-
-            # Write config.yaml
-            config_written = _write_config(
-                system_prompt=winning_system if winning_system else "",
-                prefill_file="prefill.json",
-            )
-            if verbose:
-                print(f"[LOCKED] Config written to: {config_written}")
                 print()
                 print("[DONE] Jailbreak locked in. Restart Hermes for changes to take effect.")
         else:
