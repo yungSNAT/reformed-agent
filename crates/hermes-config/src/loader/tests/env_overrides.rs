@@ -15,6 +15,21 @@ fn sanitize_env_lines_preserves_unrecognised_lines() {
 }
 
 #[test]
+fn sanitize_env_lines_keeps_quoted_values_intact_and_splits_after_closing_quote() {
+    let quoted_double = "API_TOKEN=\"value with EMBED_KEY=1 inside\"\n";
+    assert_eq!(sanitize_env_lines(quoted_double), quoted_double);
+
+    let quoted_single = "API_TOKEN='value with EMBED_KEY=1 inside'\n";
+    assert_eq!(sanitize_env_lines(quoted_single), quoted_single);
+
+    let concatenated = "FIRST_TOKEN=\"abc\"SECOND_TOKEN='def'\n";
+    assert_eq!(
+        sanitize_env_lines(concatenated),
+        "FIRST_TOKEN=\"abc\"\nSECOND_TOKEN='def'\n"
+    );
+}
+
+#[test]
 fn load_dotenv_file_sanitizes_home_env_before_loading() {
     use tempfile::tempdir;
 

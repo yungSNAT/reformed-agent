@@ -1062,3 +1062,15 @@ fn apply_patch_dotted_auxiliary_values() {
         "120"
     );
 }
+
+#[test]
+fn config_set_retries_leading_zero_number_for_numeric_fields() {
+    let home = tempfile::tempdir().unwrap();
+    set_user_config_value(home.path(), "max_turns", "032").unwrap();
+    assert_eq!(
+        load_user_config_file(&home.path().join("config.yaml"))
+            .unwrap()
+            .max_turns,
+        32
+    );
+}

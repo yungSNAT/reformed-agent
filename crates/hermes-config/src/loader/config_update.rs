@@ -240,17 +240,24 @@ pub(super) fn apply_and_validate_config_value(
     require_valid: bool,
 ) -> Result<(bool, Option<GatewayConfig>), ConfigError> {
     let guessed = scalar_yaml_value(value);
-    let mut as_text = (!matches!(guessed, Value::String(_))).then(|| root.clone());
+    let fallback = match &guessed {
+        Value::String(_) => value
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .map(|n| Value::Number(n.into())),
+        _ => Some(Value::String(value.to_string())),
+    };
+    let mut alt_root = fallback.is_some().then(|| root.clone());
     let changed = super::config_path::set_yaml_path(root, key, guessed)?;
     match validate_user_config_value(root) {
         Ok(config) => Ok((changed, Some(config))),
         Err(refused) => {
-            if let Some(mut text_root) = as_text.take() {
-                let text = Value::String(value.to_string());
-                let text_changed = super::config_path::set_yaml_path(&mut text_root, key, text)?;
-                if let Ok(config) = validate_user_config_value(&text_root) {
-                    *root = text_root;
-                    return Ok((text_changed, Some(config)));
+            if let (Some(mut candidate_root), Some(alt)) = (alt_root.take(), fallback) {
+                let alt_changed = super::config_path::set_yaml_path(&mut candidate_root, key, alt)?;
+                if let Ok(config) = validate_user_config_value(&candidate_root) {
+                    *root = candidate_root;
+                    return Ok((alt_changed, Some(config)));
                 }
             }
             if require_valid {

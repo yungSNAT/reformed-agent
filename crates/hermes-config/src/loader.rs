@@ -1805,7 +1805,7 @@ fn should_report_unreadable_env_path(path: &Path) -> bool {
     REPORTED
         .get_or_init(Default::default)
         .lock()
-        .expect("unreadable dotenv report lock poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(path.to_path_buf())
 }
 
@@ -1944,8 +1944,15 @@ fn split_concatenated_assignments(line: &str) -> Vec<String> {
 fn find_embedded_assignment_start(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut i = 0usize;
+    let mut quote: Option<u8> = None;
     while i < bytes.len() {
-        if bytes[i].is_ascii_uppercase() {
+        if let Some(q) = quote {
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            quote = Some(bytes[i]);
+        } else if bytes[i].is_ascii_uppercase() {
             let mut j = i + 1;
             while j < bytes.len()
                 && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit() || bytes[j] == b'_')
