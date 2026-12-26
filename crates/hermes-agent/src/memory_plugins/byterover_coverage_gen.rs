@@ -100,7 +100,9 @@ case "$1" in
     stall)
         printf '%s' "$$" > stalled-pid
         printf 'partial memory'
-        exec /bin/sleep 30
+        /bin/sleep 30 &
+        printf '%s' "$!" > stalled-descendant
+        wait "$!"
         ;;
     silent-failure) exit 9 ;;
     *) exit 93 ;;
@@ -232,12 +234,20 @@ esac
         assert!(error.contains("timed out after 1s"), "{error}");
         assert!(!error.contains("partial memory"));
         assert!(started.elapsed() < Duration::from_secs(5));
-        let pid = fs::read_to_string(cwd.join("stalled-pid")).unwrap();
-        let status = Command::new("/bin/sh")
-            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "probe", &pid])
-            .status()
-            .unwrap();
-        assert!(!status.success(), "timed out child still exists");
+        for name in ["stalled-pid", "stalled-descendant"] {
+            let pid = fs::read_to_string(cwd.join(name)).unwrap();
+            let process = Command::new("/bin/ps")
+                .args(["-p", &pid, "-o", "stat="])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&process.stdout);
+            // An orphan can remain as a zombie until its new parent reaps it.
+            assert!(
+                (process.status.code() == Some(1) && state.trim().is_empty())
+                    || (name == "stalled-descendant" && state.trim_start().starts_with('Z')),
+                "{name} {pid} survived the timeout: {state}"
+            );
+        }
 
         let (ok, error) = run_brv(&["silent-failure"], 15, text(&cwd));
         assert!(!ok);

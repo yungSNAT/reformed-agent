@@ -47,21 +47,42 @@ fn stop_windows_job(
     job: &mut dyn process_wrap::std::ChildWrapper,
     grace: std::time::Duration,
 ) -> std::io::Result<std::process::ExitStatus> {
-    use std::time::{Duration, Instant};
-
-    let deadline = Instant::now() + grace;
+    let deadline = std::time::Instant::now() + grace;
     if let Err(err) = job.start_kill() {
         let _ = job.inner_mut().start_kill();
         return Err(err);
     }
+    poll_until(deadline, || job.try_wait())
+}
+
+#[cfg(unix)]
+fn stop_unix_child(
+    mut child: std::process::Child,
+    grace: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    if !kill_process_tree(child.id()) {
+        child.kill()?;
+    }
+    let result = poll_until(std::time::Instant::now() + grace, || child.try_wait());
+    if matches!(&result, Err(err) if err.kind() == std::io::ErrorKind::TimedOut) {
+        // A task stuck in kernel I/O may not exit immediately after SIGKILL.
+        std::thread::Builder::new().spawn(move || child.wait())?;
+    }
+    result
+}
+
+fn poll_until(
+    deadline: std::time::Instant,
+    mut poll: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> std::io::Result<std::process::ExitStatus> {
     loop {
-        if let Some(status) = job.try_wait()? {
+        if let Some(status) = poll()? {
             return Ok(status);
         }
-        if Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
@@ -170,8 +191,6 @@ pub(crate) fn run_command_bounded(
     #[cfg(unix)]
     let mut child = command.spawn().map_err(|err| err.to_string())?;
     #[cfg(unix)]
-    let pid = child.id();
-    #[cfg(unix)]
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     #[cfg(windows)]
     let mut job = spawn_windows_job(command).map_err(|err| err.to_string())?;
@@ -180,44 +199,70 @@ pub(crate) fn run_command_bounded(
     let child = job.inner_mut();
     #[cfg(windows)]
     let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
-    let mut stdout = PipeReader::spawn(stdout.expect("piped stdout"));
-    let mut stderr = PipeReader::spawn(stderr.expect("piped stderr"));
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        let failure = match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-            Ok(None) => format!("child timed out after {timeout:?}"),
-            Err(err) => format!("failed to poll child: {err}"),
-        };
+    let Some((stdout, stderr)) = stdout.zip(stderr) else {
         #[cfg(unix)]
-        let result = {
-            let _ = kill_process_tree(pid);
-            let _ = child.kill();
-            child.wait()
-        };
+        let stopped = stop_unix_child(child, POST_EXIT_DRAIN_TIMEOUT);
         #[cfg(windows)]
-        let result = stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT);
-        let status = result.map_err(|err| format!("{failure}, reap failed: {err}"))?;
-        let (stdout_bytes, _) = stdout.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
-        let (stderr_bytes, _) = stderr.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
-        let stdout = String::from_utf8_lossy(&stdout_bytes);
-        let stderr = String::from_utf8_lossy(&stderr_bytes);
-        return Err(format!("{failure} ({status}):\n{stdout}\n{stderr}"));
+        let stopped = stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT);
+        stopped.map_err(|err| format!("missing child pipe, reap failed: {err}"))?;
+        return Err("missing child pipe".to_string());
+    };
+    let mut stdout = PipeReader::spawn(stdout);
+    let mut stderr = PipeReader::spawn(stderr);
+
+    let result = poll_until(Instant::now() + timeout, || {
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "openbsd",
+                target_os = "redox",
+                target_os = "horizon",
+                target_os = "cygwin"
+            ))
+        ))]
+        {
+            use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+            // Keep the exited leader waitable so its group ID cannot be reused.
+            let id = WaitId::Pid(Pid::from_child(&child));
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+            match waitid(id, options) {
+                Ok(None) | Err(rustix::io::Errno::INTR) => return Ok(None),
+                Ok(Some(_)) => {
+                    let deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
+                    if !stdout.wait_until(deadline) || !stderr.wait_until(deadline) {
+                        kill_process_tree(child.id());
+                    }
+                }
+                Err(_) => return child.try_wait(),
+            }
+        }
+        child.try_wait()
+    });
+    let status = match result {
+        Ok(status) => status,
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+            let failure = format!("child timed out after {timeout:?}");
+            #[cfg(unix)]
+            let result = stop_unix_child(child, POST_EXIT_DRAIN_TIMEOUT);
+            #[cfg(windows)]
+            let result = stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT);
+            let status = result.map_err(|err| format!("{failure}, reap failed: {err}"))?;
+            let (stdout_bytes, _) = stdout.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
+            let (stderr_bytes, _) = stderr.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
+            let stdout = String::from_utf8_lossy(&stdout_bytes);
+            let stderr = String::from_utf8_lossy(&stderr_bytes);
+            return Err(format!("{failure} ({status}):\n{stdout}\n{stderr}"));
+        }
+        Err(err) => return Err(format!("failed to poll child: {err}")),
     };
 
-    let drain_deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
-    let drained = stdout.wait_until(drain_deadline) && stderr.wait_until(drain_deadline);
-    if !drained {
-        #[cfg(unix)]
-        let _ = kill_process_tree(pid);
-        #[cfg(windows)]
-        stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT)
-            .map_err(|err| format!("failed to stop descendants after exit: {err}"))?;
+    #[cfg(windows)]
+    {
+        let deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
+        if !stdout.wait_until(deadline) || !stderr.wait_until(deadline) {
+            stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT)
+                .map_err(|err| format!("failed to stop descendants after exit: {err}"))?;
+        }
     }
 
     collect_post_exit_output(status, stdout, stderr, POST_EXIT_DRAIN_TIMEOUT)
