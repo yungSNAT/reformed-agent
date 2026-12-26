@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's cloud rule in chats: with `safety.cloud_escalation: never`, no prompt goes to a
 //! provider that is not known to be local. `mock` stands in for the cloud. The rule refuses it as
 //! an unknown name, and with the rule off its calls reach the scripted model and nothing else.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's saved `approvals.mode`, which `/approvals` writes. Its `off` lifts approval only
 //! in an attended local CLI or TUI session: gateway, cron, webhook and unattended runs keep
 //! theirs, and `HERMES_YOLO_MODE` and per-session `/yolo` work as they did without it.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Signed cookie helpers and HTTP response helpers for dashboard OIDC.
 
 use axum::http::header::{CACHE_CONTROL, COOKIE, LOCATION, SET_COOKIE};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // The subprocess uses HOME to isolate OS-level discovery of profiles.
 #![cfg(unix)]
 

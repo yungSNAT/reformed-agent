@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rate-limit reset extraction from 429 error bodies and expired-wait fallback resolution.
 //!
 //! Extracts positive, bounded retry waits from JSON error envelopes (including nested

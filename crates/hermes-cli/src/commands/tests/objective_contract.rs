@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::alpha_runtime::{
     append_objective_eval_sample, load_contextlattice_policy, load_objective_contract,

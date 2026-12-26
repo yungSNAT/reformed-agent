@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The release signature (`cosign`), the `SHA256SUMS` list, and running a helper
 //! program under a time limit.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict URL sanitiser for Markdown links.
 
 /// Sanitises a Markdown link destination. Allows only `https://`, `http://`, `mailto:`,

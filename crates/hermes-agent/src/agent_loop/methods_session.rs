@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// The tool whose late result carries recovered sub-agent results.
 const RECOVERED_RESULTS_TOOL: &str = "delegate_task";
 

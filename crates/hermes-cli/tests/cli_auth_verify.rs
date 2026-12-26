@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OAuth status and verification against cached state and loopback token services.
 
 #[path = "support/cli_output.rs"]

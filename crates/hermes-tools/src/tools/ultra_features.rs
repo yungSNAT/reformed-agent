@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native ultra feature tools: hash-stable edits, URI resources,
 //! conflict transactions, lightweight LSP/DAP, advisor guards, subagent
 //! workspaces, eval kernels, output minimization, inheritance, and benchmarks.

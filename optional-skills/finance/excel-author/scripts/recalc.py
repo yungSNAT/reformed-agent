@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Recalculate an .xlsx file's formulas using LibreOffice headless.
 
 Usage: python recalc.py <path.xlsx> [timeout_seconds]

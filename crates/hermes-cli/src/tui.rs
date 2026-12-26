@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Terminal UI using ratatui + crossterm (Requirement 9.1-9.6).
 //!
 //! Implements the interactive terminal interface with:

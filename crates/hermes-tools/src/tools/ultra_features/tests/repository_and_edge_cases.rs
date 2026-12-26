@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn git(dir: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .arg("-C")

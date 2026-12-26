@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Regression tests for CircuitBreaker generation safety, probe ownership, timeouts and hashing
 //! (B3, B4, S6, S7, S8, S11).
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct SessionTrackingHook {
     session: Mutex<String>,
     captured: Arc<Mutex<Vec<String>>>,

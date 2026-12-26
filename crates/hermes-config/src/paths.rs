@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Path management for the hermes home directory and its files.
 
 use std::path::{Path, PathBuf};

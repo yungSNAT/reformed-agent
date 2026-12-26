@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `config.get` as Hermes Desktop and the terminal UI send it: the working folder and branch a
 //! new chat shows, the busy-input, reasoning and daybreak settings, `/config`'s full read and
 //! the terminal UI's change poll. Each value is read from the served home's `config.yaml`.

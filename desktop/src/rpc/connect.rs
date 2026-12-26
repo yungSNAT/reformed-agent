@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Loopback WebSocket connection, subprotocol verification, and `gateway.ready` handshake.
 
 use std::future::Future;

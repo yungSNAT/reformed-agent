@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/approvals`, `/autoprune`, `/battery` and `/refine`: profile settings saved to config.yaml,
 //! and the memory/skill review run on demand.
 

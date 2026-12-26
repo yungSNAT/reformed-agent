@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Additional LLM provider implementations for non-standard APIs.
 //!
 //! - [`QwenProvider`]: Alibaba Tongyi Qianwen (通义千问)

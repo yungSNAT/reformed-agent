@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Catalogue parity, language resolution, overlays, placeholders and the call sites that
 //! read the catalogue.
 

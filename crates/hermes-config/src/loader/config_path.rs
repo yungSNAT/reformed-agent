@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Resolve literal model and room names before traversing nested config keys.
 use serde_yaml::{Mapping, Value};
 

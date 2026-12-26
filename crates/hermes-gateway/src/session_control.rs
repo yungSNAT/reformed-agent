@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway session-control primitives.
 //!
 //! These helpers model the Python gateway's active-session guard without

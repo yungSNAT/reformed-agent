@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { TerminalEvent } from './terminal-event.js'
 
 export class PasteEvent extends TerminalEvent {

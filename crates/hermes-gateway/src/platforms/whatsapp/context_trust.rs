@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Inbound WhatsApp quoted, forwarded, and channel context trust tagging.
 
 use serde_json::{Map, Value};

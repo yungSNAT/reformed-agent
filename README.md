@@ -1018,6 +1018,8 @@ The banner's lettering uses Cascadia Mono and Besley glyphs (SIL OFL 1.1); its a
 
 Distributed under the MIT License. See [LICENSE](./LICENSE), [NOTICE](./NOTICE) and [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
 
+Include the copyright and permission notices in [LICENSE](./LICENSE) in all copies or substantial portions of the software. Check any separate licences that apply to the files you reuse. Please keep the source headers and upstream credits in [NOTICE](./NOTICE) to help readers trace the work to its authors.
+
 ---
 
 <p align="center"><sub>Post tenebras lux.<br>Made by <a href="https://github.com/yungSNAT">yungSNAT</a>. <i>Ad gloriam eius, non meam.</i></sub></p>

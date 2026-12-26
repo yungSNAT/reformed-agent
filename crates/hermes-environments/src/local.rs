@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local terminal backend – executes commands on the same host.
 
 use std::collections::{BTreeSet, HashMap};

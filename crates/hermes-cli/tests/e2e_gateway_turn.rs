@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #![cfg(all(unix, feature = "gateway-api-server"))]
 
 #[path = "support/isolated_hermes.rs"]

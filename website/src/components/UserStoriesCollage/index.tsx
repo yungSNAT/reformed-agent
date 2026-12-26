@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import React, { useState } from 'react';
 import {storyFilters} from './filters.mjs';
 import stories from '@site/src/data/userStories.json';

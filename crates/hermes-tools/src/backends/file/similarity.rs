@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Sequence similarity and prefiltered fuzzy-patch line matching helpers.
 //!
 //! Applies exact O(1) length-bound prefilters and common prefix/suffix trimming

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
         impl WebhookArgs<'_> {
             async fn run(self, state: &Path) -> Result<(), AgentError> {
                 run_webhook(

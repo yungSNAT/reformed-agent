@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local skill storage: the `SkillStore` trait and `FileSkillStore` implementation.
 
 use std::collections::HashSet;

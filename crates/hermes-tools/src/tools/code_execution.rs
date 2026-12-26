@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Code execution tool: run local non-Python snippets through hermes_tools RPC.
 
 use async_trait::async_trait;

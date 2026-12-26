@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Attach the terminal backend to a running Daytona V0 sandbox.
 
 use std::net::IpAddr;

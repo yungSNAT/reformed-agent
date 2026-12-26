@@ -46,6 +46,12 @@ git log --oneline origin/main..upstream/main | head -100
 git diff --name-status origin/main...upstream/main
 ```
 
+## Downstream Attribution
+
+The MIT License requires you to include the copyright and permission notices in [LICENSE](./LICENSE) in all copies or substantial portions of the software. This applies equally to forks, ports and AI-assisted rewrites that copy substantial portions.
+
+Check the licences of the components you reuse. For example, `third_party/rustsec-patches/` and `skills/productivity/powerpoint/LICENSE.txt` have separate terms. Please preserve the source headers and the upstream credits in [NOTICE](./NOTICE) to help readers trace each contribution.
+
 ## Legal Note
 
 Use of upstream-referenced content must remain within the terms of each source repository's license and attribution requirements. This repository does not claim upstream ownership.

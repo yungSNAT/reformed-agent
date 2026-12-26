@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/backup snapshot|export|import`, after upstream's `hermes_cli/cli_backup_command.py`.
 //!
 //! `snapshot` copies the home's state files into `<home>/state-snapshots/<id>/` and puts them

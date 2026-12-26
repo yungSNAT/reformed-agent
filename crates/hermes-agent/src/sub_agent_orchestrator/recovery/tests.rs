@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::agent_loop::{AgentCallbacks, AgentConfig, AgentLoop, ToolRegistry};
 use crate::sub_agent_orchestrator::{

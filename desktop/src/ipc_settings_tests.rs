@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! IPC tests for the model, effort and provider key settings against the loopback mock gateway.
 
 use serde_json::Value;

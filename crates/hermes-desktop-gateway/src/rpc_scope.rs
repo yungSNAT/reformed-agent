@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Compile-time per-RPC authorization scope inventory (`T3C-5`).
 //!
 //! Every externally callable JSON-RPC method served by `hermes-desktop-gateway`

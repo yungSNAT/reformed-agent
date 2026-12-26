@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use assert_cmd::{cargo::cargo_bin, Command};
 use hermes_agent::SessionPersistence;
 use hermes_config::paths::gateway_pid_path_in;

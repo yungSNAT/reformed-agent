@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Hermes Achievements contributors (see plugins/hermes-achievements/LICENSE)
+
 import importlib.util
 import unittest
 from pathlib import Path

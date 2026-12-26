@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Monotonic intersection of machine-level managed policy with execution authority.
 
 use hermes_core::authority::{ExecutionAuthority, PermissionEnvelope};

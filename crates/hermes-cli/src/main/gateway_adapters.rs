@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("gateway_adapters_helpers.rs");
 
 #[cfg(feature = "gateway-api-server")]

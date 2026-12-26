@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What the route groups that keep a machine-level file share: who may call a Webapp-only route,
 //! the machine root those files sit in, blocking work off the event loop, and the `<store>.lock`
 //! folder lock native Desktop's writers take too (upstream `hermes_cli/ui_preferences.py`

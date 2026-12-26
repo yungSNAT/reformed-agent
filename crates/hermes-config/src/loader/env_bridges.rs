@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn trimmed_optional(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)

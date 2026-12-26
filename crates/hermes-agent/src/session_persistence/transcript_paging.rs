@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Backward cursor-based transcript paging, direct SQL message counting and active
 //! message row visits.
 

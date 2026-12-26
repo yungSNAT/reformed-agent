@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Nous credits telemetry captured from inference response headers.
 //!
 //! This module is intentionally shared from `hermes-core` so providers can

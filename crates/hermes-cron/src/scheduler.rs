@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cron scheduler engine.
 //!
 //! The `CronScheduler` manages the lifecycle of cron jobs: creation, listing,

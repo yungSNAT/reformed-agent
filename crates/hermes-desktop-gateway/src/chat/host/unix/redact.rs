@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::hash_map::{Entry, HashMap};
 
 use hermes_intelligence::redact::redact_sensitive_text;

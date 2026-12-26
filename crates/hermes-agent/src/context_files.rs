@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Context files system.
 //!
 //! Scans `~/.hermes/context/` for `.md` and `.txt` files, and loads contained

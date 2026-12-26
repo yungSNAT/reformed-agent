@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Explicit environment allow-list for the private child gateway process.
 
 use std::ffi::OsStr;

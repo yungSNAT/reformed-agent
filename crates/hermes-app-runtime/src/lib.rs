@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Non-UI application runtime policy and agent configuration.
 //!
 //! This crate stays below `hermes-cli`: tests for agent configuration and

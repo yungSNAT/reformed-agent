@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! AWS Bedrock Converse provider and catalog helpers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};

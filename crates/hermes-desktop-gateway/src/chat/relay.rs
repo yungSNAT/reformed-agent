@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `bot_relay.roster.sync`: the Desktop pushes the agents it reaches on its other connections, and
 //! the gateway keeps them as upstream does (tui_gateway/methods_bot_relay.py, tools/bot_relay.py):
 //! each row checked and trimmed, one per (connection, profile), in `bot_relay/roster.json` under
