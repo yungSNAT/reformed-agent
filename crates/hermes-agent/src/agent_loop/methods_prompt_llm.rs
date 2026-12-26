@@ -754,6 +754,15 @@ impl AgentLoop {
                     return Ok(response);
                 }
                 Err(e) => {
+                    if matches!(e, AgentError::ContextTooLong) {
+                        tracing::warn!(
+                            attempt,
+                            error_class = ?ErrorClass::ContextOverflow,
+                            "LLM API error: {}",
+                            e
+                        );
+                        return Err(e);
+                    }
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
                     let err_preview = &err_str[..err_str.floor_char_boundary(200)];

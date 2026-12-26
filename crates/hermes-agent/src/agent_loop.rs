@@ -139,6 +139,10 @@ mod unified_run_parity_tests;
 mod repo_report_intent_tests;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/refused_as_too_long.rs"]
+mod refused_as_too_long_tests;
+
+#[cfg(test)]
 mod delegation_origin_tests;
 
 #[cfg(test)]

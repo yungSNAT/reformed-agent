@@ -643,12 +643,20 @@ impl ContextManager {
         self.prefill = None;
     }
 
-    /// Calculate the total character count of all message content.
+    /// Calculate the total character count of all message content and
+    /// tool-call arguments, which hold whole files when the agent writes them.
     pub fn total_chars(&self) -> usize {
-        self.messages
+        let calls = self
+            .messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().flatten());
+        let arguments: usize = calls.map(|call| call.function.arguments.len()).sum();
+        let content: usize = self
+            .messages
             .iter()
             .map(|m| m.content.as_deref().map(|c| c.len()).unwrap_or(0))
-            .sum()
+            .sum();
+        content + arguments
     }
 
     /// Configured maximum context character budget (same units as [`Self::total_chars`]).

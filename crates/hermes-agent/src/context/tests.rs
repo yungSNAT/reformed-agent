@@ -76,6 +76,23 @@ mod tests {
     // ---- ContextCompressor tests ----
 
     #[test]
+    fn total_chars_counts_text_and_tool_call_arguments() {
+        let call = |arguments: &str| ToolCall {
+            id: "call".into(),
+            function: FunctionCall {
+                name: "write_file".into(),
+                arguments: arguments.into(),
+            },
+            extra_content: None,
+        };
+        let mut context = ContextManager::new(1_000);
+        context.add_message(Message::user("Save both"));
+        let calls = vec![call(&"a".repeat(300)), call(&"b".repeat(20))];
+        context.add_message(Message::assistant_with_tool_calls(Some("Saving".into()), calls));
+        assert_eq!(context.total_chars(), 9 + 6 + 320);
+    }
+
+    #[test]
     fn test_compressor_no_op_when_small() {
         let compressor = ContextCompressor::new(4);
         assert!(compressor.compress(&[]).is_empty());

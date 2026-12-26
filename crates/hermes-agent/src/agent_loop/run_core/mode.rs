@@ -17,6 +17,20 @@ struct StreamDriver {
 enum LlmAttemptOutcome {
     Response(LlmResponse),
     EarlyReturn(Result<AgentResult, AgentError>),
+    /// The request was refused as too long, and the user saw no reply text from it.
+    TooLong(AgentError),
+}
+
+impl LlmAttemptOutcome {
+    fn failed(err: AgentError, text_shown: bool) -> Self {
+        if !text_shown
+            && (matches!(err, AgentError::ContextTooLong)
+                || classify_error(&err.to_string()) == ErrorClass::ContextOverflow)
+        {
+            return Self::TooLong(err);
+        }
+        Self::EarlyReturn(Err(err))
+    }
 }
 
 impl StreamDriver {
@@ -220,6 +234,27 @@ impl RunMode {
     }
 }
 
+fn record_stream_delta(seen: &mut (String, bool), delta: &hermes_core::StreamDelta) {
+    if let Some(text) = delta.content.as_deref() {
+        if text == STREAM_RECONNECT_MARKER {
+            // The next attempt sends the text again from its start.
+            *seen = (String::new(), false);
+            return;
+        }
+        seen.0.push_str(text);
+    }
+    let has_thinking = delta
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get("thinking"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| !t.is_empty());
+    let has_tools = delta.tool_calls.as_ref().is_some_and(|tc| !tc.is_empty());
+    if has_thinking || has_tools {
+        seen.1 = true;
+    }
+}
+
 async fn call_streaming_attempt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
@@ -228,16 +263,11 @@ async fn call_streaming_attempt(
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
     // A failed stream returns no text, but the user has already seen some of it.
-    let seen = Mutex::new(String::new());
+    let seen = Mutex::new((String::new(), false));
     let on_chunk = |chunk: StreamChunk| {
-        if let Some(text) = chunk.delta.as_ref().and_then(|d| d.content.as_deref()) {
-            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
-            if text == STREAM_RECONNECT_MARKER {
-                // The next attempt sends the text again from its start.
-                seen.clear();
-            } else {
-                seen.push_str(text);
-            }
+        if let Some(delta) = chunk.delta.as_ref() {
+            let mut seen = seen.lock().expect("stream seen mutex poisoned");
+            record_stream_delta(&mut seen, delta);
         }
         (driver.on_chunk)(chunk);
     };
@@ -271,11 +301,15 @@ async fn call_streaming_attempt(
                 api_elapsed,
                 false,
             );
-            LlmAttemptOutcome::EarlyReturn(Err(e))
+            let output_shown = {
+                let seen = seen.lock().expect("stream seen mutex poisoned");
+                !seen.0.is_empty() || seen.1
+            };
+            LlmAttemptOutcome::failed(e, output_shown)
         }
     };
     if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
-        state.extend_cut_reply(&seen.lock().unwrap_or_else(|e| e.into_inner()));
+        state.extend_cut_reply(&seen.lock().expect("stream seen mutex poisoned").0);
     }
     outcome
 }
@@ -347,7 +381,7 @@ async fn call_blocking_attempt(
                 api_elapsed,
                 false,
             );
-            LlmAttemptOutcome::EarlyReturn(Err(e))
+            LlmAttemptOutcome::failed(e, false)
         }
     }
 }
