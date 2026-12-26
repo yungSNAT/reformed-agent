@@ -14,10 +14,11 @@ use super::shell::{
 
 mod read;
 
-#[cfg(test)]
-pub(super) use read::read_within;
+pub(crate) use read::is_device_path;
 use read::resolve_lenient;
-pub(super) use read::{is_device_path, on_cloud_path, read_script, ScriptRead};
+#[cfg(test)]
+pub(super) use read::{is_device_or_unc, read_within};
+pub(super) use read::{on_cloud_path, read_script, ScriptRead};
 
 /// Per-file read cap, and the whole walk's byte budget.
 pub(super) const MAX_REFERENCED_SCRIPT_BYTES: usize = 1024 * 1024;

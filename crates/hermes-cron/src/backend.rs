@@ -50,9 +50,41 @@ impl ScheduledCronjobBackend {
         &self.scheduler
     }
 
-    async fn validate_context_refs_exist(&self, refs: &[String]) -> Result<(), ToolError> {
+    fn require_creator(&self) -> Result<&crate::CronJobOwner, ToolError> {
+        self.creator.as_ref().ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "This session has no authorised cron creator. Manage cron jobs from the local CLI."
+                    .into(),
+            )
+        })
+    }
+
+    async fn require_owned_job(
+        &self,
+        id: &str,
+    ) -> Result<(&crate::CronJobOwner, CronJob), ToolError> {
+        let creator = self.require_creator()?;
+        let not_found = || ToolError::ExecutionFailed(format!("cron job not found: {}", id));
+        let job = self.scheduler.get_job(id).await.ok_or_else(not_found)?;
+        let owner = job.owner.as_ref().ok_or_else(not_found)?;
+        if !crate::owner::same_owner_identity(owner, creator) {
+            return Err(not_found());
+        }
+        Ok((creator, job))
+    }
+
+    async fn validate_context_refs_exist(
+        &self,
+        refs: &[String],
+        creator: &crate::CronJobOwner,
+    ) -> Result<(), ToolError> {
         for ref_id in refs {
-            if self.scheduler.get_job(ref_id).await.is_none() {
+            let owned = self.scheduler.get_job(ref_id).await.is_some_and(|job| {
+                job.owner
+                    .as_ref()
+                    .is_some_and(|owner| crate::owner::same_owner_identity(owner, creator))
+            });
+            if !owned {
                 return Err(ToolError::InvalidParams(format!(
                     "context_from job '{}' not found. Use cronjob(action='list') to inspect available jobs.",
                     ref_id
@@ -211,6 +243,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
         no_agent: Option<bool>,
         workdir: Option<&Value>,
     ) -> Result<String, ToolError> {
+        let creator = self.require_creator()?;
         let mut job = CronJob::new(schedule, task);
         if !name.trim().is_empty() {
             job.name = Some(name.to_string());
@@ -232,15 +265,9 @@ impl CronjobBackend for ScheduledCronjobBackend {
         job.workdir = parse_workdir_create(workdir)?;
         let context_from = parse_context_from_create(context_from)?;
         if let Some(ref refs) = context_from {
-            self.validate_context_refs_exist(refs).await?;
+            self.validate_context_refs_exist(refs, creator).await?;
         }
         job.context_from = context_from.clone();
-        let creator = self.creator.as_ref().ok_or_else(|| {
-            ToolError::ExecutionFailed(
-                "This session has no authorised cron creator. Create the job from the local CLI."
-                    .into(),
-            )
-        })?;
         crate::validate_owner_identity_and_delivery(Some(creator), job.deliver.as_ref())
             .map_err(cron_err_to_tool)?;
         if (job.no_agent || job.script.is_some()) && !creator.is_local_cli() {
@@ -272,9 +299,15 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn list(&self) -> Result<String, ToolError> {
+        let creator = self.require_creator()?;
         let jobs = self.scheduler.list_jobs().await;
         let rendered: Vec<_> = jobs
             .iter()
+            .filter(|j| {
+                j.owner
+                    .as_ref()
+                    .is_some_and(|owner| crate::owner::same_owner_identity(owner, creator))
+            })
             .map(|j| {
                 json!({
                     "id": j.id,
@@ -309,11 +342,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
         no_agent: Option<bool>,
         workdir: Option<&Value>,
     ) -> Result<String, ToolError> {
-        let mut job = self
-            .scheduler
-            .get_job(id)
-            .await
-            .ok_or_else(|| ToolError::ExecutionFailed(format!("cron job not found: {}", id)))?;
+        let (creator, mut job) = self.require_owned_job(id).await?;
 
         if let Some(s) = schedule {
             job.schedule = s.to_string();
@@ -336,12 +365,17 @@ impl CronjobBackend for ScheduledCronjobBackend {
         if let Some(no_agent) = no_agent {
             job.no_agent = no_agent;
         }
+        if (job.no_agent || job.script.is_some()) && !creator.is_local_cli() {
+            return Err(ToolError::InvalidParams(
+                "Script jobs require a local CLI creator".into(),
+            ));
+        }
         if let Some(workdir_update) = parse_workdir_update(workdir)? {
             job.workdir = workdir_update;
         }
         if let Some(context_update) = parse_context_from_update(context_from)? {
             if let Some(ref refs) = context_update {
-                self.validate_context_refs_exist(refs).await?;
+                self.validate_context_refs_exist(refs, creator).await?;
             }
             job.context_from = context_update;
         }
@@ -371,6 +405,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn pause(&self, id: &str) -> Result<String, ToolError> {
+        self.require_owned_job(id).await?;
         self.scheduler
             .pause_job(id)
             .await
@@ -379,6 +414,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn resume(&self, id: &str) -> Result<String, ToolError> {
+        self.require_owned_job(id).await?;
         self.scheduler
             .resume_job(id)
             .await
@@ -387,6 +423,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn remove(&self, id: &str) -> Result<String, ToolError> {
+        self.require_owned_job(id).await?;
         self.scheduler
             .remove_job(id)
             .await
@@ -398,6 +435,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
         if let Some(reason) = &self.run_refusal {
             return Err(ToolError::ExecutionFailed(reason.clone()));
         }
+        self.require_owned_job(id).await?;
         let res = self.scheduler.run_job(id).await.map_err(cron_err_to_tool)?;
         let last_text = res
             .messages
@@ -676,7 +714,10 @@ mod tests {
         let scheduler = backend.scheduler().clone();
 
         let source_id = scheduler
-            .create_job(CronJob::new("0 * * * *", "collect source"))
+            .create_job(
+                CronJob::new("0 * * * *", "collect source")
+                    .with_owner(crate::CronJobOwner::local_cli(vec!["read_file".into()])),
+            )
             .await
             .expect("create source");
 
@@ -847,5 +888,161 @@ mod tests {
             err,
             ToolError::ExecutionFailed(msg) if msg.contains("cron job not found: missing-id")
         ));
+    }
+
+    #[tokio::test]
+    async fn backend_enforces_creator_and_owner_on_all_actions() {
+        let dir = tempdir().unwrap();
+        let scheduler = Arc::new(cron_scheduler_for_data_dir(dir.path().to_owned()));
+        let local = crate::CronJobOwner::local_cli(vec!["read_file".into()]);
+        let alice = crate::CronJobOwner {
+            platform: "telegram".into(),
+            chat_id: Some("100".into()),
+            user_id: Some("1".into()),
+            tool_scope: vec!["read_file".into()],
+        };
+        let bob = crate::CronJobOwner {
+            platform: "telegram".into(),
+            chat_id: Some("200".into()),
+            user_id: Some("2".into()),
+            tool_scope: vec!["read_file".into()],
+        };
+        let alice_other_user = crate::CronJobOwner {
+            platform: "telegram".into(),
+            chat_id: Some("100".into()),
+            user_id: Some("2".into()),
+            tool_scope: vec!["read_file".into()],
+        };
+
+        let local_id = scheduler
+            .create_job(CronJob::new("0 * * * *", "local").with_owner(local.clone()))
+            .await
+            .unwrap();
+        let legacy_id = scheduler
+            .create_job(CronJob::new("0 * * * *", "legacy"))
+            .await
+            .unwrap();
+        let alice_id = scheduler
+            .create_job(CronJob::new("0 * * * *", "alice").with_owner(alice.clone()))
+            .await
+            .unwrap();
+
+        let unbound = ScheduledCronjobBackend::new(scheduler.clone());
+        assert!(unbound.list().await.is_err());
+        assert!(unbound
+            .update(&local_id, None, Some("x"), None, None, None, None, None)
+            .await
+            .is_err());
+        assert!(unbound.pause(&local_id).await.is_err());
+        assert!(unbound.resume(&local_id).await.is_err());
+        assert!(unbound.remove(&local_id).await.is_err());
+        assert!(unbound.run(&local_id).await.is_err());
+
+        let bob_backend = ScheduledCronjobBackend::new(scheduler.clone()).with_creator(bob);
+        let listed: Value = serde_json::from_str(&bob_backend.list().await.unwrap()).unwrap();
+        assert_eq!(listed["count"], 0);
+        for target in [&local_id, &alice_id, &legacy_id] {
+            let expected = format!("cron job not found: {target}");
+            assert!(bob_backend
+                .update(target, None, Some("x"), None, None, None, None, None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains(&expected));
+            assert!(bob_backend.pause(target).await.is_err());
+            assert!(bob_backend.resume(target).await.is_err());
+            assert!(bob_backend.remove(target).await.is_err());
+            assert!(bob_backend.run(target).await.is_err());
+        }
+        assert!(bob_backend
+            .create(
+                "probe",
+                "0 * * * *",
+                "task",
+                None,
+                Some(&json!([local_id])),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not found"));
+
+        let same_chat_backend =
+            ScheduledCronjobBackend::new(scheduler.clone()).with_creator(alice_other_user);
+        let same_chat_list: Value =
+            serde_json::from_str(&same_chat_backend.list().await.unwrap()).unwrap();
+        assert_eq!(same_chat_list["count"], 0);
+        assert!(same_chat_backend.pause(&alice_id).await.is_err());
+
+        let local_backend = ScheduledCronjobBackend::new(scheduler.clone()).with_creator(local);
+        assert!(local_backend
+            .pause(&legacy_id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("cron job not found: {legacy_id}")));
+        assert!(local_backend
+            .pause(&alice_id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("cron job not found: {alice_id}")));
+        let local_list: Value = serde_json::from_str(&local_backend.list().await.unwrap()).unwrap();
+        assert_eq!(local_list["count"], 1);
+        assert_eq!(local_list["jobs"][0]["id"], local_id);
+
+        let alice_backend = ScheduledCronjobBackend::new(scheduler).with_creator(alice);
+        let alice_list: Value = serde_json::from_str(&alice_backend.list().await.unwrap()).unwrap();
+        assert_eq!(alice_list["count"], 1);
+        assert_eq!(alice_list["jobs"][0]["id"], alice_id);
+        assert!(alice_backend
+            .update(
+                &alice_id,
+                None,
+                None,
+                None,
+                Some(&json!([local_id])),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not found"));
+        assert!(alice_backend
+            .update(
+                &alice_id,
+                None,
+                None,
+                None,
+                None,
+                Some("run.sh"),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("local CLI creator"));
+        assert!(alice_backend
+            .update(
+                &alice_id,
+                None,
+                None,
+                None,
+                None,
+                Some("  "),
+                Some(true),
+                None
+            )
+            .await
+            .is_err());
+        assert!(alice_backend.pause(&alice_id).await.is_ok());
+        assert!(alice_backend.resume(&alice_id).await.is_ok());
+        assert!(alice_backend.remove(&alice_id).await.is_ok());
     }
 }

@@ -79,27 +79,36 @@ pub(in crate::lifecycle_guard) fn resolve_lenient(path: &Path) -> PathBuf {
     resolved
 }
 
-/// `C:…`: a drive letter and colon lead the path.
+/// `C:\…`: an ASCII drive letter, colon and separator lead the path.
 fn has_drive_letter(path: &str) -> bool {
-    path.as_bytes().get(1) == Some(&b':')
+    matches!(
+        path.as_bytes(),
+        [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()
+    )
 }
 
 fn has_binary_magic(data: &[u8]) -> bool {
     !data.starts_with(b"#!") && BINARY_MAGICS.iter().any(|magic| data.starts_with(magic))
 }
 
-/// A Windows device-namespace path (`\\.\pipe\x`, `//./pipe/x`, `\\?\` without a drive or
-/// `UNC\`): a pipe or device the file APIs report as a file, whose open can wait or connect to a
-/// server. Verbatim drive and network-share paths are ordinary files.
-pub(in crate::lifecycle_guard) fn is_device_path(path: &Path) -> bool {
-    let text = path.to_string_lossy().replace('/', "\\");
-    text.starts_with(r"\\.\")
-        || text.strip_prefix(r"\\?\").is_some_and(|rest| {
-            !has_drive_letter(rest)
-                && !rest
-                    .get(..4)
-                    .is_some_and(|share| share.eq_ignore_ascii_case(r"UNC\"))
-        })
+/// A Windows device-namespace or UNC network path (`\\.\pipe\x`, `//./pipe/x`,
+/// `\??\...`, `\\??\...`, `\\?\` without `[A-Za-z]:\`, `\\?\UNC\...`,
+/// `\\server\share` or `//server/share` on Windows): probing or opening these
+/// can hang, connect to a device server or trigger outbound SMB authentication.
+/// Verbatim local drive paths (`\\?\C:\x`) stay allowed.
+pub(in crate::lifecycle_guard) fn is_device_or_unc(raw: &str, windows: bool) -> bool {
+    let text = raw.replace('/', "\\");
+    if text.starts_with(r"\\.\") || text.starts_with(r"\??\") || text.starts_with(r"\\??\") {
+        return true;
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return !has_drive_letter(rest);
+    }
+    text.starts_with(r"\\") && (windows || raw.starts_with(r"\\"))
+}
+
+pub(crate) fn is_device_path(path: &Path) -> bool {
+    is_device_or_unc(&path.to_string_lossy(), cfg!(windows))
 }
 
 /// A SQLite database or sidecar, by name.

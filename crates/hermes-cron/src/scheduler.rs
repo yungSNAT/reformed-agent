@@ -771,11 +771,8 @@ impl CronScheduler {
     ///
     /// Validates the job, generates a UUID if needed, computes the next run
     /// time, persists it, and registers it in memory.
-    pub async fn create_job(&self, mut job: CronJob) -> Result<String, CronError> {
-        job.normalize_paths().map_err(CronError::InvalidJob)?;
-        // Validate
-        job.validate().map_err(CronError::InvalidJob)?;
-        crate::lifecycle_guard::check_job(&job)?;
+    pub async fn create_job(&self, job: CronJob) -> Result<String, CronError> {
+        let mut job = prepare_and_check_job_bounded(job).await?;
 
         // Generate UUID if empty
         if job.id.is_empty() {
@@ -839,11 +836,8 @@ impl CronScheduler {
     }
 
     /// Update an existing cron job.
-    pub async fn update_job(&self, id: &str, mut updated: CronJob) -> Result<(), CronError> {
-        updated.normalize_paths().map_err(CronError::InvalidJob)?;
-        // Validate the updated job
-        updated.validate().map_err(CronError::InvalidJob)?;
-        crate::lifecycle_guard::check_job(&updated)?;
+    pub async fn update_job(&self, id: &str, updated: CronJob) -> Result<(), CronError> {
+        let updated = prepare_and_check_job_bounded(updated).await?;
 
         let mut guard = self.current_jobs().await?;
         let existing = guard
@@ -1146,6 +1140,44 @@ impl CronScheduler {
     }
 }
 
+static CHECK_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+async fn prepare_and_check_job_bounded(mut job: CronJob) -> Result<CronJob, CronError> {
+    run_check_bounded(
+        &CHECK_GATE,
+        move || {
+            job.normalize_paths().map_err(CronError::InvalidJob)?;
+            job.validate().map_err(CronError::InvalidJob)?;
+            crate::lifecycle_guard::check_job(&job)?;
+            Ok(job)
+        },
+        std::time::Duration::from_secs(10),
+    )
+    .await
+}
+
+async fn run_check_bounded<T: Send + 'static>(
+    gate: &'static tokio::sync::Semaphore,
+    check: impl FnOnce() -> Result<T, CronError> + Send + 'static,
+    timeout: std::time::Duration,
+) -> Result<T, CronError> {
+    let future = async move {
+        let permit = gate
+            .acquire()
+            .await
+            .map_err(|err| CronError::InvalidJob(format!("cron safety check failed: {err}")))?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            check()
+        })
+        .await
+        .map_err(|err| CronError::InvalidJob(format!("cron safety check failed: {err}")))?
+    };
+    tokio::time::timeout(timeout, future)
+        .await
+        .map_err(|_| CronError::InvalidJob("cron safety check timed out".to_string()))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1153,6 +1185,49 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
     use std::time::Duration as StdDuration;
+
+    #[tokio::test]
+    async fn run_check_bounded_reports_result_panic_and_timeout() {
+        static TEST_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        assert!(
+            run_check_bounded(&TEST_GATE, || Ok(()), StdDuration::from_secs(1))
+                .await
+                .is_ok()
+        );
+        assert!(run_check_bounded(
+            &TEST_GATE,
+            || Err::<(), _>(CronError::InvalidJob("bad".into())),
+            StdDuration::from_secs(1),
+        )
+        .await
+        .is_err());
+        let panicked = run_check_bounded(
+            &TEST_GATE,
+            || -> Result<(), CronError> { panic!("boom") },
+            StdDuration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert!(panicked.to_string().contains("safety check failed"));
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let timed_out = run_check_bounded(
+            &TEST_GATE,
+            move || {
+                let _ = rx.recv();
+                Ok(())
+            },
+            StdDuration::from_millis(20),
+        )
+        .await
+        .unwrap_err();
+        // Second call times out waiting for the held permit without spawning another thread.
+        let queued_timeout = run_check_bounded(&TEST_GATE, || Ok(()), StdDuration::from_millis(20))
+            .await
+            .unwrap_err();
+        drop(tx);
+        assert!(timed_out.to_string().contains("timed out"));
+        assert!(queued_timeout.to_string().contains("timed out"));
+    }
 
     use hermes_core::Message;
     use jiff::SignedDuration;
@@ -1769,9 +1844,10 @@ mod tests {
         let provider = Arc::new(RecordingManagedProvider::default());
         let (scheduler, dir) = make_executor_scheduler_with_provider(executor.clone(), provider);
         let scheduler = Arc::new(scheduler);
-        let backend = ScheduledCronjobBackend::new(scheduler.clone());
+        let owner = crate::CronJobOwner::local_cli(vec!["read_file".into()]);
+        let backend = ScheduledCronjobBackend::new(scheduler.clone()).with_creator(owner.clone());
         let id = scheduler
-            .create_job(CronJob::new("0 * * * *", "Summarise the sample report"))
+            .create_job(CronJob::new("0 * * * *", "Summarise the sample report").with_owner(owner))
             .await
             .unwrap();
 
