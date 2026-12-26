@@ -514,13 +514,14 @@ fn printable(text: &str) -> String {
 /// Whether a gateway owns `home`: its `gateway.lock` is held (one that cannot be tested counts as
 /// held), or a `gateway.pid` file exists, as a run that cannot take the lock still writes one.
 pub(super) fn gateway_owns(home: &Path) -> bool {
-    let pid = match fs::symlink_metadata(hermes_config::gateway_pid_path_in(home)) {
-        Ok(meta) => !meta.is_dir(),
-        Err(err) => err.kind() != io::ErrorKind::NotFound,
-    };
-    #[cfg(unix)]
-    let pid = pid || hermes_desktop_gateway::local::lock_held(home);
-    pid
+    match fs::symlink_metadata(hermes_config::gateway_pid_path_in(home)) {
+        Ok(meta) if !meta.is_dir() => true,
+        Err(err) if err.kind() != io::ErrorKind::NotFound => true,
+        #[cfg(unix)]
+        _ => hermes_desktop_gateway::local::lock_held(home),
+        #[cfg(not(unix))]
+        _ => false,
+    }
 }
 
 /// Why a restore is refused whilst a gateway owns the home, and what to do.

@@ -45,18 +45,17 @@ fn visit_backup_entries<R: std::io::Read>(
     Ok(())
 }
 
-struct DatabaseMember {
+struct BackupFile {
     name: PathBuf,
     is_database: bool,
 }
 
 /// Copy only the compressed bytes read during preflight. A concurrent edit
-/// to the input cannot change the second pass or invalidate its budget. Also
-/// identifies databases and possible recovery files.
+/// to the input cannot change the second pass or invalidate its budget.
 fn checked_backup(
     archive: tar::Archive<BackupReader>,
     limits: RestoreLimits,
-) -> Result<(tar::Archive<BackupReader>, Vec<DatabaseMember>), hermes_core::AgentError> {
+) -> Result<(tar::Archive<BackupReader>, Vec<BackupFile>), hermes_core::AgentError> {
     use std::io::{Read, Seek, Write};
 
     fn with_context<T>(step: &str, result: std::io::Result<T>) -> std::io::Result<T> {
@@ -89,10 +88,10 @@ fn checked_backup(
     visit_backup_entries(&mut check, limits, |mut entry| {
         let name = entry.path().map_err(archive_io_err)?.into_owned();
         if entry.header().entry_type().is_file() {
-            let is_database = is_database(&mut entry).map_err(archive_io_err)?;
-            if is_database || live_files::side_file_owner(&name)?.is_some() {
-                members.push(DatabaseMember { name, is_database });
-            }
+            members.push(BackupFile {
+                name,
+                is_database: is_database(&mut entry).map_err(archive_io_err)?,
+            });
         }
         Ok(())
     })?;
@@ -103,7 +102,7 @@ fn checked_backup(
 
 /// Readies the database each of `members` replaces, before anything is written.
 fn settle_replaced_databases(
-    members: &[DatabaseMember],
+    members: &[BackupFile],
     hermes_dir: &Path,
     external_roots: &ExternalRestoreRoots,
 ) -> Result<(), hermes_core::AgentError> {
@@ -111,8 +110,7 @@ fn settle_replaced_databases(
     else {
         return Ok(());
     };
-    let mut targets = HashSet::new();
-    let mut log_owners = Vec::new();
+    let mut targets = std::collections::HashMap::new();
     for member in members {
         let Some(parsed) = parse_archive_member(&member.name) else {
             continue;
@@ -121,25 +119,22 @@ fn settle_replaced_databases(
             resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, false)
                 .map_err(create_dir_err)?
         {
+            // A partial restore must never pair an incoming log with the old database.
             if let Some((db, _)) = live_files::side_file_owner(&plan.target)? {
-                log_owners.push(db.to_owned());
+                if targets.get(db) != Some(&true) && live_files::is_database_file(db)? {
+                    return Err(hermes_core::AgentError::Config(format!(
+                        "Cannot restore a log for {} without its database first. Nothing was restored.",
+                        db.display()
+                    )));
+                }
             }
-            if member.is_database {
-                targets.insert(plan.target);
+            // Even a plain archive file can replace a database with a live log.
+            if member.is_database || live_files::is_database_file(&plan.target)? {
+                targets.insert(plan.target, member.is_database);
             }
         }
     }
-    // Older archives can contain a database and its log. Never apply a log by itself
-    // to a database that belongs to the destination.
-    for db in log_owners {
-        if !targets.contains(&db) && live_files::is_database_file(&db)? {
-            return Err(hermes_core::AgentError::Config(format!(
-                "Cannot restore a log for {} without its database. Nothing was restored.",
-                db.display()
-            )));
-        }
-    }
-    for target in targets {
+    for target in targets.into_keys() {
         settle_database(&target)?;
     }
     Ok(())
@@ -185,10 +180,10 @@ pub(super) fn restore_backup_archive_with_limits(
     external_roots: &ExternalRestoreRoots,
     limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
-    let (archive, databases) = checked_backup(archive, limits)?;
+    let (archive, files) = checked_backup(archive, limits)?;
     // A gateway can start whilst a large archive is being checked.
     refuse_running_gateway(hermes_dir)?;
-    settle_replaced_databases(&databases, hermes_dir, external_roots)?;
+    settle_replaced_databases(&files, hermes_dir, external_roots)?;
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }
 

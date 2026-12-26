@@ -220,6 +220,17 @@ async fn an_orphan_database_log_cannot_overwrite_a_destination_log() {
         "{error}"
     );
     assert_eq!(std::fs::read(&wal).unwrap(), before);
+    let primary = std::fs::read(&db).unwrap();
+    write_archive(&[
+        ("hermes/sessions.db-wal", &log),
+        ("hermes/sessions.db", &primary),
+    ]);
+    assert!(import()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("without its database first"));
+    assert_eq!(std::fs::read(&wal).unwrap(), before);
     drop(live);
     assert_eq!(notes(&db), ["keep"]);
 
@@ -291,6 +302,28 @@ async fn an_import_changes_nothing_whilst_a_database_it_replaces_is_open() {
         std::fs::read_to_string(home.join("config.yaml")).unwrap(),
         "model: archived\n"
     );
+}
+
+#[tokio::test]
+async fn an_import_cannot_replace_a_live_database_with_a_plain_file() {
+    if !entered("an_import_cannot_replace_a_live_database_with_a_plain_file") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let db = home.join("sessions.db");
+    let live = open_live_db(&db, "keep");
+    let wal = beside(&db, "-wal");
+    let before = std::fs::read(&wal).unwrap();
+    write_archive(&[
+        ("hermes/before.txt", b"earlier member"),
+        ("hermes/sessions.db", b"plain archive file"),
+    ]);
+    let refused = import().await.unwrap_err().to_string();
+    assert!(refused.contains("sessions.db is open"), "{refused}");
+    assert!(!home.join("before.txt").exists());
+    assert_eq!(std::fs::read(&wal).unwrap(), before);
+    drop(live);
+    assert_eq!(notes(&db), ["keep"]);
 }
 
 #[tokio::test]
