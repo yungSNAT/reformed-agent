@@ -1503,6 +1503,18 @@ mod tests {
     }
 
     #[test]
+    fn oversized_board_filename_reports_io_failure_and_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = UltraAutonomyState::new(tmp.path().to_path_buf());
+        let params = json!({"board_id": "a".repeat(4096)});
+        assert!(matches!(
+            create_board(&state, &params),
+            Err(ToolError::ExecutionFailed(_))
+        ));
+        assert_eq!(fs::read_dir(state.boards_dir()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn colliding_board_ids_cannot_read_or_replace_existing_cards() {
         let tmp = tempfile::tempdir().unwrap();
         let state = UltraAutonomyState::new(tmp.path().to_path_buf());
