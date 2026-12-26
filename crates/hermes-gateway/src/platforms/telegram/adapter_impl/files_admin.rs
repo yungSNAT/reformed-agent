@@ -4,10 +4,27 @@ impl TelegramAdapter {
     /// Download a file from Telegram by file_id.
     /// Returns the URL from which the file can be downloaded.
     pub async fn get_file_url(&self, file_id: &str) -> Result<String, GatewayError> {
+        let file_path = self.get_file_path(file_id).await?;
+        Ok(self.file_url(&file_path))
+    }
+
+    /// The download address of a file. It holds the bot token, so keep it out of logs.
+    pub(in super::super) fn file_url(&self, file_path: &str) -> String {
+        let bot = format!("/bot{}", self.config.token);
+        let server = self.api_base.strip_suffix(&bot).unwrap_or(&self.api_base);
+        format!("{server}/file{bot}/{file_path}")
+    }
+
+    pub(in super::super) async fn get_file_path(
+        &self,
+        file_id: &str,
+    ) -> Result<String, GatewayError> {
         let url = format!("{}/getFile", self.api_base);
         let body = serde_json::json!({ "file_id": file_id });
 
-        let resp: TelegramResponse<TelegramFile> = self.post_json(&url, &body).await?;
+        let resp: TelegramResponse<TelegramFile> = self
+            .post_json_with_request_timeout(&url, &body, Some(TELEGRAM_FILE_TIMEOUT))
+            .await?;
 
         let file = resp.result.ok_or_else(|| {
             GatewayError::ConnectionFailed(
@@ -15,14 +32,8 @@ impl TelegramAdapter {
             )
         })?;
 
-        let file_path = file
-            .file_path
-            .ok_or_else(|| GatewayError::ConnectionFailed("File path not available".into()))?;
-
-        Ok(format!(
-            "https://api.telegram.org/file/bot{}/{}",
-            self.config.token, file_path
-        ))
+        file.file_path
+            .ok_or_else(|| GatewayError::ConnectionFailed("File path not available".into()))
     }
 
     // -----------------------------------------------------------------------

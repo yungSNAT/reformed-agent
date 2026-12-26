@@ -40,6 +40,7 @@ impl TelegramAdapter {
             config,
             client,
             api_base,
+            media_cache_dir: hermes_config::hermes_home().join("cache"),
             poll_offset: AtomicI64::new(0),
             stop_signal: Arc::new(Notify::new()),
             backoff_ms: AtomicU64::new(0),

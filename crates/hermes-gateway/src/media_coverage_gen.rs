@@ -331,7 +331,7 @@ async fn media_bytes_use_default_image_hint_and_classify_video_and_documents() {
         assert_eq!(media.media_type, expected_mime);
         assert_eq!(
             media.path.parent(),
-            Some(fixture.path().join(kind).as_path())
+            Some(fixture.path().join(format!("{kind}s")).as_path())
         );
         assert_eq!(fs::read(&media.path).await.unwrap(), data);
     }

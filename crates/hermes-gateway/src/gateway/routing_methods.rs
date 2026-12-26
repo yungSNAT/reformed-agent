@@ -1,16 +1,31 @@
 use super::*;
 
 impl Gateway {
-    pub(super) async fn route_message_once_from_sender(
+    /// Whether this sender may use the bot in this chat. An adapter asks before it
+    /// downloads a file that came with a message; routing makes the same checks.
+    pub async fn admits_sender(&self, incoming: &IncomingMessage, sender: IncomingSender) -> bool {
+        let access_policy = self.platform_access_policy(&incoming.platform).await;
+        self.passes_access_policy(access_policy.as_ref(), incoming, sender)
+            .await
+            && (!incoming.is_dm
+                || self
+                    .dm_manager
+                    .read()
+                    .await
+                    .is_authorized_for_platform(&incoming.platform, &incoming.user_id))
+    }
+
+    fn is_slash_command(incoming: &IncomingMessage, sender: IncomingSender) -> bool {
+        !sender.is_forwarded && incoming.text.trim_start().starts_with('/')
+    }
+
+    async fn passes_access_policy(
         &self,
+        access_policy: Option<&PlatformAccessPolicy>,
         incoming: &IncomingMessage,
         sender: IncomingSender,
-        drain: &mut DrainState,
-    ) -> Result<RouteStep, GatewayError> {
-        let replayed = drain.active_reservation.is_some();
-        let access_policy = self.platform_access_policy(&incoming.platform).await;
-        let is_slash_command = !sender.is_forwarded && incoming.text.trim_start().starts_with('/');
-        if let Some(policy) = access_policy.as_ref() {
+    ) -> bool {
+        if let Some(policy) = access_policy {
             let source_authorized = {
                 let dm_manager = self.dm_manager.read().await;
                 dm_manager.is_authorized_source(
@@ -29,7 +44,7 @@ impl Gateway {
                         chat_id = incoming.chat_id,
                         "Group message denied: channel is ignored by platform policy"
                     );
-                    return Ok(RouteStep::Done);
+                    return false;
                 }
                 if !policy.is_channel_allowed(&incoming.chat_id) {
                     debug!(
@@ -37,7 +52,7 @@ impl Gateway {
                         chat_id = incoming.chat_id,
                         "Group message denied: channel not in platform allowlist"
                     );
-                    return Ok(RouteStep::Done);
+                    return false;
                 }
                 match policy.group_mode {
                     GroupAccessMode::Disabled => {
@@ -46,7 +61,7 @@ impl Gateway {
                             user_id = incoming.user_id,
                             "Group traffic denied by platform policy"
                         );
-                        return Ok(RouteStep::Done);
+                        return false;
                     }
                     GroupAccessMode::Allowlist => {
                         if !bypasses_user_allowlist
@@ -60,13 +75,13 @@ impl Gateway {
                                 user_id = incoming.user_id,
                                 "Group message denied: user not in allowlist"
                             );
-                            return Ok(RouteStep::Done);
+                            return false;
                         }
                     }
                     GroupAccessMode::Open => {}
                 }
             }
-            if is_slash_command
+            if Self::is_slash_command(incoming, sender)
                 && policy.slash_requires_allowlist
                 && policy.has_allowlist()
                 && !bypasses_user_allowlist
@@ -79,8 +94,26 @@ impl Gateway {
                     user_id = incoming.user_id,
                     "Slash command denied: user not in platform allowlist"
                 );
-                return Ok(RouteStep::Done);
+                return false;
             }
+        }
+        true
+    }
+
+    pub(super) async fn route_message_once_from_sender(
+        &self,
+        incoming: &IncomingMessage,
+        sender: IncomingSender,
+        drain: &mut DrainState,
+    ) -> Result<RouteStep, GatewayError> {
+        let replayed = drain.active_reservation.is_some();
+        let access_policy = self.platform_access_policy(&incoming.platform).await;
+        let is_slash_command = Self::is_slash_command(incoming, sender);
+        if !self
+            .passes_access_policy(access_policy.as_ref(), incoming, sender)
+            .await
+        {
+            return Ok(RouteStep::Done);
         }
 
         // Recorded before the mute check, so a message dropped whilst muted is

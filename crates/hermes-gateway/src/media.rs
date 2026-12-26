@@ -589,15 +589,16 @@ impl MediaCache {
             })
             .unwrap_or_else(|| "application/octet-stream".to_string());
 
-        let kind = if mime.starts_with("image/") {
+        // The folders that media delivery trusts, so the agent can send a file back.
+        let (kind, folder) = if mime.starts_with("image/") {
             if !looks_like_image(data, &mime) {
                 return Ok(None);
             }
-            "image"
+            ("image", "images")
         } else if mime.starts_with("audio/") {
-            "audio"
+            ("audio", "audio")
         } else if mime.starts_with("video/") {
-            "video"
+            ("video", "videos")
         } else if document_mime_supported(&mime)
             || ext
                 .as_deref()
@@ -605,12 +606,14 @@ impl MediaCache {
                 .map(document_mime_supported)
                 .unwrap_or(false)
         {
-            "document"
+            ("document", "documents")
         } else {
             return Ok(None);
         };
 
-        let path = self.write_bytes_to_cache(kind, data, &display_name).await?;
+        let path = self
+            .write_bytes_to_cache(folder, data, &display_name)
+            .await?;
         Ok(Some(CachedMedia {
             kind: kind.to_string(),
             media_type: mime,
