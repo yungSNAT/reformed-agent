@@ -220,6 +220,18 @@ def cmd_search_issues(args: argparse.Namespace) -> None:
     emit(gql(q, {"term": args.query, "first": args.limit}).get("searchIssues", {}).get("nodes", []))
 
 
+def _resolve_choice(collection: str, name: str, flag: str) -> str:
+    # Two exact matches are enough to reject an ambiguous choice.
+    query = f"""query($name: String!) {{
+      {collection}(first: 2, filter: {{name: {{eq: $name}}}}) {{ nodes {{ id }} }}
+    }}"""
+    matches = (gql(query, {"name": name}).get(collection) or {}).get("nodes") or []
+    if len(matches) != 1 or not matches[0] or not matches[0].get("id"):
+        sys.stderr.write(f"{flag} must match exactly one name: {name!r}\n")
+        sys.exit(1)
+    return matches[0]["id"]
+
+
 def cmd_create_issue(args: argparse.Namespace) -> None:
     tid = _resolve_team_id(args.team)
     if not tid:
@@ -232,7 +244,10 @@ def cmd_create_issue(args: argparse.Namespace) -> None:
         inp["priority"] = args.priority
     if args.parent:
         inp["parentId"] = args.parent
-    # TODO: label + assignee name->id lookup (omitted for v1 brevity)
+    if args.label is not None:
+        inp["labelIds"] = [_resolve_choice("issueLabels", args.label, "--label")]
+    if args.assignee is not None:
+        inp["assigneeId"] = _resolve_choice("users", args.assignee, "--assignee")
 
     q = """mutation($input: IssueCreateInput!) {
       issueCreate(input: $input) {

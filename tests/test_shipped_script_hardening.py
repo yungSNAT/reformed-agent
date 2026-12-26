@@ -602,6 +602,33 @@ class FalProviderTests(unittest.TestCase):
         self.assertEqual(result["model"], "chosen")
 
 
+class LinearCreateTests(unittest.TestCase):
+    def test_create_resolves_names_and_refuses_missing_or_ambiguous_choices(self):
+        api = _load("skills/productivity/linear/scripts/linear_api.py")
+        argv = ["create-issue", "--team", "ENG", "--title", "Example"]
+        options = ["--label", "Bug", "--assignee", "Alex"]
+        teams = {"teams": {"nodes": [{"key": "ENG", "name": "Engineering", "id": "team"}]}}
+        label = {"issueLabels": {"nodes": [{"id": "label"}]}}
+        user = {"users": {"nodes": [{"id": "user"}]}}
+        api.emit = mock.Mock()
+        api.gql = mock.Mock(side_effect=[teams, label, user, {"issueCreate": {}}, teams, {"issueCreate": {}}])
+        api.main(argv + options)
+        calls = api.gql.call_args_list
+        self.assertEqual(calls[1].args[1], {"name": "Bug"})
+        self.assertEqual(calls[2].args[1], {"name": "Alex"})
+        fields = {"teamId": "team", "title": "Example"}
+        self.assertEqual(calls[3].args[1]["input"], {**fields, "labelIds": ["label"], "assigneeId": "user"})
+        api.main(argv)
+        self.assertEqual(api.gql.call_args.args[1]["input"], fields)
+        for flag, kind, nodes in [("--label", "issueLabels", []), ("--assignee", "users", [{"id": "a"}, {"id": "b"}])]:
+            api.gql = mock.Mock(side_effect=[teams, {kind: {"nodes": nodes}}])
+            with self.subTest(flag=flag), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit):
+                    api.main(argv + [flag, "Example"])
+                self.assertIn(flag, err.getvalue())
+                self.assertFalse(any("issueCreate" in call.args[0] for call in api.gql.call_args_list))
+
+
 class MementoTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
