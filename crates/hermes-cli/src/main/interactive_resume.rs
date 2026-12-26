@@ -298,6 +298,10 @@ async fn run_kanban(cli: Cli, args: Vec<String>) -> Result<(), AgentError> {
                 .map_err(|error| AgentError::Config(error.to_string()))?;
             hermes_cli::kanban::specify_kanban(rest, &config).await?
         }
+        [action, rest @ ..] if action.eq_ignore_ascii_case("view") => {
+            hermes_cli::kanban::check_cli_verb("view").map_err(AgentError::Config)?;
+            return hermes_cli::kanban::run_kanban_view_cli(rest);
+        }
         _ => hermes_cli::commands::run_kanban_command(&arg_refs)?,
     };
     println!("{output}");

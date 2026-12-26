@@ -362,11 +362,12 @@ pub fn check_cli_verb(action: &str) -> Result<(), String> {
 }
 
 fn check_cli_verb_with(action: &str, in_worker_tree: bool) -> Result<(), String> {
-    const WORKER_TREE_VERBS: [&str; 9] = [
+    const WORKER_TREE_VERBS: [&str; 10] = [
         "status",
         "show",
         "boards",
         "list",
+        "view",
         "attachments",
         "help",
         "done",
