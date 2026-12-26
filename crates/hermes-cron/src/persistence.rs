@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Job persistence layer for the cron scheduler.
 //!
 //! Provides a trait for persisting cron jobs and a file-based implementation

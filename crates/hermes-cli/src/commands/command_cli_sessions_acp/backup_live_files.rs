@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What holds only whilst a home's processes run: the databases they have open, the logs they
 //! add to and the files that mark them as running.
 

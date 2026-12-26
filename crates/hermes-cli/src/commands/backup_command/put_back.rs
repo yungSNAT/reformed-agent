@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/backup snapshot restore`: the checks, then staging and moving the files in.
 
 use std::collections::HashMap;

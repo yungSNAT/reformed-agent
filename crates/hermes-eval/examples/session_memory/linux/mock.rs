@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The mock provider: chat completions by session, 404 for anything else.
 
 use serde_json::{json, Value};

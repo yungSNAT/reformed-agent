@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::multiplex::{
     profile_is_parked, profile_is_standalone, profiles_to_serve, ServedSet, PARKED_MARKER,

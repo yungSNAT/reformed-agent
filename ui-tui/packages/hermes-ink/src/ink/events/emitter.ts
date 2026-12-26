@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { EventEmitter as NodeEventEmitter } from 'events'
 
 import { Event } from './event.js'

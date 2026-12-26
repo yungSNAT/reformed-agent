@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Environment helper shared by this crate's tests.
 
 /// Take this after the managed gateway lock and before creating any environment guards.

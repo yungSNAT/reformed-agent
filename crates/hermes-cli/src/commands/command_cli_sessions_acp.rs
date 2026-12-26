@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const CLI_SESSIONS_ACTIONS: &str =
     "list, export, delete, prune, optimize, repair, stats, rename, browse";
 

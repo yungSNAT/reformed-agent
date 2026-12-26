@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `model.save_key` refused because start-up skipped the administrator's managed `config.yaml`,
 //! which has since been repaired: a later configuration load in the process, as a turn's first
 //! URL check makes, applies the repaired file and must not let the save through. Its own test

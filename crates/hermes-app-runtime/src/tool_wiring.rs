@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool wiring shared by every host that runs agent turns: the bridge from
 //! the tool registry to the agent's registry, and the terminal's approval
 //! binding.

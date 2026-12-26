@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Connects the platform's battery source to the fixture-tested decoders.
 
 use super::Reading;

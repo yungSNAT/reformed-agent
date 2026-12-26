@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Matrix Client-Server API adapter.
 //!
 //! Full-featured adapter supporting messaging, media, sync loop with exponential

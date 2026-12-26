@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cryptographically authenticated skill provenance attestations (Ed25519).
 //!
 //! `VerifiedSkillProvenance` has strictly private fields and can ONLY be constructed

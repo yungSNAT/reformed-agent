@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `local::query`, the client `reformed webapp` uses: one control request to the runtime serving a
 //! home, with the checks `gateway ensure` makes before it trusts the socket. Every refusal here is
 //! an access boundary: the Webapp's verbs mint browser sign-in links.

@@ -30,9 +30,9 @@ This forces screenshot mode regardless of the binary. Screenshot mode is slightl
 **Fix (prevent — recommended):** install `chrome-headless-shell` so the engine can use the fast BeginFrame path:
 
 ```bash
-npx puppeteer browsers install chrome-headless-shell
-# or let the CLI do it
-npx hyperframes browser --install
+hyperframes browser ensure
+# or, using the installed copy directly before adding it to PATH:
+"${HYPERFRAMES_PREFIX:-${HERMES_HOME:-$HOME/.hermes}/tools/hyperframes}/node_modules/.bin/hyperframes" browser ensure
 ```
 
 `scripts/setup.sh` runs this automatically.
@@ -42,9 +42,9 @@ npx hyperframes browser --install
 **Cause:** the resolved browser is system Chrome (e.g., `/usr/bin/google-chrome`) and doesn't support the BeginFrame path, but auto-detect also missed it (older `hyperframes` version).
 
 **Fix:**
-1. Check which binary is being used: `npx hyperframes browser --path`
+1. Check which binary is being used: `npx hyperframes browser path`
 2. If it's system Chrome, either:
-   - Install `chrome-headless-shell`: `npx hyperframes browser --install`, OR
+   - Install `chrome-headless-shell`: `npx hyperframes browser ensure`, OR
    - Set the escape hatch: `export PRODUCER_FORCE_SCREENSHOT=true`, OR
    - Upgrade: `npx hyperframes upgrade -y`
 

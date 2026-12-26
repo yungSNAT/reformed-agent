@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The probe's stdout pipe on Windows. The mutation job runs on Linux, where this file is not
 //! compiled, so `desktop/.cargo/mutants.toml` excludes it.
 

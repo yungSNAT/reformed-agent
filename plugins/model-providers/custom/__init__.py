@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Custom / Ollama (local) provider profile.
 
 Covers any endpoint registered as provider="custom", including local

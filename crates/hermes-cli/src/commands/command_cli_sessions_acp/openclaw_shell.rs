@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Turns OpenClaw off in shell start-up files for `claw cleanup`.
 
 use std::path::{Path, PathBuf};

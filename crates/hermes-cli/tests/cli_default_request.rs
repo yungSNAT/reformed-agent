@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The size of the first model request an unconfigured command line sends.
 
 #[path = "support/cli_output.rs"]

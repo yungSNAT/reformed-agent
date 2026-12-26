@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! TCP and platform-verified TLS line I/O loop for the pure-Rust IRC adapter.
 
 use std::io::{ErrorKind, Read, Write};

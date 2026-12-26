@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Discord Message object.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DiscordMessage {

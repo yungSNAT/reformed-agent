@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #![no_main]
 //! A webhook request, as it arrives from the network, and a route's prompt template.
 //!

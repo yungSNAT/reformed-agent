@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's `gateway.sock`, with the legacy desktop's owner and mode checks.
 
 use std::net::SocketAddr;

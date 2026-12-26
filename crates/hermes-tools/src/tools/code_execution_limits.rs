@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Timeout validation, dynamic schema limit formatting, and tool-call budget tracking.
 
 use serde_json::{json, Map, Value};

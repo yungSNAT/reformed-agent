@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::client::make_managed_client;
 use hermes_core::{JsonSchema, ToolError, ToolHandler, ToolSchema};

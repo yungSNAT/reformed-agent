@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::env::VarError;
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};

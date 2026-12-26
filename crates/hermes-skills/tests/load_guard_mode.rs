@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `HERMES_SKILL_LOAD_GUARD_MODE` governs scanning of skills loaded from disk
 //! and leaves install and creation scanning on `HERMES_SKILL_GUARD_MODE`.
 //!

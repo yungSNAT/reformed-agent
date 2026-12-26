@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Allowlist-aware Slack thread, reply, and channel context construction.
 //!
 //! Messages authored by senders outside the configured allowlist (or by unknown

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """MiniMax provider profiles (international + China).
 
 Both use anthropic_messages api_mode — their inference_base_url

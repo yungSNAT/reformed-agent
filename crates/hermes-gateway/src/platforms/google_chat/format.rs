@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Google Chat text formatting and resource-name / endpoint validation.
 //!
 //! Converts standard Markdown to Google Chat's dialect (`*bold*`, `_italic_`,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Premium TTS (ElevenLabs).
 //!
 //! Directly dispatches to [`crate::backends::tts::MultiTtsBackend`]'s

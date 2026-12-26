@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Where a Qwen sign-in chats when no address is saved. It has a file, and so a process, of its own
 //! because it sets the proxy for the whole process.
 

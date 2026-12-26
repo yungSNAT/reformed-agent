@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Integration tests for FileMemoryBackend write barriers (secrets &
 //! recalled-memory echoes) and confirmed-delivery freshness invariants.
 

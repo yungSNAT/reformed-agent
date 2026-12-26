@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Model, default and provider key replies of the mock gateway.
 
 use futures_util::SinkExt;

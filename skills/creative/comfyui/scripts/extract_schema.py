@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """
 extract_schema.py — Analyze a ComfyUI API-format workflow and extract
 controllable parameters.

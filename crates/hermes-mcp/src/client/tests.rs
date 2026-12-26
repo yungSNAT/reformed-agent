@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     cache_mcp_image_block, is_stale_transport_error, mcp_call_timeout_duration,
     mcp_input_schema_to_json_schema, mcp_keepalive_interval_duration, validate_mcp_server_config,
@@ -18,6 +21,7 @@ mod manager_contract;
 mod mcp_tool_filter_tests;
 mod resource_prompt_tools_tests;
 mod security_w2_tests;
+mod stdio_restart_tests;
 
 struct FakeTransport {
     responses: VecDeque<serde_json::Value>,
@@ -815,26 +819,42 @@ async fn a_replaced_server_that_never_closes_does_not_hold_up_its_replacement() 
     assert!(manager.is_connected("srv"));
 }
 
+struct RejectReconnect(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl crate::auth::McpAuthProvider for RejectReconnect {
+    async fn get_token(&self) -> Result<String, McpError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(McpError::ConnectionError(
+            "fixture authentication is unavailable".to_string(),
+        ))
+    }
+
+    fn provider_type(&self) -> &str {
+        "fixture"
+    }
+}
+
+async fn assert_backoff_waits(
+    manager: &McpManager,
+    reconnect_attempts: &std::sync::atomic::AtomicUsize,
+) {
+    for (attempts, wait) in (2..).zip([5, 10, 20, 40, 80, 160, 300, 300]) {
+        tokio::time::sleep(
+            std::time::Duration::from_secs(wait) - std::time::Duration::from_millis(1),
+        )
+        .await;
+        assert_eq!(reconnect_attempts.load(Ordering::SeqCst), attempts - 1);
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert_eq!(reconnect_attempts.load(Ordering::SeqCst), attempts);
+        assert!(!manager.is_connected("srv"));
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn manager_marks_server_unavailable_after_one_failed_keepalive_reconnect() {
+async fn manager_hides_a_server_that_went_down_and_keeps_trying_to_reach_it() {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
-
-    struct RejectReconnect(Arc<AtomicUsize>);
-
-    #[async_trait]
-    impl crate::auth::McpAuthProvider for RejectReconnect {
-        async fn get_token(&self) -> Result<String, McpError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(McpError::ConnectionError(
-                "fixture authentication is unavailable".to_string(),
-            ))
-        }
-
-        fn provider_type(&self) -> &str {
-            "fixture"
-        }
-    }
 
     let mut transport = no_tools_server();
     transport
@@ -873,9 +893,8 @@ async fn manager_marks_server_unavailable_after_one_failed_keepalive_reconnect()
     assert!(!manager.clients["srv"].available.load(Ordering::SeqCst));
     assert!(!manager.is_connected("srv"));
 
-    tokio::time::sleep(interval * 2).await;
+    assert_backoff_waits(&manager, &reconnect_attempts).await;
     assert_eq!(pings(), 2);
-    assert_eq!(reconnect_attempts.load(Ordering::SeqCst), 1);
     manager
         .disconnect("srv")
         .await
@@ -1618,4 +1637,76 @@ fn cache_mcp_image_block_rejects_unusable_payloads_and_an_unavailable_cache() {
     let item = json!({"type": "image", "data": FIXTURE_PNG});
     assert!(cache_mcp_image_block(&item, &cache).is_none());
     assert_eq!(std::fs::read(&cache).unwrap(), b"Existing notes");
+}
+
+#[tokio::test(start_paused = true)]
+async fn keepalive_survives_manager_drop_while_client_held_and_stops_when_released() {
+    let mut transport = no_tools_server();
+    transport
+        .responses
+        .push_back(json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+    let sent = Arc::clone(&transport.sent);
+    let config = McpServerConfig::http("http://127.0.0.1:9/mcp")
+        .with_keepalive_interval(MIN_MCP_KEEPALIVE_INTERVAL_SECS);
+    let interval = mcp_keepalive_interval_duration(&config);
+    let mut manager = McpManager::new(Arc::new(hermes_tools::ToolRegistry::new()));
+    manager
+        .connect_with_transport_for_test("srv", config.clone(), Box::new(transport))
+        .await
+        .expect("connect");
+    let held_client = Arc::clone(&manager.clients["srv"].client);
+    drop(manager);
+
+    let count_pings = |log: &Arc<std::sync::Mutex<Vec<serde_json::Value>>>| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "ping")
+            .count()
+    };
+    tokio::time::sleep(interval + std::time::Duration::from_millis(1)).await;
+    assert_eq!(count_pings(&sent), 1);
+    drop(held_client);
+    tokio::time::sleep(interval + std::time::Duration::from_millis(1)).await;
+    assert_eq!(count_pings(&sent), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keepalive_stops_on_manager_drop_when_no_external_owner_exists() {
+    let config = McpServerConfig::http("http://127.0.0.1:9/mcp")
+        .with_keepalive_interval(MIN_MCP_KEEPALIVE_INTERVAL_SECS);
+    let interval = mcp_keepalive_interval_duration(&config);
+    let transport = no_tools_server();
+    let sent = Arc::clone(&transport.sent);
+    let mut manager = McpManager::new(Arc::new(hermes_tools::ToolRegistry::new()));
+    manager
+        .connect_with_transport_for_test("solo", config, Box::new(transport))
+        .await
+        .expect("connect solo");
+    drop(manager);
+    tokio::time::sleep(interval + std::time::Duration::from_millis(1)).await;
+    assert_eq!(
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "ping")
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn receive_legacy_response_rejects_non_object_json_instead_of_looping() {
+    let mut transport = no_tools_server();
+    transport.responses.push_back(serde_json::Value::Null);
+    let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
+    client
+        .finish_connect_with_transport(Box::new(transport))
+        .await
+        .expect("connect");
+    let err = client.keepalive_probe().await.unwrap_err();
+    assert!(
+        matches!(err, McpError::Protocol { code: -32600, .. }),
+        "expected protocol error on non-object JSON, got {err:?}"
+    );
 }

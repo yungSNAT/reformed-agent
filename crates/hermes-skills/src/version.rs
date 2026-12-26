@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill versioning: hash-based version computation and comparison.
 
 use std::cmp::Ordering;

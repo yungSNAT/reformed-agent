@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{handle_cli_memory, handle_cli_plugins, MemorySetupCliOptions};
 use hermes_core::AgentError;
 use std::{env, fs, path::Path, process::Command};

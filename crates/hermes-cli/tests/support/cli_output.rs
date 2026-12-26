@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runs an isolated CLI command under a deadline, for the CLI auth tests, which include this
 //! file with `#[path]`.
 #![allow(dead_code)]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn local_stream_adapter(server: String) -> NtfyAdapter {
     let mut config = test_config(server);
     config.token = Some("local-notification-fixture".into());

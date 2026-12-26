@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::commands::{
     hash_installed_skill_dir, hash_skill_bundle, install_skill_files, read_skills_hub_lock,

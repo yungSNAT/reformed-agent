@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway slash command handler.
 //!
 //! Processes user-issued slash commands from messaging platforms

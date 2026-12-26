@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/init`: the prompt that asks the agent to write or update the project's
 //! AGENTS.md (upstream `hermes_cli/init_command.py`).
 

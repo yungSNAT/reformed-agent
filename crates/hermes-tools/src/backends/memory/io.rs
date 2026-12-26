@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Checked target resolution, bounded regular-file reads, and owner-only drift
 //! backups for `FileMemoryBackend`.
 

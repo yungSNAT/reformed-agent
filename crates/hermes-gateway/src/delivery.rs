@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Delivery queue and router for deferred platform sends.
 //!
 //! Provides a `DeliveryQueue` for queuing messages, a `DeliveryTarget`

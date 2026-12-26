@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{io, spawn_locked, Child, Command, ProcessTree};
 
 /// Supervised gateways start local commands in their own process groups. Give

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("app_impl/session_snapshots.rs");
 include!("app_impl/objective_runtime.rs");
 include!("app_impl/auth_context.rs");

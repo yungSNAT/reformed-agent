@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 {
             println!("Checking for skill updates...\n");
             if !skills_dir.exists() {
