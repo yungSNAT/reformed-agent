@@ -282,6 +282,21 @@ fn render_run(out: &mut String, run: &Run, depth: &mut [usize; 3]) {
     }
 }
 
+fn new_emphasis_run(text: &str, at: usize, mark: char, width: usize, after: Option<char>) -> Run {
+    Run {
+        mark,
+        width,
+        left: width,
+        can_open: after.is_some_and(|c| !c.is_whitespace()),
+        can_close: text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace()),
+        closes: Vec::new(),
+        opens: Vec::new(),
+    }
+}
+
 fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
     let mut tokens = Vec::new();
     let mut runs = Vec::new();
@@ -310,18 +325,7 @@ fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
         } else if c == '*' || (c == '~' && width == 2) {
             tokens.push(Token::Ready(std::mem::take(&mut ready)));
             tokens.push(Token::Run(runs.len()));
-            runs.push(Run {
-                mark: c,
-                width,
-                left: width,
-                can_open: after.is_some_and(|c| !c.is_whitespace()),
-                can_close: text[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| !c.is_whitespace()),
-                closes: Vec::new(),
-                opens: Vec::new(),
-            });
+            runs.push(new_emphasis_run(text, at, c, width, after));
             at += width;
         } else {
             for _ in 0..width {

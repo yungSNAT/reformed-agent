@@ -164,6 +164,7 @@ async fn the_learned_name_is_used_wherever_the_bot_looks_for_itself() {
     adapter.get_updates().await.expect("updates");
     assert!(!adapter.should_process_message(&own, false));
     assert!(adapter.is_reply_to_bot(&reply));
+    assert!(adapter.is_mentioned_in("@mybot"));
     assert!(adapter.is_mentioned_in("hello @MyBot"));
     assert!(adapter.is_mentioned_in("hello @mybot"));
     assert!(!adapter.is_mentioned_in("hello @MyBotHelper"));
@@ -175,12 +176,16 @@ async fn the_learned_name_is_used_wherever_the_bot_looks_for_itself() {
         adapter.strip_mention("@MyBotHelper hello"),
         "@MyBotHelper hello"
     );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn blank_configured_username_ignores_bare_at_until_get_me_runs() {
     assert_eq!(TelegramAdapter::clean_bot_username("@ mybot"), None);
     assert_eq!(TelegramAdapter::clean_bot_username("my bot"), None);
     assert_eq!(TelegramAdapter::clean_bot_username("@ @"), None);
 
-    // A blank configured username does not prevent learning from getMe, and does
-    // not match a lone `@` before getMe runs.
+    let server = MockServer::start().await;
     let blank_cfg = self::adapter(
         &server,
         json!({"bot_username": " @ ", "require_mention": true}),

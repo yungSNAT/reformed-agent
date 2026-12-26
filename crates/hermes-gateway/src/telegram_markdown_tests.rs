@@ -220,6 +220,13 @@ fn split_telegram_markdown_v2_bounds_escaped_utf16_length() {
     let fenced_chunks = split_telegram_markdown_v2(fenced, 8);
     assert!(fenced_chunks.len() >= 2);
 
-    // Unclosed star-run fallback exercises opener_slot handling.
+    // Exact max_utf16 boundary does not over-split, and max_utf16=1 terminates on escaped chars.
+    assert_eq!(split_telegram_markdown_v2("....", 8), vec!["...."]);
+    assert_eq!(split_telegram_markdown_v2("....", 7), vec!["..", ".."]);
+    assert_eq!(split_telegram_markdown_v2("..", 1), vec![".", "."]);
+
+    // CommonMark rule-of-three multiple-of-3 width and multi-opener triple-closer stack cases.
     assert_eq!(to_telegram_markdown_v2("*a**"), "_a_\\*");
+    assert_eq!(to_telegram_markdown_v2("**a***b***"), "*a*_*b*_");
+    assert_eq!(to_telegram_markdown_v2("**a *b *c***"), "*a \\*b _c_*");
 }

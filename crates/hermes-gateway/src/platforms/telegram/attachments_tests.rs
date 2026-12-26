@@ -230,6 +230,33 @@ async fn the_agent_gets_the_path_of_sent_documents() {
     }
 }
 
+async fn assert_sender_admission(
+    settings: Value,
+    policy: Option<&PlatformAccessPolicy>,
+    chat: &Value,
+    from: &Value,
+    admitted: bool,
+) {
+    let bot = Fixture::new(settings.clone()).await;
+    let policies: HashMap<_, _> = policy
+        .map(|policy| ("telegram".to_string(), policy.clone()))
+        .into_iter()
+        .collect();
+    bot.gateway.set_platform_access_policies(policies).await;
+    let download = ResponseTemplate::new(200).set_body_bytes(b"\xff\xd8\xff".as_slice());
+    bot.serve_file("f1", "photos/file_1.jpg", download).await;
+    let prompts = bot
+        .receive(message(
+            1,
+            json!({"photo": photo("f1"), "chat": chat, "from": from}),
+        ))
+        .await;
+    let case = format!("{settings} {policy:?} {chat} {from}");
+    assert_eq!(prompts.len(), usize::from(admitted), "{case}");
+    assert_eq!(bot.requests().await, 2 * usize::from(admitted), "{case}");
+    assert_eq!(bot.home.path().join("cache").exists(), admitted, "{case}");
+}
+
 #[tokio::test]
 async fn a_file_is_not_fetched_for_a_sender_who_may_not_use_the_bot() {
     let stranger = json!({"id": 7, "is_bot": false});
@@ -260,24 +287,7 @@ async fn a_file_is_not_fetched_for_a_sender_who_may_not_use_the_bot() {
         ),
         (json!({"require_mention": true}), None, &group, &user, false),
     ] {
-        let bot = Fixture::new(settings.clone()).await;
-        let policies: HashMap<_, _> = policy
-            .map(|policy| ("telegram".to_string(), policy.clone()))
-            .into_iter()
-            .collect();
-        bot.gateway.set_platform_access_policies(policies).await;
-        let download = ResponseTemplate::new(200).set_body_bytes(b"\xff\xd8\xff".as_slice());
-        bot.serve_file("f1", "photos/file_1.jpg", download).await;
-        let prompts = bot
-            .receive(message(
-                1,
-                json!({"photo": photo("f1"), "chat": chat, "from": from}),
-            ))
-            .await;
-        let case = format!("{settings} {policy:?} {chat} {from}");
-        assert_eq!(prompts.len(), usize::from(admitted), "{case}");
-        assert_eq!(bot.requests().await, 2 * usize::from(admitted), "{case}");
-        assert_eq!(bot.home.path().join("cache").exists(), admitted, "{case}");
+        assert_sender_admission(settings, policy, chat, from, admitted).await;
     }
 }
 
@@ -418,6 +428,11 @@ async fn invalid_images_and_svgs_are_rejected() {
             b"<svg onload=alert(1)/>".as_slice(),
         ),
         (
+            "svg-plain",
+            "documents/evil.svg",
+            b"<svg onload=alert(1)/>".as_slice(),
+        ),
+        (
             "fake-img-doc",
             "documents/fake.png",
             b"plain text".as_slice(),
@@ -431,27 +446,71 @@ async fn invalid_images_and_svgs_are_rejected() {
         .await;
     }
 
+    for (update_id, payload, kind) in [
+        (1, json!({"photo": photo("fake-photo")}), "photo"),
+        (
+            2,
+            json!({"document": {"file_id": "svg-doc", "file_name": "icon.bin", "mime_type": "IMAGE/SVG+XML; charset=utf-8"}}),
+            "document",
+        ),
+        (
+            3,
+            json!({"document": {"file_id": "svg-plain", "file_name": "evil.svg", "mime_type": "text/plain"}}),
+            "document",
+        ),
+        (
+            4,
+            json!({"document": {"file_id": "fake-img-doc", "file_name": "fake.png"}}),
+            "document",
+        ),
+    ] {
+        assert_eq!(
+            bot.receive(message(update_id, payload)).await,
+            [format!(
+                "[The user sent a {kind}, but it could not be downloaded.]"
+            )]
+        );
+    }
+    assert!(!bot.home.path().join("cache/images").exists());
+    assert!(!bot.home.path().join("cache/documents").exists());
+}
+
+#[tokio::test]
+async fn unsafe_paths_and_cache_errors_fail_cleanly() {
+    let mut bot = Fixture::new(json!({})).await;
+    // Unsafe path from getFile fails file_url validation inside store_attachment.
+    bot.serve_file("bad-path", "../secret.png", ResponseTemplate::new(200))
+        .await;
     assert_eq!(
-        bot.receive(message(1, json!({"photo": photo("fake-photo")})))
+        bot.receive(message(1, json!({"photo": photo("bad-path")})))
             .await,
         ["[The user sent a photo, but it could not be downloaded.]"]
     );
-    let svg_doc = json!({
-        "file_id": "svg-doc",
-        "file_name": "icon.bin",
-        "mime_type": "IMAGE/SVG+XML; charset=utf-8"
-    });
+
+    // A regular file at media_cache_dir forces MediaCache::new to error.
+    let blocker = bot.home.path().join("not-a-dir");
+    std::fs::write(&blocker, b"file").unwrap();
+    bot.adapter.media_cache_dir = blocker;
+    bot.serve_file(
+        "p2",
+        "photos/p2.jpg",
+        ResponseTemplate::new(200).set_body_bytes(b"\xff\xd8\xff\xe0".as_slice()),
+    )
+    .await;
     assert_eq!(
-        bot.receive(message(2, json!({"document": svg_doc}))).await,
-        ["[The user sent a document, but it could not be downloaded.]"]
+        bot.receive(message(2, json!({"photo": photo("p2")}))).await,
+        ["[The user sent a photo, but it could not be downloaded.]"]
     );
-    let fake_doc = json!({"file_id": "fake-img-doc", "file_name": "fake.png"});
+
+    // A regular file blocking cache/images forces cache_media_bytes to error.
+    let broken_cache = bot.home.path().join("broken-cache");
+    std::fs::create_dir_all(&broken_cache).unwrap();
+    std::fs::write(broken_cache.join("images"), b"file").unwrap();
+    bot.adapter.media_cache_dir = broken_cache;
     assert_eq!(
-        bot.receive(message(3, json!({"document": fake_doc}))).await,
-        ["[The user sent a document, but it could not be downloaded.]"]
+        bot.receive(message(3, json!({"photo": photo("p2")}))).await,
+        ["[The user sent a photo, but it could not be downloaded.]"]
     );
-    assert!(!bot.home.path().join("cache/images").exists());
-    assert!(!bot.home.path().join("cache/documents").exists());
 }
 
 #[tokio::test]

@@ -183,13 +183,21 @@ impl TelegramAdapter {
             .map_err(GatewayError::ConnectionFailed)?;
 
         let name = safe_file_name(attachment.file_name.unwrap_or(&file_path));
+        let expects_image = expects_image_attachment(attachment, &name);
+        let mime = if expects_image {
+            attachment
+                .mime_type
+                .filter(|m| m.trim().to_ascii_lowercase().starts_with("image/"))
+        } else {
+            attachment.mime_type
+        };
         let cache = self.media_cache()?;
         let typed = cache
-            .cache_media_bytes(&bytes, Some(&name), attachment.mime_type, None)
+            .cache_media_bytes(&bytes, Some(&name), mime, None)
             .await?;
         let stored = match typed {
             Some(stored) => stored,
-            None if expects_image_attachment(attachment, &name) => {
+            None if expects_image => {
                 return Err(GatewayError::ConnectionFailed(
                     "Rejected invalid image attachment".into(),
                 ));

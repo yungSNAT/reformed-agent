@@ -950,6 +950,10 @@ mod tests {
     #[test]
     fn strip_group_mention_prefix_handles_mention_only() {
         assert_eq!(strip_group_mention_prefix("@HermesBot"), "");
+        assert_eq!(
+            WeComCallbackAdapter::xml_tag("<A>a < <![CDATA[b]]></A>", "A").as_deref(),
+            Some("a < b")
+        );
     }
 
     #[test]

@@ -301,18 +301,34 @@ pub async fn download_media_url_with_limit(
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
 /// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
 /// The rest keeps its line breaks and indentation, and text without an image is returned as is.
-pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
-    let md_re =
-        Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex");
+fn inline_image_gap(before: &str, after: &str) -> String {
+    if before.is_empty() { after } else { before }.to_string()
+}
+
+fn strip_html_inline_images(text: &str, images: &mut Vec<InlineImageRef>) -> String {
     let html_re =
         Regex::new(r#"([ \t]*)<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>([ \t]*)"#)
             .expect("valid regex");
-    // One of the two gaps around a removed image is enough.
-    let gap =
-        |before: &str, after: &str| if before.is_empty() { after } else { before }.to_string();
+    html_re
+        .replace_all(text, |caps: &regex::Captures| {
+            let url = &caps[2];
+            if looks_like_image_url(url) {
+                images.push(InlineImageRef {
+                    url: url.to_string(),
+                    alt_text: None,
+                });
+                inline_image_gap(&caps[1], &caps[3])
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .to_string()
+}
 
+pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
+    let md_re =
+        Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex");
     let mut images: Vec<InlineImageRef> = Vec::new();
-
     let without_md = md_re
         .replace_all(text, |caps: &regex::Captures| {
             let url = &caps[3];
@@ -322,27 +338,13 @@ pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
                     url: url.to_string(),
                     alt_text: (!alt.is_empty()).then(|| alt.to_string()),
                 });
-                gap(&caps[1], &caps[4])
+                inline_image_gap(&caps[1], &caps[4])
             } else {
                 caps[0].to_string()
             }
         })
         .to_string();
-
-    let without_html = html_re
-        .replace_all(&without_md, |caps: &regex::Captures| {
-            let url = &caps[2];
-            if looks_like_image_url(url) {
-                images.push(InlineImageRef {
-                    url: url.to_string(),
-                    alt_text: None,
-                });
-                gap(&caps[1], &caps[3])
-            } else {
-                caps[0].to_string()
-            }
-        })
-        .to_string();
+    let without_html = strip_html_inline_images(&without_md, &mut images);
 
     if images.is_empty() {
         return (text.to_string(), images);

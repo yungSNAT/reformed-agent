@@ -243,7 +243,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
     ) -> Option<&'b str> {
         let pm = parse_mode?;
         let rendered = self.adapter.outgoing_text_for_parse_mode(text, Some(pm));
-        (rendered.chars().count() <= MAX_MESSAGE_LENGTH).then_some(pm)
+        (rendered.encode_utf16().count() <= MAX_MESSAGE_LENGTH).then_some(pm)
     }
 
     #[must_use]

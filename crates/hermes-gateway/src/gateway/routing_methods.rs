@@ -39,83 +39,96 @@ impl Gateway {
         !sender.is_forwarded && incoming.text.trim_start().starts_with('/')
     }
 
-    async fn passes_access_policy(
+    async fn passes_group_access_policy(
         &self,
-        access_policy: Option<&PlatformAccessPolicy>,
+        policy: &PlatformAccessPolicy,
         incoming: &IncomingMessage,
-        sender: IncomingSender,
+        bypasses_user_allowlist: bool,
     ) -> bool {
-        if let Some(policy) = access_policy {
-            let source_authorized = {
-                let dm_manager = self.dm_manager.read().await;
-                dm_manager.is_authorized_source(
-                    &incoming.platform,
-                    &incoming.user_id,
-                    &incoming.chat_id,
-                    incoming.is_dm,
-                )
-            };
-            let bypasses_user_allowlist =
-                source_authorized || policy.allows_sender_without_user_allowlist(incoming, sender);
-            if !incoming.is_dm {
-                if policy.is_channel_ignored(&incoming.chat_id) {
-                    debug!(
-                        platform = incoming.platform,
-                        chat_id = incoming.chat_id,
-                        "Group message denied: channel is ignored by platform policy"
-                    );
-                    return false;
-                }
-                if !policy.is_channel_allowed(&incoming.chat_id) {
-                    debug!(
-                        platform = incoming.platform,
-                        chat_id = incoming.chat_id,
-                        "Group message denied: channel not in platform allowlist"
-                    );
-                    return false;
-                }
-                match policy.group_mode {
-                    GroupAccessMode::Disabled => {
-                        debug!(
-                            platform = incoming.platform,
-                            user_id = incoming.user_id,
-                            "Group traffic denied by platform policy"
-                        );
-                        return false;
-                    }
-                    GroupAccessMode::Allowlist => {
-                        if !bypasses_user_allowlist
-                            && !policy.is_user_allowed(&incoming.user_id)
-                            && !policy.is_group_chat_authorized(&incoming.chat_id)
-                        {
-                            self.warn_fail_closed_default_once(&incoming.platform, policy)
-                                .await;
-                            debug!(
-                                platform = incoming.platform,
-                                user_id = incoming.user_id,
-                                "Group message denied: user not in allowlist"
-                            );
-                            return false;
-                        }
-                    }
-                    GroupAccessMode::Open => {}
-                }
+        if policy.is_channel_ignored(&incoming.chat_id) {
+            debug!(
+                platform = incoming.platform,
+                chat_id = incoming.chat_id,
+                "Group message denied: channel is ignored by platform policy"
+            );
+            return false;
+        }
+        if !policy.is_channel_allowed(&incoming.chat_id) {
+            debug!(
+                platform = incoming.platform,
+                chat_id = incoming.chat_id,
+                "Group message denied: channel not in platform allowlist"
+            );
+            return false;
+        }
+        match policy.group_mode {
+            GroupAccessMode::Disabled => {
+                debug!(
+                    platform = incoming.platform,
+                    user_id = incoming.user_id,
+                    "Group traffic denied by platform policy"
+                );
+                false
             }
-            if Self::is_slash_command(incoming, sender)
-                && policy.slash_requires_allowlist
-                && policy.has_allowlist()
-                && !bypasses_user_allowlist
-                && !policy.is_user_allowed(&incoming.user_id)
+            GroupAccessMode::Allowlist
+                if !bypasses_user_allowlist
+                    && !policy.is_user_allowed(&incoming.user_id)
+                    && !policy.is_group_chat_authorized(&incoming.chat_id) =>
             {
                 self.warn_fail_closed_default_once(&incoming.platform, policy)
                     .await;
                 debug!(
                     platform = incoming.platform,
                     user_id = incoming.user_id,
-                    "Slash command denied: user not in platform allowlist"
+                    "Group message denied: user not in allowlist"
                 );
-                return false;
+                false
             }
+            GroupAccessMode::Allowlist | GroupAccessMode::Open => true,
+        }
+    }
+
+    async fn passes_access_policy(
+        &self,
+        access_policy: Option<&PlatformAccessPolicy>,
+        incoming: &IncomingMessage,
+        sender: IncomingSender,
+    ) -> bool {
+        let Some(policy) = access_policy else {
+            return true;
+        };
+        let source_authorized = {
+            let dm_manager = self.dm_manager.read().await;
+            dm_manager.is_authorized_source(
+                &incoming.platform,
+                &incoming.user_id,
+                &incoming.chat_id,
+                incoming.is_dm,
+            )
+        };
+        let bypasses_user_allowlist =
+            source_authorized || policy.allows_sender_without_user_allowlist(incoming, sender);
+        if !incoming.is_dm
+            && !self
+                .passes_group_access_policy(policy, incoming, bypasses_user_allowlist)
+                .await
+        {
+            return false;
+        }
+        if Self::is_slash_command(incoming, sender)
+            && policy.slash_requires_allowlist
+            && policy.has_allowlist()
+            && !bypasses_user_allowlist
+            && !policy.is_user_allowed(&incoming.user_id)
+        {
+            self.warn_fail_closed_default_once(&incoming.platform, policy)
+                .await;
+            debug!(
+                platform = incoming.platform,
+                user_id = incoming.user_id,
+                "Slash command denied: user not in platform allowlist"
+            );
+            return false;
         }
         true
     }

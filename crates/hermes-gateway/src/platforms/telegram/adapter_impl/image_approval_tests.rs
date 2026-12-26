@@ -181,13 +181,35 @@ fn a_card_with_an_escaped_reason_fits_in_4096_characters() {
 
     // Reserved characters outside ESCAPABLE (like `.`) expand during MarkdownV2 rendering,
     // so post-escape UTF-16 length must also be enforced when raw length is under 4096.
-    let dot_reason = ".".repeat(APPROVAL_DESCRIPTION_MAX_CHARS);
-    let dot_req = approval_request(&command, &dot_reason);
-    let dot_text = format_approval_card_text(&dot_req, true);
-    assert!(dot_text.len() <= MAX_MESSAGE_LENGTH);
-    assert!(to_telegram_markdown_v2(&dot_text).encode_utf16().count() > MAX_MESSAGE_LENGTH);
-    assert!(approval_refusal_reason(&dot_req, &dot_text)
-        .expect("post-escape overflow must be refused")
+    let base_rendered = to_telegram_markdown_v2(&format_approval_card_text(
+        &approval_request(&command, &"b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS)),
+        true,
+    ))
+    .encode_utf16()
+    .count();
+    let dots_to_exact = MAX_MESSAGE_LENGTH - base_rendered;
+    let exact_reason =
+        ".".repeat(dots_to_exact) + &"b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS - dots_to_exact);
+    let exact_req = approval_request(&command, &exact_reason);
+    let exact_text = format_approval_card_text(&exact_req, true);
+    assert_eq!(
+        to_telegram_markdown_v2(&exact_text).encode_utf16().count(),
+        MAX_MESSAGE_LENGTH
+    );
+    assert_eq!(approval_refusal_reason(&exact_req, &exact_text), None);
+
+    let emoji_reason = "🦀".to_string()
+        + &".".repeat(dots_to_exact)
+        + &"b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS - dots_to_exact - 1);
+    let emoji_req = approval_request(&command, &emoji_reason);
+    let emoji_text = format_approval_card_text(&emoji_req, true);
+    assert!(emoji_text.chars().count() <= MAX_MESSAGE_LENGTH);
+    assert_eq!(
+        to_telegram_markdown_v2(&emoji_text).encode_utf16().count(),
+        MAX_MESSAGE_LENGTH + 1
+    );
+    assert!(approval_refusal_reason(&emoji_req, &emoji_text)
+        .expect("post-escape UTF-16 overflow must be refused")
         .contains("4096-character"));
 
     let fenced_req = approval_request("echo ```hi```", "why");
