@@ -278,14 +278,18 @@ impl CliAcpPromptExecutor {
         let seq = session.turn_seq;
         let registry = self.tool_registry.clone();
         let overrides = Arc::new(overrides);
-        hermes_app_runtime::bridge_offered_schemas(&self.tool_registry, offered, move |name, args| {
-            if !seq.is_some_and(|n| sessions.approve_tool(&id, n, name, &args)) {
-                return Err(hermes_core::ToolError::ExecutionFailed(
-                    "Editor permission denied".into(),
-                ));
-            }
-            Ok(registry.dispatch_with(name, args, &overrides))
-        })
+        hermes_app_runtime::bridge_offered_schemas(
+            &self.tool_registry,
+            offered,
+            move |name, args| {
+                if !seq.is_some_and(|n| sessions.approve_tool(&id, n, name, &args)) {
+                    return Err(hermes_core::ToolError::ExecutionFailed(
+                        "Editor permission denied".into(),
+                    ));
+                }
+                Ok(registry.dispatch_with(name, args, &overrides))
+            },
+        )
     }
 
     fn current_tool_schemas(&self) -> Vec<hermes_core::ToolSchema> {
@@ -298,11 +302,17 @@ impl CliAcpPromptExecutor {
             config.platform_toolsets.remove("desktop");
             "desktop"
         };
-        hermes_tool_planning::resolve_platform_tool_schemas(
+        let mut schemas = hermes_tool_planning::resolve_platform_tool_schemas(
             &config,
             platform,
             &self.tool_registry,
-        )
+        );
+        // Only a live scheduler can commit job changes. A recovery editor
+        // has no scheduler and must not report an unhandled request as success.
+        if self.session_manager.editor_permissions() {
+            schemas.retain(|schema| schema.name != "cronjob");
+        }
+        schemas
     }
 }
 
@@ -638,8 +648,6 @@ mod backup_external_restore;
 use backup_external_restore::{
     append_home, collect_memory_provider_external_backup_files, restore_backup_archive,
 };
-#[cfg(test)]
-use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 use backup_external_restore::{
     backup_collect_regular_files, backup_secret_like_file,
@@ -647,6 +655,8 @@ use backup_external_restore::{
     restore_backup_archive_with_roots, safe_relative_archive_path, RestoreReport,
     CLI_BACKUP_EXTERNAL_PREFIX,
 };
+#[cfg(test)]
+use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
 
 /// Handle `hermes backup [output]`.
 pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core::AgentError> {

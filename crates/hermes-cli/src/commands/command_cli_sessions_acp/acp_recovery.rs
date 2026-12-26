@@ -11,7 +11,6 @@ struct ProfileStore {
     _owner: std::fs::File,
     store: SessionPersistence,
     db: Connection,
-    default_model: String,
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AgentError {
@@ -35,12 +34,14 @@ pub(super) fn open(home: &Path, default_model: &str) -> Result<SessionManager, A
         "CREATE TABLE IF NOT EXISTS acp_checkpoints_v1 (id TEXT PRIMARY KEY NOT NULL, snapshot TEXT NOT NULL)",
         [],
     ).map_err(storage_error)?;
-    Ok(SessionManager::with_checkpoints(ProfileStore {
-        _owner: owner,
-        store,
-        db,
-        default_model: default_model.to_owned(),
-    }))
+    Ok(SessionManager::with_checkpoints(
+        ProfileStore {
+            _owner: owner,
+            store,
+            db,
+        },
+        Some(default_model.to_owned()),
+    ))
 }
 
 impl CheckpointStore for ProfileStore {
@@ -67,14 +68,11 @@ impl CheckpointStore for ProfileStore {
         Ok(states)
     }
 
-    fn save(&self, mut state: SessionState) -> Result<(), String> {
+    fn save(&self, state: SessionState) -> Result<(), String> {
         let _guard = self
             .store
             .lock_for_snapshot_save()
             .map_err(|e| e.to_string())?;
-        state
-            .model
-            .get_or_insert_with(|| self.default_model.clone());
         let json = serde_json::to_string(&state).map_err(|e| e.to_string())?;
         self.db
             .execute(

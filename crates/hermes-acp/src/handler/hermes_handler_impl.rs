@@ -355,28 +355,18 @@ impl HermesAcpHandler {
         user_text: String,
         user_content: Value,
     ) -> Result<Option<Usage>, String> {
-        let mut history = self
-            .session_manager
-            .get_session(session_id)
-            .map(|s| s.history)
-            .unwrap_or_default();
-        history.push(json!({
-            "role": "user",
-            "content": user_content,
-        }));
-        self.session_manager
-            .set_history(session_id, history.clone());
-
-        self.event_sink
-            .push(AcpEvent::thinking(session_id, "Processing prompt..."));
+        let message = json!({"role": "user", "content": user_content});
         let session_snapshot = self
             .session_manager
-            .get_session(session_id)
+            .start_prompt(session_id, message)
             .ok_or_else(|| format!("Session not found: {session_id}"))?;
+        let history = &session_snapshot.history;
+        self.event_sink
+            .push(AcpEvent::thinking(session_id, "Processing prompt..."));
 
         let prompt_result = if let Some(executor) = &self.prompt_executor {
             executor
-                .execute_prompt(&session_snapshot, &user_text, &history)
+                .execute_prompt(&session_snapshot, &user_text, history)
                 .await
         } else {
             let turn = history
@@ -406,8 +396,7 @@ impl HermesAcpHandler {
         if self.session_manager.editor_permissions()
             && (prompt_result.is_err() || self.session_manager.cancel_pending(session_id))
         {
-            history.pop();
-            self.session_manager.set_history(session_id, history);
+            self.session_manager.finish_prompt(&session_snapshot, None);
             return prompt_result.map(|_| None);
         }
 
@@ -442,11 +431,9 @@ impl HermesAcpHandler {
             total_turns.unwrap_or(1),
         ));
 
-        history.push(json!({
-            "role": "assistant",
-            "content": response_text,
-        }));
-        self.session_manager.set_history(session_id, history);
+        let reply = json!({"role": "assistant", "content": response_text});
+        self.session_manager
+            .finish_prompt(&session_snapshot, Some(reply));
 
         if let Some(usage) = usage.as_ref() {
             self.session_manager

@@ -104,10 +104,27 @@ impl SessionManager {
             }
             client.pending.insert(id.clone(), tx);
         }
+        let start = Instant::now();
+        self.await_decision(session, seq, &id, rx, || {
+            Duration::from_secs(120).saturating_sub(start.elapsed())
+        })
+    }
+
+    fn await_decision(
+        &self,
+        session: &str,
+        seq: u64,
+        id: &str,
+        rx: mpsc::Receiver<bool>,
+        time_left: impl Fn() -> Duration,
+    ) -> bool {
         let approved = tokio::task::block_in_place(|| {
-            let until = Instant::now() + Duration::from_secs(120);
-            while self.current_turn(session, seq) && Instant::now() < until {
-                match rx.recv_timeout(Duration::from_millis(100)) {
+            while self.current_turn(session, seq) {
+                let remaining = time_left();
+                if remaining.is_zero() {
+                    break;
+                }
+                match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
                     Ok(allow) => return allow,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -117,10 +134,14 @@ impl SessionManager {
         });
         let connected = {
             let mut client = self.client.lock_or_recover();
-            client.pending.remove(&id);
+            client.pending.remove(id);
             client.send.as_ref().is_some_and(|s| !s.is_closed())
         };
-        approved && connected && self.current_turn(session, seq) && !self.checkpoint_failed()
+        approved
+            && connected
+            && self.current_turn(session, seq)
+            && !self.checkpoint_failed()
+            && !time_left().is_zero()
     }
 }
 

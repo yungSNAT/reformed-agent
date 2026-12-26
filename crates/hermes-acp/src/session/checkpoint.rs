@@ -18,8 +18,12 @@ pub(super) struct Checkpoints {
 }
 
 impl SessionManager {
-    pub fn with_checkpoints(store: impl CheckpointStore + 'static) -> Self {
+    pub fn with_checkpoints(
+        store: impl CheckpointStore + 'static,
+        default_model: Option<String>,
+    ) -> Self {
         Self {
+            default_model,
             checkpoints: Some(Checkpoints {
                 store: Mutex::new(Box::new(store)),
                 failed: AtomicBool::new(false),
@@ -75,11 +79,21 @@ impl SessionManager {
             return Ok(self.update_session_meta(id, meta));
         };
         let store = cp.store.lock_or_recover();
-        let Some(mut state) = self.get_session(id).map_or_else(
-            || store.read(Some(id)).map(|mut rows| rows.pop()),
-            |value| Ok(Some(value)),
-        )?
-        else {
+        let saved = if self.sessions.lock_or_recover().contains_key(id) {
+            None
+        } else {
+            store.read(Some(id))?.pop().map(|mut state| {
+                state.phase = super::SessionPhase::Idle;
+                state
+            })
+        };
+        // Never hold the sessions lock during I/O. Validate and update the live
+        // entry in one critical section, including a model change during the read.
+        let mut sessions = self.sessions.lock_or_recover();
+        if self.closed_turns.contains(id) {
+            return Ok(None);
+        }
+        let Some(mut state) = sessions.get(id).cloned().or(saved) else {
             return Ok(None);
         };
         // The profile's physical database is chosen by the host, never by request fields.
@@ -94,22 +108,13 @@ impl SessionManager {
         {
             return Ok(None);
         }
-        let mut sessions = self.sessions.lock_or_recover();
-        if self.closed_turns.contains(id) {
-            return Ok(None);
-        }
-        // Preserve a live turn and its cancellation counters if one is running.
-        let current = sessions.entry(id.to_owned()).or_insert_with(|| {
-            state.phase = super::SessionPhase::Idle;
-            state
-        });
-        super::apply_session_meta(current, meta);
-        current.touch();
-        let copy = current.clone();
+        super::apply_session_meta(&mut state, meta);
+        state.touch();
+        sessions.insert(id.to_owned(), state.clone());
         drop(sessions);
         drop(store);
-        self.persist(&copy);
-        Ok(Some(copy))
+        self.persist(&state);
+        Ok(Some(state))
     }
 }
 
@@ -132,8 +137,151 @@ mod tests {
     }
 
     #[test]
+    fn listing_prefers_the_live_session_to_its_checkpoint() {
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
+        let id = manager.create_session("/fixture").session_id;
+        manager.set_history(
+            &id,
+            vec![serde_json::json!({"role":"assistant","content":"live"})],
+        );
+        let rows = manager.available_sessions().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_id, id);
+        assert_eq!(rows[0].history[0]["content"], "live");
+        manager.remove_session(&id);
+        let saved = manager.available_sessions().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].session_id, id);
+        assert!(saved[0].history.is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_disables_further_checkpoints() {
+        struct Broken;
+        impl CheckpointStore for Broken {
+            fn read(&self, _: Option<&str>) -> Result<Vec<SessionState>, String> {
+                Err("read failed".into())
+            }
+            fn save(&self, _: SessionState) -> Result<(), String> {
+                Err("write failed".into())
+            }
+        }
+        let manager = SessionManager::with_checkpoints(Broken, None);
+        assert!(!manager.checkpoint_failed());
+        assert!(manager.available_sessions().is_err());
+        assert!(manager.reconnect("absent", Default::default()).is_err());
+        let id = manager.create_session("/fixture").session_id;
+        assert!(manager.checkpoint_failed());
+        manager.save_session(&id);
+        assert!(manager.checkpoint_failed());
+    }
+
+    #[test]
+    fn reconnect_validates_each_profile_field_and_preserves_the_live_model() {
+        let manager = SessionManager::with_checkpoints(Store::default(), Some("default".into()));
+        let meta = SessionMetaUpdate {
+            cwd: Some("/fixture".into()),
+            profile: Some("profile".into()),
+            provider: Some("provider".into()),
+            api_mode: Some("mode".into()),
+            ..Default::default()
+        };
+        let state = manager.create_session_with_meta("/fixture", meta.clone());
+        let id = &state.session_id;
+        let resume = |meta| manager.reconnect(id, meta).unwrap();
+        let matching = SessionMetaUpdate {
+            model: Some("default".into()),
+            ..meta
+        };
+        assert!(resume(matching.clone()).is_some());
+        for invalid in [
+            SessionMetaUpdate {
+                cwd: Some("/other".into()),
+                ..Default::default()
+            },
+            SessionMetaUpdate {
+                model: Some("other".into()),
+                ..Default::default()
+            },
+            SessionMetaUpdate {
+                provider: Some("other".into()),
+                ..Default::default()
+            },
+            SessionMetaUpdate {
+                profile: Some("other".into()),
+                ..Default::default()
+            },
+            SessionMetaUpdate {
+                api_mode: Some("other".into()),
+                ..Default::default()
+            },
+            SessionMetaUpdate {
+                home: Some("/other".into()),
+                ..Default::default()
+            },
+            SessionMetaUpdate {
+                base_url: Some("other".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(resume(invalid).is_none());
+        }
+        manager.update_model(id, "new").unwrap();
+        assert!(resume(matching).is_none());
+        assert_eq!(
+            resume(Default::default()).unwrap().model.as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
+    fn checkpoints_keep_only_completed_messages_and_respect_intervening_edits() {
+        use serde_json::json;
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
+        let id = manager.create_session("/fixture").session_id;
+        let user = json!({"role":"user","content":"question"});
+        let reply = json!({"role":"assistant","content":"reply"});
+        let prompt = manager.start_prompt(&id, user.clone()).unwrap();
+        manager.finish_prompt(&prompt, Some(reply.clone()));
+        let completed = vec![user.clone(), reply.clone()];
+        manager.save_session(&id);
+        manager.remove_session(&id);
+        assert_eq!(
+            manager
+                .reconnect(&id, Default::default())
+                .unwrap()
+                .unwrap()
+                .history,
+            completed
+        );
+        let pending = manager.start_prompt(&id, user.clone()).unwrap();
+        manager.save_session(&id);
+        manager.finish_prompt(&pending, None);
+        assert_eq!(manager.get_session(&id).unwrap().history, completed);
+        manager.remove_session(&id);
+        assert_eq!(
+            manager
+                .reconnect(&id, Default::default())
+                .unwrap()
+                .unwrap()
+                .history,
+            completed
+        );
+        for result in [None, Some(reply)] {
+            let prompt = manager.start_prompt(&id, user.clone()).unwrap();
+            manager.set_history(&id, vec![]);
+            manager.finish_prompt(&prompt, result);
+            assert!(manager.get_session(&id).unwrap().history.is_empty());
+        }
+        manager.remove_session(&id);
+        assert!(manager.start_prompt(&id, user).is_none());
+        manager.finish_prompt(&pending, None);
+        assert!(manager.get_session(&id).is_none());
+    }
+
+    #[test]
     fn a_closed_turn_cannot_resurrect_a_session_or_overwrite_its_checkpoint() {
-        let manager = SessionManager::with_checkpoints(Store::default());
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
         let reconnect = |id: &str| manager.reconnect(id, SessionMetaUpdate::default()).unwrap();
         assert!(reconnect("unknown").is_none());
         let id = manager.create_session("/fixture").session_id;

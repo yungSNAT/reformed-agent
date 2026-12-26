@@ -254,6 +254,7 @@ pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
     checkpoints: Option<checkpoint::Checkpoints>,
+    default_model: Option<String>,
     client: Mutex<consent::Client>,
     /// Woken whenever a turn ends, for prompts waiting out a cancelled one.
     turn_ended: tokio::sync::Notify,
@@ -283,6 +284,7 @@ impl SessionManager {
     pub fn create_session_with_meta(&self, cwd: &str, update: SessionMetaUpdate) -> SessionState {
         let session_id = uuid::Uuid::new_v4().to_string();
         let mut state = SessionState::new(session_id.clone(), cwd.to_string());
+        state.model.clone_from(&self.default_model);
         apply_session_meta(&mut state, update);
         {
             let mut sessions = self.sessions.lock_or_recover();
@@ -568,6 +570,31 @@ impl SessionManager {
                 .turn_seq
                 .is_some_and(|seq| seq <= state.cancel_through),
             None => self.closed_turns.contains(session_id),
+        }
+    }
+
+    /// Record the pending user message and take one snapshot for the executor.
+    pub(crate) fn start_prompt(&self, id: &str, message: Value) -> Option<SessionState> {
+        let mut sessions = self.sessions.lock_or_recover();
+        let state = sessions.get_mut(id)?;
+        state.history.push(message);
+        state.touch();
+        Some(state.clone())
+    }
+
+    /// A reset, compaction or other edit during execution owns the newer history.
+    pub(crate) fn finish_prompt(&self, prompt: &SessionState, reply: Option<Value>) {
+        let mut sessions = self.sessions.lock_or_recover();
+        if let Some(state) = sessions.get_mut(&prompt.session_id) {
+            if state.history != prompt.history {
+                return;
+            }
+            if let Some(message) = reply {
+                state.history.push(message);
+            } else {
+                state.history.pop();
+            }
+            state.touch();
         }
     }
 

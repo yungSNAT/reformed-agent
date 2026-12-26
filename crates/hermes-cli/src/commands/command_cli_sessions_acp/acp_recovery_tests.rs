@@ -33,6 +33,17 @@ async fn restart_replays_once_on_load_and_resume_preserves_the_conversation() {
             .as_str()
             .unwrap()
             .to_owned();
+        assert_eq!(
+            sessions.get_session(&id).unwrap().model.as_deref(),
+            Some("test-model")
+        );
+        let live = server
+            .handle_request(request(
+                "session/resume",
+                json!({"sessionId":id, "model":"test-model"}),
+            ))
+            .await;
+        assert!(live.error.is_none());
         let prompt = json!({"sessionId":id, "prompt":[{"type":"text","text":"fixture"}]});
         let response = server
             .handle_request(request("session/prompt", prompt))
@@ -182,15 +193,39 @@ fn editor_read_tool(
         "",
         None,
     );
-    let executor = super::super::CliAcpPromptExecutor {
+    let cron =
+        hermes_tools::CronjobHandler::new(Arc::new(hermes_tools::SignalCronjobBackend::new()));
+    tools.register(
+        "cronjob",
+        "cronjob",
+        cron.schema(),
+        Arc::new(cron),
+        Arc::new(|| true),
+        vec![],
+        true,
+        "",
+        "",
+        None,
+    );
+    let mut config = config;
+    config
+        .platform_toolsets
+        .insert("cli".into(), vec!["file".into(), "cronjob".into()]);
+    let mut executor = super::super::CliAcpPromptExecutor {
         config: Arc::new(config),
         tool_registry: tools,
         terminal_backend: backend,
         interrupts: Arc::default(),
         event_sink: Arc::default(),
-        session_manager: sessions.clone(),
+        session_manager: Arc::new(SessionManager::new()),
     };
-    executor.tools_for_prompt(&sessions.get_session(id).unwrap(), &[schema])
+    let ordinary = executor.current_tool_schemas();
+    assert!(ordinary.iter().any(|tool| tool.name == "cronjob"));
+    executor.session_manager = sessions.clone();
+    let offered = executor.current_tool_schemas();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].name, schema.name);
+    executor.tools_for_prompt(&sessions.get_session(id).unwrap(), &offered)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -264,6 +299,38 @@ async fn check_decisions(
         }
     }
     output.shutdown().await.unwrap();
+}
+
+struct ResetDuringFailure(Arc<SessionManager>);
+
+#[async_trait::async_trait]
+impl hermes_acp::AcpPromptExecutor for ResetDuringFailure {
+    async fn execute_prompt(
+        &self,
+        session: &SessionState,
+        _user_text: &str,
+        _history: &[Value],
+    ) -> Result<hermes_acp::PromptExecutionOutput, String> {
+        self.0.set_history(&session.session_id, vec![]);
+        self.0.save_session(&session.session_id);
+        Err("upstream unavailable".into())
+    }
+}
+
+#[tokio::test]
+async fn a_failed_prompt_cannot_restore_a_cleared_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(open(dir.path(), "test-model").unwrap());
+    let id = manager.create_session("/fixture").session_id;
+    manager.set_history(&id, vec![json!({"role":"assistant","content":"old reply"})]);
+    let server = handler(manager.clone(), Arc::default())
+        .with_prompt_executor(Arc::new(ResetDuringFailure(manager.clone())));
+    let params = json!({"sessionId":id,"prompt":[{"type":"text","text":"unfinished"}]});
+    let response = server
+        .handle_request(request("session/prompt", params))
+        .await;
+    assert!(response.error.is_some());
+    assert!(manager.get_session(&id).unwrap().history.is_empty());
 }
 
 struct Interrupted(Arc<SessionManager>);
