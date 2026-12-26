@@ -143,8 +143,17 @@ impl ToolHandler for ProjectTreeHandler {
 }
 
 pub fn project_facts_snapshot(cwd: Option<&Path>) -> Value {
+    project_facts_snapshot_impl(cwd, None)
+}
+
+/// Like [`project_facts_snapshot`], refusing to walk above `bound`.
+pub fn project_facts_snapshot_within(cwd: Option<&Path>, bound: &Path) -> Value {
+    project_facts_snapshot_impl(cwd, Some(bound))
+}
+
+fn project_facts_snapshot_impl(cwd: Option<&Path>, bound: Option<&Path>) -> Value {
     let requested_cwd = resolve_cwd(cwd);
-    let Some(root) = workspace_root(&requested_cwd) else {
+    let Some(root) = workspace_root_within(&requested_cwd, bound) else {
         return json!({
             "status": "not_applicable",
             "reason": "workspace_root_not_detected",
@@ -160,7 +169,7 @@ pub fn project_facts_snapshot(cwd: Option<&Path>) -> Value {
         "packageManagers": package_managers(&root),
         "verifyCommands": verify_commands(&root),
         "contextFiles": context_files(&root),
-        "git": git_snapshot(&root),
+        "git": git_snapshot(&root, bound),
     })
 }
 
@@ -170,8 +179,29 @@ pub fn project_tree_snapshot(
     max_entries: usize,
     include_hidden: bool,
 ) -> Value {
+    project_tree_snapshot_impl(cwd, None, max_depth, max_entries, include_hidden)
+}
+
+/// Like [`project_tree_snapshot`], refusing to walk above `bound`.
+pub fn project_tree_snapshot_within(
+    cwd: Option<&Path>,
+    bound: &Path,
+    max_depth: usize,
+    max_entries: usize,
+    include_hidden: bool,
+) -> Value {
+    project_tree_snapshot_impl(cwd, Some(bound), max_depth, max_entries, include_hidden)
+}
+
+fn project_tree_snapshot_impl(
+    cwd: Option<&Path>,
+    bound: Option<&Path>,
+    max_depth: usize,
+    max_entries: usize,
+    include_hidden: bool,
+) -> Value {
     let requested_cwd = resolve_cwd(cwd);
-    let Some(root) = workspace_root(&requested_cwd) else {
+    let Some(root) = workspace_root_within(&requested_cwd, bound) else {
         return json!({
             "status": "not_applicable",
             "reason": "workspace_root_not_detected",
@@ -225,26 +255,35 @@ fn resolve_cwd(cwd: Option<&Path>) -> PathBuf {
     raw.canonicalize().unwrap_or(raw)
 }
 
-fn workspace_root(cwd: &Path) -> Option<PathBuf> {
+fn workspace_root_within(cwd: &Path, bound: Option<&Path>) -> Option<PathBuf> {
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    marker_root(&cwd).or_else(|| git_root(&cwd))
+    let bound = bound.map(|b| b.canonicalize().unwrap_or_else(|_| b.to_path_buf()));
+    if bound.as_deref().is_some_and(|b| !cwd.starts_with(b)) {
+        return None;
+    }
+    marker_root(&cwd, bound.as_deref()).or_else(|| git_root(&cwd, bound.as_deref()))
 }
 
 fn ancestors_nearest_first(start: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     std::iter::once(start.to_path_buf()).chain(start.ancestors().skip(1).map(Path::to_path_buf))
 }
 
-fn marker_root(cwd: &Path) -> Option<PathBuf> {
-    ancestors_nearest_first(cwd).take(12).find(|parent| {
-        PROJECT_MARKERS
-            .iter()
-            .any(|marker| parent.join(marker).exists())
-    })
-}
-
-fn git_root(cwd: &Path) -> Option<PathBuf> {
+fn marker_root(cwd: &Path, bound: Option<&Path>) -> Option<PathBuf> {
     ancestors_nearest_first(cwd)
         .take(12)
+        .take_while(|parent| bound.is_none_or(|b| parent.starts_with(b)))
+        .find(|parent| {
+            PROJECT_MARKERS
+                .iter()
+                .any(|marker| parent.join(marker).exists())
+        })
+}
+
+fn git_root(cwd: &Path, bound: Option<&Path>) -> Option<PathBuf> {
+    let bound = bound.map(|b| b.canonicalize().unwrap_or_else(|_| b.to_path_buf()));
+    ancestors_nearest_first(cwd)
+        .take(12)
+        .take_while(|parent| bound.as_deref().is_none_or(|b| parent.starts_with(b)))
         .find(|parent| parent.join(".git").exists())
 }
 
@@ -395,8 +434,8 @@ fn dedup_truncate(values: Vec<String>) -> Vec<String> {
     seen.into_keys().take(8).collect()
 }
 
-fn git_snapshot(root: &Path) -> Value {
-    let Some(git_root) = git_root(root) else {
+fn git_snapshot(root: &Path, bound: Option<&Path>) -> Value {
+    let Some(git_root) = git_root(root, bound) else {
         return json!({"present": false});
     };
     let branch =
@@ -804,5 +843,34 @@ mod tests {
             assert!(kinds.contains(&"symlink"));
             assert!(kinds.contains(&"other"));
         }
+    }
+
+    #[test]
+    fn within_bound_refuses_ancestor_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("parent");
+        let sub = parent.join("sub");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(parent.join("Cargo.toml"), "[package]\nname='p'\n").unwrap();
+        std::fs::create_dir(parent.join(".git")).unwrap();
+
+        assert_eq!(
+            project_facts_snapshot_within(Some(&sub), &sub)["status"],
+            "not_applicable"
+        );
+        assert_eq!(
+            project_tree_snapshot_within(Some(&sub), &sub, 2, 10, false)["status"],
+            "not_applicable"
+        );
+        assert_eq!(
+            project_facts_snapshot_within(Some(&other), &sub)["status"],
+            "not_applicable"
+        );
+        std::fs::write(sub.join("Cargo.toml"), "[package]\nname='s'\n").unwrap();
+        let facts = project_facts_snapshot_within(Some(&sub), &sub);
+        assert_eq!(facts["status"], "ok");
+        assert_eq!(facts["git"]["present"], false);
     }
 }

@@ -29,10 +29,22 @@ impl Drop for EnvGuard {
     }
 }
 
-async fn post_rpc(payload: serde_json::Value) -> serde_json::Value {
+fn unauthenticated_test_security() -> hermes_http::HttpSecurity {
+    let mut security = hermes_http::HttpSecurity::from_env();
+    security.allow_unauthenticated = true;
+    security
+}
+
+async fn post_rpc_in(
+    root: Option<&std::path::Path>,
+    payload: serde_json::Value,
+) -> serde_json::Value {
     let cfg = hermes_config::GatewayConfig::default();
-    let state = hermes_http::HttpServerState::build(cfg).await.unwrap();
-    let app = hermes_http::router(state);
+    let mut state = hermes_http::HttpServerState::build(cfg).await.unwrap();
+    if let Some(root) = root {
+        state = state.with_workspace_root(root);
+    }
+    let app = hermes_http::router_with_security(state, unauthenticated_test_security());
     let res = app
         .oneshot(
             Request::builder()
@@ -47,6 +59,10 @@ async fn post_rpc(payload: serde_json::Value) -> serde_json::Value {
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&body).unwrap()
+}
+
+async fn post_rpc(payload: serde_json::Value) -> serde_json::Value {
+    post_rpc_in(None, payload).await
 }
 
 #[tokio::test]
@@ -102,7 +118,7 @@ async fn command_help_runs_through_gateway() {
     let _ = tracing_subscriber::fmt::try_init();
     let cfg = hermes_config::GatewayConfig::default();
     let state = hermes_http::HttpServerState::build(cfg).await.unwrap();
-    let app = hermes_http::router(state);
+    let app = hermes_http::router_with_security(state, unauthenticated_test_security());
     let payload = serde_json::json!({ "command": "/help" });
     let res = app
         .oneshot(
@@ -144,7 +160,7 @@ async fn rpc_project_facts_returns_structured_workspace_data() {
         "params": { "cwd": repo.path() }
     });
 
-    let v = post_rpc(payload).await;
+    let v = post_rpc_in(Some(repo.path()), payload).await;
 
     assert_eq!(v["id"], 1);
     assert_eq!(v["error"], serde_json::Value::Null);
@@ -196,7 +212,7 @@ async fn rpc_project_tree_returns_bounded_entries() {
         }
     });
 
-    let v = post_rpc(payload).await;
+    let v = post_rpc_in(Some(repo.path()), payload).await;
 
     assert_eq!(v["id"], "tree");
     assert_eq!(v["error"], serde_json::Value::Null);
@@ -247,7 +263,7 @@ async fn rpc_verification_status_returns_passive_terminal_evidence() {
         "params": { "cwd": repo, "session_id": "sid-1" }
     });
 
-    let v = post_rpc(payload).await;
+    let v = post_rpc_in(Some(&repo), payload).await;
 
     assert_eq!(v["id"], "verify");
     assert_eq!(v["result"]["verification"]["status"], "passed");
@@ -427,7 +443,10 @@ async fn verify_configured_gateway_turn(home: &std::path::Path, base_url: &str, 
         .unwrap(),
     );
     let session_manager = hermes_gateway::SessionManager::new(config.session.clone());
-    let app = hermes_http::router(hermes_http::HttpServerState::build(config).await.unwrap());
+    let app = hermes_http::router_with_security(
+        hermes_http::HttpServerState::build(config).await.unwrap(),
+        unauthenticated_test_security(),
+    );
     let response = app
         .oneshot(
             Request::post("/v1/sessions/path-session/messages")

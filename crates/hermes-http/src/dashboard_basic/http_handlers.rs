@@ -1,14 +1,19 @@
 //! Axum HTTP handlers for dashboard basic auth login, refresh, status and logout.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
+use axum::extract::ConnectInfo;
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::{Mutex, Semaphore};
 
 use super::{BasicAuthProvider, BasicSession, REFRESH_COOKIE, REFRESH_TTL_SECONDS, SESSION_COOKIE};
 use crate::dashboard_oidc::config::oidc_public_status;
@@ -16,7 +21,93 @@ use crate::dashboard_oidc::cookies::{
     clear_cookie_with_security, cookie_value, json_response, verify_session_from_headers,
 };
 use crate::dashboard_oidc::LOGIN_COOKIE;
-use crate::security::HttpSecurity;
+use crate::security::{client_key_from_ip, HttpSecurity};
+
+const MAX_CONCURRENT_SCRYPT: usize = 4;
+const LOGIN_FAIL_LIMIT: usize = 5;
+const LOGIN_IP_FAIL_LIMIT: usize = 20;
+const LOGIN_FAIL_WINDOW: Duration = Duration::from_secs(60);
+const MAX_THROTTLE_KEYS: usize = 4_096;
+const MAX_THROTTLE_USERNAME_CHARS: usize = 128;
+
+static SCRYPT_GATE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_SCRYPT);
+static LOGIN_THROTTLE: LazyLock<Mutex<LoginFailureThrottle>> =
+    LazyLock::new(|| Mutex::new(LoginFailureThrottle::default()));
+
+#[derive(Default)]
+pub(super) struct LoginFailureThrottle {
+    failures: HashMap<String, Vec<Instant>>,
+}
+
+impl LoginFailureThrottle {
+    fn prune_key(&mut self, key: &str, now: Instant) -> usize {
+        let Some(entries) = self.failures.get_mut(key) else {
+            return 0;
+        };
+        entries.retain(|t| now.saturating_duration_since(*t) < LOGIN_FAIL_WINDOW);
+        let len = entries.len();
+        if len == 0 {
+            self.failures.remove(key);
+        }
+        len
+    }
+
+    fn prune_all_if_full(&mut self, now: Instant) {
+        if self.failures.len() >= MAX_THROTTLE_KEYS {
+            self.failures.retain(|_, entries| {
+                entries.retain(|t| now.saturating_duration_since(*t) < LOGIN_FAIL_WINDOW);
+                !entries.is_empty()
+            });
+        }
+    }
+
+    pub(super) fn is_blocked(&mut self, peer: &str, user_key: &str, now: Instant) -> bool {
+        let user_count = self.prune_key(user_key, now);
+        let ip_count = self.prune_key(peer, now);
+        if user_count >= LOGIN_FAIL_LIMIT || ip_count >= LOGIN_IP_FAIL_LIMIT {
+            return true;
+        }
+        // Fail closed when the table stays full after pruning so failures are never dropped.
+        if !self.failures.contains_key(user_key) {
+            self.prune_all_if_full(now);
+            if self.failures.len() >= MAX_THROTTLE_KEYS {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn record_failure(&mut self, peer: &str, user_key: String, now: Instant) {
+        self.prune_all_if_full(now);
+        for (key, limit) in [
+            (peer.to_string(), LOGIN_IP_FAIL_LIMIT),
+            (user_key, LOGIN_FAIL_LIMIT),
+        ] {
+            if !self.failures.contains_key(&key) && self.failures.len() >= MAX_THROTTLE_KEYS {
+                continue;
+            }
+            let entries = self.failures.entry(key).or_default();
+            entries.retain(|t| now.saturating_duration_since(*t) < LOGIN_FAIL_WINDOW);
+            if entries.len() < limit {
+                entries.push(now);
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self, user_key: &str) {
+        self.failures.remove(user_key);
+    }
+}
+
+fn throttle_user_key(peer: &str, username: &str) -> String {
+    let normalized: String = username
+        .trim()
+        .chars()
+        .take(MAX_THROTTLE_USERNAME_CHARS)
+        .flat_map(char::to_lowercase)
+        .collect();
+    format!("{peer}:u:{normalized}")
+}
 
 /// Request payload for `POST /auth/password-login`.
 #[derive(Deserialize)]
@@ -114,28 +205,78 @@ fn basic_unconfigured_response(security: &HttpSecurity) -> Response {
 }
 
 /// `POST /auth/password-login`: verifies username + password and mints session cookies.
+/// Note: behind a reverse proxy or without `ConnectInfo`, callers share the `"unknown"` / proxy
+/// peer bucket for failure throttling.
 #[tracing::instrument(skip_all)]
 pub async fn password_login(
     Extension(security): Extension<Arc<HttpSecurity>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(body): Json<PasswordLoginRequest>,
 ) -> Response {
+    let peer = client_key_from_ip(connect.map(|Extension(ConnectInfo(addr))| addr.ip()));
+    password_login_with_limits(&security, peer, body, &SCRYPT_GATE, &LOGIN_THROTTLE).await
+}
+
+pub(super) async fn password_login_with_limits(
+    security: &HttpSecurity,
+    peer: String,
+    body: PasswordLoginRequest,
+    gate: &'static Semaphore,
+    throttle: &Mutex<LoginFailureThrottle>,
+) -> Response {
     let Some(ref provider) = security.dashboard_auth.basic else {
-        return basic_unconfigured_response(&security);
+        return basic_unconfigured_response(security);
+    };
+    let peer_key = format!("ip:{peer}");
+    let user_key = throttle_user_key(&peer, &body.username);
+    if throttle
+        .lock()
+        .await
+        .is_blocked(&peer_key, &user_key, Instant::now())
+    {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": "too many failed sign-in attempts; retry shortly" }),
+        );
+    }
+    let Ok(permit) = gate.try_acquire() else {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": "sign-in verification busy; retry shortly" }),
+        );
     };
     let provider_clone = Arc::clone(provider);
     let username = body.username;
     let password = body.password;
     let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         provider_clone.complete_password_login(&username, &password)
     })
-    .await
-    .expect("password verification task panicked");
+    .await;
+    let result = match result {
+        Ok(res) => res,
+        Err(_) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "password verification failed" }),
+            );
+        }
+    };
     match result {
-        Ok(session) => session_login_response(provider, &session),
-        Err(err) => json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": err.to_string() }),
-        ),
+        Ok(session) => {
+            throttle.lock().await.clear(&user_key);
+            session_login_response(provider, &session)
+        }
+        Err(err) => {
+            throttle
+                .lock()
+                .await
+                .record_failure(&peer_key, user_key, Instant::now());
+            json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": err.to_string() }),
+            )
+        }
     }
 }
 
