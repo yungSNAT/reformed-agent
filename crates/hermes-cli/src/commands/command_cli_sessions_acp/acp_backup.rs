@@ -270,7 +270,12 @@ impl CliAcpPromptExecutor {
             .with_session_workdir(session.cwd.clone());
             overrides.insert("terminal".into(), Arc::new(handler));
         }
-        crate::app::bridge_offered_tools_with(&self.tool_registry, offered, overrides)
+        let mut tools =
+            crate::app::bridge_offered_tools_with(&self.tool_registry, offered, overrides);
+        if self.session_manager.editor_permissions() {
+            acp_recovery::require_consent(&mut tools, &self.session_manager, session);
+        }
+        tools
     }
 
     fn current_tool_schemas(&self) -> Vec<hermes_core::ToolSchema> {

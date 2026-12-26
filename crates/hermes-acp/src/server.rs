@@ -106,6 +106,7 @@ impl AcpServer {
         W: AsyncWrite + Unpin,
     {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let mut editor = self.session_manager.connect_editor(tx.clone());
         let outbox: Outbox = Arc::new(Mutex::new(tx));
         let mut lines = BufReader::new(reader).lines();
         let mut prompts = Prompts::default();
@@ -138,7 +139,10 @@ impl AcpServer {
                 }
                 line = lines.next_line(), if reading => match line? {
                     Some(line) => self.dispatch(&line, &outbox, &mut prompts).await,
-                    None => reading = false,
+                    None => {
+                        editor.take();
+                        reading = false;
+                    }
                 },
             }
         }
@@ -176,6 +180,12 @@ impl AcpServer {
         }
         let request: AcpRequest = match serde_json::from_str(line) {
             Ok(request) => request,
+            Err(_)
+                if self.session_manager.editor_permissions()
+                    && self.session_manager.permission_reply(line) =>
+            {
+                return
+            }
             Err(e) => {
                 let error = AcpResponse::error(None, -32700, format!("Parse error: {}", e));
                 send(&lock(outbox), &error);

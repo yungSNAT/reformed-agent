@@ -87,6 +87,33 @@ impl CheckpointStore for ProfileStore {
     }
 }
 
+pub(super) fn require_consent(
+    tools: &mut hermes_agent::agent_loop::ToolRegistry,
+    sessions: &std::sync::Arc<SessionManager>,
+    session: &SessionState,
+) {
+    for name in tools.names() {
+        let Some(entry) = tools.get(&name).cloned() else {
+            continue;
+        };
+        let sessions = sessions.clone();
+        let id = session.session_id.clone();
+        let seq = session.turn_seq;
+        tools.register(
+            name.clone(),
+            entry.schema,
+            std::sync::Arc::new(move |args| {
+                if !seq.is_some_and(|n| sessions.approve_tool(&id, n, &name, &args)) {
+                    return Err(hermes_core::ToolError::ExecutionFailed(
+                        "Editor permission denied".into(),
+                    ));
+                }
+                (entry.handler)(args)
+            }),
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "acp_recovery_tests.rs"]
 mod tests;

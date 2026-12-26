@@ -24,6 +24,20 @@ impl AcpHandler for HermesAcpHandler {
 impl HermesAcpHandler {
     async fn dispatch_request(&self, request: AcpRequest) -> AcpResponse {
         let method = AcpMethod::from(request.method.as_str());
+        if self.session_manager.editor_permissions()
+            && params_obj(&request.params).is_some_and(|p| {
+                ["mcpServers", "mcp_servers"]
+                    .iter()
+                    .filter_map(|key| p.get(*key))
+                    .any(|servers| !servers.as_array().is_some_and(Vec::is_empty))
+            })
+        {
+            return AcpResponse::error(
+                request.id,
+                -32602,
+                "This profile does not accept client MCP servers",
+            );
+        }
         match method {
             // -- Lifecycle --------------------------------------------------
             AcpMethod::Initialize => {

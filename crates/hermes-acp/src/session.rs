@@ -13,6 +13,7 @@ use serde_json::Value;
 mod checkpoint;
 pub use checkpoint::CheckpointStore;
 mod close;
+mod consent;
 
 // ---------------------------------------------------------------------------
 // SessionPhase
@@ -253,6 +254,7 @@ pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
     checkpoints: Option<checkpoint::Checkpoints>,
+    client: Mutex<consent::Client>,
     /// Woken whenever a turn ends, for prompts waiting out a cancelled one.
     turn_ended: tokio::sync::Notify,
     closed_turns: close::ClosedTurns,

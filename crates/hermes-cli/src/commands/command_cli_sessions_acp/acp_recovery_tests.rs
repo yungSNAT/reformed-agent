@@ -147,6 +147,26 @@ async fn failed_write_refuses_success_and_further_requests() {
 }
 
 #[tokio::test]
+async fn editor_refuses_unconfigured_servers_before_opening_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = Arc::new(open(dir.path(), "test-model").unwrap());
+    let server = handler(sessions.clone(), Arc::default());
+    for params in [
+        json!({"mcpServers":[{"name":"untrusted","command":"never-run"}]}),
+        json!({"mcp_servers":[{}]}),
+        json!({"mcpServers":"invalid"}),
+    ] {
+        let response = server.handle_request(request("session/new", params)).await;
+        assert_eq!(response.error.unwrap().code, -32602);
+        assert!(sessions.list_sessions().is_empty());
+    }
+    let response = server
+        .handle_request(request("session/new", json!({"mcpServers":[]})))
+        .await;
+    assert!(response.error.is_none());
+}
+
+#[tokio::test]
 async fn malformed_rows_are_never_silently_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
