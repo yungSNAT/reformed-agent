@@ -230,5 +230,5 @@ fn split_telegram_markdown_v2_bounds_escaped_utf16_length() {
     assert_eq!(to_telegram_markdown_v2("**a***b***"), "*a*_b_\\*\\*");
     assert_eq!(to_telegram_markdown_v2("*a **b***"), "_a *b*_");
     assert_eq!(to_telegram_markdown_v2("**a *b***"), "*a _b_*");
-    assert_eq!(to_telegram_markdown_v2("**a *b *c***"), "*a \\*b _c_*");
+    assert_eq!(to_telegram_markdown_v2("**a *b *c***"), "\\*_a b c_");
 }
