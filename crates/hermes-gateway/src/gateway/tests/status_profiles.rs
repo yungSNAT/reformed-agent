@@ -723,6 +723,7 @@ async fn gateway_discord_slash_requires_allowlist() {
         is_dm: false,
     };
     assert!(gw.route_message(&denied).await.is_ok());
+    assert!(sent.lock().unwrap().is_empty());
     assert_eq!(
         gw.session_transcript_len("discord", "guild:1", "random_user")
             .await,
