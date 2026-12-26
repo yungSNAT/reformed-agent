@@ -66,26 +66,27 @@ pub(in crate::commands) fn append_home<W: Write>(
 
 fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -> io::Result<()> {
     tar.append_dir(name, dir)?;
+    let at_root = name == Path::new(CLI_BACKUP_HERMES_PREFIX);
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let (name, path) = (name.join(entry.file_name()), entry.path());
-        if is_run_file(&name) || name == Path::new(CLI_BACKUP_HERMES_PREFIX).join("state-snapshots")
-        {
+        let leaf = entry.file_name();
+        if is_run_file(Path::new(&leaf)) || (at_root && leaf == "state-snapshots") {
             continue;
         }
-        let metadata = entry.metadata()?;
+        let (name, path) = (name.join(leaf), entry.path());
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
             use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 eprintln!("Skipping link or junction {path:?}");
                 continue;
             }
         }
-        if metadata.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             append_folder(tar, &name, &path)?;
-        } else if metadata.is_file() {
+        } else if kind.is_file() {
             append_file(tar, &name, &path)?;
         } else {
             eprintln!("Skipping link or special file {path:?}");
@@ -104,8 +105,12 @@ pub(in crate::commands) fn append_file<W: Write>(
     if is_side_file(path)? {
         return Ok(());
     }
-    if !std::fs::metadata(path)?.is_file() {
-        return tar.append_path_with_name(path, name);
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    if kind.is_dir() {
+        return tar.append_dir(name, path);
+    }
+    if !kind.is_file() {
+        return Err(io::Error::other(format!("Not a regular file: {path:?}")));
     }
     let mut file = File::open(path)?;
     if !is_database(&mut file)? {
@@ -281,6 +286,19 @@ mod backup_live_file_tests {
         let mut entries = archive.entries().unwrap();
         assert!(entries.next().unwrap().unwrap().header().entry_type().is_dir());
         assert!(entries.next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_a_collected_file_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "private").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        assert!(append_file(&mut tar, Path::new("link"), &link).is_err());
+        assert!(tar.get_ref().is_empty());
     }
 
     #[cfg(unix)]

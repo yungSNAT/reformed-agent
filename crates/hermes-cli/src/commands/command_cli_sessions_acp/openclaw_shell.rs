@@ -6,9 +6,6 @@ use std::path::{Path, PathBuf};
 /// still parses.
 const OFF: &str = ": # ";
 
-/// Commands that fill a line of their own in a start-up file.
-const WHOLE_LINE_COMMANDS: [&str; 5] = [".", "alias", "eval", "export", "source"];
-
 /// The shell configs in `homes` that use OpenClaw.
 pub(super) fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
     let names = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
@@ -21,7 +18,7 @@ pub(super) fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether `line` names OpenClaw outside a comment; a line turned off earlier is one.
+/// Look for possible references, excluding whole-line comments and previously disabled lines.
 fn uses_openclaw(line: &str) -> bool {
     let line = line.trim_start().to_lowercase();
     !line.starts_with('#')
@@ -34,11 +31,16 @@ fn stands_alone(previous: &str, line: &str) -> bool {
     let line = line.trim();
     let count = |mark: char| line.matches(mark).count();
     let continues = |line: &str| line.ends_with(['\\', '|', '&']);
-    let command = line.split_whitespace().next().unwrap_or_default();
-    WHOLE_LINE_COMMANDS.contains(&command)
+    let mut words = line.split_whitespace();
+    let single = match words.next() {
+        Some("alias" | "export") => words.count() == 1,
+        Some("." | "eval" | "source") => true,
+        _ => false,
+    };
+    single
         && !line.contains("PATH=")
-        && !line.contains(';')
-        && !line.contains("<<")
+        && !line.contains("PATH+=")
+        && !line.contains(['#', ';', '&', '|', '<', '>'])
         && !continues(line)
         && !continues(previous.trim_end())
         && ['"', '\'', '`'].iter().all(|quote| count(*quote) % 2 == 0)
@@ -48,7 +50,7 @@ fn stands_alone(previous: &str, line: &str) -> bool {
 
 /// `text` with each OpenClaw line that stands alone turned off, and the numbers of the others.
 fn turn_off_openclaw(text: &str) -> (String, Vec<usize>) {
-    let (mut out, mut left, mut previous) = (String::new(), Vec::new(), "");
+    let (mut out, mut left, mut previous) = (String::with_capacity(text.len()), Vec::new(), "");
     for (index, line) in text.split_inclusive('\n').enumerate() {
         let mut rest = line;
         if uses_openclaw(line) {
@@ -88,7 +90,7 @@ pub(super) fn clean_openclaw_shell_refs(affected_shells: &[PathBuf]) {
                     println!("  ✓ Cleaned {shown}; the original is {}", copy.display());
                 }
                 for line in left {
-                    println!("  ! {shown}:{line} still uses OpenClaw; edit it yourself");
+                    println!("  ! {shown}:{line} mentions OpenClaw. Check it manually.");
                 }
             }
             Err(err) => println!("  ✗ Failed to clean {shown}: {err}"),

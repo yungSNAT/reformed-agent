@@ -31,6 +31,18 @@ fn cleanup_leaves_a_shared_search_path_for_manual_review() {
 }
 
 #[test]
+fn cleanup_preserves_commands_that_share_a_line_with_a_reference() {
+    let original = "export KEEP=1 # used before OpenClaw\n\
+                    alias oc=clawdbot && echo ready\n\
+                    source ~/.openclaw/env | cat\n\
+                    export KEEP=1 OPENCLAW_HOME=~/.openclaw\n\
+                    export PATH+=:~/.openclaw/bin\n";
+    let (cleaned, left) = turn_off_openclaw(original);
+    assert_eq!(left, [1, 2, 3, 4, 5]);
+    assert_eq!(cleaned, original);
+}
+
+#[test]
 fn cleaning_keeps_blocks_and_line_endings_and_a_copy_of_the_original() {
     for (name, ending) in [(".bashrc", "\n"), (".zshrc", "\r\n")] {
         let home = tempfile::tempdir().unwrap();
