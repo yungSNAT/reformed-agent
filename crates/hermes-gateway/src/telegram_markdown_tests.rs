@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{escape_markdown, split_telegram_markdown_v2, to_telegram_markdown_v2};
 
 fn assert_converts(cases: &[(&str, &str)]) {

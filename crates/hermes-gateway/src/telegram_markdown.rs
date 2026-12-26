@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Markdown to Telegram MarkdownV2.
 //!
 //! MarkdownV2 uses other marks than Markdown (`*bold*`, `_italic_`, `~struck~`), rejects a message

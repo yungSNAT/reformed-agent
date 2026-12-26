@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Files that users send to the bot, stored where the agent's tools can open them.
 
 use std::path::Path;

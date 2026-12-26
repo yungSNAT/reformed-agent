@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The adapter learns its own name from Telegram, so messages that mention it
 //! are recognised without any configuration.
 
