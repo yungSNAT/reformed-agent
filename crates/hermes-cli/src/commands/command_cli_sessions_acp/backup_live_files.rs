@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use hermes_core::AgentError;
 use rusqlite::{Connection, OpenFlags};
@@ -16,7 +16,7 @@ use crate::commands::INTERACTIVE_SESSION_LOCK_FILE;
 /// What SQLite adds to a database's name for the files it keeps beside it.
 const SIDE_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-/// Whether `path` is named like a file that marks a running process of this machine.
+/// Only the home and its direct profile roots hold runtime markers.
 pub(super) fn is_run_file(path: &Path) -> bool {
     let marks = [
         "gateway.pid",
@@ -24,9 +24,12 @@ pub(super) fn is_run_file(path: &Path) -> bool {
         "cron.pid",
         INTERACTIVE_SESSION_LOCK_FILE,
     ];
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| marks.contains(&name))
+    let parent = path.parent().unwrap_or(Path::new(""));
+    (parent.as_os_str().is_empty() || parent.parent() == Some(Path::new("profiles")))
+        && path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| marks.contains(&name))
 }
 
 /// Whether `content` starts as every SQLite 3 database does.
@@ -42,15 +45,62 @@ pub(super) fn is_database(mut content: impl Read) -> io::Result<bool> {
 /// Whether `path` is a file SQLite keeps beside a database, which a copy of that database
 /// already takes in.
 fn is_side_file(path: &Path) -> io::Result<bool> {
-    let path = path.to_string_lossy();
-    let database = SIDE_SUFFIXES
-        .iter()
-        .find_map(|suffix| path.strip_suffix(suffix))
-        .map(Path::new);
-    match database {
-        Some(file) if file.is_file() => is_database(File::open(file)?),
-        _ => Ok(false),
+    let Some(base) = SIDE_SUFFIXES.iter().find_map(|suffix| {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .strip_suffix(suffix.as_bytes())
+    }) else {
+        return Ok(false);
+    };
+    #[cfg(unix)]
+    let file = Path::new(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(base));
+    #[cfg(not(unix))]
+    let file = Path::new(std::str::from_utf8(base).map_err(io::Error::other)?);
+    if !std::fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
+        || !is_database(File::open(file)?)?
+    {
+        return Ok(false);
     }
+    check_side_files(file)
+}
+
+/// SQLite can leave an empty file. Otherwise require its header and minimum size.
+/// See sqlite.org/fileformat2.html and sqlite.org/walformat.html (native-endian WAL index).
+fn recovery_header(path: &OsStr, suffix: &str, len: u64) -> io::Result<bool> {
+    if len == 0 {
+        return Ok(true);
+    }
+    let mut header = [0; 8];
+    File::open(path)?.read_exact(&mut header)?;
+    Ok(match suffix {
+        "-wal" => {
+            len >= 32
+                && matches!(header, [0x37, 0x7f, 0x06, 0x82 | 0x83, ..])
+                && header[4..] == 3_007_000_u32.to_be_bytes()
+        }
+        "-shm" => len.is_multiple_of(32_768) && header[..4] == 3_007_000_u32.to_ne_bytes(),
+        _ => len >= 28 && header == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+    })
+}
+
+/// Reject ambiguous siblings before SQLite can open them or an archive can omit them.
+fn check_side_files(database: &Path) -> io::Result<bool> {
+    let mut present = false;
+    for suffix in SIDE_SUFFIXES {
+        let mut path = database.as_os_str().to_owned();
+        path.push(suffix);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        if !meta.is_file() || !recovery_header(&path, suffix, meta.len())? {
+            return Err(io::Error::other(format!(
+                "Cannot identify {path:?} as a SQLite recovery file. Check it before retrying."
+            )));
+        }
+        present = true;
+    }
+    Ok(present)
 }
 
 /// Archives `hermes_dir` as `hermes/`, leaving out the files that mark a running process and
@@ -70,7 +120,7 @@ fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let leaf = entry.file_name();
-        if is_run_file(Path::new(&leaf)) || (at_root && leaf == "state-snapshots") {
+        if at_root && leaf == "state-snapshots" {
             continue;
         }
         let (name, path) = (name.join(leaf), entry.path());
@@ -87,7 +137,12 @@ fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -
         if kind.is_dir() {
             append_folder(tar, &name, &path)?;
         } else if kind.is_file() {
-            append_file(tar, &name, &path)?;
+            let relative = name
+                .strip_prefix(CLI_BACKUP_HERMES_PREFIX)
+                .expect("home entry");
+            if !is_run_file(relative) {
+                append_file(tar, &name, &path)?;
+            }
         } else {
             eprintln!("Skipping link or special file {path:?}");
         }
@@ -118,6 +173,7 @@ pub(in crate::commands) fn append_file<W: Write>(
         return append_regular_file(tar, name, file);
     }
     drop(file);
+    check_side_files(path)?;
     let folder = tempfile::tempdir()?;
     let copy = folder.path().join("copy.db");
     copy_db_file(path, &copy)
@@ -186,38 +242,20 @@ pub(in crate::commands) fn refuse_running_gateway(hermes_dir: &Path) -> Result<(
 /// Clears the files a stopped process left beside the database at `target`, folding its log in,
 /// so that none is replayed into the database an import writes there. Refuses one that is open.
 pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
-    let left = || -> Vec<PathBuf> {
-        let path = target.as_os_str().to_owned();
-        SIDE_SUFFIXES
-            .iter()
-            .map(|suffix| {
-                let mut path = path.clone();
-                path.push(suffix);
-                PathBuf::from(path)
-            })
-            .filter(|path| path.exists())
-            .collect()
-    };
-    if left().is_empty() {
+    if !check_side_files(target)? {
         return Ok(());
     }
-    // Whether either step worked shows in what is left.
-    if target.exists() {
+    if target.is_file() && is_database(File::open(target)?)? {
         // The last connection to close folds the log in and removes it.
         let _ = Connection::open_with_flags(target, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .and_then(|db| db.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())));
-    } else {
-        for file in left() {
-            let _ = std::fs::remove_file(file);
+        if !check_side_files(target)? {
+            return Ok(());
         }
     }
-    if left().is_empty() {
-        return Ok(());
-    }
     Err(AgentError::Config(format!(
-        "{} is open in another process, or damaged. Nothing was restored. Close every session \
-         that uses this home and import again. If the database is damaged, move it and the files \
-         beside it away first.",
+        "{} is open in another process, missing or damaged. Nothing was restored. Close every \
+         session using this home. Preserve the database and recovery files before retrying.",
         target.display()
     )))
 }
@@ -225,6 +263,70 @@ pub(super) fn settle_database(target: &Path) -> Result<(), AgentError> {
 #[cfg(test)]
 mod backup_live_file_tests {
     use super::*;
+
+    #[test]
+    fn sqlite_recovery_headers_need_their_format_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("candidate");
+        let mut wal = [0x37, 0x7f, 0x06, 0x83, 0, 0, 0, 0];
+        wal[4..].copy_from_slice(&3_007_000_u32.to_be_bytes());
+        let mut shm = [0; 8];
+        shm[..4].copy_from_slice(&3_007_000_u32.to_ne_bytes());
+        let journal = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+        for (suffix, mut bytes, size) in [
+            ("-wal", wal, 32),
+            ("-shm", shm, 32_768),
+            ("-journal", journal, 28),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            let valid = |len| recovery_header(file.as_os_str(), suffix, len).unwrap();
+            assert!(valid(size));
+            assert!(!valid(size - 1));
+            bytes[0] ^= 1;
+            std::fs::write(&file, bytes).unwrap();
+            assert!(!valid(size));
+        }
+    }
+
+    #[test]
+    fn ambiguous_database_siblings_stop_backup_and_import_without_changing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("notes.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE n(x)")
+            .unwrap();
+        for suffix in SIDE_SUFFIXES {
+            let sibling = dir.path().join(format!("notes.db{suffix}"));
+            std::fs::write(&sibling, b"ordinary notes").unwrap();
+            let mut tar = tar::Builder::new(Vec::new());
+            assert!(append_home(&mut tar, dir.path()).is_err());
+            assert!(settle_database(&db).is_err());
+            assert_eq!(std::fs::read(&sibling).unwrap(), b"ordinary notes");
+            std::fs::remove_file(sibling).unwrap();
+        }
+        let wal = dir.path().join("notes.db-wal");
+        std::fs::write(&wal, b"").unwrap();
+        assert!(check_side_files(&db).unwrap());
+        std::fs::remove_file(&wal).unwrap();
+        std::fs::create_dir(&wal).unwrap();
+        assert!(check_side_files(&db).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn side_files_use_native_names_even_when_lossy_names_collide() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join(OsStr::from_bytes(b"notes\xff"));
+        let side = dir.path().join(OsStr::from_bytes(b"notes\xff-wal"));
+        std::fs::write(dir.path().join("notes\u{fffd}"), b"SQLite format 3\0").unwrap();
+        std::fs::write(&side, b"notes").unwrap();
+        assert!(!is_side_file(&side).unwrap());
+        std::fs::write(database, b"SQLite format 3\0").unwrap();
+        std::fs::write(&side, b"").unwrap();
+        assert!(is_side_file(&side).unwrap());
+    }
 
     #[test]
     fn a_header_read_error_does_not_turn_a_database_into_a_plain_file() {
@@ -284,7 +386,8 @@ mod backup_live_file_tests {
         let bytes = tar.into_inner().unwrap();
         let mut archive = tar::Archive::new(&bytes[..]);
         let mut entries = archive.entries().unwrap();
-        assert!(entries.next().unwrap().unwrap().header().entry_type().is_dir());
+        let folder = entries.next().unwrap().unwrap();
+        assert!(folder.header().entry_type().is_dir());
         assert!(entries.next().is_none());
     }
 

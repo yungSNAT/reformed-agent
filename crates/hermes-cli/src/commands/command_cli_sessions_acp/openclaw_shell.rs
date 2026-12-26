@@ -13,16 +13,36 @@ pub(super) fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
         .iter()
         .flat_map(|home| names.map(|name| home.join(name)))
         .filter(|path| {
-            std::fs::read_to_string(path).is_ok_and(|text| text.lines().any(uses_openclaw))
+            std::fs::read_to_string(path).is_ok_and(|text| shell_lines(&text).any(uses_openclaw))
         })
         .collect()
 }
 
-/// Look for possible references, excluding whole-line comments and previously disabled lines.
-fn uses_openclaw(line: &str) -> bool {
-    let line = line.trim_start().to_lowercase();
-    !line.starts_with('#')
-        && !line.starts_with(OFF)
+/// A line inside a quoted string can look like a comment or a standalone command.
+fn shell_lines(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut quote = None;
+    text.split_inclusive('\n').map(move |line| {
+        let inside = quote.is_some();
+        let mut chars = line.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '#' if quote.is_none() => break,
+                '\\' if quote != Some('\'') => {
+                    chars.next();
+                }
+                _ if quote == Some(ch) => quote = None,
+                '\'' | '"' | '`' if quote.is_none() => quote = Some(ch),
+                _ => {}
+            }
+        }
+        (line, inside || quote.is_some())
+    })
+}
+
+/// Exclude whole-line comments and previously disabled commands outside quoted strings.
+fn uses_openclaw((line, quoted): (&str, bool)) -> bool {
+    let line = line.trim_start().to_ascii_lowercase();
+    (quoted || !(line.starts_with('#') || line.starts_with(OFF)))
         && (line.contains("openclaw") || line.contains("clawdbot"))
 }
 
@@ -51,10 +71,10 @@ fn stands_alone(previous: &str, line: &str) -> bool {
 /// `text` with each OpenClaw line that stands alone turned off, and the numbers of the others.
 fn turn_off_openclaw(text: &str) -> (String, Vec<usize>) {
     let (mut out, mut left, mut previous) = (String::with_capacity(text.len()), Vec::new(), "");
-    for (index, line) in text.split_inclusive('\n').enumerate() {
+    for (index, (line, quoted)) in shell_lines(text).enumerate() {
         let mut rest = line;
-        if uses_openclaw(line) {
-            if stands_alone(previous, line) {
+        if uses_openclaw((line, quoted)) {
+            if !quoted && stands_alone(previous, line) {
                 rest = line.trim_start();
                 out.push_str(&line[..line.len() - rest.len()]);
                 out.push_str(OFF);
@@ -76,26 +96,27 @@ fn clean_file(path: &Path) -> Result<(Option<PathBuf>, Vec<usize>), String> {
     if cleaned == text {
         return Ok((None, left));
     }
-    let copy = crate::agent_import::back_up(path)?;
+    let copy = crate::agent_import::back_up(path)?.ok_or("file disappeared before backup")?;
     hermes_config::atomic_write_bytes(path, cleaned.as_bytes()).map_err(|err| err.to_string())?;
-    Ok((copy, left))
+    Ok((Some(copy), left))
 }
 
-pub(super) fn clean_openclaw_shell_refs(affected_shells: &[PathBuf]) {
+pub(super) fn clean_openclaw_shell_refs(
+    affected_shells: &[PathBuf],
+) -> Result<(), hermes_core::AgentError> {
     for path in affected_shells {
         let shown = path.display();
-        match clean_file(path) {
-            Ok((copy, left)) => {
-                if let Some(copy) = copy {
-                    println!("  ✓ Cleaned {shown}; the original is {}", copy.display());
-                }
-                for line in left {
-                    println!("  ! {shown}:{line} mentions OpenClaw. Check it manually.");
-                }
-            }
-            Err(err) => println!("  ✗ Failed to clean {shown}: {err}"),
+        let (copy, left) = clean_file(path).map_err(|err| {
+            hermes_core::AgentError::Io(format!("Failed to clean {shown}: {err}"))
+        })?;
+        if let Some(copy) = copy {
+            println!("  ✓ Cleaned {shown}. The original is {}", copy.display());
+        }
+        for line in left {
+            println!("  ! {shown}:{line} mentions OpenClaw. Check it manually.");
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

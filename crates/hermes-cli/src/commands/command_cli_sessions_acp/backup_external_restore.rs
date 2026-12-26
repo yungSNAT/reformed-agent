@@ -425,8 +425,8 @@ pub(super) fn collect_external_backup_files_from_paths(
 
 /// Whether a home's file is left out of a restore on purpose: the admissions file, and what
 /// marks a running process of the machine the archive came from.
-fn is_left_out(path: &Path) -> bool {
-    is_run_file(path)
+fn is_left_out(path: &Path, is_dir: bool) -> bool {
+    (!is_dir && is_run_file(path))
         || path
             .to_str()
             .is_some_and(hermes_desktop_gateway::chat::is_admissions_file)
@@ -441,7 +441,7 @@ fn resolve_parsed_member_plan(
     match parsed.scope {
         ArchiveScope::External => external_roots.resolve_plan(&parsed.rel, is_dir),
         ArchiveScope::Hermes => {
-            if is_left_out(&parsed.rel) {
+            if is_left_out(&parsed.rel, is_dir) {
                 return Ok(None);
             }
             let Some(target) = resolve_confined_target_io(hermes_resolved, &parsed.rel)? else {
@@ -492,7 +492,7 @@ fn record_skipped(
     report: &mut RestoreReport,
 ) {
     if !is_dir
-        && (parsed.scope == ArchiveScope::External || !is_left_out(&parsed.rel))
+        && (parsed.scope == ArchiveScope::External || !is_left_out(&parsed.rel, is_dir))
         && skipped_seen.insert(parsed.normalized.clone())
     {
         report

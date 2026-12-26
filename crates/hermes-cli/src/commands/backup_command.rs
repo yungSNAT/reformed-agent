@@ -515,7 +515,10 @@ pub(super) fn gateway_owns(home: &Path) -> bool {
     if hermes_desktop_gateway::local::lock_held(home) {
         return true;
     }
-    hermes_config::gateway_pid_path_in(home).exists()
+    match fs::symlink_metadata(hermes_config::gateway_pid_path_in(home)) {
+        Ok(meta) => !meta.is_dir(),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 /// Why a restore is refused whilst a gateway owns the home, and what to do.

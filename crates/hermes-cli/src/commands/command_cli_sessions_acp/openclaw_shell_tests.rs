@@ -43,6 +43,35 @@ fn cleanup_preserves_commands_that_share_a_line_with_a_reference() {
 }
 
 #[test]
+fn cleanup_reports_references_inside_a_multiline_prompt_without_editing_them() {
+    let original = "# OpenClaw\nPS1=\"\n# $(openclaw --version)\nsource ~/.openclaw/env\n\"\n";
+    assert!(shell_lines(original).any(uses_openclaw));
+    assert_eq!(
+        turn_off_openclaw(original),
+        (original.to_owned(), vec![3, 4])
+    );
+    let quoted = "export KEEP=\"a\\\"b\"\nalias oc=clawdbot\n";
+    assert!(turn_off_openclaw(quoted)
+        .0
+        .ends_with(": # alias oc=clawdbot\n"));
+}
+
+#[test]
+fn cleanup_keeps_the_source_until_shell_edits_succeed() {
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("old");
+    std::fs::create_dir(&source).unwrap();
+    let config = home.path().join(".bashrc");
+    let cleanup = || super::super::finish_claw_cleanup(&source, std::slice::from_ref(&config));
+    assert!(cleanup().is_err());
+    assert!(source.is_dir());
+    std::fs::write(&config, "alias oc=clawdbot\n").unwrap();
+    cleanup().unwrap();
+    assert!(!source.exists());
+    assert_eq!(backups(home.path()).len(), 1);
+}
+
+#[test]
 fn cleaning_keeps_blocks_and_line_endings_and_a_copy_of_the_original() {
     for (name, ending) in [(".bashrc", "\n"), (".zshrc", "\r\n")] {
         let home = tempfile::tempdir().unwrap();
@@ -52,7 +81,7 @@ fn cleaning_keeps_blocks_and_line_endings_and_a_copy_of_the_original() {
 
         let found = find_openclaw_shell_refs(&[home.path().to_path_buf()]);
         assert_eq!(found, std::slice::from_ref(&path));
-        clean_openclaw_shell_refs(&[home.path().join("missing"), path.clone()]);
+        clean_openclaw_shell_refs(std::slice::from_ref(&path)).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),

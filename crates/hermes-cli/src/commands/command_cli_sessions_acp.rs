@@ -2182,10 +2182,10 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     // Check shell configs
     let affected_shells = find_openclaw_shell_refs(&crate::account_homes());
     for f in &affected_shells {
-        println!(
-            "  Shell config: {} (lines that use OpenClaw are turned off; a copy is kept)",
-            f.display()
-        );
+        println!("  Shell config: {}", f.display());
+    }
+    if !affected_shells.is_empty() {
+        println!("Cleanup backs up files it changes and disables standalone commands. Check other references manually.");
     }
 
     print!("\nProceed with cleanup? [y/N]: ");
@@ -2202,12 +2202,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
         return Ok(());
     }
 
-    // Remove the directory
-    remove_openclaw_dir(&source_dir);
-
-    // Clean shell configs
-    clean_openclaw_shell_refs(&affected_shells);
-
+    finish_claw_cleanup(&source_dir, &affected_shells)?;
     println!("\nCleanup complete.");
     Ok(())
 }
@@ -2408,11 +2403,14 @@ fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     );
 }
 
-fn remove_openclaw_dir(source_dir: &Path) {
-    match std::fs::remove_dir_all(source_dir) {
-        Ok(_) => println!("  ✓ Removed {}", source_dir.display()),
-        Err(e) => println!("  ✗ Failed to remove {}: {}", source_dir.display(), e),
-    }
+fn finish_claw_cleanup(
+    source_dir: &Path,
+    affected_shells: &[PathBuf],
+) -> Result<(), hermes_core::AgentError> {
+    clean_openclaw_shell_refs(affected_shells)?;
+    std::fs::remove_dir_all(source_dir)?;
+    println!("  ✓ Removed {}", source_dir.display());
+    Ok(())
 }
 
 /// Recursively count files in a directory.

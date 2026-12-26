@@ -129,6 +129,33 @@ async fn a_backup_holds_the_rows_open_databases_keep_in_their_logs() {
 }
 
 #[tokio::test]
+async fn backup_keeps_user_files_and_directories_named_like_runtime_markers() {
+    if !entered("backup_keeps_user_files_and_directories_named_like_runtime_markers") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let files = [
+        "workspace/gateway.lock/notes.md",
+        "workspace/cron.pid",
+        "gateway.pid/keep",
+        "profiles/work/docs/gateway.pid",
+    ];
+    for name in files {
+        let file = home.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, name).unwrap();
+    }
+    back_up().await;
+    for name in files {
+        std::fs::remove_file(home.join(name)).unwrap();
+    }
+    import().await.unwrap();
+    for name in files {
+        assert_eq!(std::fs::read_to_string(home.join(name)).unwrap(), name);
+    }
+}
+
+#[tokio::test]
 async fn backup_preserves_the_previous_archive_if_a_database_cannot_be_copied() {
     if !entered("backup_preserves_the_previous_archive_if_a_database_cannot_be_copied") {
         return;
@@ -172,12 +199,15 @@ async fn an_import_replays_no_log_left_beside_the_database_it_replaces() {
     import().await.expect("import over an unfinished log");
     assert_eq!(notes(&db), ["archived"]);
 
-    // The log can outlive its database, too.
+    // Without the database the log may be the only remaining recovery copy.
     std::fs::remove_file(&db).unwrap();
     stopped_mid_write(&db, "stale");
     std::fs::remove_file(&db).unwrap();
-    import().await.expect("import beside a log without a database");
-    assert_eq!(notes(&db), ["archived"]);
+    let wal = beside(&db, "-wal");
+    let original = std::fs::read(&wal).unwrap();
+    assert!(import().await.unwrap_err().to_string().contains("missing"));
+    assert_eq!(std::fs::read(wal).unwrap(), original);
+    assert!(!db.exists());
 }
 
 #[tokio::test]

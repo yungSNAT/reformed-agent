@@ -80,7 +80,9 @@ fn checked_backup(
     // Decode every name before the first write, including names Windows cannot represent.
     visit_backup_entries(&mut check, limits, |mut entry| {
         let name = entry.path().map_err(archive_io_err)?.into_owned();
-        if is_database(&mut entry).map_err(archive_io_err)? {
+        if entry.header().entry_type().is_file()
+            && is_database(&mut entry).map_err(archive_io_err)?
+        {
             databases.push(name);
         }
         Ok(())

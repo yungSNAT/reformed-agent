@@ -88,6 +88,32 @@ fn non_seekable_backup_reports_the_rewind_and_leaves_the_destination_alone() {
 }
 
 #[test]
+fn restore_does_not_settle_a_database_named_by_a_link_with_a_body() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("profile");
+    std::fs::create_dir(&home).unwrap();
+    let log = home.join("notes.db-wal");
+    std::fs::write(&log, b"keep").unwrap();
+    let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &home, []);
+    let path = tmp.path().join("backup.tar.gz");
+    let file = std::fs::File::create(&path).unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+        file,
+        flate2::Compression::fast(),
+    ));
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(16);
+    tar.append_data(&mut header, "hermes/notes.db", &b"SQLite format 3\0"[..])
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+    let report = restore_backup_archive_with_roots(open_tar_gz(&path), &home, &roots).unwrap();
+    assert_eq!(report.restored, 0);
+    assert_eq!(std::fs::read(log).unwrap(), b"keep");
+    assert!(!home.join("notes.db").exists());
+}
+
+#[test]
 fn restore_leaves_the_log_of_a_skipped_database_alone() {
     let tmp = tempdir().unwrap();
     let home = tmp.path().join("profile");
@@ -95,6 +121,9 @@ fn restore_leaves_the_log_of_a_skipped_database_alone() {
     let log = home.join("gateway.pid-wal");
     std::fs::write(&log, b"keep").unwrap();
     let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &home, []);
+    let directory = |name: &str| restore_archive_entry_target(Path::new(name), &home, &roots, true);
+    assert!(directory("hermes/gateway.pid").is_some());
+    assert!(directory("hermes/desktop_admissions.db").is_none());
     let path = tmp.path().join("backup.tar.gz");
     write_tar_gz(
         &path,

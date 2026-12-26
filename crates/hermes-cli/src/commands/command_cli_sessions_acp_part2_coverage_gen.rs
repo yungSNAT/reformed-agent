@@ -627,15 +627,14 @@ async fn sessions_whatsapp_pairing_and_claw_helpers_cover_error_and_fallback_bra
     let homes = [fake_home.clone(), profile_home];
     let found = find_openclaw_shell_refs(&homes);
     assert_eq!(found, [readonly_rc.clone(), profile_rc.clone()]);
-    clean_openclaw_shell_refs(&found[1..]);
+    clean_openclaw_shell_refs(&found[1..]).unwrap();
     assert_eq!(
         std::fs::read_to_string(&profile_rc).unwrap(),
         ": # alias c=clawdbot\nexport KEEP=1\n"
     );
-    clean_openclaw_shell_refs(&[readonly_rc, fake_home.join(".missing_rc")]);
+    assert!(clean_openclaw_shell_refs(&[readonly_rc, fake_home.join(".missing_rc")]).is_err());
     report_openclaw_dir_status(Err("lookup failed".into()), &homes);
-    // Removing a missing directory covers remove_openclaw_dir error branch.
-    remove_openclaw_dir(&dir.path().join("does-not-exist"));
+    assert!(finish_claw_cleanup(&dir.path().join("does-not-exist"), &[]).is_err());
 
     let item = crate::claw_migrate::MigrationItem {
         kind: "config".into(),
