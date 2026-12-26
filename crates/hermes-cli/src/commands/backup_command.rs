@@ -514,13 +514,19 @@ fn printable(text: &str) -> String {
 /// Whether a gateway owns `home`: its `gateway.lock` is held (one that cannot be tested counts as
 /// held), or a `gateway.pid` file exists, as a run that cannot take the lock still writes one.
 pub(super) fn gateway_owns(home: &Path) -> bool {
-    match fs::symlink_metadata(hermes_config::gateway_pid_path_in(home)) {
-        Ok(meta) if !meta.is_dir() => true,
-        Err(err) if err.kind() != io::ErrorKind::NotFound => true,
-        #[cfg(unix)]
-        _ => hermes_desktop_gateway::local::lock_held(home),
-        #[cfg(not(unix))]
-        _ => false,
+    #[cfg(unix)]
+    if hermes_desktop_gateway::local::lock_held(home) {
+        return true;
+    }
+    let pid = hermes_config::gateway_pid_path_in(home);
+    pid_blocks_restore(fs::symlink_metadata(pid))
+}
+
+/// A directory is user data. Only a missing marker rules out a pid on lookup failure.
+fn pid_blocks_restore(marker: io::Result<fs::Metadata>) -> bool {
+    match marker {
+        Ok(meta) => !meta.is_dir(),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
     }
 }
 
