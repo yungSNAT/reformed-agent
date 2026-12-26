@@ -334,6 +334,27 @@ fn apply_provider_override_to_model_arg<S: AsRef<str>>(
     format!("{}:{}", provider.trim(), model_id)
 }
 
+async fn probe_local_explain_context(
+    config: &GatewayConfig,
+    provider: &str,
+    model_id: &str,
+    target: &str,
+) -> Option<(u64, &'static str)> {
+    if !hermes_intelligence::is_local_inference_provider(provider)
+        || model_context_override_for_config(provider, model_id, config).is_some()
+    {
+        return None;
+    }
+    let (_, provider_cfg) = crate::model_switch::configured_llm_provider(config, provider)?;
+    let base_url = provider_cfg.base_url.as_deref()?;
+    let api_key = crate::model_switch::resolve_configured_api_key(provider_cfg);
+    let probed = hermes_intelligence::LocalContextProber::default()
+        .probe(base_url, target, api_key.as_deref())
+        .await
+        .ok()?;
+    Some((probed.context_length, probed.source.as_str()))
+}
+
 async fn handle_model_explain_command(
     app: &mut App,
     args: &[&str],
@@ -366,23 +387,11 @@ async fn handle_model_explain_command(
     client.fetch(false).await;
     let mut capabilities = resolve_model_capabilities(provider, model_id, client, Some(&app.config));
     let mut local_probe_source: Option<&'static str> = None;
-    if hermes_intelligence::is_local_inference_provider(provider)
-        && !provider_is_openai_codex_oauth(provider, Some(&app.config))
-        && model_context_override_for_config(provider, model_id, &app.config).is_none()
+    if let Some((context_window, source)) =
+        probe_local_explain_context(&app.config, provider, model_id, &guarded).await
     {
-        if let Some((provider_cfg, base_url)) =
-            crate::model_switch::configured_llm_provider(&app.config, provider)
-                .and_then(|(_, cfg)| cfg.base_url.as_deref().map(|url| (cfg, url)))
-        {
-            let api_key = crate::model_switch::resolve_configured_api_key(provider_cfg);
-            if let Ok(probed) = hermes_intelligence::LocalContextProber::default()
-                .probe(base_url, &guarded, api_key.as_deref())
-                .await
-            {
-                capabilities.context_window = probed.context_length;
-                local_probe_source = Some(probed.source.as_str());
-            }
-        }
+        capabilities.context_window = context_window;
+        local_probe_source = Some(source);
     }
 
     let mut out = String::new();
@@ -1072,7 +1081,7 @@ mod model_capabilities_extra_cov_tests {
             .expect("bind loopback mock llama.cpp server");
         let addr = listener.local_addr().expect("mock local_addr");
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (stream, _) = listener.accept().await.expect("accept probe");
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
@@ -1144,6 +1153,42 @@ mod model_capabilities_extra_cov_tests {
             failed.contains("alternatives: none in provider catalog"),
             "{failed}"
         );
+
+        // Explicit model_context_windows override takes precedence over the live local server.
+        let mut override_cfg = (*app.config).clone();
+        override_cfg
+            .llm_providers
+            .get_mut("llama-cpp")
+            .unwrap()
+            .model_context_windows
+            .insert("my-custom-gguf".into(), 4096);
+        app.config = override_cfg.into();
+        app.ui_messages.clear();
+        handle_model_explain_command(&mut app, &["llama-cpp:my-custom-gguf"], false)
+            .await
+            .unwrap();
+        let overridden = app
+            .ui_messages
+            .iter()
+            .rev()
+            .find_map(|row| row.message.content.as_deref())
+            .unwrap_or("");
+        assert!(overridden.contains("context_window: 4096"), "{overridden}");
+        assert!(
+            !overridden.contains("context_window_source:"),
+            "{overridden}"
+        );
+
+        // Remove override, abort mock server and verify closed-server fallback.
+        let mut closed_cfg = (*app.config).clone();
+        closed_cfg
+            .llm_providers
+            .get_mut("llama-cpp")
+            .unwrap()
+            .model_context_windows
+            .clear();
+        app.config = closed_cfg.into();
+        server.abort();
         let _ = server.await;
 
         // Probe failure (closed server) falls back to static context without local source line.

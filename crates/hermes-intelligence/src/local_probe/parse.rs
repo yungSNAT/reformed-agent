@@ -249,15 +249,16 @@ fn is_permitted_local_host(url: &Url, raw_trimmed: &str) -> bool {
 fn select_model_entry<'a>(entries: &'a [Value], requested_model: &str) -> Option<&'a Value> {
     let full = requested_model.trim();
     let bare = strip_provider_prefix(full);
-    if !full.is_empty() {
-        if let Some(found) = entries.iter().find(|entry| {
-            non_empty_str(entry.get("id"))
-                .is_some_and(|id| id.eq_ignore_ascii_case(full) || id.eq_ignore_ascii_case(bare))
-        }) {
-            return Some(found);
-        }
-    }
-    (entries.len() == 1).then(|| &entries[0])
+    (!full.is_empty())
+        .then(|| {
+            entries.iter().find(|entry| {
+                non_empty_str(entry.get("id")).is_some_and(|id| {
+                    id.eq_ignore_ascii_case(full) || id.eq_ignore_ascii_case(bare)
+                })
+            })
+        })
+        .flatten()
+        .or_else(|| (entries.len() == 1).then(|| &entries[0]))
 }
 
 fn extract_model_context_length(entry: &Value) -> Option<u64> {

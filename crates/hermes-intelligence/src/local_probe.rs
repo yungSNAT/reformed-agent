@@ -223,17 +223,18 @@ impl LocalContextProber {
             return Ok(found);
         }
         let bare = strip_provider_prefix(model);
-        if !bare.is_empty() {
-            if let Some(found) = self.try_ollama_show(&root, bare, auth).await? {
-                return Ok(found);
-            }
-        }
-
-        Err(last_err.unwrap_or_else(|| LocalProbeError {
-            kind: LocalProbeErrorKind::NoContextLength,
-            url: root,
-            message: "local server did not report a plausible context length".to_string(),
-        }))
+        let ollama = if bare.is_empty() {
+            None
+        } else {
+            self.try_ollama_show(&root, bare, auth).await?
+        };
+        ollama.ok_or_else(|| {
+            last_err.unwrap_or_else(|| LocalProbeError {
+                kind: LocalProbeErrorKind::NoContextLength,
+                url: root,
+                message: "local server did not report a plausible context length".to_string(),
+            })
+        })
     }
 
     async fn try_llama_cpp_props(
