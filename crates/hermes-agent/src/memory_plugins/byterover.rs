@@ -167,7 +167,7 @@ fn resolve_brv_path() -> Option<String> {
 }
 
 /// Run a `brv` CLI command. Returns `(success, output_or_error)`.
-fn run_brv(args: &[&str], _timeout_secs: u64, cwd: &str) -> (bool, String) {
+fn run_brv(args: &[&str], timeout_secs: u64, cwd: &str) -> (bool, String) {
     let brv_path = match resolve_brv_path() {
         Some(p) => p,
         None => {
@@ -180,11 +180,13 @@ fn run_brv(args: &[&str], _timeout_secs: u64, cwd: &str) -> (bool, String) {
 
     let _ = std::fs::create_dir_all(cwd);
 
-    let result = Command::new(&brv_path)
-        .args(args)
-        .current_dir(cwd)
-        .suppress_windows_console()
-        .output();
+    let result = config_io::run_command_bounded(
+        Command::new(&brv_path)
+            .args(args)
+            .current_dir(cwd)
+            .suppress_windows_console(),
+        std::time::Duration::from_secs(timeout_secs),
+    );
 
     match result {
         Ok(output) => {
@@ -203,7 +205,15 @@ fn run_brv(args: &[&str], _timeout_secs: u64, cwd: &str) -> (bool, String) {
                 (false, err)
             }
         }
-        Err(e) => (false, format!("brv execution failed: {}", e)),
+        // The bounded runner includes partial output for diagnostics. Do not
+        // expose a partial memory result on failure.
+        Err(e) => (
+            false,
+            format!(
+                "brv execution failed: {}",
+                e.lines().next().unwrap_or_default()
+            ),
+        ),
     }
 }
 

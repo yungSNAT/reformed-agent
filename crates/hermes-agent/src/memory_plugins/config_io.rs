@@ -9,30 +9,62 @@ use serde_json::{Map, Value};
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(test)]
+#[cfg(unix)]
 fn kill_process_tree(pid: u32) -> bool {
-    use std::process::{Command, Stdio};
-
-    #[cfg(unix)]
-    let status = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{pid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
-    #[cfg(windows)]
-    let status = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
-    status.is_ok_and(|status| status.success())
+    let Ok(group) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if hermes_core::subprocess::validate_signal_group(group).is_err() {
+        return false;
+    }
+    // SAFETY: the caller started this child in a separate process group
+    // identified by its PID. No pointers are passed to killpg.
+    unsafe { libc::killpg(group, libc::SIGKILL) == 0 }
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn spawn_windows_job(
+    command: &mut std::process::Command,
+) -> std::io::Result<Box<dyn process_wrap::std::ChildWrapper>> {
+    use hermes_core::subprocess::CommandNoWindowExt;
+    use process_wrap::std::{CommandWrap, CreationFlags, JobObject};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    // JobObject assigns the suspended leader before it can spawn descendants.
+    let mut wrapped = CommandWrap::from(std::mem::replace(command, std::process::Command::new("")));
+    wrapped
+        .wrap(CreationFlags(CREATE_NO_WINDOW))
+        .wrap(JobObject);
+    let result = wrapped.spawn();
+    *command = wrapped.into_command();
+    // Clear CREATE_SUSPENDED before returning the command to its caller.
+    command.suppress_windows_console();
+    result
+}
+
+#[cfg(windows)]
+fn stop_windows_job(
+    job: &mut dyn process_wrap::std::ChildWrapper,
+    grace: std::time::Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + grace;
+    if let Err(err) = job.start_kill() {
+        let _ = job.inner_mut().start_kill();
+        return Err(err);
+    }
+    loop {
+        if let Some(status) = job.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 struct PipeReader {
     handle: Option<std::thread::JoinHandle<()>>,
     done: std::sync::mpsc::Receiver<bool>,
@@ -40,7 +72,6 @@ struct PipeReader {
     buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
-#[cfg(test)]
 impl PipeReader {
     fn spawn<R: std::io::Read + Send + 'static>(mut pipe: R) -> Self {
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -95,7 +126,6 @@ impl PipeReader {
     }
 }
 
-#[cfg(test)]
 fn collect_post_exit_output(
     status: std::process::ExitStatus,
     stdout: PipeReader,
@@ -108,7 +138,7 @@ fn collect_post_exit_output(
         let stdout = String::from_utf8_lossy(&stdout_bytes);
         let stderr = String::from_utf8_lossy(&stderr_bytes);
         return Err(format!(
-            "bounded test child pipes did not drain after exit ({status}):\n{stdout}\n{stderr}"
+            "child pipes did not drain after exit ({status}):\n{stdout}\n{stderr}"
         ));
     }
     Ok(std::process::Output {
@@ -118,7 +148,6 @@ fn collect_post_exit_output(
     })
 }
 
-#[cfg(test)]
 pub(crate) fn run_command_bounded(
     command: &mut std::process::Command,
     timeout: std::time::Duration,
@@ -134,40 +163,61 @@ pub(crate) fn run_command_bounded(
         command.process_group(0);
     }
 
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn bounded test child");
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    #[cfg(unix)]
     let pid = child.id();
-    let mut stdout = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
-    let mut stderr = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
+    #[cfg(unix)]
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    #[cfg(windows)]
+    let mut job = spawn_windows_job(command).map_err(|err| err.to_string())?;
+    // Poll the leader alone. A descendant can outlive it with inherited pipes.
+    #[cfg(windows)]
+    let child = job.inner_mut();
+    #[cfg(windows)]
+    let (stdout, stderr) = (child.stdout().take(), child.stderr().take());
+    let mut stdout = PipeReader::spawn(stdout.expect("piped stdout"));
+    let mut stderr = PipeReader::spawn(stderr.expect("piped stderr"));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = child.try_wait().expect("poll bounded test child") {
-            break status;
-        }
-        if Instant::now() >= deadline {
+        let failure = match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Ok(None) => format!("child timed out after {timeout:?}"),
+            Err(err) => format!("failed to poll child: {err}"),
+        };
+        #[cfg(unix)]
+        let result = {
             let _ = kill_process_tree(pid);
             let _ = child.kill();
-            let status = child.wait().expect("reap timed-out test child");
-            let (stdout_bytes, _) = stdout.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
-            let (stderr_bytes, _) = stderr.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
-            let stdout = String::from_utf8_lossy(&stdout_bytes);
-            let stderr = String::from_utf8_lossy(&stderr_bytes);
-            return Err(format!(
-                "bounded test child timed out after {timeout:?} ({status}):\n{stdout}\n{stderr}"
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(10));
+            child.wait()
+        };
+        #[cfg(windows)]
+        let result = stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT);
+        let status = result.map_err(|err| format!("{failure}, reap failed: {err}"))?;
+        let (stdout_bytes, _) = stdout.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
+        let (stderr_bytes, _) = stderr.finish_bounded(POST_EXIT_DRAIN_TIMEOUT);
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        return Err(format!("{failure} ({status}):\n{stdout}\n{stderr}"));
     };
 
     let drain_deadline = Instant::now() + POST_EXIT_DRAIN_TIMEOUT;
     let drained = stdout.wait_until(drain_deadline) && stderr.wait_until(drain_deadline);
     if !drained {
+        #[cfg(unix)]
         let _ = kill_process_tree(pid);
+        #[cfg(windows)]
+        stop_windows_job(&mut *job, POST_EXIT_DRAIN_TIMEOUT)
+            .map_err(|err| format!("failed to stop descendants after exit: {err}"))?;
     }
 
     collect_post_exit_output(status, stdout, stderr, POST_EXIT_DRAIN_TIMEOUT)
@@ -562,6 +612,23 @@ pub(crate) mod tests {
         assert!(err.contains("did not drain"), "{err}");
         assert!(err.contains("done-out"), "{err}");
         assert!(err.contains("partial-err"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bounded_command_stops_windows_job_after_leader_exits() {
+        use std::os::windows::process::CommandExt;
+        use std::time::{Duration, Instant};
+
+        // START /B returns immediately, leaving ping with the inherited pipes.
+        let mut cmd = std::process::Command::new("cmd.exe");
+        cmd.raw_arg(r#"/D /C start "" /B ping.exe -n 30 127.0.0.1 && echo started"#);
+        let started = Instant::now();
+        let output = run_command_bounded(&mut cmd, Duration::from_secs(5))
+            .expect("the job should release its pipes after cmd exits");
+        assert!(output.status.success(), "{:?}", output.status);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("started"));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[cfg(unix)]

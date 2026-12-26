@@ -53,7 +53,7 @@ mod unix {
     const CHILD_DONE: &str = "ByteRover fixture assertions completed";
     const MISSING_CLI: &str = "brv CLI not found. Install: npm install -g byterover-cli";
 
-    // Use only shell builtins. PATH in the child contains only the fixture directory.
+    // PATH in the child contains only the fixture directory. The stall uses an absolute path.
     const FAKE_BRV: &str = r#"#!/bin/sh
 case "$1" in
     query)
@@ -96,6 +96,11 @@ case "$1" in
         fi
         printf '  local fixture  \n'
         printf 'ignore this on success\n' >&2
+        ;;
+    stall)
+        printf '%s' "$$" > stalled-pid
+        printf 'partial memory'
+        exec /bin/sleep 30
         ;;
     silent-failure) exit 9 ;;
     *) exit 93 ;;
@@ -220,6 +225,19 @@ esac
             (true, "local fixture".to_owned())
         );
         assert!(cwd.is_dir());
+
+        let started = Instant::now();
+        let (ok, error) = run_brv(&["stall"], 1, text(&cwd));
+        assert!(!ok);
+        assert!(error.contains("timed out after 1s"), "{error}");
+        assert!(!error.contains("partial memory"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let pid = fs::read_to_string(cwd.join("stalled-pid")).unwrap();
+        let status = Command::new("/bin/sh")
+            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "probe", &pid])
+            .status()
+            .unwrap();
+        assert!(!status.success(), "timed out child still exists");
 
         let (ok, error) = run_brv(&["silent-failure"], 15, text(&cwd));
         assert!(!ok);
