@@ -126,10 +126,12 @@ pub(super) fn make_solo_loaded(card_count: usize) -> LoadedView {
             source_label: "mem".into(),
             source_kind: SourceKind::Json,
             is_current: true,
+            immutable_fallback: false,
             cards,
         }],
         current_index: 0,
         all_boards_mode: false,
+        warnings: Vec::new(),
     }
 }
 

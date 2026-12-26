@@ -184,6 +184,9 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
     if action == "view" {
         return crate::kanban::render_kanban_view_once(&args[1..]);
     }
+    if action == "help" {
+        return Ok(kanban_help_text().to_string());
+    }
     // `done`, `block` and `move` take `--force` to act on a task a live
     // worker is running.
     let force = matches!(action.as_str(), "done" | "block" | "move") && args.contains(&"--force");
@@ -700,7 +703,6 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
             );
             Ok(checkpoint.detail)
         }
-        "help" => Ok(kanban_help_text().to_string()),
         _ => Ok("Unknown kanban action. Use `reformed kanban help`.".to_string()),
     }
 }

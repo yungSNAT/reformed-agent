@@ -14,7 +14,7 @@ use super::sqlite::{
 #[cfg(test)]
 pub(crate) use super::sqlite::{sqlite_readonly_uri, sqlite_readonly_uri_from_str};
 use super::{BoardSnapshot, LoadedView, SourceKind, ViewCard, ViewOptions};
-use crate::kanban::{kanban_store_path_in, KanbanBoard, KanbanStore, KanbanTask};
+use crate::kanban::{kanban_store_path_in, KanbanBoard, KanbanLane, KanbanStore, KanbanTask};
 
 const MAX_JSON_STORE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -25,26 +25,36 @@ pub(crate) fn load_view(home: &Path, opts: &ViewOptions) -> Result<LoadedView, A
     }
 
     let mut boards = Vec::new();
+    let mut warnings = Vec::new();
     let mut preferred_idx: Option<usize> = None;
     let json_path = kanban_store_path_in(home);
-    if let Some(store) = read_json_store_readonly(&json_path)? {
-        for board in store.boards {
-            let is_current = board.id == store.current_board_id;
-            if is_current {
-                preferred_idx = Some(boards.len());
+    match read_json_store_readonly(&json_path) {
+        Ok(Some(store)) => {
+            for board in store.boards {
+                let is_current = board.id == store.current_board_id;
+                if is_current {
+                    preferred_idx = Some(boards.len());
+                }
+                boards.push(snapshot_from_json_board(board, &json_path, is_current));
             }
-            boards.push(snapshot_from_json_board(board, &json_path, is_current));
         }
+        Ok(None) => {}
+        Err(err) => warnings.push(sanitize_text(&err.to_string())),
     }
 
-    for board in discover_sqlite_boards(home)? {
+    let (sqlite_boards, sqlite_warnings) = discover_sqlite_boards(home);
+    warnings.extend(sqlite_warnings);
+    for board in sqlite_boards {
         if preferred_idx.is_none() && board.is_current {
             preferred_idx = Some(boards.len());
         }
         boards.push(board);
     }
 
-    finalize_loaded_view(boards, preferred_idx.unwrap_or(0), opts)
+    if boards.is_empty() && !warnings.is_empty() {
+        return Err(AgentError::Io(warnings.join("; ")));
+    }
+    finalize_loaded_view(boards, preferred_idx.unwrap_or(0), warnings, opts)
 }
 
 fn load_explicit_source(path: &Path, opts: &ViewOptions) -> Result<LoadedView, AgentError> {
@@ -75,17 +85,18 @@ fn load_explicit_source(path: &Path, opts: &ViewOptions) -> Result<LoadedView, A
                 snapshot_from_json_board(board, path, is_current)
             })
             .collect();
-        return finalize_loaded_view(boards, preferred_idx, opts);
+        return finalize_loaded_view(boards, preferred_idx, Vec::new(), opts);
     }
 
     let slug = board_slug_from_db_path(path);
     let board = read_sqlite_board_readonly(path, &slug, true)?;
-    finalize_loaded_view(vec![board], 0, opts)
+    finalize_loaded_view(vec![board], 0, Vec::new(), opts)
 }
 
 fn finalize_loaded_view(
     boards: Vec<BoardSnapshot>,
     default_idx: usize,
+    warnings: Vec<String>,
     opts: &ViewOptions,
 ) -> Result<LoadedView, AgentError> {
     if boards.is_empty() {
@@ -93,13 +104,19 @@ fn finalize_loaded_view(
             boards,
             current_index: 0,
             all_boards_mode: opts.all_boards,
+            warnings,
         });
     }
     if let Some(requested) = opts.board.as_deref() {
         let Some(idx) = find_board_index(&boards, requested, opts.board_source) else {
             let names: Vec<&str> = boards.iter().map(|b| b.id.as_str()).collect();
+            let note = if warnings.is_empty() {
+                String::new()
+            } else {
+                format!(" (skipped sources: {})", warnings.join("; "))
+            };
             return Err(AgentError::Config(format!(
-                "Board `{requested}` not found. Available boards: {}",
+                "Board `{requested}` not found. Available boards: {}{note}",
                 names.join(", ")
             )));
         };
@@ -107,6 +124,7 @@ fn finalize_loaded_view(
             boards,
             current_index: idx,
             all_boards_mode: false,
+            warnings,
         });
     }
     let preferred = opts
@@ -118,6 +136,7 @@ fn finalize_loaded_view(
         current_index: preferred.min(boards.len() - 1),
         boards,
         all_boards_mode: opts.all_boards,
+        warnings,
     })
 }
 
@@ -259,6 +278,7 @@ fn snapshot_from_json_board(board: KanbanBoard, path: &Path, is_current: bool) -
         source_label: sanitize_text(&path.display().to_string()),
         source_kind: SourceKind::Json,
         is_current,
+        immutable_fallback: false,
         cards,
     }
 }
@@ -278,7 +298,9 @@ fn card_from_json_task(task: KanbanTask, archived: bool) -> ViewCard {
         tenant: clean_opt(task.tenant.as_deref()),
         blocked_reason: clean_opt(task.blocked_reason.as_deref()),
         depends_count: task.depends_on.len(),
-        has_active_run: task.background_job_id.is_some(),
+        has_active_run: !archived
+            && task.lane == KanbanLane::Doing
+            && task.background_job_id.is_some(),
         board_label: None,
     }
 }

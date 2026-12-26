@@ -40,11 +40,21 @@ fn bool_flags_reject_inline_values_and_cli_filters_strip_escapes() {
         &["--all-columns=1"][..],
         &["--non-empty=no"][..],
         &["--help=yes"][..],
+        &["--assignee", "--once"][..],
+        &["--tenant", "--list"][..],
+        &["--columns", "--archived"][..],
         &["--tenant", "\x1b[31m\u{202e}"][..],
         &["--assignee", "\x1b[31m@"][..],
     ] {
         assert!(parse_view_options(bad).is_err(), "{bad:?}");
     }
+    assert_eq!(
+        parse_view_options(&["--assignee=--once"])
+            .unwrap()
+            .assignee
+            .as_deref(),
+        Some("--once")
+    );
     let opts = parse_view_options(&[
         "--columns",
         "in-progress,\x1b[31mqa\x1b[0m",
@@ -85,6 +95,7 @@ fn render_shows_tall_first_card_overflow_badge_red_border_and_sort_order() {
             source_label: "s".into(),
             source_kind: SourceKind::Json,
             is_current: true,
+            immutable_fallback: false,
             cards: vec![
                 make_card("K-0003", "Unranked card", "todo", None),
                 make_card(
@@ -100,6 +111,7 @@ fn render_shows_tall_first_card_overflow_badge_red_border_and_sort_order() {
         }],
         current_index: 0,
         all_boards_mode: false,
+        warnings: Vec::new(),
     };
 
     let mut state = LiveState::new(ViewOptions::default(), loaded, true);
@@ -130,6 +142,7 @@ fn make_json_board(id: &str, name: &str, is_current: bool, cards: Vec<ViewCard>)
         source_label: id.into(),
         source_kind: SourceKind::Json,
         is_current,
+        immutable_fallback: false,
         cards,
     }
 }
@@ -153,9 +166,10 @@ fn snapshot_paginates_all_pages_and_covers_homogeneous_json_columns_and_list() {
         ],
         current_index: 0,
         all_boards_mode: true,
+        warnings: Vec::new(),
     };
 
-    assert!(render_board_list(&build_board_list(&loaded)).contains("(todo=1 doing=1 done=1)"));
+    assert!(render_board_list(&build_board_list(&loaded), &[]).contains("(todo=1 doing=1 done=1)"));
     let mut all_state = LiveState::new(
         ViewOptions {
             filter: ViewColumnFilter::All,
@@ -273,4 +287,150 @@ fn fingerprint_detects_new_db_in_existing_board_dir_and_sqlite_sidecars() {
         )
         .is_err());
     }
+}
+
+fn done_task_fixture(id: &str, title: &str) -> KanbanTask {
+    KanbanTask {
+        id: id.into(),
+        title: title.into(),
+        lane: crate::kanban::KanbanLane::Done,
+        priority: 2,
+        assignee: Some("@dev".into()),
+        tenant: None,
+        description: None,
+        depends_on: Vec::new(),
+        blocked_reason: None,
+        background_job_id: Some("job-finished".into()),
+        run_summary: None,
+        created_at: "2026-12-26T00:00:00Z".into(),
+        updated_at: "2026-12-26T00:00:00Z".into(),
+        started_at: None,
+        completed_at: None,
+        attachments: Vec::new(),
+        goal_mode: false,
+        goal_max_turns: None,
+    }
+}
+
+#[test]
+fn resilient_discovery_assignee_prefix_wide_glyphs_and_done_run_badge() {
+    use unicode_width::UnicodeWidthStr;
+    let home = tempfile::tempdir().unwrap();
+    let json_dir = home.path().join("alpha/kanban");
+    std::fs::create_dir_all(&json_dir).unwrap();
+    let store = KanbanStore {
+        schema_version: 1,
+        current_board_id: "ok".into(),
+        boards: vec![KanbanBoard {
+            id: "ok".into(),
+            name: "Healthy".into(),
+            project_path: None,
+            created_at: "2026-12-26T00:00:00Z".into(),
+            updated_at: "2026-12-26T00:00:00Z".into(),
+            next_task_seq: 10,
+            tasks: vec![done_task_fixture("K-9", "日本語テスト")],
+            archived: vec![done_task_fixture("K-8", "Archived done")],
+        }],
+    };
+    std::fs::write(
+        json_dir.join("boards.json"),
+        serde_json::to_vec(&store).unwrap(),
+    )
+    .unwrap();
+    let broken_dir = home.path().join("kanban/boards/broken");
+    std::fs::create_dir_all(&broken_dir).unwrap();
+    std::fs::write(broken_dir.join("kanban.db"), b"corrupt").unwrap();
+
+    let snap = render_kanban_view_once_in(
+        home.path(),
+        &[
+            "ok",
+            "--once",
+            "--assignee",
+            "@dev",
+            "--archived",
+            "--width",
+            "120",
+        ],
+    )
+    .unwrap();
+    assert!(snap.contains("日本語テスト") && !snap.contains("[RUN]") && snap.contains("warn:"));
+    assert!(snap.lines().all(|ln| ln.width() <= 120));
+    let listed = render_kanban_view_once_in(home.path(), &["--list"]).unwrap();
+    assert!(listed.contains("Healthy (ok)") && listed.contains("Warning:"));
+    let err = render_kanban_view_once_in(home.path(), &["broken", "--once"])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("skipped sources:"));
+}
+
+#[test]
+fn corrupt_json_still_shows_healthy_sqlite_and_all_boards_immutable_badge() {
+    let home = tempfile::tempdir().unwrap();
+    let json_dir = home.path().join("alpha/kanban");
+    std::fs::create_dir_all(&json_dir).unwrap();
+    std::fs::write(json_dir.join("boards.json"), "{bad").unwrap();
+    Connection::open(home.path().join("kanban.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE tasks (id TEXT, title TEXT, status TEXT);
+             INSERT INTO tasks VALUES ('t1', 'Healthy SQLite', 'todo');",
+        )
+        .unwrap();
+    let snap = render_kanban_view_once_in(home.path(), &["--once"]).unwrap();
+    assert!(snap.contains("Healthy SQLite") && snap.contains("warn:"));
+
+    let mut b = make_json_board(
+        "b1",
+        "Imm",
+        true,
+        vec![make_card("K-1", "Hi", "todo", Some(1))],
+    );
+    b.immutable_fallback = true;
+    let loaded = LoadedView {
+        boards: vec![b],
+        current_index: 0,
+        all_boards_mode: true,
+        warnings: Vec::new(),
+    };
+    let mut state = LiveState::new(
+        ViewOptions {
+            all_boards: true,
+            ..ViewOptions::default()
+        },
+        loaded,
+        false,
+    );
+    assert!(render_snapshot_text(&mut state, 100)
+        .unwrap()
+        .contains("[immutable]"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_boards_dir_and_current_file_emit_warnings_without_hiding_default_db() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    Connection::open(home.path().join("kanban.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE tasks (id TEXT, title TEXT, status TEXT);")
+        .unwrap();
+    let boards_dir = home.path().join("kanban/boards");
+    let current = home.path().join("kanban/current");
+    std::fs::create_dir_all(&boards_dir).unwrap();
+    std::fs::write(&current, "ops").unwrap();
+    std::fs::set_permissions(&boards_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let loaded = load_view(home.path(), &ViewOptions::default()).unwrap();
+    assert_eq!(loaded.boards.len(), 1);
+    assert!(loaded.warnings.len() >= 2);
+
+    std::fs::set_permissions(&boards_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::remove_file(&current).unwrap();
+    std::fs::create_dir_all(&current).unwrap();
+    let dir_loaded = load_view(home.path(), &ViewOptions::default()).unwrap();
+    assert!(!dir_loaded.warnings.is_empty());
 }

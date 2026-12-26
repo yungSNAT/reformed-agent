@@ -78,29 +78,8 @@ fn render_header(
     col_start: usize,
     col_end: usize,
 ) {
-    let board_title = current_board_heading(state);
-    let card_total: usize = columns.iter().map(|c| c.cards.len()).sum();
-    let pan_note = if columns.len() > col_end.saturating_sub(col_start) && !columns.is_empty() {
-        format!(" | cols {}-{}/{}", col_start + 1, col_end, columns.len())
-    } else {
-        String::new()
-    };
-    let scope_note = format_scope_filters(&state.options);
-    let text = match state.last_error.as_deref() {
-        Some(err) => format!(" Reformed Kanban | {board_title} | refresh error: {err}"),
-        None => {
-            let full = format!(
-                " Reformed Kanban | {board_title} ({card_total} cards) | filter: {}{scope_note}{pan_note} | read-only",
-                state.options.filter.label()
-            );
-            if full.width() <= area.width as usize {
-                full
-            } else {
-                format!(" {board_title}{scope_note}{pan_note} ({card_total})")
-            }
-        }
-    };
-    let bg = if state.last_error.is_some() {
+    let text = format_header_text(area.width as usize, state, columns, col_start, col_end);
+    let bg = if state.last_error.is_some() || !state.loaded.warnings.is_empty() {
         CRIMSON
     } else {
         TYRIAN
@@ -113,6 +92,41 @@ fn render_header(
             .add_modifier(Modifier::BOLD),
     )));
     frame.render_widget(bar, area);
+}
+
+fn format_header_text(
+    width: usize,
+    state: &LiveState,
+    columns: &[VisibleColumn],
+    col_start: usize,
+    col_end: usize,
+) -> String {
+    let board_title = current_board_heading(state);
+    if let Some(err) = state.last_error.as_deref() {
+        return format!(" Reformed Kanban | {board_title} | refresh error: {err}");
+    }
+    let card_total: usize = columns.iter().map(|c| c.cards.len()).sum();
+    let pan_note = if columns.len() > col_end.saturating_sub(col_start) && !columns.is_empty() {
+        format!(" | cols {}-{}/{}", col_start + 1, col_end, columns.len())
+    } else {
+        String::new()
+    };
+    let scope_note = format_scope_filters(&state.options);
+    let warn_note = state
+        .loaded
+        .warnings
+        .first()
+        .map(|w| format!(" | warn: {w}"))
+        .unwrap_or_default();
+    let full = format!(
+        " Reformed Kanban | {board_title} ({card_total} cards) | filter: {}{scope_note}{pan_note}{warn_note} | read-only",
+        state.options.filter.label()
+    );
+    if full.width() <= width {
+        full
+    } else {
+        format!(" {board_title}{scope_note}{pan_note}{warn_note} ({card_total})")
+    }
 }
 
 fn format_scope_filters(opts: &super::ViewOptions) -> String {
@@ -131,10 +145,20 @@ fn current_board_heading(state: &LiveState) -> String {
         return "No boards".to_string();
     }
     if state.loaded.all_boards_mode {
-        return format!("All boards ({})", state.loaded.boards.len());
+        let imm = if state.loaded.boards.iter().any(|b| b.immutable_fallback) {
+            " [immutable]"
+        } else {
+            ""
+        };
+        return format!("All boards ({}){imm}", state.loaded.boards.len());
     }
     let board = &state.loaded.boards[state.loaded.current_index];
-    format!("{} ({})", board.name, board.id)
+    let imm = if board.immutable_fallback {
+        " [immutable]"
+    } else {
+        ""
+    };
+    format!("{} ({}){imm}", board.name, board.id)
 }
 
 fn render_columns(frame: &mut Frame<'_>, area: Rect, state: &LiveState, columns: &[VisibleColumn]) {

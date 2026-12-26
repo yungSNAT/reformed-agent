@@ -149,7 +149,8 @@ fn sqlite_falls_back_to_immutable_on_unwritable_wal_directory() {
 
     let res = render_kanban_view_once_in(dir.path(), &["--db", db.to_str().unwrap(), "--once"]);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(res.unwrap().contains("WAL readonly"));
+    let snap = res.unwrap();
+    assert!(snap.contains("WAL readonly") && snap.contains("[immutable]"));
 }
 
 #[test]
@@ -294,7 +295,7 @@ fn render_handles_overflow_palette_and_empty_filter_states() {
     assert!(render_snapshot_text(&mut empty_state, 80)
         .unwrap()
         .contains("No columns match"));
-    assert!(render_board_list(&build_board_list(&empty_state.loaded)).contains("(empty)"));
+    assert!(render_board_list(&build_board_list(&empty_state.loaded), &[]).contains("(empty)"));
 }
 
 #[test]

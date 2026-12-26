@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use hermes_core::AgentError;
@@ -15,16 +15,23 @@ const MAX_CURRENT_SLUG_BYTES: u64 = 256;
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 500;
 
 /// Discover upstream-layout SQLite boards (`<home>/kanban.db` and
-/// `<home>/kanban/boards/*/kanban.db`) without touching lock files.
-pub(super) fn discover_sqlite_boards(home: &Path) -> Result<Vec<BoardSnapshot>, AgentError> {
-    let current_slug = read_sqlite_current_slug(home);
+/// `<home>/kanban/boards/*/kanban.db`) without touching lock files, returning
+/// healthy boards plus warnings for any skipped corrupt/unreadable sources.
+pub(super) fn discover_sqlite_boards(home: &Path) -> (Vec<BoardSnapshot>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let current_slug = read_sqlite_current_slug(home, &mut warnings);
     let mut discovered: Vec<(String, PathBuf)> = Vec::new();
     let default_db = home.join("kanban.db");
     if default_db.is_file() {
         discovered.push(("default".to_string(), default_db));
     }
     let boards_dir = home.join("kanban").join("boards");
-    discovered.extend(list_sqlite_board_paths(&boards_dir));
+    for (name, dir) in list_sqlite_board_dirs_checked(&boards_dir, &mut warnings) {
+        let db = dir.join("kanban.db");
+        if db.is_file() {
+            discovered.push((name, db));
+        }
+    }
 
     let mut out = Vec::with_capacity(discovered.len());
     for (slug, db_path) in discovered {
@@ -32,14 +39,33 @@ pub(super) fn discover_sqlite_boards(home: &Path) -> Result<Vec<BoardSnapshot>, 
             .as_deref()
             .map(|c| c.eq_ignore_ascii_case(&slug))
             .unwrap_or_else(|| slug == "default");
-        out.push(read_sqlite_board_readonly(&db_path, &slug, is_current)?);
+        match read_sqlite_board_readonly(&db_path, &slug, is_current) {
+            Ok(board) => out.push(board),
+            Err(err) => warnings.push(sanitize_text(&err.to_string())),
+        }
     }
-    Ok(out)
+    (out, warnings)
 }
 
 pub(super) fn list_sqlite_board_dirs(boards_dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(boards_dir) else {
-        return Vec::new();
+    let mut ignored = Vec::new();
+    list_sqlite_board_dirs_checked(boards_dir, &mut ignored)
+}
+
+fn list_sqlite_board_dirs_checked(
+    boards_dir: &Path,
+    warnings: &mut Vec<String>,
+) -> Vec<(String, PathBuf)> {
+    let entries = match std::fs::read_dir(boards_dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            warnings.push(sanitize_text(&format!(
+                "read {} failed: {err}",
+                boards_dir.display()
+            )));
+            return Vec::new();
+        }
     };
     let mut dirs: Vec<(String, PathBuf)> = entries
         .flatten()
@@ -56,22 +82,27 @@ pub(super) fn list_sqlite_board_dirs(boards_dir: &Path) -> Vec<(String, PathBuf)
     dirs
 }
 
-fn list_sqlite_board_paths(boards_dir: &Path) -> Vec<(String, PathBuf)> {
-    list_sqlite_board_dirs(boards_dir)
-        .into_iter()
-        .filter_map(|(name, dir)| {
-            let db = dir.join("kanban.db");
-            db.is_file().then_some((name, db))
-        })
-        .collect()
-}
-
-fn read_sqlite_current_slug(home: &Path) -> Option<String> {
-    let file = File::open(home.join("kanban").join("current")).ok()?;
+fn read_sqlite_current_slug(home: &Path, warnings: &mut Vec<String>) -> Option<String> {
+    let path = home.join("kanban").join("current");
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return None,
+        Err(err) => {
+            warnings.push(sanitize_text(&format!(
+                "read {} failed: {err}",
+                path.display()
+            )));
+            return None;
+        }
+    };
     let mut raw = String::new();
-    file.take(MAX_CURRENT_SLUG_BYTES)
-        .read_to_string(&mut raw)
-        .ok()?;
+    if let Err(err) = file.take(MAX_CURRENT_SLUG_BYTES).read_to_string(&mut raw) {
+        warnings.push(sanitize_text(&format!(
+            "read {} failed: {err}",
+            path.display()
+        )));
+        return None;
+    }
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
@@ -200,9 +231,13 @@ pub(crate) fn read_sqlite_board_readonly(
     slug: &str,
     is_current: bool,
 ) -> Result<BoardSnapshot, AgentError> {
+    let mut immutable_fallback = false;
     let cards = read_sqlite_snapshot(path, false)
         .or_else(|err| match err {
-            SqliteReadErr::RetryImmutable(_) => read_sqlite_snapshot(path, true),
+            SqliteReadErr::RetryImmutable(_) => {
+                immutable_fallback = true;
+                read_sqlite_snapshot(path, true)
+            }
             SqliteReadErr::Fatal(fatal) => Err(SqliteReadErr::Fatal(fatal)),
         })
         .map_err(SqliteReadErr::into_agent_error)?;
@@ -212,6 +247,7 @@ pub(crate) fn read_sqlite_board_readonly(
         source_label: sanitize_text(&path.display().to_string()),
         source_kind: SourceKind::Sqlite,
         is_current,
+        immutable_fallback,
         cards,
     })
 }

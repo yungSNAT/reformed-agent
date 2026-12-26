@@ -140,6 +140,7 @@ pub(crate) struct BoardSnapshot {
     pub source_label: String,
     pub source_kind: SourceKind,
     pub is_current: bool,
+    pub immutable_fallback: bool,
     pub cards: Vec<ViewCard>,
 }
 
@@ -161,6 +162,7 @@ pub(crate) struct LoadedView {
     pub boards: Vec<BoardSnapshot>,
     pub current_index: usize,
     pub all_boards_mode: bool,
+    pub warnings: Vec<String>,
 }
 
 /// Help text describing `reformed kanban view` flags and live keys.
@@ -283,6 +285,26 @@ pub(crate) fn apply_env_board_default(opts: &mut ViewOptions, env_board: Option<
     }
 }
 
+fn is_known_flag(token: &str) -> bool {
+    let flag = token.split_once('=').map_or(token, |(f, _)| f);
+    matches!(
+        flag,
+        "-h" | "--help"
+            | "--once"
+            | "--list"
+            | "--all-boards"
+            | "--all-columns"
+            | "--non-empty"
+            | "--archived"
+            | "--columns"
+            | "--db"
+            | "--interval"
+            | "--width"
+            | "--assignee"
+            | "--tenant"
+    )
+}
+
 fn require_value<'a>(
     args: &[&'a str],
     idx: &mut usize,
@@ -293,9 +315,14 @@ fn require_value<'a>(
         Some(value) => value,
         None => {
             *idx += 1;
-            args.get(*idx)
+            let next = args
+                .get(*idx)
                 .copied()
-                .ok_or_else(|| AgentError::Config(format!("Missing value for {flag}")))?
+                .ok_or_else(|| AgentError::Config(format!("Missing value for {flag}")))?;
+            if is_known_flag(next) {
+                return Err(AgentError::Config(format!("Missing value for {flag}")));
+            }
+            next
         }
     };
     if raw.trim().is_empty() {
@@ -382,7 +409,7 @@ fn render_view_with_options(home: &Path, opts: ViewOptions) -> Result<String, Ag
     let loaded = source::load_view(home, &opts)?;
     if opts.list {
         let items = build_board_list(&loaded);
-        return Ok(render::render_board_list(&items));
+        return Ok(render::render_board_list(&items, &loaded.warnings));
     }
     let width = opts.width.unwrap_or(DEFAULT_SNAPSHOT_WIDTH);
     let mut state = live::LiveState::new(opts, loaded, false);

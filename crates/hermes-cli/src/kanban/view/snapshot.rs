@@ -81,9 +81,10 @@ fn active_cards(state: &LiveState) -> Vec<ViewCard> {
 
 fn card_matches_filters(card: &ViewCard, opts: &super::ViewOptions) -> bool {
     let assignee_ok = opts.assignee.as_deref().is_none_or(|want| {
-        card.assignee
-            .as_deref()
-            .is_some_and(|got| got.eq_ignore_ascii_case(want))
+        card.assignee.as_deref().is_some_and(|got| {
+            got.trim_start_matches('@')
+                .eq_ignore_ascii_case(want.trim_start_matches('@'))
+        })
     });
     let tenant_ok = opts.tenant.as_deref().is_none_or(|want| {
         card.tenant
@@ -280,8 +281,12 @@ fn buffer_to_text(buf: &ratatui::buffer::Buffer) -> String {
     let mut lines = Vec::with_capacity(area.height as usize);
     for y in area.top()..area.bottom() {
         let mut line = String::with_capacity(area.width as usize);
-        for x in area.left()..area.right() {
-            line.push_str(buf[(x, y)].symbol());
+        let mut x = area.left();
+        while x < area.right() {
+            let sym = buf[(x, y)].symbol();
+            line.push_str(sym);
+            let step = sym.width().max(1) as u16;
+            x = x.saturating_add(step);
         }
         lines.push(line.trim_end().to_string());
     }
@@ -289,7 +294,7 @@ fn buffer_to_text(buf: &ratatui::buffer::Buffer) -> String {
 }
 
 /// Render `--list` board summary with per-column status counts.
-pub(crate) fn render_board_list(items: &[BoardListItem]) -> String {
+pub(crate) fn render_board_list(items: &[BoardListItem], warnings: &[String]) -> String {
     if items.is_empty() {
         return "No Kanban boards found.".to_string();
     }
@@ -314,6 +319,9 @@ pub(crate) fn render_board_list(items: &[BoardListItem]) -> String {
             item.active_total,
             item.archived_total,
         );
+    }
+    for warn in warnings {
+        let _ = writeln!(&mut out, "Warning: {warn}");
     }
     out.trim_end().to_string()
 }
