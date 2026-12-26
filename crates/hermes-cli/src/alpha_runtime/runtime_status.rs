@@ -5,55 +5,19 @@ pub fn set_contextlattice_policy_mode(mode: &str) -> Result<ContextLatticePolicy
     let mut policy = load_contextlattice_policy()?;
     match mode.trim().to_ascii_lowercase().as_str() {
         "max" | "strict" => {
-            policy.preflight_required = true;
-            policy.auto_context_pack_on_mission_start = true;
-            policy.degradation_aware_planning = true;
-            policy.readback_verification_required = true;
-            policy.include_grounding_required = true;
             policy.include_retrieval_debug_for_execution = true;
-            policy.broaden_scope_on_zero_hits = true;
-            policy.scoped_recency_pass_before_finalize = true;
-            policy.contradiction_check_across_layers = true;
-            policy.numeric_fact_verbatim_copy = true;
-            policy.objective_analytics_writeback_required = true;
-            policy.required_project_scoping = true;
-            policy.checkpoint_payload_requires_project_file_topic = true;
             policy.preferred_retrieval_mode = "deep".to_string();
             policy.deep_retry_budget_secs = vec![120, 180, 240];
             policy.regular_retry_budget_secs = vec![120, 180];
         }
         "balanced" => {
-            policy.preflight_required = true;
-            policy.auto_context_pack_on_mission_start = true;
-            policy.degradation_aware_planning = true;
-            policy.readback_verification_required = true;
-            policy.include_grounding_required = true;
             policy.include_retrieval_debug_for_execution = true;
-            policy.broaden_scope_on_zero_hits = true;
-            policy.scoped_recency_pass_before_finalize = true;
-            policy.contradiction_check_across_layers = true;
-            policy.numeric_fact_verbatim_copy = true;
-            policy.objective_analytics_writeback_required = true;
-            policy.required_project_scoping = true;
-            policy.checkpoint_payload_requires_project_file_topic = true;
             policy.preferred_retrieval_mode = "balanced".to_string();
             policy.deep_retry_budget_secs = vec![90, 120, 180];
             policy.regular_retry_budget_secs = vec![90, 120];
         }
         "speed" | "fast" => {
-            policy.preflight_required = true;
-            policy.auto_context_pack_on_mission_start = true;
-            policy.degradation_aware_planning = true;
-            policy.readback_verification_required = true;
-            policy.include_grounding_required = true;
             policy.include_retrieval_debug_for_execution = false;
-            policy.broaden_scope_on_zero_hits = true;
-            policy.scoped_recency_pass_before_finalize = true;
-            policy.contradiction_check_across_layers = true;
-            policy.numeric_fact_verbatim_copy = true;
-            policy.objective_analytics_writeback_required = true;
-            policy.required_project_scoping = true;
-            policy.checkpoint_payload_requires_project_file_topic = true;
             policy.preferred_retrieval_mode = "fast".to_string();
             policy.deep_retry_budget_secs = vec![60, 90, 120];
             policy.regular_retry_budget_secs = vec![60, 90];
@@ -65,6 +29,18 @@ pub fn set_contextlattice_policy_mode(mode: &str) -> Result<ContextLatticePolicy
             ));
         }
     }
+    policy.preflight_required = true;
+    policy.auto_context_pack_on_mission_start = true;
+    policy.degradation_aware_planning = true;
+    policy.readback_verification_required = true;
+    policy.include_grounding_required = true;
+    policy.broaden_scope_on_zero_hits = true;
+    policy.scoped_recency_pass_before_finalize = true;
+    policy.contradiction_check_across_layers = true;
+    policy.numeric_fact_verbatim_copy = true;
+    policy.objective_analytics_writeback_required = true;
+    policy.required_project_scoping = true;
+    policy.checkpoint_payload_requires_project_file_topic = true;
     set_contextlattice_policy(policy)
 }
 

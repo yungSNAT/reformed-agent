@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn now_rfc3339() -> String {
-    hermes_core::time::now_rfc3339()
-}
+use hermes_core::time::now_rfc3339;
 
 pub fn alpha_state_dir() -> PathBuf {
     hermes_config::hermes_home().join(ALPHA_STATE_DIR)
