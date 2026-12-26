@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn objective_eval_score(state: &str) -> f64 {
     match state.trim().to_ascii_lowercase().as_str() {
         "advancing" => 1.0,

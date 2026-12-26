@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { createContext, useContext } from 'react'
 
 import type { GatewayProviderProps, GatewayServices } from './interfaces.js'

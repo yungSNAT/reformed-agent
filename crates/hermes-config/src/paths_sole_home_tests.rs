@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The default home a server may start on without a profile choice.
 
 use super::tests::{tree, with_clean_home};

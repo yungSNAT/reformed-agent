@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Handle-anchored TOCTOU-safe skill bundle reading, live resource budgets and fingerprinting.
 
 use std::collections::BTreeMap;

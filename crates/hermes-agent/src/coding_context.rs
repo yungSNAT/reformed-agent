@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Coding-context posture detection and prompt blocks.
 //!
 //! This mirrors upstream's `agent.coding_context` contract in the Rust runtime:

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     #[test]
     fn test_runtime_provider_command_args_override_primary_acp_metadata() {
         let mut runtime_providers = HashMap::new();
@@ -833,7 +836,7 @@
                 Arc::new(DummyProvider),
             );
             assert_eq!(
-                agent.resolve_retry_failover_chain("fixture:primary"),
+                agent.resolve_retry_failover_chain("fixture:primary", true),
                 ["fixture:Nearby", "fixture:backup"]
             );
             assert_eq!(
@@ -842,6 +845,28 @@
             );
             assert_eq!(agent.resolve_cost_degrade_model().as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn timeout_failover_chain_excludes_automatic_degrade_candidates() {
+        let mut config = AgentConfig {
+            model: "fixture:primary".into(),
+            provider: Some("fixture".into()),
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        config.retry.fallback_models = vec!["fixture:Nearby".into()];
+        config.retry.fallback_model = None;
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        assert_eq!(
+            agent.resolve_retry_failover_chain("fixture:primary", false),
+            ["fixture:Nearby"]
+        );
+        assert!(agent.resolve_retry_failover_chain("fixture:primary", true).len() > 1);
     }
 
     #[test]

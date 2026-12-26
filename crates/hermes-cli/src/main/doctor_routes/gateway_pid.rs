@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn append_gateway_check(cli: &Cli, checks: &mut Vec<serde_json::Value>) {
     let pid_path = gateway_pid_path_for_cli(cli);
     let (pid, live) = match gateway_pid_record(&pid_path) {

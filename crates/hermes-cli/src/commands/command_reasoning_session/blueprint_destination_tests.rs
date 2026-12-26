@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Destinations that blueprints, suggestions and imported Hermes jobs can name.
 
 use super::{blueprint_deliver_config, DeliverTarget};

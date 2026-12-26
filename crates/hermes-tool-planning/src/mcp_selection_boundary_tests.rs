@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Boundary, scoring-weight, and framing-byte tests for lossless MCP tool selection.
 
 use std::sync::Arc;

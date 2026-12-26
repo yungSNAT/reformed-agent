@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -199,8 +202,14 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
             .collect()
     }
 
+    fn system_prompts(messages: &[hermes_core::Message]) -> usize {
+        let built = hermes_agent::context::is_built_system_prompt;
+        messages.iter().filter(|msg| built(msg)).count()
+    }
+
     struct ReplyProvider {
         requests: StdMutex<Vec<Vec<(MessageRole, String)>>>,
+        system_prompts: StdMutex<Vec<usize>>,
     }
 
     #[async_trait::async_trait]
@@ -228,6 +237,8 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
         ) -> futures::stream::BoxStream<'static, Result<hermes_core::StreamChunk, AgentError>>
         {
             use futures::StreamExt;
+            let prompts = system_prompts(messages);
+            self.system_prompts.lock().unwrap().push(prompts);
             let mut requests = self.requests.lock().unwrap();
             requests.push(conversation(messages));
             let reply = match requests.len() {
@@ -258,6 +269,7 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
 
     let provider = Arc::new(ReplyProvider {
         requests: StdMutex::new(Vec::new()),
+        system_prompts: StdMutex::new(Vec::new()),
     });
     let mut app = build_minimal_test_app_with_state_root(hermes_home_dir());
     Arc::make_mut(&mut app.config).streaming.enabled = true;
@@ -298,10 +310,12 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
             with_question.to_vec()
         ]
     );
+    assert_eq!(*provider.system_prompts.lock().unwrap(), [1, 1, 1]);
     let persisted = load_session();
     let regenerated = expected_turns(REPLACEMENT);
     for messages in [&app.messages, &persisted] {
         assert_eq!(conversation(messages), regenerated);
+        assert_eq!(system_prompts(messages), 1);
     }
     let mut text_and_completion = Vec::new();
     while let Ok(event) = events.try_recv() {
@@ -1113,7 +1127,10 @@ fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset(
     );
     assert_eq!(guard(Some("off"), Some("off")), (some("off"), some("off")));
     assert_eq!(guard(Some(" "), Some(" ")), (some(" "), some(" ")));
-    assert_eq!(guard(Some(" "), Some("strict")), (some(" "), some("strict")));
+    assert_eq!(
+        guard(Some(" "), Some("strict")),
+        (some(" "), some("strict"))
+    );
 
     // The CLI leaves unset/empty tool-policy variables untouched so the safe-by-default
     // `relaxed` preset in `enforce` mode applies, while preserving every operator override.
@@ -1135,7 +1152,10 @@ fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset(
         (some("dev"), some("audit"))
     );
     assert_eq!(policy(Some(" "), Some(" ")), (some(" "), some(" ")));
-    assert_eq!(policy(Some("strict"), Some(" ")), (some("strict"), some(" ")));
+    assert_eq!(
+        policy(Some("strict"), Some(" ")),
+        (some("strict"), some(" "))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1986,6 +2006,32 @@ fn test_compose_quorum_messages_coalesces_systems_before_user_messages() {
 }
 
 #[test]
+fn quorum_messages_leave_out_the_last_runs_system_prompt() {
+    let prompt = hermes_agent::SystemPromptBuilder::new()
+        .with_personality(None)
+        .with_timestamp(Some("fixture"), None)
+        .build()
+        .to_string();
+    let messages = App::compose_quorum_messages(
+        Vec::new(),
+        vec![
+            hermes_core::Message::system(prompt),
+            hermes_core::Message::system("[SYSTEM] Terminal command contract: stale hint"),
+            hermes_core::Message::system("[SESSION_OBJECTIVE] map the river"),
+            hermes_core::Message::user("mission prompt"),
+        ],
+        None,
+    );
+    assert_eq!(
+        messages,
+        [
+            hermes_core::Message::system("[SESSION_OBJECTIVE] map the river"),
+            hermes_core::Message::user("mission prompt"),
+        ]
+    );
+}
+
+#[test]
 fn test_build_inference_messages_respects_reformulation_toggle_off() {
     let _lock = env_test_lock();
     std::env::set_var("HERMES_RUNTIME_PROMPT_REFORMULATION", "off");
@@ -2395,6 +2441,123 @@ async fn objective_continuation_accounts_for_mode_and_the_completed_turn() {
             reason
         );
     }
+
+    // Even when stale prompt stripping makes result.messages.len() <= baseline_len,
+    // prior-turn tool activity before the latest user/enforcer message must not suppress enforcement.
+    set_objective_contract_behavior_mode("mission").unwrap();
+    let stripped = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::assistant("Done with turn 1."),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&stripped, 8)
+        .await
+        .is_some());
+
+    let after_enforcer = AgentResult {
+        messages: vec![
+            Message::tool_result("t1", "ran tool"),
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&after_enforcer, 8)
+        .await
+        .is_some());
+
+    let user_after_enforcer = AgentResult {
+        messages: vec![
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::tool_result("t1", "ran tool"),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&user_after_enforcer, 8)
+        .await
+        .is_some());
+
+    let enforcer_after_user = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&enforcer_after_user, 8)
+        .await
+        .is_some());
+
+    let assistant_only = AgentResult {
+        messages: vec![Message::assistant(
+            "I will proceed with the next steps shortly.",
+        )],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&assistant_only, 1)
+        .await
+        .is_some());
+}
+
+#[tokio::test]
+async fn objective_continuation_anchors_on_host_turn_across_synthetic_finalizer_retries() {
+    use hermes_core::{AgentResult, Message};
+
+    const TEST: &str = "app::tests::objective_continuation_anchors_on_host_turn_across_synthetic_finalizer_retries";
+    if !crate::isolated_test_profile::enter(TEST) {
+        return;
+    }
+    let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+    upsert_objective_contract("Review the fixture notes", false).unwrap();
+    set_objective_contract_behavior_mode("mission").unwrap();
+    app.messages.push(Message::user("Run the check"));
+    let with_finalizer = AgentResult {
+        messages: vec![
+            Message::user("Run the check"),
+            Message::tool_result("t1", "ran check"),
+            Message::system("[SYSTEM] Output quality contract: rewrite."),
+            Message::user(
+                "Re-issue the response now with concrete unique items and zero placeholders.",
+            ),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        app.should_force_objective_continuation(&with_finalizer, 1)
+            .await,
+        None
+    );
+
+    // If compaction drops the host anchor, fallback still inspects the latest turn.
+    app.messages.push(Message::user("Compacted away"));
+    let fallback = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&fallback, 8)
+        .await
+        .is_some());
 }
 
 #[test]

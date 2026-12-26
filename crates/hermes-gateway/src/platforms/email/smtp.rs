@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! SMTP sender. The login goes over verified TLS, except to a mail bridge on this computer.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};

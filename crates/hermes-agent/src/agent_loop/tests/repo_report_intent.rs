@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_core::Message;
 
 use super::repo_report_intent::{asks_for_repo_report, repo_research_matches, repo_review_request};

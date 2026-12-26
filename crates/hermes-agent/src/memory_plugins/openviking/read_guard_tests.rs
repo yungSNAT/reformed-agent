@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `viking_add_resource` refuses what upstream's `raise_if_read_blocked` refuses
 //! before any byte leaves the machine.
 

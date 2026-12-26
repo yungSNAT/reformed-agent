@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn run_context_audit_reports_all_present_metrics() {
     let p = TradingProjectReport {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const WEIXIN_MAX_BODY_BYTES: usize = 64 * 1024;
 const WEIXIN_USER_AGENT: &str = concat!("hermes-agent/", env!("CARGO_PKG_VERSION"));
 const WEIXIN_ALLOWED_HOSTS: &[&str] = &["weixin.qq.com", ".weixin.qq.com"];

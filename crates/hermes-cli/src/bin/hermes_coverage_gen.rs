@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::launcher::{candidate_targets, run_target, unique_targets};
 use std::ffi::OsString;
 use std::fs;

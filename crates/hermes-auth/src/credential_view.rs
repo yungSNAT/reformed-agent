@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Secret-safe credential read models and redacted secret wrappers (`T3C-5`).
 //!
 //! Ensures credentials passed to status endpoints, diagnostics, logs or UI

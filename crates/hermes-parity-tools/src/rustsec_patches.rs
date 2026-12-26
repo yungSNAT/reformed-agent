@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Download crates.io source, reapply local RustSec patches and check/refresh overrides.
 //! Port of `scripts/refresh-rustsec-patches.sh`.
 

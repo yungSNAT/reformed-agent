@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     /// Run with a disposable home and no inherited or runtime profile selection.
     fn with_clean_home(body: impl FnOnce(&std::path::Path)) {
         let _guard = env_lock();

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A scripted local model that holds the end of its answer until the test releases it, and counts
 //! what it was asked.
 

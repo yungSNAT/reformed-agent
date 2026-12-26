@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenTelemetry GenAI semantic-convention span helpers (`A5` OTLP interop).
 //!
 //! Emits standard `gen_ai.*` attributes on `hermes.llm` and `hermes.tool`

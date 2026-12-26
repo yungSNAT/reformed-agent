@@ -312,25 +312,64 @@ case "$CMD" in
       esac
     done
     [[ -n "$to" ]] || die "--to is required"
+    if [[ "$dry" -ne 1 ]]; then
+      mkdir -p "$to"
+      to_abs=$(CDPATH= cd -- "$to" && pwd -P)
+    fi
     cursor=""
     total=0
     while true; do
       url="$BASE_URL/api/v1/drives/$id/files?prefix=$(urlenc "$prefix")&limit=200"
       [[ -n "$cursor" ]] && url="$url&cursor=$(urlenc "$cursor")"
       files=$(api_json GET "$url")
-      while IFS= read -r p; do
+      while IFS= read -r -d '' p; do
         [[ -n "$p" ]] || continue
         rel="$p"
-        [[ -n "$prefix" ]] && rel="${p#$prefix/}"
+        if [[ -n "$prefix" ]]; then
+          if [[ "$p" == "$prefix" ]]; then
+            rel="$p"
+          elif [[ "$p" == "$prefix/"* ]]; then
+            rel="${p#"$prefix"/}"
+          else
+            die "refusing export path outside prefix '$prefix': $p"
+          fi
+        fi
+        case "$rel" in
+          ""|.|/*|..|../*|*/../*|*/..|./*|*/./*|*/.|*\\*) die "refusing unsafe export path: $p" ;;
+        esac
+        [[ "$rel" != *$'\r'* && "$rel" != *$'\n'* ]] || die "refusing export path with control newline: $p"
         out="$to/$rel"
         if [[ "$dry" -eq 1 ]]; then
           echo "download $p -> $out"
         else
-          mkdir -p "$(dirname "$out")"
-          curl -fsS "$BASE_URL/api/v1/drives/$id/files/$(urlenc_path "$p")" "${auth_header[@]}" -o "$out"
+          # Walk existing/new parent components without crossing symlinks before mkdir.
+          IFS='/' read -r -a parts <<< "$rel"
+          cur="$to_abs"
+          if (( ${#parts[@]} > 1 )); then
+            for ((i = 0; i < ${#parts[@]} - 1; i++)); do
+              seg="${parts[$i]}"
+              [[ -n "$seg" && "$seg" != "." && "$seg" != ".." ]] || die "refusing unsafe export path: $p"
+              cur="$cur/$seg"
+              [[ ! -L "$cur" ]] || die "refusing export through symlink: $cur"
+              mkdir -p -- "$cur"
+              real_cur=$(CDPATH= cd -- "$cur" && pwd -P)
+              [[ "$real_cur" == "${to_abs%/}/"* ]] || die "refusing export outside $to: $p"
+            done
+          fi
+          base="${parts[$((${#parts[@]} - 1))]}"
+          [[ -n "$base" && "$base" != "." && "$base" != ".." ]] || die "refusing unsafe export path: $p"
+          dest="$cur/$base"
+          [[ ! -L "$dest" ]] || die "refusing export over symlink: $dest"
+          tmp=$(mktemp "$cur/.export-tmp-XXXXXX")
+          if curl -fsS "$BASE_URL/api/v1/drives/$id/files/$(urlenc_path "$p")" "${auth_header[@]}" -o "$tmp" && mv -f -- "$tmp" "$dest"; then
+            :
+          else
+            rm -f -- "$tmp"
+            exit 1
+          fi
         fi
         total=$((total + 1))
-      done < <(echo "$files" | "$JQ_BIN" -r '.files[].path')
+      done < <(echo "$files" | "$JQ_BIN" -j '.files[].path + "\u0000"')
       cursor=$(echo "$files" | "$JQ_BIN" -r '.nextCursor // empty')
       [[ -n "$cursor" ]] || break
     done

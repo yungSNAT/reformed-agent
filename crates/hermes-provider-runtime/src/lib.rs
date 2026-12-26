@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider/model routing and LLM backend construction.
 //!
 //! This crate is intentionally below `hermes-cli`: provider/auth routing tests

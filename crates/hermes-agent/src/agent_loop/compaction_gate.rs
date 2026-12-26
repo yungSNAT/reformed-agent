@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Automatic compaction past the 80% threshold, gated by the refill watch.
 
 use std::sync::{MutexGuard, PoisonError};
@@ -46,6 +49,15 @@ impl AgentLoop {
             (before_chars * 100) / ctx.max_context_chars().max(1)
         );
         self.compress_with_status(ctx, &message, false, before_chars);
+    }
+
+    /// Compact `ctx` after a provider refused it as too long. The model's own
+    /// limit can be far below the budget. Returns whether that saved space.
+    pub(super) fn compact_refused_request(&self, ctx: &mut ContextManager) -> bool {
+        let before_chars = ctx.total_chars();
+        let message = "The model says the request is too long. Compacting and trying again.";
+        self.compress_with_status(ctx, message, true, before_chars);
+        ctx.total_chars() < before_chars
     }
 
     /// The rapid-refill watch over automatic compaction. Reset it when the

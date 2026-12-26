@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The check each crate's tests/timestamp_form.rs runs on its stored
 //! records, included there by path so one copy serves them all.
 

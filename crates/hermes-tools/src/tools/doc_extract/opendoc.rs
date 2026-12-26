@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenDocument text, presentations and spreadsheets: ODT, ODP and ODS.
 
 use quick_xml::events::BytesStart;

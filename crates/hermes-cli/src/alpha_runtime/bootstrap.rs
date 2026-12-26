@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub fn default_alpha_loops() -> Vec<LoopDefinition> {
     vec![
         LoopDefinition {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl CamoFoxBrowserBackend {
     pub fn new(endpoint: String, profile: String) -> Self {
         Self {

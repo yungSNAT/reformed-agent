@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Session insights computation engine.
 //!
 //! Mirrors `agent.insights.InsightsEngine` (`agent/insights.py`, 790 LoC):

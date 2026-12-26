@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tauri v2 managed lifecycle glue for an owned child `reformed desktop-gateway --private`.
 
 use std::path::Path;

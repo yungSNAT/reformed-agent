@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-core
 //!
 //! Foundation crate defining all shared types, traits, and error types
@@ -31,6 +34,7 @@ pub mod traits;
 pub mod types;
 mod url_redaction;
 pub mod version;
+pub mod windows_shell;
 
 // Re-export all error types
 pub use errors::{

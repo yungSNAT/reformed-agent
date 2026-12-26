@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! [`TaskRollout`](crate::runner::TaskRollout) implementation backed by [`hermes_agent::AgentLoop`].
 //!
 //! Enable with `--features agent-loop`. Callers construct [`AgentLoop`](hermes_agent::AgentLoop)

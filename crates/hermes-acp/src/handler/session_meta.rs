@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Session metadata from an ACP client. The client is untrusted, so each
 //! value is refused unless it is safe to store and to echo back in session
 //! listings.

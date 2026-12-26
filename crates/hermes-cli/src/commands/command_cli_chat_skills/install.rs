@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 {
             let skill_spec = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(

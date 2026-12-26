@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Git as the Python scripts ran it: `subprocess.run(["git", ...],
 //! cwd=repo_root, text=True, capture_output=True)`.
 

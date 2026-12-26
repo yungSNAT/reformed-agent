@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Google Chat pure-Rust platform adapter.
 //!
 //! Send-only for now: the CLI has no route that passes events to

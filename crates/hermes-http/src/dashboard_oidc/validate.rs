@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Raw URL, origin, override, and redirect-target validation for dashboard OIDC.
 
 use std::collections::HashSet;

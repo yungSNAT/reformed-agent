@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hardened HTTP client construction, configured-endpoint validation, monotonic
 //! deadline enforcement, and bounded response reading for the Skills Hub client.
 

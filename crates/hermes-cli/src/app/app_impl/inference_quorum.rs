@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl App {
     fn runtime_reformulation_objective(
         contract: &ObjectiveContract,
@@ -39,6 +42,33 @@ impl App {
         (messages, true)
     }
 
+    fn split_quorum_base_messages(
+        base_messages: Vec<hermes_core::Message>,
+    ) -> (Vec<String>, Vec<hermes_core::Message>) {
+        let mut merged_system_sections: Vec<String> = Vec::new();
+        let mut non_system_messages: Vec<hermes_core::Message> = Vec::new();
+
+        for message in base_messages {
+            // The run adds its own prompt and runtime hints; merged into the
+            // sections, stale copies could no longer be told from host notes.
+            if hermes_agent::context::is_built_system_prompt(&message)
+                || hermes_agent::context::is_runtime_system_hint(&message)
+            {
+                continue;
+            }
+            if message.role == hermes_core::MessageRole::System {
+                if let Some(content) = message.content.as_deref().map(str::trim) {
+                    if !content.is_empty() {
+                        merged_system_sections.push(content.to_string());
+                    }
+                }
+            } else {
+                non_system_messages.push(message);
+            }
+        }
+        (merged_system_sections, non_system_messages)
+    }
+
     fn compose_quorum_messages(
         control_sections: Vec<String>,
         base_messages: Vec<hermes_core::Message>,
@@ -50,20 +80,8 @@ impl App {
             .filter(|section| !section.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let mut merged_system_sections: Vec<String> = Vec::new();
-        let mut non_system_messages: Vec<hermes_core::Message> = Vec::new();
-
-        for message in base_messages {
-            if message.role == hermes_core::MessageRole::System {
-                if let Some(content) = message.content.as_deref().map(str::trim) {
-                    if !content.is_empty() {
-                        merged_system_sections.push(content.to_string());
-                    }
-                }
-            } else {
-                non_system_messages.push(message);
-            }
-        }
+        let (merged_system_sections, non_system_messages) =
+            Self::split_quorum_base_messages(base_messages);
 
         let mut messages = Vec::new();
         if !merged_system_sections.is_empty() {

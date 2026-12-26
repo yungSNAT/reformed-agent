@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider-switch and context-exhaustion handoff orchestration (`T3C-2`).
 //!
 //! Coordinates destination capability checks, cloud-escalation enforcement,

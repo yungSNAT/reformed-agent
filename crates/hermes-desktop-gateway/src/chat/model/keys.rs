@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runtime key-override tracking and `.env` snapshot readers for `chat::model`.
 
 use std::collections::{BTreeSet, HashMap};

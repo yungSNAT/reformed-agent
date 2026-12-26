@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Locked append-only decision ledger writer and `AuthorityDecisionSink` adapter (C2C-3).
 //!
 //! Acquires a profile-level interprocess file lock (`std::fs::File::lock`) across the entire
