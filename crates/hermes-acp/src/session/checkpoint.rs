@@ -138,9 +138,11 @@ mod tests {
         assert!(reconnect("unknown").is_none());
         let id = manager.create_session("/fixture").session_id;
         assert!(reconnect("different").is_none());
-        let crate::TurnStart::Started(seq) = manager.begin_turn(&id, None) else {
-            panic!("expected a new turn");
-        };
+        let seq = 7;
+        assert_eq!(
+            manager.begin_turn(&id, Some(seq)),
+            crate::TurnStart::Started(seq)
+        );
         manager.close_session(&id).unwrap();
         manager.checkpoint(&id);
         assert!(reconnect(&id).is_none());

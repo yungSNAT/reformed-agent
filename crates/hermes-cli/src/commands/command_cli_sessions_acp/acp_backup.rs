@@ -270,12 +270,22 @@ impl CliAcpPromptExecutor {
             .with_session_workdir(session.cwd.clone());
             overrides.insert("terminal".into(), Arc::new(handler));
         }
-        let mut tools =
-            crate::app::bridge_offered_tools_with(&self.tool_registry, offered, overrides);
-        if self.session_manager.editor_permissions() {
-            acp_recovery::require_consent(&mut tools, &self.session_manager, session);
+        if !self.session_manager.editor_permissions() {
+            return crate::app::bridge_offered_tools_with(&self.tool_registry, offered, overrides);
         }
-        tools
+        let sessions = self.session_manager.clone();
+        let id = session.session_id.clone();
+        let seq = session.turn_seq;
+        let registry = self.tool_registry.clone();
+        let overrides = Arc::new(overrides);
+        hermes_app_runtime::bridge_offered_schemas(&self.tool_registry, offered, move |name, args| {
+            if !seq.is_some_and(|n| sessions.approve_tool(&id, n, name, &args)) {
+                return Err(hermes_core::ToolError::ExecutionFailed(
+                    "Editor permission denied".into(),
+                ));
+            }
+            Ok(registry.dispatch_with(name, args, &overrides))
+        })
     }
 
     fn current_tool_schemas(&self) -> Vec<hermes_core::ToolSchema> {
