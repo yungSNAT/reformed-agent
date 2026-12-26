@@ -6,6 +6,13 @@ use super::*;
 
 #[cfg(test)]
 mod edge_tests;
+mod native_stream;
+pub use native_stream::{
+    SlackNativeStreamHandle, SlackStartStreamRequest, SlackStopStreamOptions, SlackStreamMode,
+    SlackStreamSession, SlackStreamStartError, SlackStreamState, SlackStreamSummary,
+    SLACK_STREAM_DEFAULT_CHUNK_BYTES, SLACK_STREAM_DEFAULT_MAX_TOTAL_BYTES,
+    SLACK_STREAM_MAX_CHUNK_BYTES,
+};
 #[cfg(test)]
 mod title_hooks_tests;
 pub(super) mod views_and_meta;
@@ -21,6 +28,7 @@ pub struct SlackAdapter {
     pub(super) stop_signal: Arc<Notify>,
     pub(super) group_dm_scope_warned: Mutex<BTreeSet<String>>,
     pub(super) user_token_warned: Mutex<BTreeSet<String>>,
+    native_stream_capability: native_stream::NativeStreamCapabilityCache,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +57,7 @@ impl SlackAdapter {
             stop_signal: Arc::new(Notify::new()),
             group_dm_scope_warned: Mutex::new(BTreeSet::new()),
             user_token_warned: Mutex::new(BTreeSet::new()),
+            native_stream_capability: native_stream::NativeStreamCapabilityCache::default(),
         })
     }
 
@@ -503,15 +512,45 @@ impl SlackAdapter {
         })?;
 
         if !result.ok {
-            return Err(GatewayError::SendFailed(format!(
-                "Slack {} error: {}",
+            return Err(slack_api_error(
                 method,
-                result.error.unwrap_or_else(|| "unknown".into())
-            )));
+                result
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("unknown"),
+            ));
         }
 
         Ok(result)
     }
+}
+
+fn slack_api_error(method: &str, code: &str) -> GatewayError {
+    // Chat responses may echo message text in the error field.
+    let reason = match code {
+        "channel_not_found"
+        | "invalid_auth"
+        | "invalid_thread_ts"
+        | "invalid_blocks"
+        | "not_in_channel"
+        | "missing_scope"
+        | "not_authed"
+        | "token_revoked"
+        | "message_not_found"
+        | "cant_update_message"
+        | "msg_too_long"
+        | "ratelimited"
+        | "internal"
+        | "internal_error"
+        | "stop_failed"
+        | "temporary_failure"
+        | "service_unavailable" => code,
+        _ if method.starts_with("chat.") => "unknown",
+        _ => code,
+    };
+    GatewayError::SendFailed(format!("Slack {method} error: {reason}"))
 }
 
 fn parse_slack_message_event(event: &serde_json::Value) -> Option<IncomingSlackMessage> {
