@@ -87,6 +87,21 @@ jobs:
         run: |
           cargo-deny --locked check
           cargo-deny --manifest-path desktop/Cargo.toml --locked check
+      - name: Check workflow syntax, expressions and runner labels
+        env:
+          VERSION: "1.7.12"
+          SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz" \
+            -o "$archive"
+          echo "$SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          # GitHub supports queue: max and local $/ actions ahead of actionlint 1.7.12.
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= \
+            -ignore '^unexpected key "queue" for "concurrency" section[.]' \
+            -ignore '^specifying action "[$]/tests/desktop-ui" in invalid format because ref is missing[.]'
       # The pinned installer verifies the release checksum before running zizmor.
       - name: zizmor
         env:
