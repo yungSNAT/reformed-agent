@@ -39,17 +39,9 @@ impl App {
         (messages, true)
     }
 
-    fn compose_quorum_messages(
-        control_sections: Vec<String>,
+    fn split_quorum_base_messages(
         base_messages: Vec<hermes_core::Message>,
-        trailing_user_context: Option<String>,
-    ) -> Vec<hermes_core::Message> {
-        let control_context = control_sections
-            .into_iter()
-            .map(|section| section.trim().to_string())
-            .filter(|section| !section.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+    ) -> (Vec<String>, Vec<hermes_core::Message>) {
         let mut merged_system_sections: Vec<String> = Vec::new();
         let mut non_system_messages: Vec<hermes_core::Message> = Vec::new();
 
@@ -69,6 +61,22 @@ impl App {
                 non_system_messages.push(message);
             }
         }
+        (merged_system_sections, non_system_messages)
+    }
+
+    fn compose_quorum_messages(
+        control_sections: Vec<String>,
+        base_messages: Vec<hermes_core::Message>,
+        trailing_user_context: Option<String>,
+    ) -> Vec<hermes_core::Message> {
+        let control_context = control_sections
+            .into_iter()
+            .map(|section| section.trim().to_string())
+            .filter(|section| !section.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (merged_system_sections, non_system_messages) =
+            Self::split_quorum_base_messages(base_messages);
 
         let mut messages = Vec::new();
         if !merged_system_sections.is_empty() {

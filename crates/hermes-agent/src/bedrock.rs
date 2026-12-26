@@ -14,9 +14,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use hermes_core::{
-    secret_values::mask, AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse,
-    Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema,
-    UsageStats,
+    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
+    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
 use crate::sse_buffer::{read_bounded_error_body, MAX_ERROR_BODY_BYTES};
@@ -252,10 +251,9 @@ impl LlmProvider for BedrockProvider {
             AgentError::LlmApi(format!("Bedrock response read failed: {reason}"))
         })?;
         let json: Value = serde_json::from_str(&payload).map_err(|err| {
-            AgentError::LlmApi(format!(
-                "Bedrock response JSON parse failed: {err}; body={}",
-                mask(&payload)
-            ))
+            // Its line and column could be taken for an HTTP status.
+            tracing::debug!(%err, "bedrock reply is not JSON");
+            AgentError::LlmApi("Bedrock response JSON parse failed: the body is not JSON".into())
         })?;
         let mut parsed = parse_bedrock_response(&json, effective_model)?;
         normalize_response_tool_calls(&mut parsed.message, &mut remapper);

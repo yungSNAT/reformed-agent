@@ -168,8 +168,11 @@ mod tests {
     fn image_part_metadata_and_nested_keys_are_validated() {
         let data = "A".repeat(50_000);
         let size = |parts| history_of([attachment(parts)]).total_chars();
+        let exact_meta = "m".repeat(128);
+        let over_meta = "m".repeat(129);
         for valid in [
             serde_json::json!({"type": "image_url", "image_url": {"url": data, "detail": "high"}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": data, "detail": exact_meta}}),
             serde_json::json!({"type": "input_image", "url": data, "detail": "low"}),
             serde_json::json!({"type": "image", "data": data, "media_type": "image/png"}),
             serde_json::json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}),
@@ -177,6 +180,7 @@ mod tests {
             assert_eq!(size(serde_json::json!([valid])), 6_000, "{valid}");
         }
         for invalid in [
+            serde_json::json!({"type": "image_url", "image_url": {"url": data, "detail": over_meta}}),
             serde_json::json!({"type": "image_url", "image_url": {"url": "x", "extra": data}}),
             serde_json::json!({"type": "image_url", "image_url": {"url": "x", "detail": data}}),
             serde_json::json!({"type": "image_url", "url": "x", "extra": data}),
@@ -184,6 +188,7 @@ mod tests {
             serde_json::json!({"type": "image", "source": {"data": "x", "extra": data}}),
             serde_json::json!({"type": "image", "source": {"data": "x", "media_type": data}}),
             serde_json::json!({"type": "image"}),
+            serde_json::json!({"type": "text", "text": 123}),
         ] {
             assert_eq!(
                 size(serde_json::json!([invalid])),
@@ -222,7 +227,10 @@ mod tests {
         let mut context = ContextManager::new(1_000);
         context.add_message(Message::user("Save both"));
         let calls = vec![call(&"a".repeat(300)), call(&"b".repeat(20))];
-        context.add_message(Message::assistant_with_tool_calls(Some("Saving".into()), calls));
+        context.add_message(Message::assistant_with_tool_calls(
+            Some("Saving".into()),
+            calls,
+        ));
         assert_eq!(context.total_chars(), 9 + 6 + 320);
     }
 

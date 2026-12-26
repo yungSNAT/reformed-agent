@@ -58,7 +58,9 @@ impl LlmProvider for RefusingProvider {
         let mut chunks: Vec<_> = self.first_chunk.clone().map(Ok).into_iter().collect();
         match self.answer("stream", model) {
             Ok(message) => {
-                chunks.push(Ok(stream_chunk_content(message.content.as_deref().unwrap())));
+                chunks.push(Ok(stream_chunk_content(
+                    message.content.as_deref().unwrap(),
+                )));
                 for call in message.tool_calls.iter().flatten() {
                     chunks.push(Ok(stream_chunk_tool_name(0, &call.id, &call.function.name)));
                     chunks.push(Ok(stream_chunk_tool_args(0, &call.function.arguments)));
@@ -95,12 +97,8 @@ async fn run_refused_stream(
     let _home = isolate_route_learning_home(&mut config);
     configure(&mut config);
     let shown = Arc::new(Shown::default());
-    let (deltas, thinking, frames, retries) = (
-        shown.clone(),
-        shown.clone(),
-        shown.clone(),
-        shown.clone(),
-    );
+    let (deltas, thinking, frames, retries) =
+        (shown.clone(), shown.clone(), shown.clone(), shown.clone());
     let agent = AgentLoop::new(config, Arc::new(registry), provider.clone()).with_callbacks(
         AgentCallbacks {
             on_stream_delta: Some(Box::new(move |text: &str| {
@@ -164,8 +162,14 @@ async fn a_stream_refused_before_its_first_chunk_waits_and_tries_again() {
         assert_eq!(kinds, ["stream", "whole", "whole"], "{error}");
         let retries = shown.retries.lock().unwrap().clone();
         assert_eq!(retries.len(), 2, "{error}: {retries:?}");
-        assert!(retries[0].ends_with("(attempt 1/3)"), "{error}: {retries:?}");
-        assert!(retries[1].ends_with("(attempt 2/3)"), "{error}: {retries:?}");
+        assert!(
+            retries[0].ends_with("(attempt 1/3)"),
+            "{error}: {retries:?}"
+        );
+        assert!(
+            retries[1].ends_with("(attempt 2/3)"),
+            "{error}: {retries:?}"
+        );
         // One second and two, each with a little jitter.
         assert!(started.elapsed() > Duration::from_millis(2500), "{error}");
         assert_eq!(*shown.deltas.lock().unwrap(), ["Recovered"], "{error}");
@@ -274,9 +278,8 @@ async fn an_answer_after_a_refusal_is_shown_when_an_earlier_step_already_streame
         extra_content: None,
     };
     let checking = Message::assistant_with_tool_calls(Some("Checking.".into()), vec![call]);
-    let mut recovered = Message::assistant(
-        "All good.\n<memory-context>\nprivate fixture\n</memory-context>",
-    );
+    let mut recovered =
+        Message::assistant("All good.\n<memory-context>\nprivate fixture\n</memory-context>");
     recovered.reasoning_content = Some("Checked the output".into());
     let provider = Arc::new(RefusingProvider::new([
         Ok(checking),
@@ -292,4 +295,51 @@ async fn an_answer_after_a_refusal_is_shown_when_an_earlier_step_already_streame
         "recalled memory stays hidden"
     );
     assert_eq!(*shown.thinking.lock().unwrap(), ["Checked the output"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fallback_reply_with_only_scrubbed_memory_emits_no_text_delta() {
+    let provider = Arc::new(RefusingProvider::new([
+        Err(api_error("API error 503 Service Unavailable: busy")),
+        Ok(Message::assistant(
+            "<memory-context>\nprivate fixture\n</memory-context>",
+        )),
+    ]));
+    let (result, shown) = run_refused_stream(&provider, ToolRegistry::new(), |_| {}).await;
+    assert!(result.expect("turn completes").finished_naturally);
+    assert!(shown.deltas.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_budget_settlement_skips_stream_refusal_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let store = crate::SessionPersistence::new(home.path());
+    assert_eq!(store.session_spend_usd("fixture").unwrap(), 0.0);
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER reject_charge BEFORE UPDATE OF spent_usd ON sessions
+        BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;",
+    )
+    .unwrap();
+    let provider = Arc::new(RefusingProvider::new([
+        Err(api_error("API error 503 Service Unavailable: busy")),
+        Ok(Message::assistant("should never be called")),
+    ]));
+    let mut config = AgentConfig {
+        model: "anthropic:claude-haiku-5-5".to_string(),
+        session_id: Some("fixture".into()),
+        skip_memory: true,
+        skip_context_files: true,
+        max_cost_usd: Some(0.05),
+        ..AgentConfig::default()
+    };
+    let _isolated = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone())
+        .with_session_budget_root(home.path().into());
+    let err = agent
+        .run_stream(vec![Message::user("hi")], None, Some(Box::new(|_| {})))
+        .await
+        .expect_err("unsettled budget write must not retry");
+    assert!(err.to_string().contains("synthetic write failure"), "{err}");
+    assert_eq!(provider.requests().len(), 1);
 }

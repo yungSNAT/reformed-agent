@@ -172,6 +172,14 @@ async fn obsolete_hints_are_removed_and_prefill_hints_are_not_duplicated() {
         count(&prefill_req, |m| m.content.as_deref() == Some(term_hint)),
         1
     );
+
+    // User messages that happen to begin with a runtime hint prefix must stay untouched.
+    let (user_hint_req, _) = next_turn(config(&home), Vec::new(), term_hint, false).await;
+    assert_eq!(
+        count(&user_hint_req, |m| m.role == MessageRole::User
+            && m.content.as_deref() == Some(term_hint)),
+        1
+    );
 }
 
 #[tokio::test]

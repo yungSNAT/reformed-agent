@@ -193,8 +193,8 @@ impl AgentLoop {
             .harness_profile
             .resolve_prompt_profile(model_for_prompt, self.config.prompt_profile);
         if effective_profile == PromptProfile::Minimal {
-            builder =
-                builder.with_timestamp(Some(model_for_prompt), self.config.provider.as_deref());
+            let provider = self.effective_provider_for_prompt(model_for_prompt);
+            builder = builder.with_timestamp(Some(model_for_prompt), provider.as_deref());
             return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
@@ -1306,6 +1306,7 @@ impl AgentLoop {
                             continue 'stream_attempt;
                         }
                         if !chunk_received
+                            && settled
                             && matches!(
                                 classify_error(&err.to_string()),
                                 ErrorClass::RateLimit | ErrorClass::Retryable

@@ -2479,6 +2479,31 @@ async fn objective_continuation_accounts_for_mode_and_the_completed_turn() {
         .should_force_objective_continuation(&user_after_enforcer, 8)
         .await
         .is_some());
+
+    let enforcer_after_user = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&enforcer_after_user, 8)
+        .await
+        .is_some());
+
+    let assistant_only = AgentResult {
+        messages: vec![Message::assistant(
+            "I will proceed with the next steps shortly.",
+        )],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&assistant_only, 1)
+        .await
+        .is_some());
 }
 
 #[test]

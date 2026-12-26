@@ -170,6 +170,30 @@ const CONTEXT_OVERFLOW_PHRASES: &[&str] = &[
     "reduce the length",
 ];
 
+fn has_status_5xx(lower: &str) -> bool {
+    lower.match_indices("status=5").any(|(idx, _)| {
+        let tail = &lower.as_bytes()[idx + 8..];
+        tail.len() >= 2
+            && tail[0].is_ascii_digit()
+            && tail[1].is_ascii_digit()
+            && !tail.get(2).is_some_and(u8::is_ascii_digit)
+    })
+}
+
+fn is_retryable_error(lower: &str, status: &impl Fn(&str) -> bool) -> bool {
+    has_ssl_transient_phrase(lower)
+        || status("408")
+        || status("500")
+        || status("502")
+        || status("503")
+        || status("529")
+        || has_status_5xx(lower)
+        || lower.contains("timeout")
+        || lower.contains("connection")
+        || lower.contains("disconnected")
+        || lower.contains("overloaded")
+}
+
 pub(crate) fn classify_error(err: &str) -> ErrorClass {
     use hermes_intelligence::error_classifier::{
         classify_llm_api_message, has_http_status, names_missing_model, ErrorCategory,
@@ -207,19 +231,7 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
         || lower.contains("authentication")
     {
         ErrorClass::Auth
-    } else if has_ssl_transient_phrase(&lower)
-        || status("500")
-        || status("502")
-        || status("503")
-        || status("529")
-        || lower.contains("timeout")
-        || lower.contains("connection")
-        || lower.contains("disconnected")
-        || lower.contains("overloaded")
-        // A server failure inside a 200 reply, as `openai_response_parse` words it.
-        || lower.contains("status=5")
-        || lower.contains("status=408")
-    {
+    } else if is_retryable_error(&lower, &status) {
         ErrorClass::Retryable
     } else {
         ErrorClass::Fatal

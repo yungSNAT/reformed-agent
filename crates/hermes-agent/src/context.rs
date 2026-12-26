@@ -448,15 +448,19 @@ fn content_chars(message: &Message) -> usize {
         return content.len();
     };
     let part_chars = |part: &serde_json::Value| {
-        if let Some(obj) = part.as_object() {
-            if is_valid_image_part(obj) {
-                return IMAGE_CHARS;
-            }
-            if obj.len() == 2 && obj.get("type").and_then(|v| v.as_str()) == Some("text") {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    return text.len();
-                }
-            }
+        let Some(obj) = part.as_object() else {
+            return part.to_string().len();
+        };
+        if is_valid_image_part(obj) {
+            return IMAGE_CHARS;
+        }
+        let is_plain_text =
+            obj.len() == 2 && obj.get("type").and_then(|v| v.as_str()) == Some("text");
+        if let Some(text) = is_plain_text
+            .then(|| obj.get("text").and_then(|v| v.as_str()))
+            .flatten()
+        {
+            return text.len();
         }
         part.to_string().len()
     };
@@ -1337,12 +1341,35 @@ impl Default for SystemPromptBuilder {
 const TIMESTAMP_LABEL: &str = "Conversation started: ";
 
 /// Single-line blocks an agent run puts after the timestamp block.
-const SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP: [&str; 2] =
-    ["Session ID: ", "You are powered by the model named "];
+const SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP: [&str; 4] = [
+    "Session ID: ",
+    "You are powered by the model named ",
+    "You are a CLI AI Agent.",
+    "You are responding ",
+];
 
-/// Multi-line platform blocks an agent run puts after the timestamp block.
-const MULTI_LINE_BLOCKS_AFTER_TIMESTAMP: [&str; 2] =
-    ["You are a CLI AI Agent.", "You are responding "];
+fn is_valid_prompt_meta(meta: &str) -> bool {
+    let mut lines = meta.lines();
+    let Some(date) = lines.next() else {
+        return false;
+    };
+    if jiff::civil::DateTime::strptime("%A, %B %d, %Y %I:%M %p", date).is_err() {
+        return false;
+    }
+    let Some(model) = lines.next().and_then(|l| l.strip_prefix("Model: ")) else {
+        return false;
+    };
+    if model.trim().is_empty() {
+        return false;
+    }
+    let Some(provider_line) = lines.next() else {
+        return true;
+    };
+    provider_line
+        .strip_prefix("Provider: ")
+        .is_some_and(|p| !p.trim().is_empty())
+        && lines.next().is_none()
+}
 
 /// Whether `message` is a system prompt an agent run built. Every run adds its
 /// own, so one that comes back with the history is a stale copy.
@@ -1364,33 +1391,12 @@ pub fn is_built_system_prompt(message: &Message) -> bool {
     }
     let mut blocks = end.split("\n\n");
     let meta = blocks.next().unwrap_or_default();
-    let mut lines = meta.lines();
-    let Some(date) = lines.next() else {
+    if !is_valid_prompt_meta(meta) {
         return false;
-    };
-    if jiff::civil::DateTime::strptime("%A, %B %d, %Y %I:%M %p", date).is_err() {
-        return false;
-    }
-    let Some(model) = lines.next().and_then(|l| l.strip_prefix("Model: ")) else {
-        return false;
-    };
-    if model.trim().is_empty() {
-        return false;
-    }
-    if let Some(provider_line) = lines.next() {
-        let Some(provider) = provider_line.strip_prefix("Provider: ") else {
-            return false;
-        };
-        if provider.trim().is_empty() || lines.next().is_some() {
-            return false;
-        }
     }
     blocks.all(|b| {
-        (SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP
-            .iter()
-            .any(|start| b.starts_with(start))
-            && !b.contains('\n'))
-            || MULTI_LINE_BLOCKS_AFTER_TIMESTAMP
+        !b.contains('\n')
+            && SINGLE_LINE_BLOCKS_AFTER_TIMESTAMP
                 .iter()
                 .any(|start| b.starts_with(start))
     })

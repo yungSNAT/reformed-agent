@@ -17,6 +17,34 @@ fn is_runtime_system_hint(message: &Message) -> bool {
         })
 }
 
+fn reconcile_runtime_hints(ctx: &mut ContextManager, prefill_end: usize, hints: Vec<Message>) {
+    let mut seen: HashSet<String> = ctx.get_messages()[..prefill_end]
+        .iter()
+        .filter(|m| is_runtime_system_hint(m))
+        .filter_map(|m| m.content.clone())
+        .collect();
+    let mut history = ctx.get_messages_mut().split_off(prefill_end);
+    history.retain(|m| {
+        if !is_runtime_system_hint(m) {
+            return true;
+        }
+        hints.contains(m)
+            && m.content
+                .as_deref()
+                .is_some_and(|content| seen.insert(content.to_string()))
+    });
+    for hint in hints {
+        if hint
+            .content
+            .as_deref()
+            .is_some_and(|content| seen.insert(content.to_string()))
+        {
+            history.push(hint);
+        }
+    }
+    ctx.get_messages_mut().append(&mut history);
+}
+
 impl AgentLoop {
     async fn init_run_state(
         &self,
@@ -138,31 +166,7 @@ impl AgentLoop {
             contextlattice_intelligence_system_hint(ctx.get_messages(), tool_schemas),
         ];
         let hints: Vec<Message> = hints.into_iter().flatten().map(Message::system).collect();
-        let mut seen: HashSet<String> = ctx.get_messages()[..prefill_end]
-            .iter()
-            .filter(|m| is_runtime_system_hint(m))
-            .filter_map(|m| m.content.clone())
-            .collect();
-        let mut history = ctx.get_messages_mut().split_off(prefill_end);
-        history.retain(|m| {
-            if !is_runtime_system_hint(m) {
-                return true;
-            }
-            hints.contains(m)
-                && m.content
-                    .as_deref()
-                    .is_some_and(|content| seen.insert(content.to_string()))
-        });
-        for hint in hints {
-            if hint
-                .content
-                .as_deref()
-                .is_some_and(|content| seen.insert(content.to_string()))
-            {
-                history.push(hint);
-            }
-        }
-        ctx.get_messages_mut().append(&mut history);
+        reconcile_runtime_hints(ctx, prefill_end, hints);
         self.add_recovered_sub_agent_results(ctx, tool_schemas, prefill_end);
     }
 
