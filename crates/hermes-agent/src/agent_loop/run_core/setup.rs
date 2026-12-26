@@ -1,3 +1,31 @@
+fn reconcile_runtime_hints(ctx: &mut ContextManager, prefill_end: usize, hints: Vec<Message>) {
+    let mut seen: HashSet<String> = ctx.get_messages()[..prefill_end]
+        .iter()
+        .filter(|m| is_runtime_system_hint(m))
+        .filter_map(|m| m.content.clone())
+        .collect();
+    let mut history = ctx.get_messages_mut().split_off(prefill_end);
+    history.retain(|m| {
+        if !is_runtime_system_hint(m) {
+            return true;
+        }
+        hints.contains(m)
+            && m.content
+                .as_deref()
+                .is_some_and(|content| seen.insert(content.to_string()))
+    });
+    for hint in hints {
+        if hint
+            .content
+            .as_deref()
+            .is_some_and(|content| seen.insert(content.to_string()))
+        {
+            history.push(hint);
+        }
+    }
+    ctx.get_messages_mut().append(&mut history);
+}
+
 impl AgentLoop {
     async fn init_run_state(
         &self,
@@ -97,10 +125,25 @@ impl AgentLoop {
     fn install_messages_and_hints(
         &self,
         ctx: &mut ContextManager,
-        messages: Vec<Message>,
+        mut messages: Vec<Message>,
         tool_schemas: &[ToolSchema],
         prefill_end: usize,
     ) {
+        // The history may be an earlier run's result, which holds the prompt
+        // and hints that run added. Replace those with this run's.
+        let prompt = ctx.get_messages().first();
+        let current_identity = prompt
+            .and_then(|m| m.content.as_deref())
+            .and_then(|c| c.split("\n\n").next())
+            .filter(|s| !s.is_empty());
+        messages.retain(|m| {
+            let prepended = current_identity.is_some_and(|id| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|c| !c.starts_with(id) && c.contains(&format!("\n\n{id}")))
+            });
+            Some(m) != prompt && (!is_built_system_prompt(m) || prepended)
+        });
         for msg in messages {
             ctx.add_message(msg);
         }
@@ -114,9 +157,8 @@ impl AgentLoop {
             objective_mode_system_hint(ctx.get_messages()),
             contextlattice_intelligence_system_hint(ctx.get_messages(), tool_schemas),
         ];
-        for hint in hints.into_iter().flatten() {
-            ctx.add_message(Message::system(hint));
-        }
+        let hints: Vec<Message> = hints.into_iter().flatten().map(Message::system).collect();
+        reconcile_runtime_hints(ctx, prefill_end, hints);
         self.add_recovered_sub_agent_results(ctx, tool_schemas, prefill_end);
     }
 

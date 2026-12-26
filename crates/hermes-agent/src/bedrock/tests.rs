@@ -682,8 +682,8 @@ async fn bedrock_converse_reports_malformed_response_json() {
     assert!(matches!(
         result,
         Err(AgentError::LlmApi(message))
-            if message.starts_with("Bedrock response JSON parse failed: ")
-                && message.ends_with("; body={ bad ***")
+            if message == "Bedrock response JSON parse failed: the body is not JSON"
+                && !message.contains("made-up-heron-5150")
     ));
     server.verify().await;
 }
