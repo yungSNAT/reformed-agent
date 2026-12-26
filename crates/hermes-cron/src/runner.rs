@@ -234,7 +234,11 @@ fn has_parent_component(path: &Path) -> bool {
 
 fn looks_like_script_path(raw: &str, scripts_dir: &Path) -> bool {
     let path = Path::new(raw);
-    if raw.starts_with('~') || windows_absolute_path(raw) || path.is_absolute() {
+    if raw.starts_with('~')
+        || windows_absolute_path(raw)
+        || crate::lifecycle_guard::is_device_path(path)
+        || path.is_absolute()
+    {
         return true;
     }
     if raw.chars().any(char::is_whitespace) {
@@ -254,7 +258,10 @@ fn resolve_cron_script_path(raw: &str) -> Result<Option<PathBuf>, CronError> {
         return Ok(None);
     }
 
-    if trimmed.starts_with('~') || windows_absolute_path(trimmed) {
+    if trimmed.starts_with('~')
+        || windows_absolute_path(trimmed)
+        || crate::lifecycle_guard::is_device_path(Path::new(trimmed))
+    {
         return Err(CronError::InvalidJob(
             "blocked cron script path outside Hermes scripts directory".into(),
         ));
@@ -1636,6 +1643,23 @@ tools_config:
 
         let unc = PathBuf::from(r"\\?\UNC\server\share\x.sh");
         assert_eq!(without_verbatim_disk_prefix(unc.clone()), unc);
+    }
+
+    #[test]
+    fn resolve_cron_script_path_rejects_unc_and_device_paths() {
+        for raw in [
+            r"\\server\share\evil.sh",
+            r"\\?\UNC\server\share\evil.sh",
+            "//?/unc/server/share/evil.sh",
+            r"\\.\pipe\cron",
+            r"\??\C:\evil.sh",
+        ] {
+            let err = resolve_cron_script_path(raw).expect_err(raw);
+            assert!(
+                err.to_string().contains("outside Hermes scripts"),
+                "{raw}: {err}"
+            );
+        }
     }
 
     #[test]

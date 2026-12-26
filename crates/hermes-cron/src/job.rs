@@ -441,6 +441,9 @@ pub fn normalize_workdir(raw: Option<&str>) -> Result<Option<String>, String> {
     }
 
     let expanded = expand_tilde(trimmed)?;
+    if crate::lifecycle_guard::is_device_path(&expanded) {
+        return Err("workdir must not be a network share or device path".to_string());
+    }
     if !expanded.is_absolute() {
         return Err("workdir must be an absolute path".to_string());
     }
@@ -710,6 +713,22 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn test_normalize_workdir_rejects_unc_and_device_paths() {
+        for raw in [
+            r"\\server\share\dir",
+            r"\\?\UNC\server\share\dir",
+            "//?/unc/server/share/dir",
+            r"\\.\pipe\cron",
+            r"\\?\GLOBALROOT\Device\x",
+            r"\\?\1:\x",
+            r"\\?\C:foo",
+        ] {
+            let err = normalize_workdir(Some(raw)).unwrap_err();
+            assert!(err.contains("network share or device path"), "{raw}: {err}");
+        }
     }
 
     #[test]

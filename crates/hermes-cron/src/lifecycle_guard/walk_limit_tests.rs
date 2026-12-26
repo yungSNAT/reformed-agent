@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::scan_gateway_lifecycle;
 use super::walk::{
-    is_device_path, read_script, read_within, Budget, Limits, ScriptRead,
+    is_device_or_unc, is_device_path, read_script, read_within, Budget, Limits, ScriptRead,
     MAX_REFERENCED_SCRIPT_BYTES, REASON_SPECIAL,
 };
 #[cfg(unix)]
@@ -214,29 +214,44 @@ fn device_paths_are_refused_without_being_read() {
 }
 
 #[test]
-fn verbatim_drive_and_network_share_paths_are_not_devices() {
-    for path in [
-        r"\\?\UNC\server\share\run.sh",
-        "//?/unc/server/share",
-        r"\\?\C:\x",
-    ] {
-        assert!(!is_device_path(Path::new(path)), "{path}");
-    }
+fn verbatim_drive_paths_stay_allowed_whilst_device_and_unc_paths_are_blocked() {
+    assert!(!is_device_path(Path::new(r"\\?\C:\x")));
+    assert!(!is_device_or_unc("//tmp/foo", false));
+    assert!(!is_device_or_unc(r"/\server/share/run.sh", false));
+    assert!(is_device_or_unc("//server/share/run.sh", true));
+    assert!(is_device_or_unc(r"\/server\share\run.sh", true));
+    assert!(is_device_or_unc(r"/\server\share\run.sh", true));
     for path in [
         r"\\.\pipe\x",
         "//./pipe/x",
+        r"\??\C:\x",
+        r"\\??\C:\x",
         r"\\?\pipe\x",
         r"\\?\GLOBALROOT\Device\x",
+        r"\\?\1:\x",
+        r"\\?\C:foo",
         r"\\?\UN",
+        r"\\?\UNC\server\share\run.sh",
+        "//?/unc/server/share",
+        r"\\server\share\run.sh",
     ] {
         assert!(is_device_path(Path::new(path)), "{path}");
     }
-    // A job whose workdir is a canonical network share runs its scripts from there.
-    #[cfg(unix)]
-    assert_eq!(
+    // A UNC workdir or script is refused without probing or reading from the share.
+    assert!(matches!(
         scan_in("bash run.sh", Path::new(r"\\?\UNC\server\share\job")),
-        (false, None)
-    );
+        (true, Some(ref reason)) if reason.contains(REASON_SPECIAL)
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let err = super::check_gateway_lifecycle(
+        "run check",
+        Some(r"\\server\share\run.sh"),
+        None,
+        dir.path(),
+        super::walk::DEFAULT_LIMITS,
+    )
+    .unwrap_err();
+    assert!(err.contains(REASON_SPECIAL), "{err}");
 }
 
 #[test]

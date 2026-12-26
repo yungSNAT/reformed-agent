@@ -24,9 +24,8 @@ use shell::{
     command_segments, command_token_index, contains_launchctl_submit_command, executable_name,
     executed_command_index, expand_candidate_path, physical_lines, shlex_tokens, split_segments,
 };
-use walk::{
-    is_device_path, on_cloud_path, read_script, Budget, Limits, ScriptRead, Walk, DEFAULT_LIMITS,
-};
+pub(crate) use walk::is_device_path;
+use walk::{on_cloud_path, read_script, Budget, Limits, ScriptRead, Walk, DEFAULT_LIMITS};
 
 /// The gateway's service labels and unit names: upstream's `hermes-gateway` / `ai.hermes.gateway`,
 /// and this fork's launchd labels.
@@ -237,7 +236,13 @@ fn check_gateway_lifecycle(
         // Relative script paths live under `<home>/scripts/`, where the runner looks for them.
         // A device path is never probed: `exists` would open it.
         let path = expand_candidate_path(script)
-            .map(|path| home.join("scripts").join(path))
+            .map(|path| {
+                if is_device_path(&path) {
+                    path
+                } else {
+                    home.join("scripts").join(path)
+                }
+            })
             .filter(|path| is_device_path(path) || path.exists());
         let text = match path {
             Some(path) => {
