@@ -238,6 +238,10 @@ mod tests {
         let err = find_sh(&path).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
         assert!(err.to_string().contains("Install Git for Windows"), "{err}");
+
+        let unsafe_err =
+            posix_shell_in("sh", r"relative;\\server\share\bin", Some(';'), |_| true).unwrap_err();
+        assert_eq!(unsafe_err.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

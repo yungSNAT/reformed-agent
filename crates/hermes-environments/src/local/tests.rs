@@ -546,6 +546,31 @@ fn compound_background_rewrite_only_wraps_top_level_chain_tails() {
         rewrite_compound_background("cat <<\nc && d &"),
         "cat <<\nc && { d & }"
     );
+    assert_eq!(
+        rewrite_compound_background("echo $(( (1 + (2)) + (1 << 2) ))\nc && d &"),
+        "echo $(( (1 + (2)) + (1 << 2) ))\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo $((1 << 2)); cat <<EOF\na && b &\nEOF\nc && d &"),
+        "echo $((1 << 2)); cat <<EOF\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo \"multi\n<<EOF\nline\"\nc && d &"),
+        "echo \"multi\n<<EOF\nline\"\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo x#<<NOPE\na && b &\nNOPE\nc && d &"),
+        "echo x#<<NOPE\na && b &\nNOPE\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("( (true) )\ncat <<EOF\na && b &\nEOF\nc && d &"),
+        "( (true) )\ncat <<EOF\na && b &\nEOF\nc && { d & }"
+    );
+    for sep in ["|", "&", "<", ">", "(", ")"] {
+        let input = format!("cat <<EOF{sep}echo hi\na && b &\nEOF\nc && d &");
+        let expected = format!("cat <<EOF{sep}echo hi\na && b &\nEOF\nc && {{ d & }}");
+        assert_eq!(rewrite_compound_background(&input), expected, "sep={sep}");
+    }
 }
 
 #[cfg(unix)]

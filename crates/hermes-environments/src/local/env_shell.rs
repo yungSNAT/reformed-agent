@@ -740,6 +740,7 @@ fn rewrite_compound_background(command: &str) -> String {
     let mut out = String::with_capacity(command.len());
     let mut pending_heredocs: std::collections::VecDeque<(String, bool)> =
         std::collections::VecDeque::new();
+    let mut quote = None;
     for line in command.split_inclusive('\n') {
         let (body, newline) = line
             .strip_suffix('\n')
@@ -759,7 +760,7 @@ fn rewrite_compound_background(command: &str) -> String {
             out.push_str(newline);
             continue;
         }
-        collect_heredoc_delimiters(body, &mut pending_heredocs);
+        collect_heredoc_delimiters(body, &mut quote, &mut pending_heredocs);
         out.push_str(&rewrite_compound_background_line(body));
         out.push_str(newline);
     }
@@ -787,50 +788,59 @@ fn parse_heredoc_operator(
     next_i
 }
 
+fn step_heredoc_quote(bytes: &[u8], i: usize, quote: &mut Option<u8>) -> Option<usize> {
+    let b = bytes[i];
+    if let Some(q) = *quote {
+        if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
+            return Some(i + 2);
+        }
+        if b == q {
+            *quote = None;
+        }
+        return Some(i + 1);
+    }
+    if b == b'\\' && i + 1 < bytes.len() {
+        return Some(i + 2);
+    }
+    if matches!(b, b'\'' | b'"') {
+        *quote = Some(b);
+        return Some(i + 1);
+    }
+    None
+}
+
 fn collect_heredoc_delimiters(
     line: &str,
+    quote: &mut Option<u8>,
     pending: &mut std::collections::VecDeque<(String, bool)>,
 ) {
     let bytes = line.as_bytes();
     let mut i = 0;
-    let mut quote = None;
-    let mut arith_depth = 0usize;
+    let mut arith_parens = 0usize;
     while i < bytes.len() {
+        if let Some(next_i) = step_heredoc_quote(bytes, i, quote) {
+            i = next_i;
+            continue;
+        }
         let b = bytes[i];
-        if let Some(q) = quote {
-            if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if matches!(b, b'\'' | b'"') {
-            quote = Some(b);
-            i += 1;
-            continue;
-        }
         if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
             break;
         }
-        if b == b'(' && bytes.get(i + 1) == Some(&b'(') {
-            arith_depth += 1;
-            i += 2;
+        if bytes[i..].starts_with(b"$((") {
+            arith_parens += 2;
+            i += 3;
             continue;
         }
-        if arith_depth > 0 && b == b')' && bytes.get(i + 1) == Some(&b')') {
-            arith_depth -= 1;
-            i += 2;
+        if arith_parens > 0 {
+            if b == b'(' {
+                arith_parens += 1;
+            } else if b == b')' {
+                arith_parens -= 1;
+            }
+            i += 1;
             continue;
         }
-        if arith_depth == 0 && b == b'<' && bytes.get(i + 1) == Some(&b'<') {
+        if b == b'<' && bytes.get(i + 1) == Some(&b'<') {
             i = parse_heredoc_operator(bytes, i, pending);
             continue;
         }
