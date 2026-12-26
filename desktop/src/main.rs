@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Thin binary entrypoint: parses CLI flags before Tauri initializes GTK or WebView2.
 
 // Without this, Windows opens a console beside the window, and closing it ends the app.

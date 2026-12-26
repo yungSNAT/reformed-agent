@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn reports(home: &Path) {
     for action in ["list", "stats", "prune", "browse"] {
         handle_cli_sessions(options(action)).await.unwrap();

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Write Hermes `cron/jobs.json` jobs as paused Reformed jobs, one file each.
 
 use std::collections::HashSet;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Read-only diff inspection between two checkpoint refs or trees (`T3C-1`).
 
 use std::path::Path;

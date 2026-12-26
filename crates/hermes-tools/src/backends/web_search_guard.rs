@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Search backend HTTP error sanitisation and result-list extraction.
 //!
 //! Search providers never reflect raw upstream HTTP error bodies (which may

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Handle `reformed status`.
 fn run_status(cli: Cli) -> Result<(), AgentError> {
     println!("Reformed Agent — Status");

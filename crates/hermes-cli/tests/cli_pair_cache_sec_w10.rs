@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_cli::commands::handle_cli_skills;
 use std::ffi::OsString;
 use std::path::Path;

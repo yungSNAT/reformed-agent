@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Low-level symlink-safe metadata, path formatting, and bounded-read primitives
 //! for the static plugin security scanner.
 

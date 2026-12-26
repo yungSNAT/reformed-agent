@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Mutable per-run state shared across all phases of the unified agent loop.
 struct RunLoopState {
     ctx: ContextManager,

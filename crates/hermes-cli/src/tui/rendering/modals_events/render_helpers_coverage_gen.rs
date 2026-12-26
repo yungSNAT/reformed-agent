@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use crate::tui::{fit_status_line, fuzzy_subsequence_score, hard_wrap_segments, truncate_chars};
 
 #[test]

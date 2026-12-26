@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Teams meeting pipeline plugin.
 
 Registers only operator-facing CLI surfaces. The agent should invoke these via

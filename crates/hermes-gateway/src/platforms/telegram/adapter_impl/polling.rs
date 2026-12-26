@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::platforms::telegram::gateway_polling::poll_checkpoint;
 use crate::platforms::telegram::gateway_polling::poll_checkpoint::TelegramPollCheckpointTracker;

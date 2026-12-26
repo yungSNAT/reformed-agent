@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Server message handling: registration, channel membership and inbound chat.
 
 use std::collections::HashSet;

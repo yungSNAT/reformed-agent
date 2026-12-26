@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Windows UNC, NT namespace and loopback share boundary tests for `file_safety`.
 
 use super::*;

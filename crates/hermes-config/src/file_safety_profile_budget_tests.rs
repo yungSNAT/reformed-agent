@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Aggregate resolution-budget and guard-construction bound tests for `file_safety`.
 
 use super::profile_tests::{install_homes_mock, MockInstallFs};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::{TeamsPipelineError, TeamsPipelineResult};
 use reqwest::header::CONTENT_TYPE;
 use std::path::{Path, PathBuf};

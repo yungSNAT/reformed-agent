@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Filesystem locking, symlink/reparse checks and atomic CAS persistence for `STATE.md`.
 
 use std::fs;

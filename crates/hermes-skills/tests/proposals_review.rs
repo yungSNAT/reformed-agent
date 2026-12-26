@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Integration tests for PR M2 `SkillProposalStore` revision_sha256, bounded pagination,
 //! diff byte caps and revision-bound approve/reject fencing.
 

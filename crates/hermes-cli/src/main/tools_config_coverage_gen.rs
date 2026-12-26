@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     render_computer_use_health_report, run_computer_use, run_config, run_tools, AgentError, Cli,
     COMPUTER_USE_INSTALL_HINT,

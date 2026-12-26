@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native gateway agent cache helpers.
 //!
 //! The Python gateway caches an agent per session and invalidates it when the

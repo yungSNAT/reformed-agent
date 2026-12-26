@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
     if run_isolated("logs_are_limited_and_feedback_appends_only_nonempty_notes") {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use serde_json::{json, Value};
 
 use crate::tools::doc_extract::notebook::{base64_bytes, human_size, notebook, MAX_OUTPUT_CHARS};

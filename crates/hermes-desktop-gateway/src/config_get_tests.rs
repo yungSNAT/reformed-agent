@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! How each setting reads values the file may hold, as upstream normalises them.
 
 use serde_json::{json, Map, Value};

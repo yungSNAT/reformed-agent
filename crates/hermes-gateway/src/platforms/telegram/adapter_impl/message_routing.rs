@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl TelegramAdapter {
     pub fn should_process_message(&self, msg: &TelegramMessage, is_command: bool) -> bool {
         self.should_process_message_with_sender_auth(msg, is_command, true)

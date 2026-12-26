@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import '../global.d.ts'
 
 import React, { type PropsWithChildren, type Ref, useImperativeHandle, useRef, useState } from 'react'

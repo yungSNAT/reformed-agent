@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Errors and error classification for the auxiliary client.
 //!
 //! Mirrors the Python `_is_payment_error` / `_is_connection_error` helpers so

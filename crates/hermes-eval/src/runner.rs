@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Benchmark runner.
 //!
 //! Orchestrates execution of benchmark tasks with optional parallelism via

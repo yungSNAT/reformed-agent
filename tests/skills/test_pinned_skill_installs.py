@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Skill setup scripts install pinned, hash-checked packages.
 
 Each test runs a setup script with a PATH that holds only the system tools it
@@ -171,18 +174,18 @@ class HyperframesInstallTests(Sandbox):
             "#!/usr/bin/env python3\n"
             "import json, sys\n"
             "if sys.argv[1] == '--version':\n"
-            "    print('v22.11.0')\n"
+            "    print('v22.12.0')\n"
             "else:\n"
             "    print(json.load(open(sys.argv[3]))['dependencies']['hyperframes'])\n"
         )
         node.chmod(0o755)
         self.stub("ffmpeg", "echo 'ffmpeg version 7.0'\n")
         self.stub("npx")
-        # `npm ci` leaves a CLI that reports the pinned version.
+        # `npm ci` leaves a CLI that reports the pinned version and records calls.
         self.stub("npm", f"""case "$1" in
   ci)
     mkdir -p "$3/node_modules/.bin"
-    printf '#!/usr/bin/env bash\\n[ "$1" = --version ] && echo {version}\\nexit 0\\n' > "$3/node_modules/.bin/hyperframes"
+    printf '#!/usr/bin/env bash\\nprintf "%%s\\n" "$@" >> "$RECORD_DIR/hyperframes.calls"\\nprintf "\\n" >> "$RECORD_DIR/hyperframes.calls"\\n[ "$1" = --version ] && echo {version}\\nexit 0\\n' > "$3/node_modules/.bin/hyperframes"
     chmod 755 "$3/node_modules/.bin/hyperframes" ;;
   prefix) echo "{self.global_prefix}" ;;
 esac
@@ -196,6 +199,8 @@ esac
         npm_calls = self.calls("npm")
         self.assertIn(["ci", "--prefix", str(self.prefix), "--no-audit", "--no-fund"], npm_calls)
         self.assertFalse([call for call in npm_calls if call[0] in ("install", "i", "update")])
+        self.assertIn(["browser", "ensure"], self.calls("hyperframes"))
+        self.assertEqual(self.calls("npx"), [])
         for name in ("package.json", "package-lock.json"):
             self.assertEqual(
                 (self.prefix / name).read_bytes(), (HYPERFRAMES_SCRIPTS / name).read_bytes(),

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native Nous billing client and terminal surface.
 //!
 //! This ports the upstream terminal billing contract into the Rust runtime:

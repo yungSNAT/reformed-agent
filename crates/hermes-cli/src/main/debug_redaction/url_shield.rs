@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Temporary collision-free shielding for percent-encoded secret URL parameter
 //! names whilst `hermes_intelligence::redact_sensitive_text` runs.
 

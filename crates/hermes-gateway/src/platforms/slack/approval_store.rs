@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bound Slack Block Kit approval prompt state and callback verification.
 
 use std::collections::btree_map::Entry;

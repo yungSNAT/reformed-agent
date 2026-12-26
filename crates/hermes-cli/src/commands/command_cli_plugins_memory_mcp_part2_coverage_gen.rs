@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn memory_filesystem_failures_are_reported() {
     let _stdout = run_isolated("memory-errors");

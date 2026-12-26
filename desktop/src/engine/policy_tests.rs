@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit and subprocess regression tests for managed-policy forwarding, relative profile path
 //! resolution, admissions-lock/volatile-queue refusal, and probe-excluded runtime measurement.
 

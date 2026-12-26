@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Protects `security.tool_guard` inside agent configuration files from
 //! file-tool writes, patches, moves and deletes whilst leaving other settings
 //! in those files writable (upstream #45947).

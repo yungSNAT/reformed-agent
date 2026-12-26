@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn reconcile_runtime_hints(ctx: &mut ContextManager, prefill_end: usize, hints: Vec<Message>) {
     let mut seen: HashSet<String> = ctx.get_messages()[..prefill_end]
         .iter()

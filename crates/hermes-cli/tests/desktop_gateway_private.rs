@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `hermes desktop-gateway --private`, as a desktop app launches it: the token on the first line
 //! of a standard input pipe that stays open, the port read from the ready line on standard
 //! output, one WebSocket, and the process gone soon after the pipe closes or the socket ends.

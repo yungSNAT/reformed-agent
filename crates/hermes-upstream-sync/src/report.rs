@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What the worker reads from a sync report and from the paths an upstream
 //! commit touches (`parse_report_status`, `commit_is_python_test_only` and
 //! `classify_commit_workstream` in the script).

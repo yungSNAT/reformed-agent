@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What a settings file or the managed file must not undo in the files below it.
 
 use super::settings_files::{load, try_load};

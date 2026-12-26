@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Slash commands and pasted text as the terminal UI and Hermes Desktop send them:
 //! `slash.exec` first, `command.dispatch` when it refuses, and `paste.collapse`.
 

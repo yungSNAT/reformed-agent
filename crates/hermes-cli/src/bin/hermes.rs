@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{exit, Command};

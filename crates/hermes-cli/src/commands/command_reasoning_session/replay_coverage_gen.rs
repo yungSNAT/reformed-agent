@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 fn write_log(dir: &std::path::Path, name: &str, lines: &[String]) -> std::path::PathBuf {

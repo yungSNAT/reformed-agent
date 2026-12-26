@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Delegation tool: spawn sub-agents with isolated contexts
 
 use async_trait::async_trait;

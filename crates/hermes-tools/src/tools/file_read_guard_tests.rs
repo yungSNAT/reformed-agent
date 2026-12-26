@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use hermes_core::{AgentError, CommandOutput};
 use std::sync::atomic::{AtomicUsize, Ordering};

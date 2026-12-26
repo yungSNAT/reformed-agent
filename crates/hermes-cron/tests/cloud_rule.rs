@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's cloud rule, `safety.cloud_escalation`, is read again for each scheduled job, whilst
 //! the provider was built when the program started. One test, as it sets the environment of this
 //! process.

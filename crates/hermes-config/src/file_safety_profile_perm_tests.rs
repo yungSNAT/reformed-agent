@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Filesystem permission and spy-FS probing boundary tests for `file_safety`.
 
 #[cfg(unix)]

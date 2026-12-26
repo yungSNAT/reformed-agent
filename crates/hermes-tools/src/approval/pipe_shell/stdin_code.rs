@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Whether a command runs its stdin as code, and whether input to it is whole.
 //!
 //! It reads names, not behaviour. Stdin is data when every program in the

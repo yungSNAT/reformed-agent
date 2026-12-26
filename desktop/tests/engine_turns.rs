@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real-engine turns: a message from the window to the real gateway, closed whilst the reply
 //! streams and opened again. The model's requests and the tool's effects are counted, so a
 //! message sent twice fails here.

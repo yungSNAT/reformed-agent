@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Events emitted when a cron job finishes (for gateway HTTP webhooks, metrics, etc.).
 
 use hermes_core::{AgentResult, MessageRole};

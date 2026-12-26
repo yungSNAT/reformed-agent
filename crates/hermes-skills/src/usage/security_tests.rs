@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Focused security regression tests for skill usage and lockfile confinement.
 
 use std::collections::BTreeMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import React, { type PropsWithChildren, useContext, useInsertionEffect } from 'react'
 import { c as _c } from 'react/compiler-runtime'
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Policy preview tool for simulating tool-governance decisions without
 //! dispatching the target tool.
 

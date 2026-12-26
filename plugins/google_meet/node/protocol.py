@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Wire protocol for gateway ↔ node RPC.
 
 Everything is a JSON object with the same envelope shape:

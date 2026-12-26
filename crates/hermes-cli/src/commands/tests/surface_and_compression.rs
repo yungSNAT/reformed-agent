@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     #[test]
     fn test_acp_setup_browser_dependency_checks_reports_browser_failure() {
         let mut calls = Vec::new();

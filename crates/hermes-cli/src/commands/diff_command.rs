@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/diff`: git changes in the working directory (upstream
 //! `tools/working_diff.py` and the CLI's `_handle_diff_command`).
 //!

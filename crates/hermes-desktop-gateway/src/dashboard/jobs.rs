@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Scheduled jobs: which jobs have stopped, and whether anything stops them all. It reads the job
 //! files without the scheduler, which creates files and fails on 1 broken file.
 //!

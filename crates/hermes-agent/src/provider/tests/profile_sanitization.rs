@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_format_tools_for_openai_api_shape() {
     let tools = vec![ToolSchema::new(

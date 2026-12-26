@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // `hermes plugins remove` after `verify` reports a plugin missing, run in the
 // isolated worker of `command_cli_plugins_memory_mcp_coverage_gen.rs`.
 
