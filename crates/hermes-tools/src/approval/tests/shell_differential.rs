@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Each input runs in real shells with PATH holding only stubs that log their
 // own name, and every command a shell ran must start a line the checker
 // reads, as the patterns read a verb. Nothing real runs: the environment is

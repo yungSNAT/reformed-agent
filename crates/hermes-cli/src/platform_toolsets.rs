@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Compatibility re-export for runtime platform tool-planning helpers.
 
 pub use hermes_tool_planning::{

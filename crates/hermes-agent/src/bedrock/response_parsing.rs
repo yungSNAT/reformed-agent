@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub fn validate_bedrock_response(value: &Value) -> bool {
     value.get("output").and_then(|v| v.get("message")).is_some() && value.get("error").is_none()
 }

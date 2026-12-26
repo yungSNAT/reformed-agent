@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Phase A — contract scenarios (see `python_alignment` module docs in `hermes-agent`).
 
 use hermes_agent::{

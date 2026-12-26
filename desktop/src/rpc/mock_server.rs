@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! In-process loopback `hermes-gateway-v1` WebSocket JSON-RPC mock server for tests.
 
 #[path = "mock_replies.rs"]

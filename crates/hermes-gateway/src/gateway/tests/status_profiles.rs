@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct ThreadRenameAdapter {
     messages: Arc<Mutex<Vec<(String, String)>>>,
     renames: Arc<Mutex<Vec<(String, String)>>>,

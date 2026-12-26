@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Resolve the Reformed Agent profile for standalone Google Workspace scripts."""
 
 from __future__ import annotations

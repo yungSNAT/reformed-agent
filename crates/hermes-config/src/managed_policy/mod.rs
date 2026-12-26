@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Machine-level fail-closed managed policy (`T3C-3` / PR 02).
 //!
 //! Enforces a strict, typed `schema_version = 1` policy file loaded from an

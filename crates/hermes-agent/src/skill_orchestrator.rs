@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill orchestrator and slash command system.
 //!
 //! Scans `~/.hermes/skills/` for SKILL.md files, builds a `/command` → skill

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! TLS peer verification against a certificate that no public authority issued, and
 //! servers that send a TLS record slowly.
 

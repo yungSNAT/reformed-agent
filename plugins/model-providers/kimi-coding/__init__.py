@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Kimi / Moonshot provider profiles.
 
 Kimi has dual endpoints:

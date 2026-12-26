@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `reformed config` and `reformed config show` print the settings with secret values masked.
 
 #[path = "support/isolated_hermes.rs"]

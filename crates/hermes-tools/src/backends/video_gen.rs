@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native FAL video generation backend.
 //!
 //! This ports the FAL video plugin surface into the built-in Rust tool

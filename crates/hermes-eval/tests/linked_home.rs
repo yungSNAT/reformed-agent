@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The benchmark runner refuses to start when its implicit home is a link
 //! into upstream Hermes's `~/.hermes`, before it writes anything there.
 #![cfg(unix)]

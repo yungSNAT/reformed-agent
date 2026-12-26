@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! C2C-2 explicit file-backed session state (`STATE.md`) with closed frontmatter
 //! schema, SHA-256 body verification, monotonic compare-and-swap writes and
 //! untrusted-memory framing.

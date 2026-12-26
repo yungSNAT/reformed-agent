@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Terminal & gateway formatters for [`InsightsReport`].
 //!
 //! Mirrors `agent.insights.InsightsEngine.format_terminal` and

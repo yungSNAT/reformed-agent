@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const ESC = '\x1b'
 const BEL = '\x07'
 const ST = `${ESC}\\`

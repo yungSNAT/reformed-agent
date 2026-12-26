@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_sudo_stdin_guard_floor() {
     let manager = ApprovalManager::new();

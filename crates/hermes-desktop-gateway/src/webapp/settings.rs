@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `webapp:` in the home's `config.yaml` (upstream gateway/webapp_listener.py `webapp_settings`).
 //! A missing, unreadable or malformed block reads as off, so a typo never exposes the listener; a
 //! block that asks for the Webapp but cannot be used carries the reason.

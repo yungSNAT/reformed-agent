@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn render_command_catalog(filter: Option<&str>) -> String {
     hermes_cli_ui::render_command_catalog(filter, SLASH_COMMANDS)
 }

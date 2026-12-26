@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Targeted coverage tests for Webhook V2 header edge cases, clock/store fail-closed paths and oversized heads.
 
 #![cfg(feature = "webhook")]

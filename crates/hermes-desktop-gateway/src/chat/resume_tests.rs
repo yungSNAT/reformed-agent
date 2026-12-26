@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Exercise the canonical snapshot even when no provider request can run.
 use super::admissions_restart_tests::{crash_with_a_prompt_waiting, runtime};
 use super::admissions_tests::{canonical, create, gateway, next_event, rows, submit, CLOSED};

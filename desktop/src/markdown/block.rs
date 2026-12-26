@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Block-level Markdown parser: headings, fenced code, lists, quotes, GFM tables and paragraphs.
 
 use super::InlineNode;

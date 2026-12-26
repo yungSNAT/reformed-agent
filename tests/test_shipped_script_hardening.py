@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Hardening in skill and plugin scripts that ship with the repository.
 
 Each module is loaded from its file. The host modules a plugin imports at the
@@ -421,6 +424,86 @@ class HolographicRetrievalTests(unittest.TestCase):
         db.execute("DROP TABLE fact_entities")
         with self.assertRaisesRegex(sqlite3.OperationalError, "fact_entities"):
             self.retriever.contradict()
+
+
+class RealtimeSessionTests(unittest.TestCase):
+    def test_failed_session_update_closes_the_socket(self):
+        client = _load("plugins/google_meet/realtime/openai_client.py")
+        socket = mock.Mock()
+        socket.send.side_effect = ConnectionError("update failed")
+        session = client.RealtimeSession(api_key="fake")
+        with (
+            mock.patch.object(client, "_require_websockets", return_value=mock.Mock(return_value=socket)),
+            self.assertRaisesRegex(ConnectionError, "update failed"),
+        ):
+            session.connect()
+        self.assertEqual(json.loads(socket.send.call_args.args[0])["type"], "session.update")
+        socket.close.assert_called_once_with()
+        session.close()
+        socket.close.assert_called_once_with()
+
+
+class MeetLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.bot = _load("plugins/google_meet/meet_bot.py")
+        bridge = _load("plugins/google_meet/audio_bridge.py")
+        self.page = mock.MagicMock()
+        browser = mock.MagicMock()
+        browser.new_context.return_value.new_page.return_value = self.page
+        playwright = mock.MagicMock()
+        playwright.return_value.__enter__.return_value.chromium.launch.return_value = browser
+        self.session = mock.Mock()
+        modules = _stub_modules({
+            "playwright.sync_api": {"sync_playwright": playwright},
+            "plugins.google_meet.audio_bridge": {"AudioBridge": bridge.AudioBridge},
+            "plugins.google_meet.realtime.openai_client": {
+                "RealtimeSession": mock.Mock(return_value=self.session), "RealtimeSpeaker": mock.Mock(),
+            },
+        })
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = {"HERMES_MEET_URL": "https://meet.google.com/abc-defg-hij", "HERMES_MEET_OUT_DIR": tmp.name,
+               "HERMES_MEET_MODE": "realtime", "HERMES_MEET_REALTIME_KEY": "fake", "HERMES_MEET_DURATION": "1s"}
+        self.pactl = mock.Mock(side_effect=[mock.Mock(stdout="21"), mock.Mock(stdout="22"), None, None])
+        self.pump = mock.Mock()
+        for patcher in (
+            mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(self.bot.signal, "signal"), mock.patch.object(bridge.platform, "system", return_value="Linux"),
+            mock.patch.object(bridge.subprocess, "run", self.pactl),
+            mock.patch.object(bridge.subprocess, "Popen", return_value=self.pump),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def assert_unloaded(self):
+        self.assertEqual([call.args[0] for call in self.pactl.call_args_list[2:]], [
+            ["pactl", "unload-module", "22"], ["pactl", "unload-module", "21"]
+        ])
+
+    def test_navigation_failure_unloads_audio(self):
+        self.page.goto.side_effect = RuntimeError("offline")
+        self.assertEqual(self.bot.run_bot(), 4)
+        self.assert_unloaded()
+
+    def test_duration_expiry_stops_speaker_before_join(self):
+        speaker = sys.modules["plugins.google_meet.realtime.openai_client"].RealtimeSpeaker.return_value
+        thread = mock.Mock()
+        stopped = []
+        thread.join.side_effect = lambda timeout: stopped.append(speaker.run_until_stopped.call_args.args[0]())
+
+        def start_thread(target, **kwargs):
+            thread.start.side_effect = target
+            return thread
+
+        with mock.patch.object(self.bot, "_try_guest_name"), mock.patch.object(self.bot, "_click_join"), \
+                mock.patch.object(self.bot.threading, "Thread", start_thread), \
+                mock.patch.object(self.bot, "time", time=mock.Mock(side_effect=range(0, 1000, 10))):
+            self.assertEqual(self.bot.run_bot(), 0)
+        self.assertEqual(stopped, [True])
+        self.session.close.assert_called_once()
+        self.pump.terminate.assert_called_once()
+        self.pump.wait.assert_called_once()
+        self.assert_unloaded()
 
 
 class MapsRouteTests(unittest.TestCase):

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Sanitisation and bounded truncation of non-success MCP HTTP response bodies.
 //!
 //! Invisible/control characters and credentials are removed from the full

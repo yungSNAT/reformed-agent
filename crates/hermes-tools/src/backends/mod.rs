@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real backend implementations for tool handlers.
 //!
 //! Each submodule provides a concrete implementation of a backend trait

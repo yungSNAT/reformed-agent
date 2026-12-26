@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MiniMax `t2a_v2` HTTP backend.
 //!
 //! The response body contains hex-encoded audio bytes under

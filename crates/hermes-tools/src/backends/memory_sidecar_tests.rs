@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::{
     find_target_meta_mut, scoped_add, scoped_trace, DeliveryOutcome, DeliveryRecord,
 };

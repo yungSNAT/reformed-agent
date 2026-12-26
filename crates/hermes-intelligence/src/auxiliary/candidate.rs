@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider candidates and chain construction.
 //!
 //! A [`ProviderCandidate`] is a *recipe* for instantiating an

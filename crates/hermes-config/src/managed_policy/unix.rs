@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unix (Linux/macOS) handle-bound `openat` managed policy trust verification.
 
 use std::ffi::{CString, OsStr};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-platform integration tests for `skills audit` and `skills quality`
 //! hoisted regex compilation, bounded reads, UTF-8 handling, links and what the
 //! audit reports when it cannot read a file.

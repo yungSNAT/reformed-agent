@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! LLM provider implementations.
 //!
 //! Provides concrete implementations of the `LlmProvider` trait for

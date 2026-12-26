@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Run consolidated ELITE sync gates and emit a single pass/fail report.
 //! Port of `scripts/run-elite-sync-gate.py`.
 

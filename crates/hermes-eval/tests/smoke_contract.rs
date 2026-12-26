@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_eval::{RunRecord, TaskStatus};
 use serde_json::{json, Value};
 use std::{fs, net::Ipv4Addr, path::Path, process::Output, time::Duration};

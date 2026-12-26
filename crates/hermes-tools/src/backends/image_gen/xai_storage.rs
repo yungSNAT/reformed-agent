@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // xAI Imagine storage: the `storage_options` request field and the storage
 // notice, from `image_gen.xai.storage` in the effective configuration (upstream
 // `plugins/image_gen/xai/storage.py`).

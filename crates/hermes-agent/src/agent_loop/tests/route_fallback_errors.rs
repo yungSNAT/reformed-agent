@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Primary runtime that fails every request with a retryable error and
 /// records the model each request asked for.
 #[derive(Default)]

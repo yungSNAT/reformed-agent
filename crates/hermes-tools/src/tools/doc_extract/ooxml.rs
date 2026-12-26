@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Office Open XML text documents and presentations: DOCX and PPTX.
 
 use super::archive::{part_path, Package};

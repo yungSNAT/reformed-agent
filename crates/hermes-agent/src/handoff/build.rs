@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Deterministic portable handoff plan construction (`T3C-2`).
 
 use serde::{Deserialize, Serialize};

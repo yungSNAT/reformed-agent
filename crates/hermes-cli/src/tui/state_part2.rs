@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl TuiState {
     fn open_modal(&mut self, modal: PickerModal) {
         self.modal = Some(modal);

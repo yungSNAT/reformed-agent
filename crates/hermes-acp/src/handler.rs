@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Full ACP request handler that implements the ACP protocol methods.
 
 use std::collections::HashMap;

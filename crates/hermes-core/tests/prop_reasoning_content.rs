@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: ReasoningContent multi-format parsing
 //! **Validates: Requirement 2.7**
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub fn summarize_objective_contract(contract: &ObjectiveContract) -> String {
     let terms = contract
         .utility

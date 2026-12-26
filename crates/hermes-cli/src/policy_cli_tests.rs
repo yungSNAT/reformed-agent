@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::path::{Path, PathBuf};
 
 use hermes_config::managed_policy::{ManagedPolicyError, PolicyFs, MAX_POLICY_BYTES};

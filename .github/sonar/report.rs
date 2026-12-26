@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Validate coverage from the unprivileged test jobs.
 use std::env;
 use std::fs::{self, File};

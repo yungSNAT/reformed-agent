@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MCP Transport Layer
 //!
 //! Provides transport abstraction for MCP communication:

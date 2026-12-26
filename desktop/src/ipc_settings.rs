@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Model and reasoning-effort settings for a chat, and provider keys, held by the gateway.
 
 use serde::Deserialize;

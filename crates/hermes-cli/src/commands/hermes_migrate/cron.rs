@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes `cron/jobs.json` jobs as Reformed cron jobs, all paused.
 //!
 //! Reformed evaluates schedules in UTC with the `jiff-cron` crate; Hermes evaluates

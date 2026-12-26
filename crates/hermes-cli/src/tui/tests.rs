@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,6 +791,43 @@ mod tests {
             .items
             .iter()
             .any(|item| item.value == "hyper-ultra-hyper-saturated"));
+    }
+
+    #[test]
+    fn test_open_skin_modal_includes_custom_skins() {
+        let _lock = env_test_lock();
+        let _env = test_env_lock::EnvGuard::capture(&["HERMES_HOME", "HERMES_THEME"]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("HERMES_HOME", dir.path());
+        std::env::remove_var("HERMES_THEME");
+        let skins = dir.path().join("skins");
+        std::fs::create_dir_all(&skins).expect("create skins");
+        let theme = crate::theme::Theme {
+            name: "catppuccin".into(),
+            ..crate::theme::light_theme()
+        };
+        std::fs::write(
+            skins.join("catppuccin.json"),
+            serde_json::to_string(&theme).expect("serialize theme"),
+        )
+        .expect("write skin");
+        std::fs::write(
+            dir.path().join("config.yaml"),
+            "display:\n  skin: catppuccin\n",
+        )
+        .expect("write config");
+
+        let mut state = TuiState::default();
+        open_skin_modal(&mut state);
+        let modal = state.modal.as_ref().expect("skin modal");
+        assert!(modal
+            .items
+            .iter()
+            .any(|item| item.value == "catppuccin" && item.detail == "Custom skin"));
+        assert_eq!(
+            modal.selected_item().map(|item| item.value.as_str()),
+            Some("catppuccin")
+        );
     }
 
     #[test]

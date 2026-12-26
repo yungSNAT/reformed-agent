@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The queued push event, built from a webhook payload as
 //! `scripts/upstream_webhook_sync.py` built it.
 

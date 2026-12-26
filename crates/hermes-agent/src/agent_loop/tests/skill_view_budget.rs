@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn skill_view_call(id: &str, arguments: &str) -> ToolCall {
     ToolCall {
         id: id.into(),

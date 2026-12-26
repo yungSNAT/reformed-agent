@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway handshake (`client.hello`), UI locale catalogue (`i18n.catalog`),
 //! and `model_catalog.changed` wire notifications.
 

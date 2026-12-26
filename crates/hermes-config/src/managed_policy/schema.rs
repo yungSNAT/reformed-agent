@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict, typed V1 managed policy schema with duplicate-key and unknown-field rejection.
 
 use std::collections::{BTreeSet, HashSet};

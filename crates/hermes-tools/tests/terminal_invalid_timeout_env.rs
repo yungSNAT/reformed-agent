@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Invalid `TERMINAL_MAX_FOREGROUND_TIMEOUT` values fall back to the 600s
 //! default. Runs in its own single-test integration binary because it sets a
 //! process-wide environment variable.

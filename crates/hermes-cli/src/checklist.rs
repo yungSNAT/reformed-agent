@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Curses-style interactive multi-select checklist.
 //!
 //! Ported from Python `hermes_cli/curses_ui.py`.
@@ -192,7 +195,7 @@ pub(crate) fn sanitize_display_text(text: &str) -> String {
 }
 
 fn skin_colors() -> RatatuiColors {
-    crate::skin_engine::resolve_theme(crate::skin_engine::active_skin_name())
+    crate::skin_engine::resolve_theme(&crate::skin_engine::active_skin_name())
         .colors
         .to_ratatui_colors()
 }

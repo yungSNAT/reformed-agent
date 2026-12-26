@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """GitHub Copilot ACP provider profile.
 
 copilot-acp uses an external ACP subprocess — NOT the standard

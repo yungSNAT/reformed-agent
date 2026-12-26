@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
