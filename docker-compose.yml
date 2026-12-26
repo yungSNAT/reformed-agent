@@ -11,7 +11,9 @@
 # Security notes:
 #   - The dashboard is a separate command (reformed dashboard) on 127.0.0.1 only.
 #   - The API server is off until platforms.api_server in the mounted config.yaml
-#     turns it on. Keep it on loopback.
+#     turns it on. Compose uses bridge networking by default; publish
+#     `127.0.0.1:<port>:<port>` if the host needs loopback access, or override
+#     `network_mode: host` only when explicitly required.
 #   - Other Linux users need a Bearer token, including for health checks.
 #     On every system, so do requests addressed to a host other than localhost
 #     or a loopback IP address.
@@ -25,7 +27,17 @@ services:
     image: reformed-agent
     container_name: reformed-agent
     restart: unless-stopped
-    network_mode: host
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - type: bind
         source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-${HERMES_AGENT_ULTRA_HOME:-~/.reformed-agent}}}"
