@@ -252,7 +252,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
     carried.notes = "Existing note".to_owned();
 
     let overrides = Overrides::load(&root.join("no-overrides.json"));
-    let queue = Queue {
+    let mut queue = Queue {
         root,
         local: "main",
         upstream: "incoming",
@@ -261,6 +261,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         patch_equivalent: &patches,
         cited: &HashSet::new(),
         allow_python_tests: false,
+        mirrored_paths: BTreeMap::new(),
     };
 
     assert!(!queue.mirrored(&[]).unwrap());
@@ -268,6 +269,10 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert!(!queue
         .mirrored(&[binary_path.to_owned(), incoming_doc.to_owned()])
         .unwrap());
+    assert_eq!(queue.mirrored_paths.len(), 2);
+    assert!(queue.mirrored_paths[binary_path]);
+    assert!(!queue.mirrored_paths[incoming_doc]);
+    assert!(!queue.mirrored(&[incoming_doc.to_owned()]).unwrap());
 
     let row = queue
         .row(queue_commit("saved", "Prior decision", &[incoming_test]))
@@ -377,7 +382,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
 
     check_review_of_runtime_guard_rows(root, &queue, runtime_path);
 
-    let permissive = Queue {
+    let mut permissive = Queue {
         allow_python_tests: true,
         ..queue
     };
@@ -413,13 +418,14 @@ fn check_review_of_runtime_guard_rows(root: &Path, queue: &Queue<'_>, runtime_pa
     .unwrap();
     let overrides = Overrides::load(&overrides_path);
     let cited = HashSet::from(["cited-sha", "prior-cited", "reopened"].map(str::to_owned));
-    let queue = Queue {
+    let mut queue = Queue {
         prior: &prior,
         overrides: &overrides,
         cited: &cited,
+        mirrored_paths: BTreeMap::new(),
         ..*queue
     };
-    let row = |sha: &str| {
+    let mut row = |sha: &str| {
         queue
             .row(queue_commit(sha, "Runtime", &[runtime_path]))
             .unwrap()
