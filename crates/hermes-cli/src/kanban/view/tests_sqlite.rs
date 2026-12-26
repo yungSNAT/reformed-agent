@@ -13,7 +13,9 @@ use super::source::{
     compute_source_fingerprint, load_view, sanitize_text, sqlite_readonly_uri,
     sqlite_readonly_uri_from_str,
 };
-use super::tests::{key, make_solo_loaded, write_full_sqlite_db, write_json_store};
+use super::tests::{
+    create_upstream_board, key, make_solo_loaded, write_full_sqlite_db, write_json_store,
+};
 use super::{
     apply_env_board_default, build_board_list, parse_view_options, render_kanban_view_once_in,
     ViewColumnFilter, ViewOptions,
@@ -135,14 +137,12 @@ fn sqlite_falls_back_to_immutable_on_unwritable_wal_directory() {
 
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("kanban.db");
-    let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(
+    drop(create_upstream_board(
+        &db,
         "PRAGMA journal_mode = WAL;
-         CREATE TABLE tasks (id TEXT, title TEXT, status TEXT);
-         INSERT INTO tasks VALUES ('w1', 'WAL readonly', 'ready');",
-    )
-    .unwrap();
-    drop(conn);
+         INSERT INTO tasks (id, title, status, created_at)
+         VALUES ('w1', 'WAL readonly', 'ready', 1);",
+    ));
     let _ = std::fs::remove_file(dir.path().join("kanban.db-shm"));
     let _ = std::fs::remove_file(dir.path().join("kanban.db-wal"));
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();

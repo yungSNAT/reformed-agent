@@ -12,7 +12,7 @@ use super::{
 };
 use crate::kanban::{KanbanBoard, KanbanLane, KanbanStore, KanbanTask};
 
-fn sample_task(id: &str, title: &str, lane: KanbanLane, priority: u8) -> KanbanTask {
+pub(super) fn sample_task(id: &str, title: &str, lane: KanbanLane, priority: u8) -> KanbanTask {
     KanbanTask {
         id: id.to_string(),
         title: title.to_string(),
@@ -72,32 +72,31 @@ pub(super) fn write_json_store(home: &Path) -> std::path::PathBuf {
     path
 }
 
-pub(super) fn write_full_sqlite_db(path: &Path) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
+/// Create a board with upstream's own schema, then run `sql` to fill it.
+pub(super) fn create_upstream_board(path: &Path, sql: &str) -> Connection {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let conn = Connection::open(path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE tasks (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            status TEXT NOT NULL,
-            priority INTEGER,
-            assignee TEXT,
-            tenant TEXT,
-            blocked_reason TEXT,
-            current_run_id TEXT
-        );
-        CREATE TABLE task_links (parent_id TEXT NOT NULL, child_id TEXT NOT NULL);
-        INSERT INTO tasks VALUES
-            ('t_1', 'Build viewer', 'running', 1, 'alice', 'core', NULL, 'run-7'),
-            ('t_2', 'Await signoff', 'review', 2, 'bob', NULL, NULL, NULL),
-            ('t_3', 'Old card', 'archived', 3, NULL, NULL, NULL, NULL),
-            ('t_4', 'Custom stage', 'qa', 4, NULL, NULL, NULL, NULL),
-            ('t_5', 'Blank status', '   ', NULL, NULL, NULL, NULL, NULL);
-        INSERT INTO task_links VALUES ('t_0', 't_1');",
-    )
+    conn.execute_batch(include_str!(
+        "../../../tests/fixtures/kanban_upstream_schema.sql"
+    ))
     .unwrap();
+    conn.execute_batch(sql).unwrap();
+    conn
+}
+
+pub(super) fn write_full_sqlite_db(path: &Path) {
+    create_upstream_board(
+        path,
+        "INSERT INTO tasks
+            (id, title, status, priority, assignee, tenant, current_run_id, created_at)
+         VALUES
+            ('t_1', 'Build viewer', 'running', 1, 'alice', 'core', 7, 10),
+            ('t_2', 'Await signoff', 'review', 2, 'bob', NULL, NULL, 20),
+            ('t_3', 'Old card', 'archived', 3, NULL, NULL, NULL, 30),
+            ('t_4', 'Custom stage', 'qa', 4, NULL, NULL, NULL, 40),
+            ('t_5', 'Blank status', '   ', NULL, NULL, NULL, NULL, 50);
+         INSERT INTO task_links VALUES ('t_0', 't_1');",
+    );
 }
 
 pub(super) fn key(code: KeyCode) -> KeyEvent {

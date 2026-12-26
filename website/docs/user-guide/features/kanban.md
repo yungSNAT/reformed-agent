@@ -179,6 +179,8 @@ reformed kanban view --width 140 --once
 reformed kanban view --db /path/to/kanban.db --once
 ```
 
+JSON cards are listed from priority 1 up. SQLite cards are listed from the highest priority down, then oldest first, as upstream does. `--all-boards` lists JSON cards before SQLite ones in each column. If a writer crashed during a commit, the viewer reports the SQLite board as unreadable instead of showing half-committed rows; open it once with a tool that can write to it, so SQLite can roll the change back.
+
 When no board argument or `--all-boards` flag is passed, `HERMES_KANBAN_BOARD` selects the default board if present. Live mode skips re-parsing unchanged files on idle ticks (manual `r` always reloads). Live mode keys: `q` / `Esc` / `Ctrl-C` quit, `r` refresh, `j`/`k` or `↓`/`↑` scroll (`g` top), `h`/`l` or `←`/`→` pan columns, `Tab` / `]` / `[` cycle boards (including All boards), `a` toggle `archived` and `e` cycle column filter (`core` / `all` / `non-empty`).
 
 ## Quick start

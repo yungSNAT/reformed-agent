@@ -8,7 +8,8 @@
 //! refresh. In a writable WAL directory without an existing `-shm` file,
 //! SQLite may create a transient `-shm` index; on unwritable directories the
 //! viewer retries transparently with `?mode=ro&immutable=1` (which ignores
-//! uncheckpointed `-wal` frames).
+//! uncheckpointed `-wal` frames). A board whose writer crashed mid-commit is
+//! reported as an error, because its rollback journal cannot be applied here.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ mod tests_extra;
 mod tests_mutants;
 #[cfg(test)]
 mod tests_sqlite;
+#[cfg(test)]
+mod tests_upstream;
 
 const DEFAULT_INTERVAL_MS: u64 = 2_000;
 const DEFAULT_SNAPSHOT_WIDTH: u16 = 120;
@@ -125,7 +128,7 @@ pub(crate) struct ViewCard {
     pub id: String,
     pub title: String,
     pub column: String,
-    pub priority: Option<u8>,
+    pub priority: Option<i64>,
     pub assignee: Option<String>,
     pub tenant: Option<String>,
     pub blocked_reason: Option<String>,

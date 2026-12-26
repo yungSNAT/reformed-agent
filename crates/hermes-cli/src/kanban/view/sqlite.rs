@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use hermes_core::AgentError;
-use rusqlite::{types::Value, Connection, ErrorCode, OpenFlags};
+use rusqlite::{ffi, types::ValueRef, Connection, ErrorCode, OpenFlags};
 
 use super::source::{clean_opt, sanitize_text};
 use super::{normalize_column_name, BoardSnapshot, SourceKind, ViewCard};
@@ -203,14 +203,20 @@ impl SqliteReadErr {
     }
 }
 
+/// Whether `immutable=1` may be tried: only when SQLite cannot open or use the `-shm` file.
+/// Every other failure is reported, above all `SQLITE_READONLY_ROLLBACK`: an immutable open
+/// ignores a hot rollback journal and would show half-committed rows.
 pub(super) fn is_retryable_sqlite_err(err: &rusqlite::Error) -> bool {
     matches!(
         err,
-        rusqlite::Error::SqliteFailure(ffi, _)
-            if matches!(
-                ffi.code,
-                ErrorCode::CannotOpen | ErrorCode::ReadOnly | ErrorCode::SystemIoFailure
-            )
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == ErrorCode::CannotOpen
+                || matches!(
+                    failure.extended_code,
+                    ffi::SQLITE_READONLY_RECOVERY
+                        | ffi::SQLITE_READONLY_CANTLOCK
+                        | ffi::SQLITE_READONLY_CANTINIT
+                )
     )
 }
 
@@ -224,7 +230,7 @@ fn map_sqlite_err(op: &str, path: &Path, err: rusqlite::Error) -> SqliteReadErr 
 }
 
 /// Read a SQLite Kanban board inside a short `BEGIN DEFERRED` / `ROLLBACK` snapshot,
-/// retrying the full snapshot with `?mode=ro&immutable=1` if SQLite cannot open `-shm`
+/// retrying the full snapshot with `?mode=ro&immutable=1` if SQLite cannot use `-shm`
 /// on an unwritable WAL directory, and closing the connection immediately afterwards.
 pub(crate) fn read_sqlite_board_readonly(
     path: &Path,
@@ -254,19 +260,23 @@ pub(crate) fn read_sqlite_board_readonly(
 
 fn read_sqlite_snapshot(path: &Path, immutable: bool) -> Result<Vec<ViewCard>, SqliteReadErr> {
     let uri = sqlite_readonly_uri(path, immutable).map_err(SqliteReadErr::Fatal)?;
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        .union(OpenFlags::SQLITE_OPEN_URI)
-        .union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
-    let conn = Connection::open_with_flags(&uri, flags)
-        .map_err(|err| map_sqlite_err("open", path, err))?;
-    conn.execute_batch(&format!(
-        "PRAGMA query_only = ON; PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}; BEGIN DEFERRED;"
-    ))
-    .map_err(|err| map_sqlite_err("begin snapshot on", path, err))?;
+    let conn = open_readonly_snapshot(&uri).map_err(|err| map_sqlite_err("open", path, err))?;
     let result = query_sqlite_cards(&conn, path);
     let _ = conn.execute_batch("ROLLBACK;");
     drop(conn);
     result
+}
+
+/// Open `uri` so that it cannot write (read-only flags and `query_only`) and begin a snapshot.
+pub(super) fn open_readonly_snapshot(uri: &str) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        .union(OpenFlags::SQLITE_OPEN_URI)
+        .union(OpenFlags::SQLITE_OPEN_NO_MUTEX);
+    let conn = Connection::open_with_flags(uri, flags)?;
+    conn.execute_batch(&format!(
+        "PRAGMA query_only = ON; PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}; BEGIN DEFERRED;"
+    ))?;
+    Ok(conn)
 }
 
 fn query_sqlite_cards(conn: &Connection, path: &Path) -> Result<Vec<ViewCard>, SqliteReadErr> {
@@ -296,17 +306,17 @@ fn read_sqlite_task_row(
     row: &rusqlite::Row<'_>,
     dep_counts: &HashMap<String, usize>,
 ) -> rusqlite::Result<ViewCard> {
-    let id = row.get::<_, Option<String>>(0)?.unwrap_or_default();
-    let title = row.get::<_, Option<String>>(1)?.unwrap_or_default();
-    let status = row.get::<_, Option<String>>(2)?.unwrap_or_default();
-    let priority = match row.get::<_, Value>(3)? {
-        Value::Integer(p) => u8::try_from(p).ok(),
+    let id = cell_text(row, 0)?.unwrap_or_default();
+    let title = cell_text(row, 1)?.unwrap_or_default();
+    let status = cell_text(row, 2)?.unwrap_or_default();
+    let priority = match row.get_ref(3)? {
+        ValueRef::Integer(p) => Some(p),
         _ => None,
     };
-    let assignee: Option<String> = row.get(4)?;
-    let tenant: Option<String> = row.get(5)?;
-    let blocked: Option<String> = row.get(6)?;
-    let run_id: Option<String> = row.get(7)?;
+    let assignee = cell_text(row, 4)?;
+    let tenant = cell_text(row, 5)?;
+    let blocked = cell_text(row, 6)?;
+    let run_id = cell_text(row, 7)?;
     let clean_col = normalize_column_name(&status);
     Ok(ViewCard {
         depends_count: dep_counts.get(&id).copied().unwrap_or(0),
@@ -323,6 +333,19 @@ fn read_sqlite_task_row(
         blocked_reason: clean_opt(blocked.as_deref()),
         has_active_run: run_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
         board_label: None,
+    })
+}
+
+/// Read any cell as text. SQLite does not enforce declared types, and like upstream's
+/// `_lossy_text` 1 odd cell must not stop the whole board loading.
+fn cell_text(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<String>> {
+    Ok(match row.get_ref(idx)? {
+        ValueRef::Null => None,
+        ValueRef::Integer(n) => Some(n.to_string()),
+        ValueRef::Real(n) => Some(n.to_string()),
+        ValueRef::Text(raw) | ValueRef::Blob(raw) => {
+            Some(String::from_utf8_lossy(raw).into_owned())
+        }
     })
 }
 
@@ -345,15 +368,17 @@ fn sqlite_table_columns(
     Ok(cols)
 }
 
+/// Oldest first, which `visible_columns` keeps among cards of equal priority.
 fn build_tasks_select_sql(cols: &BTreeSet<String>) -> String {
     let opt = |name: &'static str| if cols.contains(name) { name } else { "NULL" };
     format!(
-        "SELECT id, title, status, {}, {}, {}, {}, {} FROM tasks",
+        "SELECT id, title, status, {}, {}, {}, {}, {} FROM tasks ORDER BY {}, id",
         opt("priority"),
         opt("assignee"),
         opt("tenant"),
         opt("blocked_reason"),
         opt("current_run_id"),
+        opt("created_at"),
     )
 }
 

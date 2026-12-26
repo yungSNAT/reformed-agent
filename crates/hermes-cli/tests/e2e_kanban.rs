@@ -615,18 +615,22 @@ async fn kanban_view_once_list_and_sqlite_db_are_strictly_read_only() {
     let db_path = home.join("ext_board").join("kanban.db");
     std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
     let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(include_str!("fixtures/kanban_upstream_schema.sql"))
+        .unwrap();
     conn.execute_batch(
-        "CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, priority INTEGER);
-         INSERT INTO tasks VALUES ('t_9', 'SQLite card', 'ready', 2);",
+        "INSERT INTO tasks (id, title, status, priority, current_run_id, created_at)
+         VALUES ('t_9', 'SQLite card', 'running', 2, 7, 1);",
     )
     .unwrap();
     drop(conn);
+    let before = std::fs::read(&db_path).unwrap();
     assert_kanban(
         home,
         &["view", "--db", db_path.to_str().unwrap(), "--once"],
         "SQLite card",
     )
     .await;
+    assert_eq!(std::fs::read(&db_path).unwrap(), before);
 }
 
 #[cfg(unix)]

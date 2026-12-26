@@ -1,5 +1,6 @@
 //! Column visibility, card sizing and one-shot text snapshot / board list renderers.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
@@ -36,47 +37,58 @@ pub(crate) fn visible_columns(state: &LiveState) -> Vec<VisibleColumn> {
     let names = select_column_names(state, &cards);
     names
         .into_iter()
-        .map(|name| {
-            let mut col_cards: Vec<ViewCard> = cards
+        .map(|name| VisibleColumn {
+            cards: cards
                 .iter()
                 .filter(|card| card.column == name)
                 .cloned()
-                .collect();
-            col_cards.sort_by(|a, b| {
-                a.priority
-                    .unwrap_or(u8::MAX)
-                    .cmp(&b.priority.unwrap_or(u8::MAX))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            VisibleColumn {
-                name,
-                cards: col_cards,
-            }
+                .collect(),
+            name,
         })
         .collect()
 }
 
+/// Matching cards in priority order. The 2 sources rank priority in opposite directions, so
+/// a merged view lists JSON cards before SQLite ones instead of comparing the numbers.
 fn active_cards(state: &LiveState) -> Vec<ViewCard> {
-    if state.loaded.boards.is_empty() {
-        return Vec::new();
-    }
-    let mut cards = if state.loaded.all_boards_mode {
-        let mut merged = Vec::new();
-        for board in &state.loaded.boards {
+    let loaded = &state.loaded;
+    let boards = if loaded.all_boards_mode {
+        &loaded.boards[..]
+    } else {
+        loaded
+            .boards
+            .get(loaded.current_index..=loaded.current_index)
+            .unwrap_or_default()
+    };
+    let mut cards = Vec::new();
+    for kind in [SourceKind::Json, SourceKind::Sqlite] {
+        let mut group = Vec::new();
+        for board in boards.iter().filter(|board| board.source_kind == kind) {
             for card in &board.cards {
-                let mut tagged = card.clone();
-                tagged.board_label = Some(board.id.clone());
-                merged.push(tagged);
+                if card_matches_filters(card, &state.options) {
+                    let mut card = card.clone();
+                    card.board_label = loaded.all_boards_mode.then(|| board.id.clone());
+                    group.push(card);
+                }
             }
         }
-        merged
-    } else {
-        state.loaded.boards[state.loaded.current_index]
-            .cards
-            .clone()
-    };
-    cards.retain(|card| card_matches_filters(card, &state.options));
+        group.sort_by(|a, b| compare_cards(kind, a, b));
+        cards.extend(group);
+    }
     cards
+}
+
+/// JSON priority 1 is the most urgent. Upstream SQLite boards are `priority DESC` and default
+/// to 0; equal cards keep their load order. Cards without a priority come last in both.
+fn compare_cards(kind: SourceKind, a: &ViewCard, b: &ViewCard) -> Ordering {
+    match kind {
+        SourceKind::Json => a
+            .priority
+            .unwrap_or(i64::MAX)
+            .cmp(&b.priority.unwrap_or(i64::MAX))
+            .then_with(|| a.id.cmp(&b.id)),
+        SourceKind::Sqlite => b.priority.cmp(&a.priority),
+    }
 }
 
 fn card_matches_filters(card: &ViewCard, opts: &super::ViewOptions) -> bool {

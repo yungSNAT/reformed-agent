@@ -9,13 +9,14 @@ use rusqlite::Connection;
 use super::live::{apply_key_event, LiveState};
 use super::render::{draw_board, render_board_list, render_snapshot_text, visible_columns};
 use super::source::{compute_source_fingerprint, load_view, sanitize_text};
+use super::tests::create_upstream_board;
 use super::{
     apply_env_board_default, build_board_list, parse_view_options, render_kanban_view_once_in,
     BoardSnapshot, LoadedView, SourceKind, ViewCard, ViewColumnFilter, ViewOptions,
 };
 use crate::kanban::{KanbanBoard, KanbanStore, KanbanTask};
 
-fn make_card(id: &str, title: &str, col: &str, prio: Option<u8>) -> ViewCard {
+fn make_card(id: &str, title: &str, col: &str, prio: Option<i64>) -> ViewCard {
     ViewCard {
         id: id.into(),
         title: title.into(),
@@ -217,15 +218,12 @@ fn duplicate_board_ids_across_json_and_sqlite_stay_pinned_on_reload() {
     };
     std::fs::write(dir.join("boards.json"), serde_json::to_vec(&store).unwrap()).unwrap();
 
-    let sq_dir = home.path().join("kanban/boards/ops");
-    std::fs::create_dir_all(&sq_dir).unwrap();
-    let conn = Connection::open(sq_dir.join("kanban.db")).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, priority TEXT, current_run_id TEXT);
-         INSERT INTO tasks VALUES ('s1', 'SQLite ops card', 'in-progress', 'high', '   ');",
-    )
-    .unwrap();
-    drop(conn);
+    // INTEGER columns keep text that is not a number.
+    drop(create_upstream_board(
+        &home.path().join("kanban/boards/ops/kanban.db"),
+        "INSERT INTO tasks (id, title, status, priority, current_run_id, created_at)
+         VALUES ('s1', 'SQLite ops card', 'in-progress', 'high', '   ', 1);",
+    ));
 
     // Select by case-insensitive display name and via env default.
     let mut env_opts = parse_view_options(&["--once"]).unwrap();
@@ -258,10 +256,7 @@ fn fingerprint_detects_new_db_in_existing_board_dir_and_sqlite_sidecars() {
 
     let fp_before = compute_source_fingerprint(home.path(), &opts);
     let late_db = late_dir.join("kanban.db");
-    Connection::open(&late_db)
-        .unwrap()
-        .execute_batch("CREATE TABLE tasks (id TEXT, title TEXT, status TEXT);")
-        .unwrap();
+    drop(create_upstream_board(&late_db, ""));
     let fp_after_late = compute_source_fingerprint(home.path(), &opts);
     assert_ne!(fp_before, fp_after_late);
 
@@ -370,13 +365,11 @@ fn corrupt_json_still_shows_healthy_sqlite_and_all_boards_immutable_badge() {
     let json_dir = home.path().join("alpha/kanban");
     std::fs::create_dir_all(&json_dir).unwrap();
     std::fs::write(json_dir.join("boards.json"), "{bad").unwrap();
-    Connection::open(home.path().join("kanban.db"))
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE tasks (id TEXT, title TEXT, status TEXT);
-             INSERT INTO tasks VALUES ('t1', 'Healthy SQLite', 'todo');",
-        )
-        .unwrap();
+    drop(create_upstream_board(
+        &home.path().join("kanban.db"),
+        "INSERT INTO tasks (id, title, status, created_at)
+         VALUES ('t1', 'Healthy SQLite', 'todo', 1);",
+    ));
     let snap = render_kanban_view_once_in(home.path(), &["--once"]).unwrap();
     assert!(snap.contains("Healthy SQLite") && snap.contains("warn:"));
 
@@ -412,10 +405,7 @@ fn unreadable_boards_dir_and_current_file_emit_warnings_without_hiding_default_d
     use std::os::unix::fs::PermissionsExt;
 
     let home = tempfile::tempdir().unwrap();
-    Connection::open(home.path().join("kanban.db"))
-        .unwrap()
-        .execute_batch("CREATE TABLE tasks (id TEXT, title TEXT, status TEXT);")
-        .unwrap();
+    drop(create_upstream_board(&home.path().join("kanban.db"), ""));
     let boards_dir = home.path().join("kanban/boards");
     let current = home.path().join("kanban/current");
     std::fs::create_dir_all(&boards_dir).unwrap();

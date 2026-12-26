@@ -293,7 +293,7 @@ fn card_from_json_task(task: KanbanTask, archived: bool) -> ViewCard {
         id: sanitize_text(&task.id),
         title: sanitize_text(&task.title),
         column,
-        priority: Some(task.priority),
+        priority: Some(i64::from(task.priority)),
         assignee: clean_opt(task.assignee.as_deref()),
         tenant: clean_opt(task.tenant.as_deref()),
         blocked_reason: clean_opt(task.blocked_reason.as_deref()),

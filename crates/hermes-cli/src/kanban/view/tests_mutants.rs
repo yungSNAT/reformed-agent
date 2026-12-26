@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
 use ratatui::Terminal;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::Connection;
 use tempfile::tempdir;
 
 use super::live::{apply_key_event, KeyAction, LiveState};
@@ -19,9 +19,9 @@ use super::snapshot::{
 };
 use super::source::{load_view, read_json_store_readonly_bounded, MAX_JSON_STORE_BYTES};
 use super::sqlite::{
-    board_slug_from_db_path, is_retryable_sqlite_err, read_sqlite_board_readonly,
-    sqlite_readonly_uri_from_str,
+    board_slug_from_db_path, read_sqlite_board_readonly, sqlite_readonly_uri_from_str,
 };
+use super::tests::create_upstream_board;
 use super::{
     parse_view_options, BoardSnapshot, LoadedView, SourceKind, ViewCard, ViewColumnFilter,
     ViewOptions,
@@ -391,25 +391,8 @@ fn sqlite_slug_and_uri_drive_path_guards() {
 }
 
 #[test]
-fn sqlite_retryability_required_columns_and_integer_priority() {
+fn sqlite_required_columns_and_integer_priority() {
     let dir = tempdir().unwrap();
-    let retryable = rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error {
-            code: ErrorCode::CannotOpen,
-            extended_code: 14,
-        },
-        None,
-    );
-    let corrupt = rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error {
-            code: ErrorCode::DatabaseCorrupt,
-            extended_code: 11,
-        },
-        None,
-    );
-    assert!(is_retryable_sqlite_err(&retryable));
-    assert!(!is_retryable_sqlite_err(&corrupt));
-
     for ddl in [
         "CREATE TABLE tasks (title TEXT, status TEXT);",
         "CREATE TABLE tasks (id TEXT, status TEXT);",
@@ -424,13 +407,11 @@ fn sqlite_retryability_required_columns_and_integer_priority() {
     }
 
     let ok_db = dir.path().join("ok.db");
-    let conn = Connection::open(&ok_db).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, priority INTEGER);
-         INSERT INTO tasks VALUES ('T-1', 'Int prio', 'todo', 2);",
-    )
-    .unwrap();
-    drop(conn);
+    drop(create_upstream_board(
+        &ok_db,
+        "INSERT INTO tasks (id, title, status, priority, created_at)
+         VALUES ('T-1', 'Int prio', 'todo', 2, 1);",
+    ));
     let snap = read_sqlite_board_readonly(&ok_db, "ok", false).unwrap();
     assert_eq!(snap.cards[0].priority, Some(2));
 }
