@@ -578,7 +578,7 @@ impl Importer<'_> {
         if self.request.apply {
             let content = merge.entries.join(ENTRY_DELIMITER);
             if let Err(err) =
-                back_up(&destination).and_then(|()| write_file(&destination, content.as_bytes()))
+                back_up(&destination).and_then(|_| write_file(&destination, content.as_bytes()))
             {
                 self.record(
                     Status::Error,
@@ -1238,19 +1238,20 @@ fn merge_entries(existing: &[String], incoming: &[String], limit: usize) -> Merg
     merge
 }
 
-/// Copies `path` to `<path>.bak.<nanoseconds>` first, as the memory tool's
-/// own snapshots are named.
-fn back_up(path: &Path) -> Result<(), String> {
+/// Copies `path`, if it exists, to `<path>.bak.<nanoseconds>`, as the memory
+/// tool's own snapshots are named, and gives that copy's path.
+pub(crate) fn back_up(path: &Path) -> Result<Option<PathBuf>, String> {
     if !path.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let mut backup = path.as_os_str().to_os_string();
     backup.push(format!(".bak.{stamp}"));
-    std::fs::copy(path, PathBuf::from(backup))
-        .map(|_| ())
+    let backup = PathBuf::from(backup);
+    std::fs::copy(path, &backup)
+        .map(|_| Some(backup))
         .map_err(|err| format!("could not back it up first: {err}"))
 }
 
