@@ -1,6 +1,6 @@
 use super::{
-    computer_use_install_hint, render_computer_use_health_report, run_computer_use, run_config,
-    run_tools, AgentError, Cli,
+    render_computer_use_health_report, run_computer_use, run_config, run_tools, AgentError, Cli,
+    COMPUTER_USE_INSTALL_HINT,
 };
 use serde_json::{json, Value};
 use std::ffi::OsStr;
@@ -398,7 +398,7 @@ fn computer_use_reports_an_unavailable_driver_in_both_formats() {
             &stdout,
             &format!("cua-driver: not installed or not on PATH (looked for {command})"),
         );
-        assert!(stdout.contains(computer_use_install_hint()), "{stdout}");
+        assert!(stdout.contains(COMPUTER_USE_INSTALL_HINT), "{stdout}");
     }
 }
 
@@ -406,7 +406,7 @@ fn computer_use_reports_an_unavailable_driver_in_both_formats() {
 fn computer_use_install_aliases_print_platform_hint_and_unknown_actions_fail() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let hint = computer_use_install_hint();
+    let hint = COMPUTER_USE_INSTALL_HINT;
     assert!(hint.starts_with("Install cua-driver with:\n"));
     assert!(hint.ends_with("Then run:\n  reformed computer-use doctor"));
     #[cfg(windows)]

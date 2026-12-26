@@ -136,7 +136,7 @@ async fn run_computer_use(
                 println!("  doctor: reformed computer-use doctor");
             } else {
                 println!("cua-driver: not installed or not on PATH (looked for {driver_cmd})");
-                println!("{}", computer_use_install_hint());
+                println!("{COMPUTER_USE_INSTALL_HINT}");
             }
             Ok(())
         }
@@ -154,7 +154,7 @@ async fn run_computer_use(
                     );
                 } else {
                     println!("cua-driver: not installed or not on PATH (looked for {driver_cmd})");
-                    println!("{}", computer_use_install_hint());
+                    println!("{COMPUTER_USE_INSTALL_HINT}");
                 }
                 return Ok(());
             }
@@ -200,7 +200,7 @@ async fn run_computer_use(
             Ok(())
         }
         "install-hint" | "install" => {
-            println!("{}", computer_use_install_hint());
+            println!("{COMPUTER_USE_INSTALL_HINT}");
             Ok(())
         }
         other => Err(AgentError::Config(format!(
@@ -209,16 +209,10 @@ async fn run_computer_use(
     }
 }
 
-fn computer_use_install_hint() -> &'static str {
-    #[cfg(windows)]
-    {
-        "Install cua-driver with:\n  irm https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1 | iex\nThen run:\n  reformed computer-use doctor"
-    }
-    #[cfg(not(windows))]
-    {
-        "Install cua-driver with:\n  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh)\"\nThen run:\n  reformed computer-use doctor"
-    }
-}
+#[cfg(windows)]
+const COMPUTER_USE_INSTALL_HINT: &str = "Install cua-driver with:\n  irm https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1 | iex\nThen run:\n  reformed computer-use doctor";
+#[cfg(not(windows))]
+const COMPUTER_USE_INSTALL_HINT: &str = "Install cua-driver with:\n  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh)\"\nThen run:\n  reformed computer-use doctor";
 
 fn render_computer_use_health_report(report: &serde_json::Value) -> String {
     let structured = report
