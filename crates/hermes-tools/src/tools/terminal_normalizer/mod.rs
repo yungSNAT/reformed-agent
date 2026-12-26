@@ -12,12 +12,12 @@ pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 pub const GIANT_JSON_BYTES: usize = 2000;
 const JSON_PREVIEW_BYTES: usize = 200;
 const DIAG_EXCERPT_RADIUS: usize = 80;
-const HEAD_CLEAN: usize = 5;
-const TAIL_CLEAN: usize = 10;
-const HEAD_NORMAL: usize = 15;
-const TAIL_NORMAL: usize = 25;
-const HEAD_FAIL: usize = 20;
-const TAIL_FAIL: usize = 40;
+/// Lines kept at each end of a long stream, as many as `rtk_filter` keeps after
+/// this step. A lower limit hides most of a file, a diff or a search result that
+/// the agent asked for, and it answers from the part it can see.
+const HEAD_LINES: usize = 120;
+const TAIL_LINES: usize = 80;
+const TOTAL_LINES: usize = HEAD_LINES + TAIL_LINES;
 const MAX_DIAG_EXCERPTS: usize = 12;
 
 const ERROR_TOKENS: &[&str] = &["error", "fail", "exception", "panic", "traceback", "fatal"];
@@ -63,8 +63,55 @@ impl LineItem {
     }
 }
 
+/// Allocates `(head, tail)` line caps for stdout and stderr so combined output
+/// stays within the 220-line ceiling that `rtk_filter` preserves intact, even
+/// when both streams include middle diagnostic excerpts and markers.
+pub fn shared_stream_budgets(
+    stdout_lines: usize,
+    stderr_lines: usize,
+) -> ((usize, usize), (usize, usize)) {
+    let split = |budget: usize| {
+        let head = (budget * 3) / 5;
+        (head, budget - head)
+    };
+    if stdout_lines == 0 || stderr_lines == 0 || stdout_lines + stderr_lines <= TOTAL_LINES {
+        return ((HEAD_LINES, TAIL_LINES), (HEAD_LINES, TAIL_LINES));
+    }
+    // Single-truncated-stream budget leaves room for 1 stream's diagnostic block
+    // plus stderr/exit markers (<= 216 <= 220); dual-truncated streams reserve
+    // diagnostic and marker overhead for both streams (2 * 14 + 4 = 32 -> 188).
+    let single_total = TOTAL_LINES - 2;
+    let both_total = (TOTAL_LINES + 20) - 2 * (MAX_DIAG_EXCERPTS + 2) - 4;
+    let half_both = both_total / 2;
+    let (out_budget, err_budget) = if stderr_lines <= half_both {
+        (single_total - stderr_lines, stderr_lines)
+    } else if stdout_lines <= half_both {
+        (stdout_lines, single_total - stdout_lines)
+    } else {
+        (half_both, both_total - half_both)
+    };
+    (split(out_budget), split(err_budget))
+}
+
 /// Normalizes a single redacted terminal stream (`stdout` or `stderr`) for presentation.
 pub fn normalize_terminal_stream(text: &str, exit_code: i32, already_compressed: bool) -> String {
+    normalize_terminal_stream_with_budget(
+        text,
+        exit_code,
+        already_compressed,
+        HEAD_LINES,
+        TAIL_LINES,
+    )
+}
+
+/// Normalizes a single redacted terminal stream with explicit head and tail line caps.
+pub fn normalize_terminal_stream_with_budget(
+    text: &str,
+    exit_code: i32,
+    already_compressed: bool,
+    head_cap: usize,
+    tail_cap: usize,
+) -> String {
     if text.is_empty() || already_compressed {
         return text.to_string();
     }
@@ -113,7 +160,6 @@ pub fn normalize_terminal_stream(text: &str, exit_code: i32, already_compressed:
     };
 
     let collapsed = collapse_repeats_and_progress(&processed);
-    let (head_cap, tail_cap) = select_budget(exit_code, signals);
     let preserve_middle = signals.saw_error || signals.saw_warning || exit_code != 0;
     let rendered = apply_head_tail_budget(&collapsed, head_cap, tail_cap, preserve_middle);
 
@@ -370,16 +416,6 @@ fn collapse_repeats_and_progress(lines: &[LineItem]) -> Vec<LineItem> {
     out
 }
 
-fn select_budget(exit_code: i32, signals: StreamSignals) -> (usize, usize) {
-    if signals.saw_error || exit_code != 0 {
-        return (HEAD_FAIL, TAIL_FAIL);
-    }
-    if !signals.saw_warning {
-        return (HEAD_CLEAN, TAIL_CLEAN);
-    }
-    (HEAD_NORMAL, TAIL_NORMAL)
-}
-
 fn apply_head_tail_budget(
     lines: &[LineItem],
     head_cap: usize,
@@ -424,7 +460,8 @@ fn apply_head_tail_budget(
     let omitted = middle.len().saturating_sub(selected_indices.len());
     if omitted > 0 {
         out.push(format!(
-            "... ({omitted} lines omitted; showing {} head, {} tail)",
+            "... ({omitted} lines omitted; showing {} head, {} tail; \
+             write the output to a file to read all of it)",
             head.len(),
             tail.len()
         ));
