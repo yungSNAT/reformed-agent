@@ -649,7 +649,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
 /// know the fallback command.
 async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
     println!("Reformed Agent up");
+    #[cfg(not(target_os = "macos"))]
+    let _ = force;
     if dry_run {
+        #[cfg(target_os = "macos")]
         install_gateway_service(force, true)?;
         #[cfg(target_os = "macos")]
         if let Some(service_state) = gateway_service_status()? {
@@ -667,9 +670,9 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    install_gateway_service(force, false)?;
     #[cfg(target_os = "macos")]
     {
+        install_gateway_service(force, false)?;
         if try_start_gateway_service()? {
             println!("Gateway service started.");
         } else {
@@ -1579,7 +1582,7 @@ mod gateway_command_cov_tests {
         #[cfg(not(target_os = "macos"))]
         {
             for action in ["install", "uninstall", "migrate-legacy"] {
-                run_gateway(
+                let result = run_gateway(
                     cli_with_dir(tmp.path()),
                     Some(action.to_string()),
                     None,
@@ -1592,8 +1595,8 @@ mod gateway_command_cov_tests {
                     false,
                     false,
                 )
-                .await
-                .unwrap();
+                .await;
+                assert_eq!(result.is_err(), action == "install", "{action}");
             }
             run_up(false, true).await.unwrap();
             run_up(false, false).await.unwrap();
