@@ -854,6 +854,8 @@ pub struct McpClient {
     connected_at: Option<Instant>,
     /// Latched when a server returns JSON-RPC -32601 for optional `ping`.
     ping_unsupported: bool,
+    /// Whether the stdio server was lost, so the next request starts it again.
+    restart_stdio: bool,
     /// Whether this connection uses the current per-request protocol.
     modern_stdio: bool,
     modern_http: bool,

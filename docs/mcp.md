@@ -76,9 +76,9 @@ mcp_servers:
 A matching `mcp_servers.json` record can also set `stdio_mode`. An explicit
 value in `config.yaml` takes precedence when both files set it.
 
-After a terminal MCP 2026-07-28 stdio failure, the next request reconnects.
-The failed call returns an error. Check its outcome before retrying a tool
-call that could have made changes.
+If a stdio server exits or its connection fails, the next request starts it
+again. The call that failed returns an error and is not sent again. Check its
+outcome before retrying a tool call that could have made changes.
 
 ### Per-request Streamable HTTP
 

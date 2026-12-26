@@ -546,6 +546,12 @@ pub trait McpTransport: Send + Sync {
     /// Receive a JSON-RPC message.
     async fn receive(&mut self) -> Result<Value, McpError>;
 
+    /// Whether the server is known to be gone, so that only a new transport
+    /// can reach it.
+    fn server_gone(&mut self) -> bool {
+        false
+    }
+
     /// Close the transport connection.
     async fn close(&mut self) -> Result<(), McpError>;
 }
@@ -570,6 +576,9 @@ pub struct StdioTransport {
     standard_framing: bool,
     stdout: Option<BufReader<ChildStdout>>,
     pending_line: Vec<u8>,
+    /// Whether a read or write failed, which ends the session even while the
+    /// process, or a launcher such as `npx`, is still exiting.
+    pipe_failed: bool,
     /// Background discovery should not let OAuth helpers prompt on stdin.
     suppress_interactive_oauth: bool,
     /// Whether the transport has been started.
@@ -592,6 +601,7 @@ impl StdioTransport {
             standard_framing: false,
             stdout: None,
             pending_line: Vec::new(),
+            pipe_failed: false,
             suppress_interactive_oauth,
             started: false,
         }
@@ -706,7 +716,11 @@ impl McpTransport for StdioTransport {
         } else {
             format!("Content-Length: {}\r\n\r\n{body}", body.len())
         };
-        write_framed_message(stdin, frame.as_bytes()).await
+        let written = write_framed_message(stdin, frame.as_bytes()).await;
+        if written.is_err() {
+            self.pipe_failed = true;
+        }
+        written
     }
 
     async fn receive(&mut self) -> Result<Value, McpError> {
@@ -715,11 +729,26 @@ impl McpTransport for StdioTransport {
             .stdout
             .as_mut()
             .ok_or(McpError::ConnectionError("Process not started".to_string()))?;
-        if self.standard_framing {
+        let received = if self.standard_framing {
             read_stdio_line(stdout, &mut self.pending_line, limit).await
         } else {
             read_content_length_message(stdout, limit).await
+        };
+        if matches!(
+            received,
+            Err(McpError::ConnectionClosed | McpError::ConnectionError(_))
+        ) {
+            self.pipe_failed = true;
         }
+        received
+    }
+
+    fn server_gone(&mut self) -> bool {
+        self.pipe_failed
+            || self
+                .child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
     }
 
     async fn close(&mut self) -> Result<(), McpError> {
@@ -1837,3 +1866,6 @@ pub(super) mod tests;
 
 #[cfg(test)]
 mod framing_tests;
+
+#[cfg(test)]
+mod stdio_gone_tests;
