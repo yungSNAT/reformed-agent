@@ -75,13 +75,10 @@ jobs:
               *.py|*.pyi|*.pyw)
                 python=true
                 ;;
-              *.md|docs/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
-                # Known-safe docs/metadata paths require no CodeQL scan.
-                ;;
               *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*)
                 rust=true
                 ;;
-              *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|ui-tui/*|website/*)
+              *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs)
                 js_ts=true
                 ;;
               .github/workflows/*|.github/actions/*)
@@ -91,6 +88,12 @@ jobs:
                   js_ts=true
                   python=true
                 fi
+                ;;
+              *.md|docs/*|optional-skills/*.sh|optional-skills/*.sh.tmpl|skills/*.sh|skills/*.sh.tmpl|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                # Known-safe docs, metadata and shell templates require no CodeQL language scan.
+                ;;
+              ui-tui/*|website/*)
+                js_ts=true
                 ;;
               *)
                 # Fail open on unrecognised paths (generated code, shared build
