@@ -58,21 +58,21 @@ pub(super) fn length_upper_bound_meets(a_chars: usize, b_chars: usize, min_thres
     similarity_ratio(a_chars.min(b_chars), total) >= min_threshold
 }
 
-/// Returns the starting line index of the first block whose trimmed first and
+/// Returns the starting line index of every block whose trimmed first and
 /// last lines match `needle_lines` and whose middle meets the similarity floor.
 #[must_use]
-pub(super) fn find_block_anchor_line(
+pub(super) fn find_block_anchor_lines(
     haystack_lines: &[&str],
     needle_lines: &[&str],
-) -> Option<usize> {
+) -> Vec<usize> {
     let n = needle_lines.len();
     if n < 2 || haystack_lines.len() < n {
-        return None;
+        return Vec::new();
     }
 
     let first_line = needle_lines[0].trim();
     let last_line = needle_lines[n - 1].trim();
-    let candidates: Vec<usize> = haystack_lines
+    let mut candidates: Vec<usize> = haystack_lines
         .windows(n)
         .enumerate()
         .filter_map(|(i, window)| {
@@ -80,11 +80,8 @@ pub(super) fn find_block_anchor_line(
         })
         .collect();
 
-    if candidates.is_empty() {
-        return None;
-    }
     if n == 2 {
-        return Some(candidates[0]);
+        return candidates;
     }
 
     // Upstream's safe floor: its earlier 0.10 and 0.30 matched unrelated blocks.
@@ -95,30 +92,33 @@ pub(super) fn find_block_anchor_line(
     };
     let pattern_middle = needle_lines[1..n - 1].join("\n");
 
-    candidates.into_iter().find(|&i| {
+    candidates.retain(|&i| {
         block_anchor_middle_matches(
             &haystack_lines[i + 1..i + n - 1],
             &pattern_middle,
             threshold,
         )
-    })
+    });
+    candidates
 }
 
-/// Returns the starting line index of the first window whose first line, last
+/// Returns the starting line index of every window whose first line, last
 /// line, and every non-blank line are each at least `0.80` similar to `needle_lines`.
 #[must_use]
-pub(super) fn find_context_aware_line(
+pub(super) fn find_context_aware_lines(
     haystack_lines: &[&str],
     needle_lines: &[&str],
-) -> Option<usize> {
+) -> Vec<usize> {
     let n = needle_lines.len();
     if n == 0 || haystack_lines.len() < n {
-        return None;
+        return Vec::new();
     }
     let trimmed_needle: Vec<&str> = needle_lines.iter().copied().map(str::trim).collect();
     haystack_lines
         .windows(n)
-        .position(|block| context_window_matches(block, &trimmed_needle))
+        .enumerate()
+        .filter_map(|(i, block)| context_window_matches(block, &trimmed_needle).then_some(i))
+        .collect()
 }
 
 fn block_anchor_middle_matches(middle: &[&str], pattern_middle: &str, threshold: f64) -> bool {
