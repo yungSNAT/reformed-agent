@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl AgentLoop {
     pub(super) fn notify_post_tool_results(
         &self,
@@ -17,6 +20,9 @@ impl AgentLoop {
             self.invoke_hook(HookType::PostToolCall, &tc_ctx);
             if let Some(ref cb) = self.callbacks.on_tool_complete {
                 cb(&tc.function.name, &res.content);
+            }
+            if let Some(ref cb) = self.callbacks.on_tool_outcome {
+                cb(&tc.function.name, &res.content, res.is_error);
             }
         }
     }

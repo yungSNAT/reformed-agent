@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Hex-shaped synthetic credentials, so a key copied into the hex cache key would show.
 const OR_CACHE_KEY_A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
 const OR_CACHE_KEY_B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
@@ -68,13 +71,13 @@ fn or_cache_provider(server: &wiremock::MockServer, api_key: &str) -> OpenRouter
     provider.inner = provider
         .inner
         .with_base_url(format!("{}/api/v1", server.uri()));
-    provider.inner.client = Arc::new(Mutex::new(
+    provider.inner.client = Arc::new(Mutex::new(Some(
         reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap(),
-    ));
+    )));
     provider
 }
 

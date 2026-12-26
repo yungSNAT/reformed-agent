@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Context files system.
 //!
 //! Scans `~/.hermes/context/` for `.md` and `.txt` files, and loads contained
@@ -21,6 +24,7 @@
 //! directory enumeration and bounded file reads.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use hermes_skills::{AnchoredDir, GitEntry};
 use tracing::{debug, warn};
@@ -65,6 +69,16 @@ const THREAT_PATTERNS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Compiled threat pattern set for single-pass prompt injection scanning.
+static THREAT_REGEX_SET: LazyLock<regex::RegexSet> = LazyLock::new(|| {
+    regex::RegexSet::new(
+        THREAT_PATTERNS
+            .iter()
+            .map(|&(pattern, _)| format!("(?i){pattern}")),
+    )
+    .expect("valid threat patterns")
+});
+
 /// Invisible Unicode characters that may indicate injection attempts.
 const INVISIBLE_CHARS: &[char] = &[
     '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}', '\u{202a}', '\u{202b}', '\u{202c}',
@@ -95,11 +109,8 @@ pub fn scan_context_content(content: &str, filename: &str) -> String {
         }
     }
 
-    for &(pattern, pid) in THREAT_PATTERNS {
-        let re = regex::Regex::new(&format!("(?i){pattern}")).expect("valid threat pattern");
-        if re.is_match(content) {
-            findings.push(pid.to_string());
-        }
+    for idx in THREAT_REGEX_SET.matches(content) {
+        findings.push(THREAT_PATTERNS[idx].1.to_string());
     }
 
     if !findings.is_empty() {
@@ -422,7 +433,7 @@ impl AggregateContext {
                 .char_indices()
                 .nth(max_body_with_notice)
                 .map_or(self.buf.len(), |(idx, _)| idx);
-            self.buf.truncate(cut);
+            crate::budget::truncate_utf8(&mut self.buf, cut);
             self.chars = max_body_with_notice;
         } else if self.chars + sep_chars < max_body_with_notice {
             if sep_chars > 0 {

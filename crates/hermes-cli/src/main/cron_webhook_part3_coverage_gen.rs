@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
         impl WebhookArgs<'_> {
             async fn run(self, state: &Path) -> Result<(), AgentError> {
                 run_webhook(
@@ -33,8 +36,8 @@
                     "events=(all)",
                     "events=push, release",
                     "Webhooks (",
-                    FIRST_URL,
-                    SECOND_URL,
+                    "https://first.example.invalid",
+                    "http://second.example.invalid",
                     "No matching webhook removed.",
                     "Removed subscription 'build-alerts'.",
                 ] {
@@ -43,6 +46,7 @@
                         "missing {expected:?} in {stdout}"
                     );
                 }
+                assert!(!stdout.contains("/callback"));
                 assert!(stdout.contains(&format!("Secret: {}", mask_secret(SECRET))));
                 assert!(!stdout.contains(SECRET));
             }) else {

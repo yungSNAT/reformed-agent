@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """
 maps_client.py - CLI tool for maps, geocoding, routing, POI search, and more.
 Uses only Python stdlib. Data from OpenStreetMap/Nominatim, Overpass API, OSRM,
@@ -259,7 +262,7 @@ def http_post(url, data_str, retries=MAX_RETRIES):
             if exc.code in (429, 503, 502, 504):
                 time.sleep(RETRY_DELAY * attempt)
             else:
-                error_exit(last_error)
+                raise RuntimeError(last_error) from exc
         except urllib.error.URLError as exc:
             last_error = f"URL error: {exc.reason}"
             time.sleep(RETRY_DELAY * attempt)
@@ -267,7 +270,7 @@ def http_post(url, data_str, retries=MAX_RETRIES):
             last_error = f"JSON parse error: {exc}"
             time.sleep(RETRY_DELAY * attempt)
 
-    error_exit(f"POST failed after {retries} attempts. Last error: {last_error}")
+    raise RuntimeError(f"POST failed after {retries} attempts. Last error: {last_error}")
 
 
 def overpass_query(query):
@@ -282,10 +285,6 @@ def overpass_query(query):
     for url in OVERPASS_URLS:
         try:
             return http_post(url, post_data, retries=1)
-        except SystemExit:
-            # error_exit inside http_post — keep trying the next mirror.
-            last_error = f"mirror {url} exhausted retries"
-            continue
         except Exception as exc:
             last_error = f"{url}: {exc}"
             continue
@@ -681,67 +680,49 @@ def cmd_nearby(args):
 
 
 # ---------------------------------------------------------------------------
-# Command: distance
+# Routing
 # ---------------------------------------------------------------------------
 
-def cmd_distance(args):
-    """Calculate road distance and travel time between two places."""
-    origin_query      = " ".join(args.origin)
-    destination_query = " ".join(args.to)
-    mode              = args.mode.lower()
-
+def _osrm_route(args, *, steps):
+    mode = args.mode.lower()
     if mode not in OSRM_PROFILES:
         error_exit(f"Invalid mode '{mode}'. Choose from: {', '.join(OSRM_PROFILES)}")
 
-    # Geocode origin and destination
-    o_lat, o_lon, o_name = geocode_single(origin_query)
-    d_lat, d_lon, d_name = geocode_single(destination_query)
+    def waypoint(parts):
+        query = " ".join(parts)
+        lat, lon, name = geocode_single(query)
+        return {"query": query, "display_name": name, "lat": lat, "lon": lon}
 
-    profile = OSRM_PROFILES[mode]
+    origin = waypoint(args.origin)
+    destination = waypoint(args.to)
     url = (
-        f"{OSRM_BASE}/{profile}/"
-        f"{o_lon},{o_lat};{d_lon},{d_lat}"
-        f"?overview=false&steps=false"
+        f"{OSRM_BASE}/{OSRM_PROFILES[mode]}/"
+        f"{origin['lon']},{origin['lat']};{destination['lon']},{destination['lat']}"
+        f"?overview=false&steps={'true' if steps else 'false'}"
     )
-
-    osrm_data = http_get(url)
-
-    if osrm_data.get("code") != "Ok":
-        error_exit(
-            f"OSRM routing failed: "
-            f"{osrm_data.get('message', osrm_data.get('code', 'unknown error'))}"
-        )
-
-    routes = osrm_data.get("routes", [])
+    data = http_get(url)
+    if data.get("code") != "Ok":
+        error_exit(f"OSRM routing failed: {data.get('message', data.get('code', 'unknown error'))}")
+    routes = data.get("routes", [])
     if not routes:
         error_exit("No route found between the two locations.")
+    return origin, destination, mode, routes[0]
 
-    route        = routes[0]
-    distance_m   = route.get("distance", 0)
-    duration_s   = route.get("duration", 0)
-    distance_km  = round(distance_m / 1000, 3)
-    duration_min = round(duration_s / 60, 2)
 
-    # Straight-line distance for reference
-    straight_m = haversine_m(o_lat, o_lon, d_lat, d_lon)
+def cmd_distance(args):
+    """Calculate road distance and travel time between two places."""
+    origin, destination, mode, route = _osrm_route(args, steps=False)
+    distance_m = route.get("distance", 0)
+    duration_s = route.get("duration", 0)
+    straight_m = haversine_m(origin["lat"], origin["lon"], destination["lat"], destination["lon"])
 
     print_json({
-        "origin": {
-            "query":        origin_query,
-            "display_name": o_name,
-            "lat":          o_lat,
-            "lon":          o_lon,
-        },
-        "destination": {
-            "query":        destination_query,
-            "display_name": d_name,
-            "lat":          d_lat,
-            "lon":          d_lon,
-        },
+        "origin":           origin,
+        "destination":      destination,
         "mode":             mode,
-        "distance_km":      distance_km,
+        "distance_km":      round(distance_m / 1000, 3),
         "distance_m":       round(distance_m, 1),
-        "duration_minutes": duration_min,
+        "duration_minutes": round(duration_s / 60, 2),
         "duration_seconds": round(duration_s, 1),
         "straight_line_km": round(straight_m / 1000, 3),
         "data_source":      DATA_SOURCE,
@@ -773,37 +754,7 @@ def _format_distance(metres):
 
 def cmd_directions(args):
     """Get turn-by-turn directions between two places via OSRM."""
-    origin_query      = " ".join(args.origin)
-    destination_query = " ".join(args.to)
-    mode              = args.mode.lower()
-
-    if mode not in OSRM_PROFILES:
-        error_exit(f"Invalid mode '{mode}'. Choose from: {', '.join(OSRM_PROFILES)}")
-
-    # Geocode origin and destination
-    o_lat, o_lon, o_name = geocode_single(origin_query)
-    d_lat, d_lon, d_name = geocode_single(destination_query)
-
-    profile = OSRM_PROFILES[mode]
-    url = (
-        f"{OSRM_BASE}/{profile}/"
-        f"{o_lon},{o_lat};{d_lon},{d_lat}"
-        f"?overview=false&steps=true"
-    )
-
-    osrm_data = http_get(url)
-
-    if osrm_data.get("code") != "Ok":
-        error_exit(
-            f"OSRM routing failed: "
-            f"{osrm_data.get('message', osrm_data.get('code', 'unknown error'))}"
-        )
-
-    routes = osrm_data.get("routes", [])
-    if not routes:
-        error_exit("No route found between the two locations.")
-
-    route        = routes[0]
+    origin, destination, mode, route = _osrm_route(args, steps=True)
     distance_m   = route.get("distance", 0)
     duration_s   = route.get("duration", 0)
 
@@ -860,18 +811,8 @@ def cmd_directions(args):
             })
 
     print_json({
-        "origin": {
-            "query":        origin_query,
-            "display_name": o_name,
-            "lat":          o_lat,
-            "lon":          o_lon,
-        },
-        "destination": {
-            "query":        destination_query,
-            "display_name": d_name,
-            "lat":          d_lat,
-            "lon":          d_lon,
-        },
+        "origin":             origin,
+        "destination":        destination,
         "mode":               mode,
         "total_distance":     _format_distance(distance_m),
         "total_distance_m":   round(distance_m, 1),
@@ -919,7 +860,9 @@ def cmd_timezone(args):
             timezone_str = tz_data.get("timeZone")
             current_time = tz_data.get("currentLocalTime")
             # Build utc_offset from currentUtcOffset if available
-            offset_info = tz_data.get("currentUtcOffset", {})
+            offset_info = tz_data.get("currentUtcOffset")
+            if not isinstance(offset_info, dict):
+                offset_info = tz_data.get("standardUtcOffset")
             if isinstance(offset_info, dict):
                 oh = offset_info.get("hours", 0)
                 om = abs(offset_info.get("minutes", 0))
@@ -928,16 +871,6 @@ def cmd_timezone(args):
                 utc_offset = f"{sign}{abs(oh):02d}:{om:02d}"
                 if os_:
                     utc_offset = f"{utc_offset}:{os_:02d}"
-            elif tz_data.get("standardUtcOffset"):
-                offset_info2 = tz_data["standardUtcOffset"]
-                if isinstance(offset_info2, dict):
-                    oh = offset_info2.get("hours", 0)
-                    om = abs(offset_info2.get("minutes", 0))
-                    os_ = offset_info2.get("seconds", 0)
-                    sign = "+" if oh >= 0 else "-"
-                    utc_offset = f"{sign}{abs(oh):02d}:{om:02d}"
-                    if os_:
-                        utc_offset = f"{utc_offset}:{os_:02d}"
             timezone_src = "timeapi.io"
     except (RuntimeError, KeyError, TypeError):
         pass  # API may be down; continue to fallback

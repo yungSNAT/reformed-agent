@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { cellAtIndex, CellWidth, type Screen, setCellStyleId, type StylePool } from './screen.js'
 
 /**

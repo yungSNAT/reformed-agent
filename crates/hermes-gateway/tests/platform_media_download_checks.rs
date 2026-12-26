@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Platform adapters' media downloads (`download_media_url`): the URL and
 //! every redirect hop pass the shared `url_safety` check before the adapter
 //! connects to them.

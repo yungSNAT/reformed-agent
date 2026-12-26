@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { atom, computed } from 'nanostores'
 
 import { MOUSE_TRACKING } from '../config/env.js'
@@ -25,6 +28,7 @@ const buildUiState = (): UiState => ({
   statusBar: 'top',
   streaming: true,
   theme: DEFAULT_THEME,
+  turnStartedAt: null,
   usage: ZERO
 })
 
@@ -35,7 +39,11 @@ export const $uiSessionId = computed($uiState, state => state.sid)
 
 export const getUiState = () => $uiState.get()
 
-export const patchUiState = (next: Partial<UiState> | ((state: UiState) => UiState)) =>
-  $uiState.set(typeof next === 'function' ? next($uiState.get()) : { ...$uiState.get(), ...next })
+export const patchUiState = (next: Partial<UiState> | ((state: UiState) => UiState)) => {
+  const previous = $uiState.get()
+  const state = typeof next === 'function' ? next(previous) : { ...previous, ...next }
+
+  $uiState.set(state.busy === previous.busy ? state : { ...state, turnStartedAt: state.busy ? Date.now() : null })
+}
 
 export const resetUiState = () => $uiState.set(buildUiState())

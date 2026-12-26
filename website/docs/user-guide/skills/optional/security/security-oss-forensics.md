@@ -1,12 +1,13 @@
 ---
-title: "Oss Forensics — Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories"
-sidebar_label: "Oss Forensics"
+title: "OSS Forensics — Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories"
+sidebar_label: "OSS Forensics"
 description: "Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Oss Forensics
+# OSS Forensics
 
 Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories.
 Covers deleted commit recovery, force-push detection, IOC extraction, multi-source evidence
@@ -15,7 +16,7 @@ Inspired by RAPTOR's 1800+ line OSS Forensics system.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/oss-forensics` |
 | Path | `optional-skills/security/oss-forensics` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# OSS Security Forensics Skill
+## OSS Security Forensics Skill
 
 A 7-phase multi-agent investigation framework for researching open-source supply chain attacks.
 Adapted from RAPTOR's forensics system. Covers GitHub Archive, Wayback Machine, GitHub API,
@@ -48,7 +49,7 @@ Read these before every investigation step. Violating them invalidates the repor
 4. **No Evidence Fabrication**: The hypothesis validator MUST mechanically check that every cited evidence ID actually exists in the evidence store before accepting a hypothesis.
 5. **Proof-Required Disproval**: A hypothesis cannot be dismissed without a specific, evidence-backed counter-argument. "No evidence found" is not sufficient to disprove—it only makes a hypothesis inconclusive.
 6. **SHA/URL Double-Verification**: Any commit SHA, URL, or external identifier cited as evidence must be independently confirmed from at least two sources before being marked as verified.
-7. **Suspicious Code Rule**: Never run code found inside the investigated repository locally. Analyze statically only, or use `execute_code` in a sandboxed environment.
+7. **Suspicious Code Rule**: Never run code found inside the investigated repository locally. Analyze statically only.
 8. **Secret Redaction**: Any API keys, tokens, or credentials discovered during investigation must be redacted in the final report. Log them internally only.
 
 ---
@@ -98,7 +99,7 @@ Read these before every investigation step. Violating them invalidates the repor
   - Provided Indicators of Compromise: commit SHAs, file paths, package names, IP addresses, domains, API keys/tokens, malicious URLs
   - Any linked vendor security reports or blog posts
 
-**Tools**: Reasoning only, or `execute_code` for regex extraction from large text blocks.
+**Tools**: Reasoning only, or a Python script run through `terminal` for regex extraction from large text blocks.
 
 **Output**: Populate `iocs.md` with extracted IOCs. Each IOC must have:
 - Type (from: COMMIT_SHA, FILE_PATH, API_KEY, SECRET, IP_ADDRESS, DOMAIN, PACKAGE_NAME, ACTOR_USERNAME, MALICIOUS_URL, OTHER)

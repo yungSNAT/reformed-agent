@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: config serialization roundtrip consistency
 //! **Validates: Requirements 19.1, 19.2, 19.3, 19.4, 2.6**
 //!
@@ -186,6 +189,7 @@ fn gateway_config(
         quick_commands: Default::default(),
         kanban: Default::default(),
         tts: serde_json::Value::Null,
+        safety: Default::default(),
         proxy: None,
         approval: ApprovalConfig::default(),
         security: SecurityConfig::default(),

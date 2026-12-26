@@ -57,7 +57,7 @@ cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate -
 cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
 ```
 
-`cargo run --locked -q -p hermes-parity-tools -- run-repo-ci` runs these checks and the governance tests on Linux, macOS and Windows. On Windows, install Git Bash and Python 3. Set `PARITY_PYTHON` if the Python interpreter with pytest is not on `PATH`. The compiler version is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml).
+`cargo run --locked -q -p hermes-parity-tools -- run-repo-ci` runs all of these and the governance checks in one pass on Linux (written for macOS too, but no CI job runs it there); on Windows it exits with an error before any step. The compiler is the version pinned in `rust-toolchain.toml`.
 
 The parity gates compare against the upstream revision recorded in `docs/parity/upstream-reference.txt`, not against upstream `main`, so upstream's daily commits cannot fail an unrelated change. To move the pin, change that file in its own PR together with the ports and regenerated `docs/parity/` artifacts the new revision needs.
 
@@ -65,13 +65,7 @@ If your change touches parity governance artifacts, regenerate and commit the af
 
 ## Mutation testing
 
-Every pull request gets a [`mutants` check](./.github/workflows/mutants.yml) once it is ready for review. For Rust changes under `crates/`, it runs `cargo mutants --in-diff` on changed lines. The workflow aims for 32 mutants per shard and uses up to 8 shards for the first 512 mutants. Above 512, it adds enough shards to keep each at 64 mutants or fewer. More than 2,048 mutants fail the check before any shard runs. Split the change if it exceeds that limit.
-
-The `desktop/` workspace runs in a separate job. It skips the Windows-only attach module on Linux.
-
-The job summary lists missed mutants (changes no test noticed) and timeouts. Either fails the check, as does a failed baseline, a tool error or a shard that reaches its 340-minute limit with mutants left to test. The summary marks that shard as incomplete. Mutants that do not build (unviable) pass.
-
-Add a test that fails when a missed mutant changes the behaviour. If no test can distinguish a mutant from the original, exclude it by name with `exclude_re` in `.cargo/mutants.toml` and explain why in the pull request. To check the root workspace locally, install `cargo-mutants` 27.1.0 and run the following commands. Exit code 0 means the check passed.
+Every pull request gets a `mutants` check once it is ready for review (drafts skip until then). For Rust changed under `crates/`, it runs `cargo mutants --in-diff` over the changed lines only, in one shard for each 20 mutants, up to 8 shards, with more only above 512 mutants (at most 32), and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It fails on any missed mutant or timeout, if the baseline tests fail, if the tool errors or if a shard stops at its 340-minute limit before testing every mutant (reported as incomplete, not missed). Rust changed under `desktop/`, the desktop app's own workspace, is mutated the same way in one further job, with its own exclusions in `desktop/.cargo/mutants.toml`. A change with more than 2048 mutants fails at once, before any shard runs; split it or add exclusions in `.cargo/mutants.toml`. Mutants that do not build (unviable) pass. Fix a missed mutant by adding a test that fails when that code changes. If no test can tell a mutant from the original, exclude it by name with `exclude_re` in `.cargo/mutants.toml` and say why in the pull request. To run the same check locally, with `cargo-mutants` 27.1.0 installed (exit code 0 passes):
 
 ```bash
 git diff origin/main...HEAD -- 'crates/*.rs' > /tmp/pr.diff

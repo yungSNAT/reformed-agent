@@ -2,6 +2,7 @@
 title: "Solana"
 sidebar_label: "Solana"
 description: "Query Solana blockchain data with USD pricing — wallet balances, token portfolios with values, transaction details, NFTs, whale detection, and live network s..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Query Solana blockchain data with USD pricing — wallet balances, token portfol
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/blockchain/solana` |
 | Path | `optional-skills/blockchain/solana` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Solana Blockchain Skill
+## Solana Blockchain Skill
 
 Query Solana on-chain data enriched with USD pricing via CoinGecko.
 8 commands: wallet portfolio, token info, transactions, activity, NFTs,

@@ -1,10 +1,10 @@
 # Parity Matrix
 
-Generated: `2026-12-15T10:02:03.010475+00:00`
+Generated: `2026-12-21T07:17:42.708240+00:00`
 
 ## Scope
 
-- Local ref: `HEAD` (`985fc42b6d5e82fb8f5292da71b3014d50a51c8c`)
+- Local ref: `HEAD` (`3d77abad870217fd10051f72fe9ea01ba34ab97e`)
 - Upstream ref: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 - Merge base: `none (history divergence)`
 
@@ -13,17 +13,17 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 | Metric | Value |
 | --- | ---: |
 | Commits behind local (`upstream` ancestry only) | 1 |
-| Commits ahead local (`local` ancestry only) | 2544 |
+| Commits ahead local (`local` ancestry only) | 2772 |
 | Upstream commits missing by patch-id (`git cherry local upstream`, `+`) | 1 |
 | Upstream commits represented by patch-id (`git cherry local upstream`, `-`) | 0 |
-| Local commits unique by patch-id (`git cherry upstream local`, `+`) | 2275 |
-| Files only in upstream tree | 27082 |
-| Files only in local tree | 2977 |
-| Shared files identical content | 528 |
-| Shared files different content | 791 |
-| Total files changed (`local` vs `upstream`) | 30611 |
-| Insertions (`local` vs `upstream`) | 5011589 |
-| Deletions (`local` vs `upstream`) | 1172527 |
+| Local commits unique by patch-id (`git cherry upstream local`, `+`) | 2471 |
+| Files only in upstream tree | 27047 |
+| Files only in local tree | 3352 |
+| Shared files identical content | 519 |
+| Shared files different content | 835 |
+| Total files changed (`local` vs `upstream`) | 30980 |
+| Insertions (`local` vs `upstream`) | 4937820 |
+| Deletions (`local` vs `upstream`) | 1272540 |
 
 ## Top 40 upstream-only buckets
 
@@ -37,7 +37,7 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 | `tests/tools` | 717 |
 | `tests/tui_gateway` | 440 |
 | `tests/persistence_sqlite` | 394 |
-| `ui-tui/src` | 331 |
+| `ui-tui/src` | 332 |
 | `tests/e2e` | 286 |
 | `tests/contracts` | 276 |
 | `web/src` | 271 |
@@ -46,9 +46,9 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 | `tests/scripts` | 222 |
 | `tests/plugins` | 216 |
 | `tests/cron` | 212 |
-| `website/docs` | 204 |
 | `tests/pm` | 179 |
 | `plugins/platforms` | 175 |
+| `website/docs` | 157 |
 | `persistence/sqlite` | 126 |
 | `tests/acp_adapter` | 97 |
 | `scripts/ci` | 90 |
@@ -74,9 +74,9 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 
 | Bucket | Files |
 | --- | ---: |
-| `website/docs` | 232 |
-| `ui-tui/src` | 135 |
-| `skills/creative` | 70 |
+| `website/docs` | 279 |
+| `ui-tui/src` | 137 |
+| `skills/creative` | 71 |
 | `ui-tui/packages` | 41 |
 | `optional-skills/research` | 31 |
 | `plugins/model-providers` | 28 |
@@ -88,7 +88,6 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 | `optional-skills/productivity` | 9 |
 | `optional-skills/security` | 8 |
 | `skills/productivity` | 8 |
-| `website/static` | 8 |
 | `plugins/image_gen` | 7 |
 | `optional-skills/blockchain` | 6 |
 | `plugins/browser` | 6 |
@@ -110,6 +109,7 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 | `optional-skills/payments` | 2 |
 | `optional-skills/software-development` | 2 |
 | `skills/research` | 2 |
+| `.coderabbit.yaml` | 1 |
 | `.gitattributes` | 1 |
 | `.github/dependabot.yml` | 1 |
 | `.gitignore` | 1 |
@@ -119,55 +119,55 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 
 | Bucket | Files |
 | --- | ---: |
-| `crates/hermes-cli` | 441 |
-| `crates/hermes-parity-tools` | 249 |
-| `crates/hermes-tools` | 245 |
-| `crates/hermes-agent` | 221 |
-| `crates/hermes-desktop-gateway` | 173 |
-| `crates/hermes-gateway` | 172 |
+| `crates/hermes-cli` | 484 |
+| `crates/hermes-tools` | 296 |
+| `crates/hermes-agent` | 281 |
+| `crates/hermes-parity-tools` | 250 |
+| `crates/hermes-gateway` | 211 |
+| `crates/hermes-desktop-gateway` | 187 |
 | `skills/creative` | 144 |
-| `crates/hermes-config` | 89 |
-| `website/docs` | 86 |
+| `crates/hermes-config` | 113 |
+| `website/docs` | 88 |
 | `crates/reformed-desktop` | 78 |
 | `skills/productivity` | 61 |
 | `skills/research` | 60 |
+| `crates/hermes-core` | 58 |
 | `docs/parity` | 58 |
-| `crates/hermes-core` | 53 |
-| `crates/hermes-skills` | 50 |
+| `crates/hermes-skills` | 54 |
+| `crates/hermes-cron` | 53 |
+| `desktop/src` | 47 |
 | `skills/mlops` | 45 |
+| `crates/hermes-mcp` | 42 |
 | `optional-skills/mlops` | 42 |
+| `crates/hermes-intelligence` | 41 |
 | `crates/hermes-upstream-sync` | 41 |
-| `crates/hermes-cron` | 39 |
-| `crates/hermes-environments` | 39 |
-| `crates/hermes-intelligence` | 39 |
+| `crates/hermes-environments` | 40 |
+| `crates/hermes-acp` | 35 |
 | `crates/hermes-eval` | 34 |
-| `crates/hermes-mcp` | 33 |
+| `crates/hermes-http` | 28 |
 | `third_party/rustsec-patches` | 28 |
-| `crates/hermes-acp` | 27 |
-| `crates/hermes-http` | 26 |
+| `.github/workflows` | 20 |
 | `crates/hermes-parity-tests` | 20 |
+| `crates/hermes-source-parity-tests` | 18 |
 | `plugins/google_meet` | 18 |
 | `crates/hermes-provider-runtime` | 17 |
-| `crates/hermes-source-parity-tests` | 16 |
 | `skills/github` | 16 |
 | `plugins/memory` | 15 |
-| `.github/workflows` | 14 |
 | `crates/hermes-auth` | 13 |
 | `ui-tui/src` | 13 |
 | `crates/hermes-app-runtime` | 11 |
 | `optional-skills/creative` | 11 |
 | `plugins/teams_pipeline` | 9 |
 | `skills/red-teaming` | 9 |
-| `skills/software-development` | 9 |
 
 ## Workstream Routing
 
 | Workstream | Issue | Name | Upstream-only | Shared-different | Risk | Effort |
 | --- | ---: | --- | ---: | ---: | --- | --- |
-| `WS8` | #12 | Compatibility and divergence policy | 14547 | 20 | critical | XL |
+| `WS8` | #12 | Compatibility and divergence policy | 14546 | 21 | critical | XL |
 | `WS6` | #10 | Tests and CI parity | 9752 | 1 | critical | XL |
-| `WS5` | #9 | UX parity | 1163 | 436 | critical | XL |
-| `WS4` | #8 | Skills parity | 565 | 235 | high | XL |
+| `WS5` | #9 | UX parity | 1129 | 478 | critical | XL |
+| `WS4` | #8 | Skills parity | 565 | 236 | high | XL |
 | `WS3` | #7 | Tools and adapters parity | 614 | 99 | high | XL |
 | `WS2` | #6 | Core runtime parity | 441 | 0 | critical | XL |
 | `WS7` | #11 | Security/secrets/store/webhook parity | 0 | 0 | critical | S |
@@ -176,8 +176,8 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 
 - Upstream missing by patch-id: `1`
 - Upstream represented by patch-id: `0`
-- Local unique by patch-id: `2275`
-- Intentional divergence tracked items: `27` (covered files: `2806`)
+- Local unique by patch-id: `2471`
+- Intentional divergence tracked items: `27` (covered files: `2818`)
 - Merge base is absent; patch-id mapping is used as primary commit equivalence signal.
 
 ## Intentional Divergence Registry
@@ -194,7 +194,7 @@ Generated: `2026-12-15T10:02:03.010475+00:00`
 | `upstream-python-plugin-backend-drift-20260527` | temporary | WS3 | 10 | Track upstream Python backend plugin trees that are not yet closed as Rust-native runtime surfaces. |
 | `upstream-s6-plan-doc-archive` | deprecated | WS7 | 0 | Do not import upstream implementation-plan archive documents unless they change local runtime or release behavior. |
 | `rust-vertex-provider-plugin-parity` | approved | WS3 | 2 | Upstream Vertex Python provider plugin files stay reference-only; the Vertex provider is ported to Rust in hermes-agent::vertex. |
-| `rust-cli-tui-primary-ux-surface` | approved | WS5 | 1705 | Treat Rust CLI/TUI and gateway as primary UX surface; upstream web/ui-tui trees are tracked as intentional divergence unless explicitly ported. |
+| `rust-cli-tui-primary-ux-surface` | approved | WS5 | 1717 | Treat Rust CLI/TUI and gateway as primary UX surface; upstream web/ui-tui trees are tracked as intentional divergence unless explicitly ported. |
 | `rust-memory-provider-plugin-parity` | approved | WS3 | 6 | Keep Honcho, Mem0, ByteRover and Hindsight memory provider behavior in Rust-native memory/provider surfaces instead of vendoring Python plugin trees. |
 | `rust-dashboard-oidc-parity` | approved | WS3 | 2 | Keep self-hosted dashboard OIDC sign-in in the Rust HTTP server instead of vendoring the upstream Python dashboard_auth/self_hosted plugin. |
 | `rust-teams-pipeline-graph-behavior-follow-up` | temporary | WS3 | 0 | Deferred Microsoft Graph client and token behaviours in upstream plugins/teams_pipeline/graph_*.py are not yet ported to crates/hermes-tools/src/teams_pipeline/graph_backend.rs. |

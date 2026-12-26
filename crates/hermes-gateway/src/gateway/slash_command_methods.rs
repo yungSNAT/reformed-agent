@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl Gateway {
     async fn rewind_gateway_messages(
         &self,
@@ -323,7 +326,7 @@ impl Gateway {
     }
 
     /// Whether this chat's session belongs to its sender alone. Unknown means shared.
-    fn yolo_session_is_private(incoming: &IncomingMessage) -> bool {
+    fn is_private_chat(incoming: &IncomingMessage) -> bool {
         let chat_id = incoming.chat_id.trim();
         incoming.is_dm
             && !chat_id.is_empty()
@@ -342,6 +345,66 @@ impl Gateway {
             }
     }
 
+    /// Whether this `/yolo` session belongs to its sender alone. Unknown means shared.
+    fn yolo_session_is_private(incoming: &IncomingMessage) -> bool {
+        Self::is_private_chat(incoming)
+    }
+
+    /// Reads `privacy.private_account_usage` from the effective gateway YAML config.
+    /// Fails open to `false` when no config path is set or the flag is absent/unparseable.
+    async fn private_account_usage_enabled(&self) -> bool {
+        let Some(path) = self
+            .config
+            .model_switch_config_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+        else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            hermes_config::load_effective_config_yaml_value(&path)
+                .and_then(|value| {
+                    value
+                        .get("privacy")
+                        .and_then(|privacy| privacy.get("private_account_usage"))
+                        .and_then(serde_json::Value::as_bool)
+                })
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Returns `true` when `incoming` is a private one-to-one chat sent by the gateway owner
+    /// (an admin when global or any platform admin list is configured, or any allowed user
+    /// otherwise).
+    async fn is_private_owner_chat(&self, incoming: &IncomingMessage) -> bool {
+        if !Self::is_private_chat(incoming) || incoming.user_id.trim().is_empty() {
+            return false;
+        }
+        let has_global_admins = self.dm_manager.read().await.admin_user_count() > 0;
+        let has_platform_admins = self
+            .platform_access_policies
+            .read()
+            .await
+            .values()
+            .any(|cfg| !cfg.admin_users.is_empty());
+        if has_global_admins || has_platform_admins {
+            self.is_gateway_admin(incoming).await
+        } else {
+            true
+        }
+    }
+
+    fn private_account_usage_pointer(command: &str) -> String {
+        format!(
+            "🔒 Account usage (plan, spend and resets) is shown only to the owner in a \
+             private chat. Send {command} to me in a direct message to see it."
+        )
+    }
+
     async fn execute_slash_command(
         &self,
         incoming: &IncomingMessage,
@@ -351,7 +414,12 @@ impl Gateway {
         browser: Option<&BrowserLease>,
         generation: Option<SessionGeneration>,
     ) -> Result<SlashCommandOutcome, GatewayError> {
-        if let Some(reply) = self.resolve_quick_command(command_text).await? {
+        // A retired name only answers its notice, even over a quick command.
+        let reply = match crate::commands::retired_command_notice(command_text) {
+            Some(notice) => Some(notice),
+            None => self.resolve_quick_command(command_text).await?,
+        };
+        if let Some(reply) = reply {
             self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                 .await?;
             return Ok(SlashCommandOutcome::Handled);
@@ -872,9 +940,9 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::StopAgent(mut reply) => {
-                for (task_id, status, _) in self.background_tasks.list_tasks() {
+                for (task_id, status, _) in self.background_tasks.list_tasks(session_key) {
                     if status == TaskStatus::Running {
-                        let _ = self.background_tasks.cancel(&task_id);
+                        let _ = self.background_tasks.cancel(session_key, &task_id);
                     }
                 }
                 {
@@ -958,7 +1026,9 @@ impl Gateway {
             }
             GatewayCommandResult::ForwardPrompt { .. } => Ok(false),
             GatewayCommandResult::ShowUsage(_) => {
-                let text = self.build_usage_text(session_key).await;
+                let text = self
+                    .build_usage_text_for_incoming(incoming, session_key)
+                    .await;
                 self.send_message(&incoming.platform, &incoming.chat_id, &text, None)
                     .await?;
                 Ok(true)
@@ -987,31 +1057,18 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::Mute(args) => {
-                let reply = crate::chat_mute::handle_mute(
-                    &hermes_config::hermes_home(),
-                    &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
-                    &args,
-                    crate::chat_mute::now(),
-                );
+                let reply = crate::chat_mute::run_mute(
+                    hermes_config::hermes_home(),
+                    crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                    args,
+                )
+                .await;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)
             }
             // Handled in `execute_slash_command`, which may forward a retry turn.
             GatewayCommandResult::ResolveCommandApproval { .. } => Ok(false),
-            GatewayCommandResult::SetHome { path, reply } => {
-                let target = std::path::Path::new(&path);
-                let response = if target.exists() && target.is_dir() {
-                    let mut states = self.runtime_state.write().await;
-                    states.entry(session_key.to_string()).or_default().home = Some(path);
-                    reply
-                } else {
-                    format!("❌ Path not found or not a directory: {}", path)
-                };
-                self.send_message(&incoming.platform, &incoming.chat_id, &response, None)
-                    .await?;
-                Ok(true)
-            }
             GatewayCommandResult::ShowTitle => {
                 let reply = match self.session_manager.get_title(session_key).await {
                     Some(title) => format!("🏷 Current session title: {}", title),
@@ -1087,7 +1144,11 @@ impl Gateway {
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
-                    &format!("🔄 MCP registry reloaded (generation {}).", current),
+                    &format!(
+                        "MCP reload requested (generation {current}). \
+                         Nothing was reconnected: chats do not connect to MCP servers. \
+                         Use the CLI for MCP tools."
+                    ),
                     None,
                 )
                 .await?;

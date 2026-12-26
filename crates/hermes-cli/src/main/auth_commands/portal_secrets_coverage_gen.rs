@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use clap::Parser;
 use std::path::Path;
@@ -210,7 +213,7 @@ async fn auth_pool_add_list_reset_remove() {
         let cli = cli_in(dir).unwrap();
         let pool = load_auth_pool_store(&auth_pool_path_for_cli(&cli)).expect("load pool");
         let entry = &pool.providers.values().next().expect("provider")[0];
-        assert_eq!(entry.access_token, concat!("sk-", "pool-one"));
+        assert!(entry.access_token == concat!("sk-", "pool-one"));
         assert_eq!(entry.label, "first");
         assert_eq!(entry.source, "manual");
     }

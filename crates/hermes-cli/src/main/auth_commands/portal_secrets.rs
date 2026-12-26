@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PortalActionKind {
     Setup,
@@ -1131,7 +1134,14 @@ where
                 let (enabled, token_present) = disk
                     .platforms
                     .get(platform_key)
-                    .map(|p| (p.enabled, platform_token_or_extra(p).is_some()))
+                    .map(|p| {
+                        let token = if platform_key == "whatsapp" {
+                            whatsapp_platform_token(p)
+                        } else {
+                            platform_token_or_extra(p)
+                        };
+                        (p.enabled, token.is_some())
+                    })
                     .unwrap_or((false, false));
                 println!(
                     "{} ({}): credential_present={} enabled={}",

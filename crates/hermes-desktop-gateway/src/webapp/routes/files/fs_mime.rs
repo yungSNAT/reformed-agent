@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What a read answer says about a file: its MIME type and its ETag.
 
 use std::ffi::OsStr;

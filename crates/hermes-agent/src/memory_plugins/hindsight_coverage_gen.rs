@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 use std::path::Path;
@@ -126,7 +129,6 @@ fn profile_configuration_and_local_availability() {
         let plugin = HindsightPlugin::default();
         assert!(plugin.is_available());
 
-        #[cfg(unix)]
         assert_eq!(plugin.backup_paths(), vec![home.join(".hindsight")]);
 
         let profile = home.join("profile");

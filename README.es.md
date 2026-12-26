@@ -10,13 +10,11 @@
 <div align="center">
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
-[![rust: 1.99.1](.github/assets/badges/rust.svg)](./rust-toolchain.toml) [![licence: MIT](.github/assets/badges/licence.svg)](#licencia)
+[![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licencia)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md)
-
-[Instalación](#instalación) · [Verificar descargas](#verificar-descargas)
 
 </div>
 
@@ -37,16 +35,14 @@ Las tablas comparativas detalladas solo están en inglés: [Against Hermes Agent
 
 ### Binarios precompilados
 
-[Comprueba la suma SHA-256 del instalador](./README_QUICKSTART.md#install-the-cli) con los comandos para una versión concreta o [verifica el archivo de la versión](#verificar-descargas) antes de descomprimirlo.
-
-Linux (`x86_64`, `aarch64`, `armv7` con ABI de coma flotante por hardware, `i686` y `riscv64`) y macOS (`x86_64` y `aarch64`)
+Linux y macOS (`x86_64`, `aarch64`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
-Windows (`x86_64`, `aarch64` e `i686`, PowerShell)
+Windows (`x86_64`, PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
@@ -62,7 +58,7 @@ curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/r
 brew install local/reformed/reformed-agent
 ```
 
-Para Debian, Ubuntu, Fedora y Rocky Linux, las versiones actuales incluyen paquetes `.deb` y `.rpm` para `x86_64` y `aarch64`. Instalan `reformed` en `/usr/bin`. Usa el gestor de paquetes del sistema con privilegios de administrador.
+Debian, Ubuntu, Fedora y Rocky Linux (`x86_64`, `aarch64`): a partir de la primera versión posterior a v0.22.0, cada versión incluye también un `.deb` y un `.rpm` por arquitectura (v0.22.0 no los tiene). Instalan `reformed` en `/usr/bin`; instálalos con el gestor de paquetes del sistema (con privilegios de administrador):
 
 ```bash
 dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
@@ -71,25 +67,21 @@ rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 
 Los paquetes `x86_64` contienen la compilación estática con musl, por lo que se instalan sobre cualquier glibc; los `aarch64` contienen la compilación con glibc y requieren glibc 2.39 o posterior. Antes de instalar, comprueba el archivo con `SHA256SUMS`. Para desinstalar, usa `dpkg --purge reformed-agent` o `rpm -e reformed-agent`. Los paquetes no ejecutan ningún script.
 
-### Verificar descargas
+**Verificación y firmas.** Antes de desempaquetar, `install.sh` y [`scripts/install.ps1`](./scripts/install.ps1) comprueban el archivo con el `SHA256SUMS` de la versión y, si `cosign` está en el `PATH`, verifican también la firma de `SHA256SUMS`. Las versiones posteriores a v0.22.0 se firman con cosign 3: verifícalas con cosign 3.0 o posterior. Con `HERMES_REQUIRE_SIGNATURE=true` se rechaza cualquier instalación que no pueda verificarse así. `install.sh` rechaza un cosign anterior a 3.1.3 (2.6.5 en la serie 2), porque esas versiones pueden aceptar un paquete de firma falsificado.
 
-Para verificar la procedencia de una compilación actual, sustituye el nombre del ejemplo por el del archivo que descargaste. El comando comprueba el repositorio y el flujo de publicación que firmó la atestación.
-
-```bash
-gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent --signer-workflow yungSNAT/reformed-agent/.github/workflows/release.yml
-```
-
-**Verificación y firmas.** Antes de desempaquetar, `install.sh` y [`scripts/install.ps1`](./scripts/install.ps1) comprueban el archivo con el `SHA256SUMS` de la versión y, si `cosign` está en el `PATH`, verifican también la firma de `SHA256SUMS`. Las versiones posteriores a v0.22.0 se firman con cosign 3: verifícalas con cosign 3.1.3 o posterior. Con `HERMES_REQUIRE_SIGNATURE=true` se rechaza cualquier instalación que no pueda verificarse así. `install.sh` rechaza un cosign anterior a 3.1.3 (2.6.5 en la serie 2), porque esas versiones pueden aceptar un paquete de firma falsificado.
-
-### Comando instalado y actualizaciones
-
-Los instaladores y Homebrew instalan `reformed`. El directorio predeterminado es `~/.reformed-agent`.
+Hasta la primera versión con los nombres nuevos, los instaladores y Homebrew instalan el binario de v0.22.0 con el nombre `reformed`; ese binario conserva el directorio de inicio de v0.22.0, `~/.hermes-agent-ultra`, y su pantalla de bienvenida.
 
 **Actualización in situ.** En Linux o macOS, ejecuta `reformed update --apply`. Solo instala versiones de `yungSNAT/reformed-agent` firmadas por el flujo de publicación de ese repositorio, necesita cosign 3.1.3 o posterior (2.6.5 o posterior en la serie 2) en el `PATH` y conserva el binario anterior como `reformed.previous`. Rechaza versiones preliminares, versiones anteriores y cambios de versión mayor; tampoco actualiza instalaciones hechas con Homebrew, Nix, cargo o un gestor de paquetes del sistema, y no funciona en Windows; en esos casos usa los instaladores o el gestor de paquetes. `reformed update` por sí solo únicamente informa de si hay una versión nueva.
 
+Cada archivo de versión incluye una atestación de procedencia de la compilación. El archivo de Linux de v0.22.0 se llama `hermes-linux-x86_64.tar.gz`; con los nombres nuevos será `reformed-agent-linux-x86_64.tar.gz`:
+
+```bash
+gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
+```
+
 ### Imagen de contenedor
 
-La imagen de Linux admite `amd64`, `arm64`, `arm/v7`, `386` y `riscv64`. Se basa en Debian 13 e incluye `sh`, `bash` y `git`. `<version>` es la versión sin la `v`. `latest` apunta a la versión estable más alta. La imagen se ejecuta como el usuario 10000 y guarda el perfil en `/data`. Para un montaje de enlace (bind mount), añade `--user "$(id -u):$(id -g)"`.
+Las versiones posteriores a v0.23.1 publican también una imagen de Linux (`amd64`, `arm64`) basada en Debian 13, con `sh`, `bash` y `git`. `<version>` es la versión sin la `v`; `latest` apunta a la versión estable más alta. La imagen se ejecuta como el usuario 10000 y guarda el perfil en `/data`; para un montaje de enlace (bind mount), añade `--user "$(id -u):$(id -g)"`.
 
 ```bash
 docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
@@ -240,10 +232,10 @@ Las guías de este fork están en el repositorio; todavía no hay un sitio de do
 
 ## Contribuir
 
-La CI local del repositorio define los controles de desarrollo y publicación. GitHub Actions ejecuta esos controles en sus servidores. Puedes ejecutar el siguiente comando en Linux, macOS y Windows. En Windows, usa PowerShell 7 con Git Bash y Python 3 instalados.
+La CI local del repositorio es el control de referencia para el desarrollo y las versiones; GitHub Actions es solo una réplica alojada. Ejecútala en Linux (no se admite Windows):
 
-```text
-cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
+```bash
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ```
 
 Las pruebas de gobernanza de paridad usan pytest 9.2.0; si el Python de ese entorno no es `python3`, define `PARITY_PYTHON`. La cadena de herramientas de Rust está fijada en [`rust-toolchain.toml`](./rust-toolchain.toml). Empieza por [CONTRIBUTING.md](./CONTRIBUTING.md) para la configuración, lo que se espera de un PR, las reglas de paridad y el control de completitud. Las preguntas e ideas son bienvenidas en [Discussions](https://github.com/yungSNAT/reformed-agent/discussions).
@@ -251,6 +243,8 @@ Las pruebas de gobernanza de paridad usan pytest 9.2.0; si el Python de ese ento
 ## Licencia
 
 Se distribuye bajo la licencia MIT. Consulta [LICENSE](./LICENSE), [NOTICE](./NOTICE) y [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
+
+Incluye los avisos de derechos de autor y de permiso de [LICENSE](./LICENSE) en todas las copias o partes sustanciales del software. Consulta las licencias específicas de los archivos que reutilices. Te pedimos que conserves los encabezados del código y los créditos de [NOTICE](./NOTICE) para que se pueda identificar a los autores originales.
 
 ---
 

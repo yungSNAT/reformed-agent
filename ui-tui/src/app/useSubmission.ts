@@ -1,4 +1,7 @@
-import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { TYPING_IDLE_MS } from '../config/timing.js'
 import { attachedImageNotice } from '../domain/messages.js'
@@ -410,7 +413,9 @@ export function useSubmission(opts: UseSubmissionOptions) {
     [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
   )
 
-  submitRef.current = submit
+  useLayoutEffect(() => {
+    submitRef.current = submit
+  }, [submit, submitRef])
 
   return { dispatchSubmission, send, sendQueued, submit }
 }

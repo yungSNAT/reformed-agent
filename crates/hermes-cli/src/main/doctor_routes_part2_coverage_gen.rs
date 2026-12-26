@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn bundle_keeps_manifest_when_signing_environment_key_is_too_short() {
     let Some(cli) = isolated_cli(
@@ -317,6 +320,7 @@ printf '%s\n' 'reformed gateway'"#
 async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     let mut vars = vec![
         ("HERMES_ELITE_GATE_CMD", "fixture-gate"),
+        ("HERMES_ENABLE_PROJECT_ENV", "1"),
         ("HERMES_OPENAI_API_KEY", "fixture"),
     ];
     for spec in hermes_provider_runtime::local_backend_specs() {

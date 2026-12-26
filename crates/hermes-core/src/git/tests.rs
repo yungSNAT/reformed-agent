@@ -1,4 +1,23 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
+
+#[test]
+fn scrubbed_env_keeps_exact_key_value_pairs_in_order() {
+    let pair = |key: &str, value: &str| (OsString::from(key), OsString::from(value));
+    let input = [
+        pair("PATH", "first"),
+        pair("GIT_DIR", "discard"),
+        pair("Home", "mixed"),
+        pair("LC_MESSAGES", "last"),
+    ];
+    let mut expected = vec![pair("PATH", "first")];
+    #[cfg(windows)]
+    expected.push(pair("Home", "mixed"));
+    expected.push(pair("LC_MESSAGES", "last"));
+    assert_eq!(filter_scrubbed_env(input), expected);
+}
 
 #[test]
 fn only_git_2_39_1_or_later_gets_the_older_git_fallback() {

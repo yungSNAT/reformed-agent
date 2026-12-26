@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::fs;
 
 use hermes_skills::proposals::{ProposalApproval, ProposalError, SkillProposalStore};

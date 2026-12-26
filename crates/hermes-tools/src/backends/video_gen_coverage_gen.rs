@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use serde_json::json;
 use wiremock::matchers::{body_json, header, method, path};
@@ -395,7 +398,7 @@ fn loopback_client() -> Client {
 
 fn fal_at(origin: String) -> FalVideoGenBackend {
     FalVideoGenBackend {
-        client: loopback_client(),
+        client: OnceLock::from(loopback_client()),
         transport: FalVideoTransport::Managed {
             gateway_origin: origin,
             nous_token: "test-fal-token".into(),
@@ -405,7 +408,7 @@ fn fal_at(origin: String) -> FalVideoGenBackend {
 
 fn xai_at(base_url: String) -> XaiVideoGenBackend {
     XaiVideoGenBackend {
-        client: loopback_client(),
+        client: OnceLock::from(loopback_client()),
         credentials: Ok(XaiVideoCredentials {
             api_key: "test-xai-token".into(),
             base_url,
@@ -810,4 +813,22 @@ fn xai_auth_store_tokens_are_registered_for_masking() {
             "{token} is not masked"
         );
     }
+}
+
+#[test]
+fn the_home_follows_userprofile_when_home_is_empty() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let store = sandbox.path().join(".hermes").join("auth.json");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    std::fs::write(&store, "{}").unwrap();
+    let (expanded, candidates) = crate::test_env::with_env(
+        &[
+            ("HOME", Some(Path::new(""))),
+            ("USERPROFILE", Some(sandbox.path())),
+            ("HERMES_AUTH_FILE", None),
+        ],
+        || (expand_user_path("~/clip.png"), auth_store_candidates()),
+    );
+    assert_eq!(expanded, sandbox.path().join("clip.png"));
+    assert!(candidates.contains(&store), "{candidates:?}");
 }

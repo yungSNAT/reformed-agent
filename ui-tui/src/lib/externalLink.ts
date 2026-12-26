@@ -1,10 +1,10 @@
-import { isIP } from 'node:net'
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-import { useEffect, useMemo, useState } from 'react'
+import { isIP } from 'node:net'
 
 const titleCache = new Map<string, string>()
 const titleInflight = new Map<string, Promise<string>>()
-const titleSubs = new Map<string, Set<(value: string) => void>>()
 
 const TITLE_CACHE_LIMIT = 500
 const TITLE_MAX_LENGTH = 240
@@ -379,7 +379,6 @@ export function fetchLinkTitle(url: string): Promise<string> {
     .catch(() => '')
     .then(clean => {
       cacheTitle(key, clean)
-      titleSubs.get(key)?.forEach(sub => sub(clean))
 
       return clean
     })
@@ -392,38 +391,7 @@ export function fetchLinkTitle(url: string): Promise<string> {
   return promise
 }
 
-export function useLinkTitle(url?: null | string): string {
-  const normalizedUrl = useMemo(() => (url ? normalizeExternalUrl(url) : ''), [url])
-  const key = useMemo(() => (normalizedUrl ? titleCacheKey(normalizedUrl) : ''), [normalizedUrl])
-  const [title, setTitle] = useState(() => (key ? (titleCache.get(key) ?? '') : ''))
-
-  useEffect(() => {
-    setTitle(key ? (titleCache.get(key) ?? '') : '')
-
-    if (!key || !isTitleFetchable(normalizedUrl)) {
-      return
-    }
-
-    const subs = titleSubs.get(key) ?? new Set<(value: string) => void>()
-
-    subs.add(setTitle)
-    titleSubs.set(key, subs)
-    void fetchLinkTitle(normalizedUrl)
-
-    return () => {
-      subs.delete(setTitle)
-
-      if (!subs.size) {
-        titleSubs.delete(key)
-      }
-    }
-  }, [key, normalizedUrl])
-
-  return title
-}
-
 export function __resetLinkTitleCache(): void {
   titleCache.clear()
   titleInflight.clear()
-  titleSubs.clear()
 }

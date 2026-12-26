@@ -1,13 +1,17 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway configuration: the top-level config struct and its sub-types.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::de::{Error as DeError, Visitor};
+use serde::de::{Error as DeError, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use hermes_core::BudgetConfig;
 
 use crate::platform::PlatformConfig;
+use crate::safety::SafetyConfig;
 use crate::session::SessionConfig;
 use crate::streaming::StreamingConfig;
 
@@ -152,6 +156,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "is_json_null")]
     pub tts: serde_json::Value,
 
+    /// What the profile forbids, such as calls to cloud models.
+    #[serde(default, skip_serializing_if = "SafetyConfig::is_absent")]
+    pub safety: SafetyConfig,
+
     /// Optional HTTP/SOCKS proxy settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
@@ -239,6 +247,7 @@ impl Default for GatewayConfig {
             quick_commands: BTreeMap::new(),
             kanban: KanbanConfig::default(),
             tts: serde_json::Value::Null,
+            safety: SafetyConfig::default(),
             proxy: None,
             approval: ApprovalConfig::default(),
             security: SecurityConfig::default(),
@@ -294,6 +303,40 @@ pub struct DelegationConfig {
     /// Optional direct API key override for delegated child agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    /// Turn cap for each child agent. `None` (unset) keeps the runtime's
+    /// default cap; `Some(0)` is an explicit opt-out of any turn cap.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_turn_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_iterations: Option<u32>,
+}
+
+/// A limit of at least one turn rounds down to a whole number. Null, integer
+/// zero, finite negative numbers and `"unlimited"` remove the cap.
+fn deserialize_turn_limit<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // YAML has already rounded underflows such as 1e-999 to floating zero.
+    // Only integer zero can unambiguously request an unlimited turn budget.
+    let float = |f: f64| (f.is_finite() && !(0.0..1.0).contains(&f)).then_some(f as i64);
+    let raw = serde_yaml::Value::deserialize(deserializer)?;
+    let n = match &raw {
+        serde_yaml::Value::Null => Some(0),
+        serde_yaml::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().and_then(float)),
+        serde_yaml::Value::String(s) if s.trim().eq_ignore_ascii_case("unlimited") => Some(0),
+        serde_yaml::Value::String(s) => {
+            let s = s.trim();
+            s.parse().ok().or_else(|| s.parse().ok().and_then(float))
+        }
+        _ => None,
+    };
+    if n.is_none() {
+        tracing::warn!("invalid delegation.max_iterations, using the default cap");
+    }
+    Ok(n.map(|n| u32::try_from(n.max(0)).unwrap_or(u32::MAX)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -627,9 +670,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(String::new()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"string or null",
+        )),
     }
 }
 
@@ -640,9 +684,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(default_auxiliary_provider()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected provider string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"provider string or null",
+        )),
     }
 }
 
@@ -847,8 +892,8 @@ fn default_sessions_min_interval_hours() -> u32 {
 /// Default platform-to-toolset mapping, aligned with Python gateway defaults.
 pub fn default_platform_toolsets() -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
-    map.insert("cli".to_string(), vec!["hermes-cli".to_string()]);
-    map.insert("tui".to_string(), vec!["hermes-cli".to_string()]);
+    map.insert("cli".to_string(), vec!["core".to_string()]);
+    map.insert("tui".to_string(), vec!["core".to_string()]);
     map.insert("desktop".to_string(), vec!["hermes-cli".to_string()]);
     map.insert("acp".to_string(), vec!["hermes-acp".to_string()]);
     map.insert("telegram".to_string(), vec!["hermes-telegram".to_string()]);

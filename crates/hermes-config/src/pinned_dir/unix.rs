@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     validate_single_os_name, PinnedDirEntry, PinnedDirOpen, PinnedEntryKind, PinnedEntryStat,
 };
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
@@ -18,8 +21,17 @@ fn directory_flags(mut flags: libc::c_int) -> libc::c_int {
     flags
 }
 
+fn regular_file_flags(mut flags: libc::c_int) -> libc::c_int {
+    flags |= libc::O_NOFOLLOW;
+    flags |= libc::O_NONBLOCK;
+    flags |= libc::O_CLOEXEC;
+    flags
+}
+
 pub struct PinnedDir {
     dir: File,
+    /// Opened by `open_tree`, or from a folder that was.
+    tree: bool,
 }
 
 pub(super) struct RawDirGuard(NonNull<libc::DIR>);
@@ -178,11 +190,13 @@ fn open_raw_dir(parent: RawFd) -> io::Result<RawDirGuard> {
 fn collect_entry(
     entries: &mut Vec<PinnedEntryStat>,
     entry: io::Result<PinnedEntryStat>,
+    tree: bool,
 ) -> io::Result<()> {
     match entry {
         Ok(stat) => entries.push(stat),
-        // A rotating log or SQLite sidecar can vanish between readdir and fstatat.
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        // A rotating log or SQLite sidecar can vanish between readdir and fstatat. In a tree to
+        // index, a dead mount point must not hide its siblings either.
+        Err(err) if tree || err.kind() == ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
     Ok(())
@@ -190,9 +204,13 @@ fn collect_entry(
 
 impl PinnedDir {
     pub fn open_existing(path: &Path) -> io::Result<Option<Self>> {
+        Self::open_root(path, false)
+    }
+
+    pub(super) fn open_root(path: &Path, tree: bool) -> io::Result<Option<Self>> {
         let flags = directory_flags(0);
         match OpenOptions::new().read(true).custom_flags(flags).open(path) {
-            Ok(dir) => Ok(Some(Self { dir })),
+            Ok(dir) => Ok(Some(Self { dir, tree })),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
@@ -207,7 +225,8 @@ impl PinnedDir {
         let Some(dir) = openat_file_os(self.dir.as_raw_fd(), name, flags)? else {
             return Ok(None);
         };
-        Ok(Some(Self { dir }))
+        let tree = self.tree;
+        Ok(Some(Self { dir, tree }))
     }
 
     pub fn open_child_dir_checked(&self, name: &OsStr) -> PinnedDirOpen {
@@ -234,7 +253,7 @@ impl PinnedDir {
     }
 
     pub fn lock_existing_regular_file(&self, name: &str) -> io::Result<Option<File>> {
-        let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let flags = regular_file_flags(libc::O_RDWR);
         let Some(file) = openat_file(self.dir.as_raw_fd(), name, flags)? else {
             return Ok(None);
         };
@@ -272,18 +291,18 @@ impl PinnedDir {
             if bytes == b"." || bytes == b".." {
                 continue;
             }
-            collect_entry(&mut entries, stat_entry(self.dir.as_raw_fd(), cname))?;
+            let entry = stat_entry(self.dir.as_raw_fd(), cname);
+            collect_entry(&mut entries, entry, self.tree)?;
         }
     }
 
-    pub fn read_regular_file(&self, name: &str) -> io::Result<Vec<u8>> {
-        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let mut file = openat_file(self.dir.as_raw_fd(), name, flags)?
+    /// Open one regular file relative to this directory without following links.
+    pub fn open_regular_file(&self, name: &OsStr) -> io::Result<File> {
+        let flags = regular_file_flags(libc::O_RDONLY);
+        let file = openat_file_os(self.dir.as_raw_fd(), name, flags)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "entry disappeared"))?;
         ensure_regular_file(&file)?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        Ok(file)
     }
 }
 
@@ -302,6 +321,16 @@ mod tests {
     }
 
     #[test]
+    fn regular_file_flags_preserve_the_access_mode() {
+        for mode in [libc::O_RDONLY, libc::O_RDWR] {
+            assert_eq!(
+                regular_file_flags(mode),
+                mode | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC
+            );
+        }
+    }
+
+    #[test]
     fn invalid_component_cannot_be_classified_as_a_link() {
         let root = tempfile::tempdir().unwrap();
         let dir = PinnedDir::open_existing(root.path()).unwrap().unwrap();
@@ -317,12 +346,32 @@ mod tests {
             if name != c"vanished" {
                 std::fs::write(root.path().join(name.to_str().unwrap()), b"test").unwrap();
             }
-            collect_entry(&mut entries, stat_entry(dir.as_raw_fd(), name)).unwrap();
+            collect_entry(&mut entries, stat_entry(dir.as_raw_fd(), name), false).unwrap();
         }
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "first");
         assert_eq!(entries[1].name, "last");
-        let err = collect_entry(&mut entries, Err(ErrorKind::PermissionDenied.into())).unwrap_err();
+        let err = collect_entry(&mut entries, Err(ErrorKind::PermissionDenied.into()), false)
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_tree_and_its_folders_leave_out_an_entry_that_cannot_be_inspected() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("sub")).unwrap();
+        let strict = PinnedDir::open_existing(root.path()).unwrap().unwrap();
+        let tree = PinnedDir::open_tree(root.path()).unwrap().unwrap();
+        for (dir, skips) in [(strict, false), (tree, true)] {
+            let child = dir.open_child_dir("sub").unwrap().unwrap();
+            for dir in [dir, child] {
+                // What fstatat reports for a FUSE mount point whose server has died.
+                let dead = io::Error::from_raw_os_error(libc::ENOTCONN);
+                let mut entries = Vec::new();
+                let skipped = collect_entry(&mut entries, Err(dead), dir.tree).is_ok();
+                assert_eq!(skipped, skips);
+                assert!(entries.is_empty());
+            }
+        }
     }
 }

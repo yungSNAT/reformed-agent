@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Unit tests for the file-reading, JSON, workstream and Markdown helpers in
 // `workstream_status.rs`. Code that needs git (`skill_counts`, `build_workstreams`,
 // `run`) is not exercised here.
@@ -124,7 +127,7 @@ fn deferred_by_workstream_counts_deferred_rows() {
             {"classification": "done", "path": "y.py"}
         ]}"#,
     );
-    let deferred = deferred_by_workstream(&parity).unwrap();
+    let deferred = deferred_by_workstream(&parity, None).unwrap();
     let total: usize = deferred.values().sum();
     assert_eq!(total, 7);
 }
@@ -134,15 +137,15 @@ fn deferred_by_workstream_errors() {
     let dir = tempfile::tempdir().unwrap();
     let parity = dir.path().join("parity");
     write_parity_files(&parity, r#"{"items": [{"classification": "deferred"}]}"#);
-    let error = deferred_by_workstream(&parity).unwrap_err();
+    let error = deferred_by_workstream(&parity, None).unwrap_err();
     assert!(error.contains("expected a deferred path"), "{error}");
 
     write_parity_files(&parity, r#"{"items": "nope"}"#);
-    let error = deferred_by_workstream(&parity).unwrap_err();
+    let error = deferred_by_workstream(&parity, None).unwrap_err();
     assert_eq!(error, "expected items to be a list");
 
     let empty = dir.path().join("empty");
-    assert!(deferred_by_workstream(&empty).is_err());
+    assert!(deferred_by_workstream(&empty, None).is_err());
 }
 
 #[test]

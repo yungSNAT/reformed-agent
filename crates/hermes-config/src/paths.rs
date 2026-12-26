@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Path management for the hermes home directory and its files.
 
 use std::path::{Path, PathBuf};
@@ -13,6 +16,18 @@ const UPSTREAM_HOME_DIR: &str = ".hermes";
 
 /// Protect the canonical profile even when a different one is active, plus earlier installations.
 pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, false)
+}
+
+/// As [`protected_agent_homes`], also including earlier installations that hold only `config.yaml`.
+pub fn protected_agent_config_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, true)
+}
+
+fn protected_agent_homes_matching(
+    user_home: &Path,
+    include_config_yaml: bool,
+) -> std::io::Result<Vec<PathBuf>> {
     let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
     let mut budget = crate::file_safety::ReadChainBudget::default();
     let entries = match std::fs::read_dir(budget.local_profile_path(user_home)?) {
@@ -28,7 +43,7 @@ pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> 
         // Charged only for candidates, so a crowded home folder is still listed.
         budget.visit_profile_entry()?;
         let path = entry.path();
-        if crate::file_safety::contains_profile_data(&path, &mut budget)? {
+        if crate::file_safety::contains_profile_data(&path, include_config_yaml, &mut budget)? {
             homes.push(user_home.join(entry.file_name()));
         }
     }
@@ -71,11 +86,12 @@ const HOME_VARS: [&str; 3] = [
 ];
 
 /// What a binary prints when [`needs_profile_choice`] stops it; it names the
-/// earlier home when that folder exists.
+/// earlier home and any other home beside the default.
 pub fn profile_choice_message() -> String {
     format!(
-        "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory or run reformed setup to create the default profile.{}",
-        earlier_home_hint()
+        "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory or run reformed setup to create the default profile.{}{}",
+        earlier_home_hint(),
+        other_homes_hint()
     )
 }
 
@@ -94,6 +110,80 @@ pub fn needs_profile_choice() -> bool {
     ]
     .iter()
     .any(|file| home.join(file).is_file())
+}
+
+/// Lets a server start without a profile choice when the default home is the
+/// only one the user could mean. Each condition fails closed:
+/// - `HOME` or `USERPROFILE` names the user's home, which [`other_homes`]
+///   lists and finds no other home in;
+/// - no home variable names a home;
+/// - nothing, not even a dangling link, is at `upstream_home`: upstream's own
+///   home where its platform keeps it;
+/// - the default home is absent, or a folder (not a link) in which no data
+///   marker exists, a dangling link counting as one.
+///
+/// The default is then put in `HERMES_HOME` for this process and its children,
+/// as [`select_home_at_start`] does for an adopted home. Opens no other home
+/// and creates nothing.
+pub fn select_sole_default_home(upstream_home: &Path) -> bool {
+    let own = user_home_dir().join(DEFAULT_HOME_DIR);
+    let sole = other_homes().is_some_and(|others| others.is_empty())
+        && explicit_home().is_none()
+        && absent(upstream_home)
+        && (absent(&own)
+            || (own.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && HOME_DATA_MARKERS
+                    .iter()
+                    .all(|marker| absent(&own.join(marker)))));
+    if sole {
+        std::env::set_var("HERMES_HOME", own);
+    }
+    sole
+}
+
+/// Nothing is at `path`, not even a dangling link; any other error is doubt.
+fn absent(path: &Path) -> bool {
+    matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Folders and links in the user's home that may hold another profile:
+/// upstream's `.hermes`, the earlier home and any `.hermes*` or
+/// `.reformed-agent*` entry but the default home itself, sorted. `None` when no
+/// home variable names the folder or it cannot be listed.
+fn other_homes() -> Option<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(env_home_dir()?).ok()? {
+        let entry = entry.ok()?;
+        let kind = entry.file_type().ok()?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if (kind.is_dir() || kind.is_symlink())
+            && (lower.starts_with(UPSTREAM_HOME_DIR)
+                || (lower.starts_with(DEFAULT_HOME_DIR) && name != DEFAULT_HOME_DIR))
+        {
+            found.push(name);
+        }
+    }
+    found.sort();
+    Some(found)
+}
+
+/// ` Folders that may hold a profile in <home>: ...` naming [`other_homes`] but
+/// the earlier home, which [`earlier_home_hint`] names; empty when there are none.
+fn other_homes_hint() -> String {
+    let others: Vec<String> = other_homes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| name != EARLIER_HOME_DIR)
+        .collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    format!(
+        " Folders that may hold a profile in {}: {}.",
+        user_home_dir().display(),
+        others.join(", ")
+    )
 }
 
 /// A one-line notice for stderr when this fork's own home does not exist yet
@@ -115,6 +205,79 @@ fn upstream_home_notice(own: &Path) -> Option<String> {
 /// existing install on its data.
 const EARLIER_HOME_DIR: &str = ".hermes-agent-ultra";
 
+/// Standard credential locations to protect even when a custom home is active.
+pub fn standard_agent_homes(user_home: &Path) -> [PathBuf; 3] {
+    [DEFAULT_HOME_DIR, UPSTREAM_HOME_DIR, EARLIER_HOME_DIR].map(|name| user_home.join(name))
+}
+
+/// Home files that claw migrate, import-agent and auth discovery read as
+/// tokens, and the memory plugins' shared configs (an API key and the
+/// endpoint it is sent to). The write guard matches them as stores: by any
+/// case or stream spelling, and where the file or a folder above it links.
+pub const HOME_TOKEN_SOURCES: &[&str] = &[
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".pi/agent/auth.json",
+    ".hermes/auth.json",
+    ".reformed-agent/auth.json",
+    ".hermes/.anthropic_oauth.json",
+    ".hermes/.nous_oauth.json",
+    ".qwen/oauth_creds.json",
+    ".honcho/config.json",
+    ".hermes/honcho.json",
+    ".hindsight/config.json",
+];
+
+/// Home folders whose every file is a token source: the Hindsight plugin
+/// writes `<name>.env` here with the LLM key and base URL its local daemon
+/// starts with.
+pub const HOME_TOKEN_FOLDERS: &[&str] = &[".hindsight/profiles"];
+
+/// Home folders whose every file counts as a credential.
+pub const HOME_CREDENTIAL_FOLDERS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".config/gh",
+];
+
+/// Under an agent home, each blocked with everything below it: the
+/// credential stores hermes-tools' write guard denies
+/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record, which
+/// is not secret) and the skills hub's internal folder.
+pub const SENSITIVE_HERMES_PATHS: &[&str] = &[
+    ".env",
+    "auth.json",
+    "auth",
+    "mcp_auth.json",
+    "mcp-tokens",
+    "hub_token",
+    "skills/.hub",
+];
+
+/// Files in a user's home that hold keys or passwords.
+pub const SENSITIVE_HOME_FILES: &[&str] = &[
+    ".ssh/authorized_keys",
+    ".ssh/id_rsa",
+    ".ssh/id_ed25519",
+    ".ssh/config",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+];
+
+/// The files this fork writes in `auth/`.
+pub const AUTH_STORE_FILES: &[&str] = &[
+    "tokens.json",
+    "pool.json",
+    "provenance.key",
+    "google_oauth.json",
+];
+
 /// `~/.hermes-agent-ultra`, this fork's default home before the rename.
 pub fn earlier_home() -> PathBuf {
     user_home_dir().join(EARLIER_HOME_DIR)
@@ -133,10 +296,20 @@ const HOME_DATA_MARKERS: [&str; 7] = [
     "profiles",
 ];
 
-fn holds_data(home: &Path) -> bool {
-    HOME_DATA_MARKERS
-        .iter()
-        .any(|marker| home.join(marker).exists())
+fn holds_data(home: &Path) -> Result<bool, String> {
+    use std::io::ErrorKind;
+
+    for marker in HOME_DATA_MARKERS {
+        let path = home.join(marker);
+        // A dangling or inaccessible entry can still belong to this profile.
+        match path.symlink_metadata() {
+            Ok(_) => return Ok(true),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(true),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(format!("Cannot check {}: {e}", path.display())),
+        }
+    }
+    Ok(false)
 }
 
 /// ` Your earlier home ...` when `~/.hermes-agent-ultra` exists, else empty.
@@ -164,7 +337,7 @@ fn earlier_home_hint() -> String {
 /// `HERMES_HOME` for this process and its children, which read that variable.
 /// Nothing is moved, copied or deleted.
 ///
-/// Returns a one-line notice for stderr, or a refusal when the implicit home
+/// Returns a one-line notice for stderr, or an error if discovery fails or the implicit home
 /// resolves into upstream Hermes's `~/.hermes`: every default writer would then
 /// write upstream's files.
 ///
@@ -181,7 +354,7 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
     let home_dir = user_home_dir();
     let own = home_dir.join(DEFAULT_HOME_DIR);
     let earlier = earlier_home();
-    if holds_data(&own) || !holds_data(&earlier) {
+    if holds_data(&own)? || !holds_data(&earlier)? {
         refuse_upstream_link(&own, &earlier_home_hint())?;
         return Ok(upstream_home_notice(&own));
     }
@@ -317,6 +490,31 @@ pub fn user_home_dir() -> PathBuf {
     env_home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Account files follow the selected home, falling back to the OS profile.
+pub fn account_home_dir() -> Option<PathBuf> {
+    env_home_dir().or_else(dirs::home_dir)
+}
+
+/// The homes that may hold account files: the selected home, then the OS
+/// profile when it is another folder, as on Windows when `HOME` names one.
+pub fn account_home_dirs() -> Vec<PathBuf> {
+    let selected = env_home_dir();
+    let profile = dirs::home_dir().filter(|home| Some(home) != selected.as_ref());
+    selected.into_iter().chain(profile).collect()
+}
+
+/// Where another tool's file or folder, such as `.aws/credentials`, is: in the
+/// first of `homes` that has it, else in the first home. Updates then reach
+/// the file the tool already has instead of leaving a second copy.
+pub fn account_file(homes: &[PathBuf], relative: &str) -> Option<PathBuf> {
+    let mut paths = homes.iter().map(|home| home.join(relative));
+    let selected = paths.next()?;
+    if selected.exists() {
+        return Some(selected);
+    }
+    paths.find(|path| path.exists()).or(Some(selected))
+}
+
 /// Hermes state root directory (same rule as CLI `--config-dir` / gateway data).
 ///
 /// If `config_dir_override` is set, that path is used; otherwise [`hermes_home`].
@@ -410,3 +608,7 @@ pub fn auth_json_override() -> Option<PathBuf> {
 #[cfg(test)]
 #[path = "paths_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "paths_sole_home_tests.rs"]
+mod sole_home_tests;

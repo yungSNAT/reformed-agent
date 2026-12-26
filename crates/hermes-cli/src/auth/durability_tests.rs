@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -162,14 +165,14 @@ async fn nous_refresh_saves_the_rotated_token_whatever_its_lifetime_field_holds(
             .await
             .unwrap_or_else(|e| panic!("case {case}: {e}"));
 
-        assert_eq!(state.refresh_token.as_deref(), Some(rotated.as_str()));
-        assert_eq!(state.access_token, format!("fixture-new-access-{case}"));
+        assert!(state.refresh_token.as_deref() == Some(rotated.as_str()));
+        assert!(state.access_token == format!("fixture-new-access-{case}"));
         assert_eq!(
             (state.expires_in, state.expires_at.as_deref()),
             (None, None),
             "case {case}"
         );
-        assert_eq!(saved_refresh_token(), Some(rotated));
+        assert!(saved_refresh_token() == Some(rotated));
     }
 
     let server = portal_answering(json!({
@@ -203,10 +206,7 @@ async fn nous_refresh_saves_the_rotated_token_before_a_bad_response_fails() {
         matches!(&result, Err(AgentError::AuthFailed(m)) if m.contains("missing access_token")),
         "{result:?}"
     );
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-rotated-refresh"));
 }
 
 // The save writes beside a linked store's target, so the probe must look there too.
@@ -244,10 +244,7 @@ async fn nous_refresh_saves_the_rotated_token_before_a_mistyped_field_fails() {
         matches!(&result, Err(AgentError::AuthFailed(m)) if m.contains("invalid Nous refresh response")),
         "{result:?}"
     );
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-rotated-refresh"));
 }
 
 fn add_provider(path: &Path, name: &str) -> Result<bool, AgentError> {
@@ -346,8 +343,8 @@ async fn nous_refresh_without_a_rotated_token_keeps_the_old_one_and_saves_nothin
         .await
         .unwrap();
 
-    assert_eq!(state.access_token, "fixture-new-access");
-    assert_eq!(state.refresh_token.as_deref(), Some("fixture-old-refresh"));
+    assert!(state.access_token == "fixture-new-access");
+    assert!(state.refresh_token.as_deref() == Some("fixture-old-refresh"));
     assert!(!tmp.path().join("auth.json").exists());
 }
 
@@ -384,10 +381,7 @@ async fn concurrent_nous_resolves_spend_one_refresh_token_once() {
 
     first.unwrap();
     second.unwrap();
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-rotated-refresh"));
 }
 
 #[tokio::test]
@@ -520,6 +514,7 @@ fn a_store_update_refuses_a_link_whose_target_folder_is_missing() {
 
 struct NotifyThenRespond {
     arrived: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
     response: ResponseTemplate,
 }
 
@@ -528,6 +523,14 @@ impl wiremock::Respond for NotifyThenRespond {
         if let Some(tx) = self.arrived.lock().unwrap().take() {
             let _ = tx.send(());
         }
+        // Blocks only the stub server's own thread. A send or a dropped sender releases it; the
+        // timeout only stops a hang.
+        if let Some(release) = &self.release {
+            let _ = release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
+        }
         self.response.clone()
     }
 }
@@ -535,10 +538,30 @@ impl wiremock::Respond for NotifyThenRespond {
 async fn delayed_nous_refresh_server(
     delay: Duration,
 ) -> (MockServer, tokio::sync::oneshot::Receiver<()>) {
+    nous_refresh_server(delay, None).await
+}
+
+/// The Portal answers the refresh only once the returned sender sends or drops.
+async fn held_nous_refresh_server() -> (
+    MockServer,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (release, held) = std::sync::mpsc::channel();
+    let (server, arrived) =
+        nous_refresh_server(Duration::ZERO, Some(std::sync::Mutex::new(held))).await;
+    (server, arrived, release)
+}
+
+async fn nous_refresh_server(
+    delay: Duration,
+    release: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+) -> (MockServer, tokio::sync::oneshot::Receiver<()>) {
     let server = MockServer::start().await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let responder = NotifyThenRespond {
         arrived: std::sync::Mutex::new(Some(tx)),
+        release,
         response: ResponseTemplate::new(200)
             .set_body_json(json!({
                 "access_token": super::tests::nous_test_jwt(
@@ -563,33 +586,30 @@ async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("auth.json");
     let _auth = AuthFile::at(&path).await;
-    let (server, arrived) = delayed_nous_refresh_server(Duration::from_millis(600)).await;
+    let (server, arrived, release) = held_nous_refresh_server().await;
     save_nous_auth_state(&nous_state(server.uri())).unwrap();
 
     let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
-    arrived.await.unwrap();
-    let started = Instant::now();
-    tokio::task::spawn_blocking(|| {
+    tokio::time::timeout(Duration::from_secs(10), arrived)
+        .await
+        .expect("Nous refresh did not reach the Portal stub")
+        .expect("Portal stub dropped the arrival signal");
+    // The Portal holds its answer until `release`, so a save that waits on the refresh never
+    // finishes; the timeout only turns that deadlock into a failure.
+    let save = tokio::task::spawn_blocking(|| {
         save_provider_auth_state("openai-codex", json!({"token": "codex-kept"})).unwrap();
-    })
-    .await
-    .unwrap();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(300),
-        "unrelated save blocked on Nous HTTP refresh ({elapsed:?})"
-    );
+    });
+    tokio::time::timeout(Duration::from_secs(10), save)
+        .await
+        .expect("unrelated save blocked on Nous HTTP refresh")
+        .unwrap();
+    assert!(!refresh.is_finished(), "the Nous refresh was not held");
+    release.send(()).unwrap();
 
     refresh.await.unwrap().unwrap();
     let providers = load_auth_store(&path).unwrap().providers;
-    assert_eq!(
-        providers["openai-codex"]["token"].as_str(),
-        Some("codex-kept")
-    );
-    assert_eq!(
-        providers["nous"]["refresh_token"].as_str(),
-        Some("fixture-rotated-refresh")
-    );
+    assert!(providers["openai-codex"]["token"].as_str() == Some("codex-kept"));
+    assert!(providers["nous"]["refresh_token"].as_str() == Some("fixture-rotated-refresh"));
     assert!(clear_provider_auth_state("openai-codex").unwrap());
 }
 
@@ -628,10 +648,7 @@ async fn save_nous_waits_for_an_in_flight_nous_http_refresh_and_wins() {
     save_nous_auth_state_async(&newer).await.unwrap();
     refresh.await.unwrap().unwrap();
 
-    assert_eq!(
-        saved_refresh_token().as_deref(),
-        Some("fixture-newer-login-refresh")
-    );
+    assert!(saved_refresh_token().as_deref() == Some("fixture-newer-login-refresh"));
 }
 
 #[tokio::test]
@@ -691,10 +708,7 @@ fn async_nous_save_does_not_starve_a_single_blocking_thread_during_refresh() {
                 .expect("single blocking thread starved");
         saved.unwrap();
         refresh.await.unwrap().unwrap();
-        assert_eq!(
-            saved_refresh_token().as_deref(),
-            Some("fixture-single-pool-refresh")
-        );
+        assert!(saved_refresh_token().as_deref() == Some("fixture-single-pool-refresh"));
     });
 }
 

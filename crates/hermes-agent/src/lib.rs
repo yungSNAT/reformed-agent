@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-agent
 //!
 //! Core agent loop engine — orchestrates LLM calls, tool execution, and
 //! context management into a fully autonomous loop that runs until the
 //! model finishes naturally or the turn budget is exhausted.
 
+mod account_files;
 pub mod agent_loop;
 pub mod api_bridge;
 pub mod auxiliary_builder;
@@ -24,6 +28,7 @@ pub mod handoff;
 pub mod honcho_provider;
 pub mod interrupt;
 pub mod local_backends;
+pub mod local_policy;
 pub mod lsp_context;
 pub mod memory_manager;
 pub mod memory_plugins;
@@ -65,16 +70,18 @@ pub use context::{
 };
 
 // Re-export budget enforcement
-pub use budget::{check_aggregate_budget, enforce_budget, truncate_result};
+pub use budget::{
+    check_aggregate_budget, enforce_budget, enforce_budget_for_calls, truncate_result,
+};
 
 // Re-export LLM providers
 pub use api_bridge::CodexProvider;
 pub use auxiliary_builder::{
-    build_auxiliary_client_with_main_runtime, build_default_auxiliary_client, AuxiliaryMainRuntime,
-    AuxiliaryWiringSummary,
+    build_auxiliary_client_with_main_runtime, build_auxiliary_client_with_provider,
+    build_default_auxiliary_client, AuxiliaryMainRuntime, AuxiliaryWiringSummary,
 };
 pub use bedrock::BedrockProvider;
-pub use hermes_intelligence::auxiliary::AuxiliaryConfig;
+pub use hermes_intelligence::auxiliary::{AuxiliaryClient, AuxiliaryConfig};
 pub use oneshot::{
     render_template as render_oneshot_template, run_oneshot_with_client, strip_wrapping_code_fence,
     truncate_template_text, OneShotError, OneShotRequest,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `hermes [--profile P] gateway ensure --json`, the command upstream Hermes Desktop v0.23.2
 //! runs to start or find its local backend (apps/desktop/electron/local-gateway.ts), with
 //! upstream's verdict, exit codes and `gateway run` owner (hermes_cli/gateway_runtime_cli.py).
@@ -123,6 +126,95 @@ fn ensure_starts_one_gateway_run_owner_and_then_attaches_to_it() {
     assert!(
         !home.join("gateway.sock").exists(),
         "the owner removed its socket"
+    );
+}
+
+#[tokio::test]
+async fn child_readiness_uses_the_launch_token_even_if_the_profile_replaces_it() {
+    let (_dir, home) = private_root();
+    std::fs::write(home.join(".env"), "REFORMED_SUPERVISOR_TOKEN=profile\n").unwrap();
+    let mut cmd = tokio::process::Command::new(cargo_bin("reformed"));
+    cmd.env("HERMES_HOME", &home)
+        .env("REFORMED_SUPERVISOR_TOKEN", "launch")
+        .args(["gateway", "run"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success());
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(out
+        .lines()
+        .any(|s| s == r#"{"ready":true,"token":"launch"}"#));
+    assert!(!home.join("gateway.pid").exists());
+}
+
+#[tokio::test]
+async fn failed_supervisor_startup_withdraws_the_gateway_pid() {
+    let (_dir, home) = private_root();
+    // Profile settings alone must not switch this process into child mode.
+    std::fs::write(home.join(".env"), "REFORMED_SUPERVISOR_TOKEN=profile\n").unwrap();
+    std::fs::write(home.join("profiles"), "not a directory").unwrap();
+    std::fs::write(
+        home.join("config.yaml"),
+        "gateway:\n  multiplex_profiles: true\n",
+    )
+    .unwrap();
+    let mut cmd = tokio::process::Command::new(cargo_bin("reformed"));
+    cmd.env("HERMES_HOME", &home)
+        .env_remove("REFORMED_SUPERVISOR_TOKEN")
+        .args(["gateway", "run"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Multi-profile gateway"));
+    assert!(!home.join("gateway.pid").exists());
+    assert!(!home.join("gateway.children.json").exists());
+}
+
+#[test]
+fn a_parked_profile_reports_its_real_supervisor_until_gateway_stop() {
+    let (_dir, home) = private_root();
+    let _owner = Owner(home.clone());
+    let work = home.join("profiles/work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(
+        home.join("config.yaml"),
+        "gateway:\n  multiplex_profiles: true\n",
+    )
+    .unwrap();
+    std::fs::write(work.join("config.yaml"), "{}\n").unwrap();
+    std::fs::write(work.join("gateway.parked"), "").unwrap();
+    let ready = hermes(&home, &["gateway", "ensure", "--json"]);
+    assert!(ready.status.success(), "{ready:?}");
+    let pid = lock_pid(&home);
+    let path = home.join("gateway.children.json");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = hermes(&work, &["gateway", "status"]);
+        let out = String::from_utf8_lossy(&status.stdout);
+        if status.status.success() && out.contains(&format!("(PID {pid}): parked")) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{status:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(path.is_file());
+    let stop = hermes(&home, &["gateway", "stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while path.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !path.exists(),
+        "gateway stop should withdraw the child list"
     );
 }
 

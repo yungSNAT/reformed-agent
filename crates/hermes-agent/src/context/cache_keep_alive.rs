@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Keep-alive requests that hold an idle session's cached prompt prefix.
 //!
 //! Off unless `prompt_caching.keep_alive.max_pings` is above 0: each

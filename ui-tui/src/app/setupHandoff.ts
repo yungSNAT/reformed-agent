@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { RunExternalProcess } from '@hermes/ink'
 
 import type { SetupStatusResponse } from '../gatewayTypes.js'

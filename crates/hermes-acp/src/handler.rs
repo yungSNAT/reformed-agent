@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Full ACP request handler that implements the ACP protocol methods.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +22,6 @@ use hermes_mcp::{
 use hermes_tools::ToolRegistry;
 use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
-use url::Url;
 
 use crate::auth::{
     build_auth_methods_for_provider, detect_provider, TERMINAL_SETUP_AUTH_METHOD_ID,
@@ -30,6 +32,9 @@ use crate::protocol::*;
 use crate::session::{
     QueuedOrFinished, SessionManager, SessionMetaUpdate, SessionPhase, SessionState, TurnStart,
 };
+
+mod file_uri;
+use file_uri::path_from_file_uri;
 
 mod session_meta;
 use session_meta::session_meta_from_params;

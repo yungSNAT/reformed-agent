@@ -1,12 +1,13 @@
 ---
-title: "Macos Computer Use"
-sidebar_label: "Macos Computer Use"
+title: "macOS Computer Use"
+sidebar_label: "macOS Computer Use"
 description: "Drive the macOS desktop in the background — screenshots, mouse, keyboard, scroll, drag — without stealing the user's cursor, keyboard focus, or Space"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Macos Computer Use
+# macOS Computer Use
 
 Drive the macOS desktop in the background — screenshots, mouse, keyboard,
 scroll, drag — without stealing the user's cursor, keyboard focus, or
@@ -15,7 +16,7 @@ Space. Works with any tool-capable model. Load this skill whenever the
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/macos-computer-use` |
@@ -32,7 +33,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# macOS Computer Use (universal, any-model)
+## macOS Computer Use (universal, any-model)
 
 You have a `computer_use` tool that drives the Mac in the **background**.
 Your actions do NOT move the user's cursor, steal keyboard focus, or switch

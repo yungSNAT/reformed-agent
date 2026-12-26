@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The browser-hosted Desktop (Webapp) on the local runtime's own listener (upstream
 //! gateway/webapp_listener.py and hermes_cli/web_routers/webapp.py at v0.23.2).
 //!
@@ -23,7 +26,6 @@ pub mod routes;
 pub mod assets;
 #[cfg(unix)]
 pub mod credential;
-#[cfg(unix)]
 pub mod handoff;
 #[cfg(unix)]
 pub mod settings;

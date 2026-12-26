@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     group_has_exited_in, group_has_exited_with, hidden_pid_blocks_group_exit, parse_proc_stat,
     proc_stat_live_in_group, proc_stats, proc_stats_in, read_getpgid, unreadable_stat, ProcStat,
@@ -316,10 +319,10 @@ fn proc_stats_fails_closed_on_a_stat_it_cannot_parse() {
 /// A remembered session with no process left in it is forgotten, and
 /// the tree reads as ended.
 #[test]
-fn signal_sessions_forgets_a_session_with_no_live_member() {
+fn a_rescan_forgets_a_session_with_no_live_member() {
     let tree = tree_of(libc::pid_t::MAX);
     track(&tree, libc::pid_t::MAX);
-    tree.signal_sessions(0);
+    tree.remember_sessions();
     assert!(tracked(&tree).is_empty());
     assert!(tree.sessions_ended());
 }

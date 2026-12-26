@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """SimpleX Chat platform adapter (Hermes plugin).
 
 Connects to a simplex-chat daemon running in WebSocket mode.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `llm.oneshot`: one stateless model call outside any conversation, as the desktop asks for a
 //! commit message or a project idea. Nothing is saved and no session changes.
 //!
@@ -66,13 +69,17 @@ fn oneshot(req: Request) -> Reply {
         // The key a turn on this model would send: one saved, reloaded or disconnected since
         // start-up included.
         let config = req.chat.turn_config(&model).map_err(failed)?;
-        let provider = hermes_provider_runtime::build_provider(&config, &model);
+        let cloud =
+            super::cloud_policy::for_call(&config, &model).map_err(|(_, error)| failed(error))?;
+        let provider =
+            hermes_provider_runtime::build_provider_with_policy(&config, &model, None, cloud);
         let call = provider.chat_completion(
             &messages,
             &[],
             Some(max_tokens),
             Some(temperature),
-            Some(&model),
+            // The provider was built with the model's wire name; `model` may carry a prefix.
+            None,
             None,
         );
         let response = tokio::time::timeout(TIMEOUT, call)

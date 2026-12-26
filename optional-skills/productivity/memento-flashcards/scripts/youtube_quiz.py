@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Fetch YouTube transcripts for Memento quiz generation.
 
 Requires: pip install youtube-transcript-api
@@ -27,7 +30,7 @@ def _normalize_segments(segments: list) -> str:
 
 def cmd_fetch(args: argparse.Namespace) -> None:
     try:
-        import youtube_transcript_api  # noqa: F811
+        import youtube_transcript_api
     except ImportError:
         _out({
             "ok": False,
@@ -39,24 +42,20 @@ def cmd_fetch(args: argparse.Namespace) -> None:
     video_id = args.video_id
     languages = ["en", "en-US", "en-GB", "en-CA", "en-AU"]
 
-    api = youtube_transcript_api.YouTubeTranscriptApi()
     try:
+        api = youtube_transcript_api.YouTubeTranscriptApi()
         raw = api.fetch(video_id, languages=languages)
+        segments = raw.to_raw_data() if hasattr(raw, "to_raw_data") else raw
+        text = _normalize_segments(segments)
     except Exception as exc:
-        error_type = type(exc).__name__
         _out({
             "ok": False,
             "error": "transcript_unavailable",
-            "error_type": error_type,
-            "message": f"Could not fetch transcript for {video_id}: {exc}",
+            "error_type": type(exc).__name__,
+            "message": "Could not fetch the transcript.",
         })
-        sys.exit(1)
+        raise SystemExit(1) from exc
 
-    segments = raw
-    if hasattr(raw, "to_raw_data"):
-        segments = raw.to_raw_data()
-
-    text = _normalize_segments(segments)
     if not text:
         _out({
             "ok": False,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn acp_mcp_servers_param_that_is_not_an_array_is_ignored() {
     let params = json!({"mcp_servers": {"name": "files", "command": "/bin/mcp"}});
@@ -136,11 +139,6 @@ fn prompt_executor_default_steer_declines_guidance() {
         EchoPromptExecutor.steer_prompt(&session, "go left"),
         Ok(false)
     );
-}
-
-#[test]
-fn path_from_file_uri_handles_root_file_uri() {
-    assert_eq!(path_from_file_uri("file:///"), Some(PathBuf::from("/")));
 }
 
 #[tokio::test]

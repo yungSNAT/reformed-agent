@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { atom } from 'nanostores'
 
 import type { SpawnTreeLoadResponse } from '../gatewayTypes.js'
@@ -25,9 +28,7 @@ export const $spawnHistory = atom<SpawnSnapshot[]>([])
 export const $spawnDiff = atom<null | SpawnDiffPair>(null)
 
 export const getSpawnHistory = () => $spawnHistory.get()
-export const getSpawnDiff = () => $spawnDiff.get()
 
-export const clearSpawnHistory = () => $spawnHistory.set([])
 export const clearDiffPair = () => $spawnDiff.set(null)
 export const setDiffPair = (pair: SpawnDiffPair) => $spawnDiff.set(pair)
 

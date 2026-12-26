@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Serialize [`RunRecord`](crate::result::RunRecord) to disk for CI artifacts and baselines.
 //!
 //! Parquet / historical diff (`hermes bench compare`) can build on the same JSON.
@@ -5,12 +8,12 @@
 use std::fs;
 use std::path::Path;
 
-use crate::error::EvalResult;
+use crate::error::EvalError;
 use crate::result::RunRecord;
 
 /// Persists evaluation results (implementations may add compression or uploads).
 pub trait Reporter: Send + Sync {
-    fn write_run(&self, record: &RunRecord, path: &Path) -> EvalResult<()>;
+    fn write_run(&self, record: &RunRecord, path: &Path) -> Result<(), EvalError>;
 }
 
 /// Pretty JSON, one file per run (e.g. `evals/run-2026-04-17.json`).
@@ -18,7 +21,7 @@ pub trait Reporter: Send + Sync {
 pub struct JsonReporter;
 
 impl Reporter for JsonReporter {
-    fn write_run(&self, record: &RunRecord, path: &Path) -> EvalResult<()> {
+    fn write_run(&self, record: &RunRecord, path: &Path) -> Result<(), EvalError> {
         let bytes = serde_json::to_vec_pretty(record)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

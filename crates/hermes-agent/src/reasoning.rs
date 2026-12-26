@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Reasoning content parser (Requirement 2.7).
 //!
 //! Extracts reasoning / chain-of-thought content from LLM responses that
@@ -23,7 +26,7 @@ use serde_json::Value;
 /// 5. `message.reasoning` — nested inside a `message` object
 ///
 /// Returns `None` if no reasoning content is found.
-fn extract_reasoning_from_obj(obj: &Value) -> Option<String> {
+pub(crate) fn extract_reasoning_from_obj(obj: &Value) -> Option<String> {
     for key in ["reasoning_content", "reasoning"] {
         if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
             if !s.is_empty() {

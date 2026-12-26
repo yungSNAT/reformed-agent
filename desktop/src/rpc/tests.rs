@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! End-to-end loopback WebSocket JSON-RPC client tests.
 
 use std::net::IpAddr;
@@ -27,6 +30,12 @@ use super::resolve_loopback_target;
 fn test_token() -> GatewayToken {
     GatewayToken::bearer("0123456789abcdef0123456789abcdef".to_owned())
         .expect("synthetic test token must validate")
+}
+
+async fn recv_within(events: &mut tokio::sync::mpsc::Receiver<RpcEvent>) -> Option<RpcEvent> {
+    tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("timed out waiting for rpc event")
 }
 
 #[tokio::test]
@@ -69,7 +78,7 @@ async fn connects_authenticates_and_multiplexes_rpc_requests() {
 
     client.close();
     assert!(matches!(
-        events.recv().await,
+        recv_within(&mut events).await,
         Some(RpcEvent::Disconnected { .. })
     ));
     assert_eq!(
@@ -100,7 +109,7 @@ async fn streams_assistant_turn_notifications_in_order() {
 
     let mut seen_kinds = Vec::new();
     for _ in 0..5 {
-        let Some(RpcEvent::Notification(note)) = events.recv().await else {
+        let Some(RpcEvent::Notification(note)) = recv_within(&mut events).await else {
             panic!("expected streamed gateway notification");
         };
         seen_kinds.push(note.kind);
@@ -144,12 +153,17 @@ async fn rejects_non_loopback_and_unauthenticated_servers() {
         .await
         .err()
         .expect("missing token must be HTTP 401");
-    assert_eq!(refused, RpcError::Connect("HTTP 401".to_owned()));
+    assert_eq!(
+        refused,
+        RpcError::Connect("it refused, with the code HTTP 401".to_owned())
+    );
 
     let missing_proto = Response::new(None);
     assert_eq!(
         verify_negotiated_protocol(&missing_proto),
-        Err(RpcError::Protocol("subprotocol not negotiated"))
+        Err(RpcError::Protocol(
+            "the gateway does not work with this version of the app"
+        ))
     );
 }
 
@@ -167,7 +181,7 @@ async fn ticket_dial_fails_closed_without_subprotocol() {
     assert!(
         ticket_err
             .to_string()
-            .contains("subprotocol not negotiated"),
+            .contains("the gateway does not work with this version of the app"),
         "got: {ticket_err}"
     );
 }
@@ -175,10 +189,16 @@ async fn ticket_dial_fails_closed_without_subprotocol() {
 #[tokio::test]
 async fn rejects_invalid_handshake_ready_frames_and_handshake_timeout() {
     for (behavior, expected_msg) in [
-        (MockBehavior::WrongSubprotocol, "subprotocol not negotiated"),
-        (MockBehavior::SharedFalseAuthority, "missing gateway.ready"),
-        (MockBehavior::WrongReady, "missing gateway.ready"),
-        (MockBehavior::BinaryReady, "expected text gateway.ready"),
+        (
+            MockBehavior::WrongSubprotocol,
+            "the gateway does not work with this version of the app",
+        ),
+        (
+            MockBehavior::SharedFalseAuthority,
+            "did not say that it was ready",
+        ),
+        (MockBehavior::WrongReady, "did not say that it was ready"),
+        (MockBehavior::BinaryReady, "first message is not text"),
     ] {
         let srv = MockGateway::start(behavior, None, SetupMode::Ready, false).await;
         let tgt = resolve_loopback_target(&srv.url).expect("target");
@@ -229,8 +249,10 @@ async fn enforces_frame_size_and_binary_frame_rejection() {
     let (_client, mut over_events, _) = RpcClient::connect(&over_tgt, None, small_cfg)
         .await
         .expect("ready frame fits within 512 bytes");
-    let disc = over_events.recv().await.expect("disconnect event");
-    assert!(matches!(disc, RpcEvent::Disconnected { reason } if reason.contains("maximum size")));
+    let disc = recv_within(&mut over_events)
+        .await
+        .expect("disconnect event");
+    assert!(matches!(disc, RpcEvent::Disconnected { reason } if reason.contains("too large")));
 
     let srv = MockGateway::start(MockBehavior::Standard, None, SetupMode::Ready, false).await;
     let tgt = resolve_loopback_target(&srv.url).expect("target");
@@ -243,9 +265,9 @@ async fn enforces_frame_size_and_binary_frame_rejection() {
         .expect_err("binary frame must terminate connection");
     assert!(matches!(
         binary_err,
-        RpcError::Protocol("unexpected non-text frame")
+        RpcError::Protocol("it is not in the expected form")
     ));
-    let _ = events.recv().await;
+    let _ = recv_within(&mut events).await;
 }
 
 #[tokio::test]
@@ -271,23 +293,26 @@ async fn enforces_pending_limit_pruning_and_request_timeout() {
         .expect_err("second concurrent request exceeds max_pending=1");
     assert!(matches!(
         busy_err,
-        RpcError::Protocol("too many pending requests")
+        RpcError::Protocol("too many requests are waiting")
     ));
     assert_eq!(slow_task.await.expect("join"), Err(RpcError::Timeout));
 
     // Immediately reuse the slot while slow_task's entry is still in `pending` with a closed waiter.
     let _ = client.request::<Value>("setup.status", Value::Null).await;
     client.close();
-    let _ = events.recv().await;
+    let _ = recv_within(&mut events).await;
 }
 
 #[tokio::test]
 async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind ephemeral port");
-    let unused_port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let unused_port = reserved.local_addr().expect("addr").port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let dead_tgt =
         resolve_loopback_target(&format!("ws://127.0.0.1:{unused_port}/api/ws")).expect("target");
     assert!(matches!(
@@ -307,7 +332,7 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
         Err(RpcError::Closed)
     );
     assert!(matches!(
-        ev_drop.recv().await,
+        recv_within(&mut ev_drop).await,
         Some(RpcEvent::Disconnected { .. })
     ));
 
@@ -321,7 +346,7 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
         Err(RpcError::Closed)
     );
     assert!(matches!(
-        ev_close.recv().await,
+        recv_within(&mut ev_close).await,
         Some(RpcEvent::Disconnected { .. })
     ));
 
@@ -330,7 +355,10 @@ async fn handles_refused_port_close_frame_dropped_socket_and_ws_mapping() {
             tokio_tungstenite::tungstenite::error::SubProtocolError::NoSubProtocol,
         ),
     ));
-    assert_eq!(mapped, RpcError::Protocol("subprotocol not negotiated"));
+    assert_eq!(
+        mapped,
+        RpcError::Protocol("the gateway does not work with this version of the app")
+    );
 }
 
 #[tokio::test]
@@ -371,7 +399,7 @@ async fn connects_to_shared_token_mode_gateway() {
         Err(RpcError::Rpc { code: 4000, .. })
     ));
     shared_client.close();
-    let _ = shared_events.recv().await;
+    let _ = recv_within(&mut shared_events).await;
 }
 
 #[tokio::test]
@@ -390,7 +418,9 @@ async fn connects_to_ticket_mode_gateway_and_rejects_query_token() {
         RpcClient::connect(&ticket_tgt, Some(&bearer), RpcConfig::default())
             .await
             .err(),
-        Some(RpcError::Connect("HTTP 401".to_owned()))
+        Some(RpcError::Connect(
+            "it refused, with the code HTTP 401".to_owned()
+        ))
     );
     let ticket = GatewayToken::ticket(ticket_str).expect("ticket");
     let (ticket_client, mut ticket_events, ticket_epoch) =
@@ -401,5 +431,5 @@ async fn connects_to_ticket_mode_gateway_and_rejects_query_token() {
     assert!(ticket_client.has_session_authority());
     assert_eq!(ticket_client.protocol_name(), "hermes-gateway-v1");
     ticket_client.close();
-    let _ = ticket_events.recv().await;
+    let _ = recv_within(&mut ticket_events).await;
 }

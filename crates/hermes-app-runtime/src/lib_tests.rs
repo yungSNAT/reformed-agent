@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +179,15 @@ mod tests {
         cfg.delegation.max_spawn_depth = Some(0);
         let agent_cfg = build_agent_config(&cfg, "openai:gpt-4o");
         assert_eq!(agent_cfg.max_delegate_depth, 1);
+    }
+
+    #[test]
+    fn test_build_agent_config_maps_delegation_max_iterations() {
+        let mut cfg = GatewayConfig::default();
+        assert_eq!(build_agent_config(&cfg, "openai:gpt-4o").delegation_max_iterations, None);
+        cfg.delegation.max_iterations = Some(40);
+        let agent_cfg = build_agent_config(&cfg, "openai:gpt-4o");
+        assert_eq!(agent_cfg.delegation_max_iterations, Some(40));
     }
 
     #[test]
@@ -1004,6 +1016,35 @@ mod tests {
             blank.extra_body,
             Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
         );
+    }
+
+    #[test]
+    fn a_turns_effort_replaces_the_configured_reasoning_object() {
+        for configured in [
+            serde_json::json!({"enabled": false, "exclude": true}),
+            serde_json::json!({"effort": "low", "exclude": true}),
+            serde_json::json!({"max_tokens": 2000, "exclude": true}),
+        ] {
+            let mut config = GatewayConfig::default();
+            config.llm_providers.insert(
+                "openrouter".to_string(),
+                hermes_config::LlmProviderConfig {
+                    extra_body: Some(serde_json::json!({"reasoning": configured.clone()})),
+                    ..Default::default()
+                },
+            );
+            let sent = |effort: Option<&str>| {
+                build_agent_config_with_reasoning(&config, "openrouter:openai/gpt-5.4", effort)
+                    .extra_body
+                    .unwrap()["reasoning"]
+                    .clone()
+            };
+            assert_eq!(
+                sent(Some("high")),
+                serde_json::json!({"effort": "high", "exclude": true})
+            );
+            assert_eq!(sent(None), configured);
+        }
     }
 
     #[test]

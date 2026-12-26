@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict Webhook V2, pinned-scheme authentication, and HTTP header/framing parser.
 
 use std::collections::HashMap;

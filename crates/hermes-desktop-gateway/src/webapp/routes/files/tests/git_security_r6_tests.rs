@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The version probe runs only inside the applied sandbox, after every runtime object pinned and
 //! parsed; an overlay mount near the repository, a refused folder, a runtime object or a served
 //! path refuses before any read.

@@ -10,13 +10,11 @@
 <div align="center">
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
-[![rust: 1.99.1](.github/assets/badges/rust.svg)](./rust-toolchain.toml) [![licence: MIT](.github/assets/badges/licence.svg)](#许可证)
+[![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#许可证)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md)
-
-[安装](#安装) · [验证下载文件](#验证下载文件)
 
 </div>
 
@@ -37,16 +35,14 @@ Reformed Agent 是基于 Hermes Agent 的 Rust 优先自主代理运行时，可
 
 ### 预编译二进制文件
 
-使用指定版本的命令[核对安装脚本的 SHA-256 校验值](./README_QUICKSTART.md#install-the-cli)，或在解压前[验证下载的压缩包](#验证下载文件)。
-
-Linux（`x86_64`、`aarch64`、硬浮点 `armv7`、`i686` 和 `riscv64`）及 macOS（`x86_64` 和 `aarch64`）
+Linux 和 macOS（`x86_64`、`aarch64`）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
-Windows（`x86_64`、`aarch64` 和 `i686`，PowerShell）
+Windows（`x86_64`，PowerShell）：
 
 ```powershell
 irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
@@ -62,7 +58,7 @@ curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/r
 brew install local/reformed/reformed-agent
 ```
 
-当前版本为 Debian、Ubuntu、Fedora 和 Rocky Linux 提供 `x86_64` 和 `aarch64` 架构的 `.deb` 和 `.rpm` 包。软件包会将 `reformed` 安装到 `/usr/bin`。请以管理员身份使用系统包管理器安装。
+Debian、Ubuntu、Fedora 和 Rocky Linux（`x86_64`、`aarch64`）：从 v0.22.0 之后的第一个版本起，每个版本还会为每种架构提供 `.deb` 和 `.rpm` 包（v0.22.0 本身没有）。它们会把 `reformed` 安装到 `/usr/bin`，请使用系统包管理器（具备管理员权限）安装：
 
 ```bash
 dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
@@ -71,25 +67,21 @@ rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 
 `x86_64` 包使用静态 musl 构建，可安装在任何 glibc 系统上；`aarch64` 包使用 glibc 构建，需要 glibc 2.39 或更高版本。安装前请先用 `SHA256SUMS` 校验文件。卸载命令为 `dpkg --purge reformed-agent` 或 `rpm -e reformed-agent`。这些包不运行任何脚本。
 
-### 验证下载文件
+**校验与签名。** `install.sh` 和 [`scripts/install.ps1`](./scripts/install.ps1) 在解包前会用发布中的 `SHA256SUMS` 校验文件；如果 `PATH` 中有 `cosign`，还会校验 `SHA256SUMS` 的签名。v0.22.0 之后的版本使用 cosign 3 签名，请用 cosign 3.0 或更高版本校验。设置 `HERMES_REQUIRE_SIGNATURE=true` 后，无法通过这种方式校验的安装会被拒绝。`install.sh` 会拒绝低于 3.1.3 的 cosign（2.x 系列为低于 2.6.5），因为旧版本可能接受伪造的签名包。
 
-验证当前版本的构建来源时，请将示例中的文件名换成下载的压缩包名称。此命令会核对仓库和签署来源证明的发布工作流。
-
-```bash
-gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent --signer-workflow yungSNAT/reformed-agent/.github/workflows/release.yml
-```
-
-**校验与签名。** `install.sh` 和 [`scripts/install.ps1`](./scripts/install.ps1) 在解包前会用发布中的 `SHA256SUMS` 校验文件；如果 `PATH` 中有 `cosign`，还会校验 `SHA256SUMS` 的签名。v0.22.0 之后的版本使用 cosign 3 签名，请用 cosign 3.1.3 或更高版本校验。设置 `HERMES_REQUIRE_SIGNATURE=true` 后，无法通过这种方式校验的安装会被拒绝。`install.sh` 会拒绝低于 3.1.3 的 cosign（2.x 系列为低于 2.6.5），因为旧版本可能接受伪造的签名包。
-
-### 安装的命令与更新
-
-安装程序和 Homebrew 安装的命令是 `reformed`，默认主目录为 `~/.reformed-agent`。
+在启用新名称的第一个版本发布之前，安装程序和 Homebrew 会把 v0.22.0 的二进制文件以 `reformed` 为名安装；它仍使用 v0.22.0 的主目录 `~/.hermes-agent-ultra` 和欢迎界面。
 
 **原地更新。** 在 Linux 或 macOS 上运行 `reformed update --apply`。它只安装由 `yungSNAT/reformed-agent` 发布工作流签名的版本，需要 `PATH` 中有 cosign 3.1.3 或更高版本（2.x 系列为 2.6.5 或更高版本），并把旧二进制文件保留为 `reformed.previous`。它会拒绝预发布版本、降级和主版本变更，也不会更新由 Homebrew、Nix、cargo 或系统包管理器安装的副本，且不支持 Windows；这些情况请使用安装程序或包管理器。只运行 `reformed update` 时，仅报告是否有新版本。
 
+每个发布压缩包都附带构建来源证明。v0.22.0 的 Linux 压缩包名为 `hermes-linux-x86_64.tar.gz`，启用新名称后为 `reformed-agent-linux-x86_64.tar.gz`：
+
+```bash
+gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
+```
+
 ### 容器镜像
 
-Linux 镜像支持 `amd64`、`arm64`、`arm/v7`、`386` 和 `riscv64`。镜像基于 Debian 13，内含 `sh`、`bash` 和 `git`。`<version>` 是不带 `v` 的版本号，`latest` 指向最高的稳定版本。镜像以用户 10000 运行，配置档案保存在 `/data`。使用绑定挂载时请加上 `--user "$(id -u):$(id -g)"`。
+v0.23.1 之后的版本还会发布 Linux 镜像（`amd64`、`arm64`），基于 Debian 13，内含 `sh`、`bash` 和 `git`。`<version>` 是不带 `v` 的版本号，`latest` 指向最高的稳定版本。镜像以用户 10000 运行，配置档案保存在 `/data`；使用绑定挂载时请加上 `--user "$(id -u):$(id -g)"`。
 
 ```bash
 docker run --rm ghcr.io/yungsnat/reformed-agent:<version> --version
@@ -240,10 +232,10 @@ reformed import-agent codex --apply          # the same for Codex
 
 ## 参与贡献
 
-本地 CI 定义开发和发布所需的检查，GitHub Actions 在托管环境中执行这些检查。以下命令适用于 Linux、macOS 和 Windows。在 Windows 上，请先安装 Git Bash 和 Python 3，再用 PowerShell 7 执行以下命令。
+仓库本地 CI 是开发和发布的权威门禁；GitHub Actions 只是它的托管镜像。请在 Linux 上运行（不支持 Windows）：
 
-```text
-cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
+```bash
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ```
 
 对等性治理测试使用 pytest 9.2.0；如果该环境的 Python 不是 `python3`，请设置 `PARITY_PYTHON`。Rust 工具链版本固定在 [`rust-toolchain.toml`](./rust-toolchain.toml) 中。开始之前请阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)，了解环境搭建、PR 要求、对等性规则和完整性门禁。欢迎在 [Discussions](https://github.com/yungSNAT/reformed-agent/discussions) 中提问和交流想法。
@@ -251,6 +243,8 @@ cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ## 许可证
 
 本项目以 MIT 许可证发布。见 [LICENSE](./LICENSE)、[NOTICE](./NOTICE) 和 [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md)。
+
+依据 MIT 许可证，软件的所有副本或实质性部分都须包含 [LICENSE](./LICENSE) 中的版权声明和许可声明。复用文件时，请查阅适用的单独许可证。建议保留源码文件头和 [NOTICE](./NOTICE) 中的上游署名，方便读者追溯原作者。
 
 ---
 

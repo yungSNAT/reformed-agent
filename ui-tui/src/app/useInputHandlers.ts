@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { forceRedraw, useInput } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
@@ -46,6 +49,7 @@ export function applyVoiceRecordResponse(
 export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
   const { actions, composer, gateway, terminal, voice, wheelStep } = ctx
   const { actions: cActions, refs: cRefs, state: cState } = composer
+  const { historyDraftRef } = cRefs
 
   const overlay = useStore($overlayState)
   const isBlocked = useStore($isBlocked)
@@ -150,7 +154,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
 
       if (cur === null) {
-        cRefs.historyDraftRef.current = cState.input
+        historyDraftRef.current = cState.input
       }
 
       const index = cur === null ? h.length - 1 : Math.max(0, cur - 1)
@@ -170,7 +174,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (next >= h.length) {
       cActions.setHistoryIdx(null)
-      cActions.setInput(cRefs.historyDraftRef.current)
+      cActions.setInput(historyDraftRef.current)
     } else {
       cActions.setHistoryIdx(next)
       cActions.setInput(h[next] ?? '')

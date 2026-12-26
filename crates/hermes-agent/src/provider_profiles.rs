@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native request-profile contracts for OpenAI-compatible providers.
 //!
 //! Upstream Python keeps this behavior in provider plugin profiles. Reformed Agent
@@ -12,6 +15,11 @@ use serde_json::{Map, Value};
 use sha2::Sha256;
 
 use crate::local_backends;
+
+mod minimax;
+
+pub(crate) use minimax::{apply_minimax_messages_reasoning, is_minimax_messages_base_url};
+pub use minimax::{is_minimax, is_minimax_china, minimax_entry};
 
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
 static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();
@@ -118,9 +126,15 @@ pub const GEMINI_OPENAI_BASE_URL: &str = "https://generativelanguage.googleapis.
 pub const DEFAULT_NOUS_INFERENCE_URL: &str = "https://inference-api.nousresearch.com/v1";
 pub const STEPFUN_BASE_URL: &str = "https://api.stepfun.ai/step_plan/v1";
 pub const QWEN_BASE_URL: &str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+pub const ALIBABA_CN_BASE_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 pub const ALIBABA_CODING_PLAN_BASE_URL: &str = "https://coding-intl.dashscope.aliyuncs.com/v1";
+pub const ALIBABA_TOKEN_PLAN_BASE_URL: &str =
+    "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1";
+pub const ALIBABA_TOKEN_PLAN_CN_BASE_URL: &str =
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 pub const GOOGLE_GEMINI_CLI_BASE_URL: &str = "cloudcode-pa://google";
 pub const AI_GATEWAY_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
+pub const MINIMAX_BASE_URL: &str = "https://api.minimax.io/anthropic";
 pub const MINIMAX_CN_BASE_URL: &str = "https://api.minimaxi.com/anthropic";
 pub const NOVITA_BASE_URL: &str = "https://api.novita.ai/openai/v1";
 pub const XAI_BASE_URL: &str = "https://api.x.ai/v1";
@@ -192,11 +206,17 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "kimi-coding-cn" | "kimi-cn" | "moonshot-cn" => Some("kimi-coding-cn"),
         "openrouter" | "or" => Some("openrouter"),
         "minimax" | "mini-max" | "minimax-cn" | "minimax_cn" | "minimax-china"
-        | "minimax-oauth" | "minimax_oauth" => Some("minimax"),
+        | "minimax-oauth" | "minimax_oauth" | "minimax-portal" | "minimax-global" => {
+            Some("minimax")
+        }
         "nous" | "nous-portal" | "nous-api" | "nous_api" | "nousapi" | "nous-portal-api" => {
             Some("nous")
         }
         "qwen" | "qwen-oauth" | "qwen-portal" | "qwen-cli" => Some("qwen-oauth"),
+        "alibaba" | "dashscope" | "alibaba-cloud" | "qwen-dashscope" | "aliyun" => Some("alibaba"),
+        "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => Some("alibaba-cn"),
+        "alibaba-token-plan" | "dashscope-token-plan" => Some("alibaba-token-plan"),
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => Some("alibaba-token-plan-cn"),
         "xiaomi" | "mimo" | "xiaomi-mimo" => Some("xiaomi"),
         "deepseek" => Some("deepseek"),
         "deepinfra" | "deep-infra" | "deepinfra-ai" => Some("deepinfra"),
@@ -279,8 +299,23 @@ pub fn profile_auth_type(profile: &str) -> Option<&'static str> {
     match canonical_provider_profile_id(profile)? {
         "nous" => Some("oauth_device_code"),
         "qwen-oauth" => Some("oauth_external"),
-        "nvidia" | "kimi-coding" | "kimi-coding-cn" | "openrouter" | "minimax" | "xiaomi"
-        | "deepinfra" | "fireworks" | "upstage" | "coreweave" | "together" | "reka" | "bf16"
+        "nvidia"
+        | "kimi-coding"
+        | "kimi-coding-cn"
+        | "openrouter"
+        | "minimax"
+        | "xiaomi"
+        | "alibaba"
+        | "alibaba-cn"
+        | "alibaba-token-plan"
+        | "alibaba-token-plan-cn"
+        | "deepinfra"
+        | "fireworks"
+        | "upstage"
+        | "coreweave"
+        | "together"
+        | "reka"
+        | "bf16"
         | "custom" => Some("api_key"),
         _ => None,
     }
@@ -295,6 +330,10 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
         "minimax" => Some("https://api.minimax.io/anthropic"),
         "nous" => Some("https://inference-api.nousresearch.com/v1"),
         "qwen-oauth" => Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+        "alibaba" => Some(QWEN_BASE_URL),
+        "alibaba-cn" => Some(ALIBABA_CN_BASE_URL),
+        "alibaba-token-plan" => Some(ALIBABA_TOKEN_PLAN_BASE_URL),
+        "alibaba-token-plan-cn" => Some(ALIBABA_TOKEN_PLAN_CN_BASE_URL),
         "xiaomi" => Some("https://api.xiaomimimo.com/v1"),
         "deepinfra" => Some(DEEPINFRA_BASE_URL),
         "fireworks" => Some(FIREWORKS_BASE_URL),
@@ -349,6 +388,26 @@ pub fn canonical_store_provider_id(provider: &str) -> Option<&'static str> {
     canonical_store_provider_id_normalized(&normalized)
 }
 
+const DASHSCOPE_RUNTIME_ALIASES: &[&str] = &[
+    "alibaba",
+    "alibaba-cn",
+    "alibaba-coding-plan",
+    "alibaba-token-plan",
+    "alibaba-token-plan-cn",
+    "dashscope",
+    "dashscope-cn",
+    "dashscope-token-plan",
+    "dashscope-token-plan-cn",
+    "alibaba-cloud",
+    "alibaba-cloud-cn",
+    "qwen-dashscope",
+    "aliyun",
+];
+
+fn is_dashscope_runtime_alias(provider: &str) -> bool {
+    DASHSCOPE_RUNTIME_ALIASES.contains(&provider)
+}
+
 /// Canonical runtime name for a provider alias, shared by the primary provider
 /// builder and the agent loop's runtime routes.
 pub fn normalize_runtime_provider_name(provider: &str) -> String {
@@ -366,8 +425,8 @@ pub fn normalize_runtime_provider_name(provider: &str) -> String {
         "azure" | "azure-ai-foundry" | "azure_ai_foundry" => "azure-foundry".to_string(),
         "step" | "step-plan" => "stepfun".to_string(),
         "moonshot" | "kimi-coding" | "kimi-coding-cn" => "kimi".to_string(),
-        "alibaba" | "alibaba-coding-plan" => "qwen".to_string(),
-        "minimax-cn" => "minimax".to_string(),
+        name if is_dashscope_runtime_alias(name) => "qwen".to_string(),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "minimax".to_string(),
         "novita-ai" | "novitaai" => "novita".to_string(),
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
         "aigateway" | "vercel" => "ai-gateway".to_string(),
@@ -405,7 +464,10 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
         return Some(url);
     }
     let env_var = match raw_provider.as_str() {
-        "minimax-cn" | "minimax_cn" => "MINIMAX_CN_BASE_URL",
+        "minimax-cn" | "minimax_cn" | "minimax-china" => "MINIMAX_CN_BASE_URL",
+        "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => "DASHSCOPE_CN_BASE_URL",
+        "alibaba-token-plan" | "dashscope-token-plan" => "ALIBABA_TOKEN_PLAN_BASE_URL",
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => "ALIBABA_TOKEN_PLAN_CN_BASE_URL",
         _ => match normalized_provider.as_str() {
             "openai" => "OPENAI_BASE_URL",
             "openai-codex" | "codex" => "HERMES_OPENAI_CODEX_BASE_URL",
@@ -457,14 +519,20 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "nous-api" | "nous_api" | "nousapi" | "nous-portal-api" => Some(DEFAULT_NOUS_INFERENCE_URL),
         "google-gemini-cli" | "gemini-cli" | "gemini-oauth" => Some(GOOGLE_GEMINI_CLI_BASE_URL),
         "gemini" | "google" | "google-gemini" | "google-ai-studio" => Some(GEMINI_OPENAI_BASE_URL),
-        "qwen" | "alibaba" => Some(QWEN_BASE_URL),
+        "qwen" | "alibaba" | "dashscope" | "alibaba-cloud" | "qwen-dashscope" | "aliyun" => {
+            Some(QWEN_BASE_URL)
+        }
+        "alibaba-cn" | "dashscope-cn" | "alibaba-cloud-cn" => Some(ALIBABA_CN_BASE_URL),
         "alibaba-coding-plan" => Some(ALIBABA_CODING_PLAN_BASE_URL),
+        "alibaba-token-plan" | "dashscope-token-plan" => Some(ALIBABA_TOKEN_PLAN_BASE_URL),
+        "alibaba-token-plan-cn" | "dashscope-token-plan-cn" => Some(ALIBABA_TOKEN_PLAN_CN_BASE_URL),
         "stepfun" | "step" | "step-plan" => Some(STEPFUN_BASE_URL),
         "ai-gateway" | "aigateway" | "vercel" => Some(AI_GATEWAY_BASE_URL),
         "kimi-coding" => Some(KIMI_CODE_BASE_URL),
         "kimi" | "moonshot" => Some(KIMI_LEGACY_BASE_URL),
         "kimi-coding-cn" => Some(KIMI_CN_BASE_URL),
-        "minimax-cn" | "minimax_cn" => Some(MINIMAX_CN_BASE_URL),
+        "minimax" | "minimax-oauth" => Some(MINIMAX_BASE_URL),
+        "minimax-cn" | "minimax_cn" | "minimax-china" => Some(MINIMAX_CN_BASE_URL),
         "novita" | "novita-ai" | "novitaai" => Some(NOVITA_BASE_URL),
         "xai" => Some(XAI_BASE_URL),
         "nvidia" => Some(NVIDIA_BASE_URL),
@@ -765,18 +833,21 @@ pub fn apply_profile_to_body(
         return;
     };
     match profile {
-        "kimi-coding" | "kimi-coding-cn" => apply_kimi_profile(body, extra_body),
+        "kimi-coding" | "kimi-coding-cn" => apply_kimi_profile(body, effective_model, extra_body),
         "minimax" => apply_minimax_profile(body, effective_model, base_url, extra_body),
         "openrouter" => apply_openrouter_profile(body, effective_model, extra_body),
         "nous" => apply_nous_profile(body, extra_body),
         "qwen-oauth" => apply_qwen_profile(body, extra_body),
+        "alibaba" | "alibaba-cn" | "alibaba-token-plan" | "alibaba-token-plan-cn" => {
+            apply_dashscope_profile(body, effective_model);
+        }
         "deepseek" => apply_deepseek_profile(body, effective_model, extra_body),
         "custom" => apply_custom_profile(body, extra_body),
         // A Reka model that declares no reasoning levels is sent none.
         "reka" if reka_model_declares_no_reasoning(effective_model) => {}
         // Otherwise Reka's top-level `reasoning_effort` follows DeepInfra's rules.
-        "deepinfra" | "reka" => apply_deepinfra_profile(body, extra_body),
-        "fireworks" => apply_fireworks_profile(body, extra_body),
+        "deepinfra" | "reka" => apply_deepinfra_profile(body, effective_model, extra_body),
+        "fireworks" => apply_fireworks_profile(body, effective_model, extra_body),
         "upstage" => apply_upstage_profile(body, effective_model, extra_body),
         "nvidia" => {}
         _ => {}
@@ -801,14 +872,108 @@ pub fn extra_headers_for_profile(
     }
 }
 
-fn apply_kimi_profile(body: &mut Value, extra_body: Option<&Value>) {
+/// Whether a stored `reasoning.enabled = false` turns reasoning off for `model`.
+/// `provider` is the runtime name, `model` the name the request carries and
+/// `base_url` the endpoint in use. False when the model always reasons, or when
+/// this client has no off switch to send that provider.
+pub fn can_turn_reasoning_off(provider: &str, model: &str, base_url: Option<&str>) -> bool {
+    match provider {
+        // The V3 models take no switch and have no thinking mode.
+        "deepseek" => {
+            let id = crate::model_normalize::normalize_for_deepseek(model);
+            is_deepseek_thinking_model(&id) || id.starts_with("deepseek-v3")
+        }
+        "kimi" => kimi_can_stop_thinking(model),
+        "minimax" | "minimax-oauth" => minimax::minimax_can_stop_thinking(model, base_url),
+        "openrouter" => !openrouter_always_reasons(model),
+        "deepinfra" | "fireworks" => !open_model_always_reasons(model),
+        "reka" => !open_model_always_reasons(model) && !reka_model_declares_no_reasoning(model),
+        // Solar reasons only when a request asks it to.
+        "upstage" => !model.to_ascii_lowercase().contains("syn-pro"),
+        "opencode-go" => {
+            let model = crate::provider::flat_model_name(model);
+            base_url.is_some_and(is_opencode_go_base_url)
+                && (kimi_can_stop_thinking(&model) || is_deepseek_thinking_model(&model))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn is_opencode_go_base_url(base_url: &str) -> bool {
+    base_url.to_ascii_lowercase().contains("opencode.ai/zen/go")
+}
+
+/// Kimi K2 models take `thinking: disabled`, apart from K2.7 and the K2 thinking
+/// models. K3 and the Kimi Code models document no way to turn thinking off, and
+/// K3.1 Pro refuses a request that tries.
+pub(crate) fn kimi_can_stop_thinking(model: &str) -> bool {
+    let id = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    id.starts_with("kimi-k2") && !id.contains("k2.7") && !id.contains("thinking")
+}
+
+/// gpt-oss and MiniMax M2 always reason; Fireworks refuses `none` for both.
+fn open_model_always_reasons(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.contains("gpt-oss") || model.contains("minimax-m2")
+}
+
+/// Models this client never asks OpenRouter to stop reasoning for: its catalogue
+/// marks them `reasoning.mandatory`. It marks others too, which this client does
+/// not read. Gemini 3 Flash and the Gemini 3.1 Flash models are optional there.
+fn openrouter_always_reasons(model: &str) -> bool {
+    let id = model.to_ascii_lowercase();
+    (openrouter_anthropic_reasoning_is_mandatory(model)
+        && !openrouter_claude_can_stop_reasoning(model))
+        || open_model_always_reasons(model)
+        || (id.contains("gemini-3")
+            && !id.contains("gemini-3-flash")
+            && !id.contains("gemini-3.1-flash"))
+}
+
+/// Claude models that take their effort as `verbosity` and that OpenRouter's
+/// catalogue lists with `reasoning.mandatory` false. Whole names, because
+/// `claude-opus-5.5` always reasons and `claude-opus-5` does not.
+fn openrouter_claude_can_stop_reasoning(model: &str) -> bool {
+    let id = model.trim().to_ascii_lowercase();
+    let id = id.strip_prefix("anthropic/").unwrap_or(&id);
+    matches!(
+        id.split(':').next().unwrap_or(id),
+        "claude-opus-4.6"
+            | "claude-opus-4.7"
+            | "claude-opus-4.8"
+            | "claude-opus-5"
+            | "claude-sonnet-4.6"
+            | "claude-sonnet-5"
+            | "claude-haiku-5.5"
+    )
+}
+
+/// Drops a stored `reasoning.enabled = false` from a body bound for a provider
+/// other than the one it was set for, which may refuse the field.
+pub(crate) fn drop_reasoning_off(extra_body: &mut Option<Value>) {
+    let Some(map) = extra_body.as_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    for key in ["reasoning", "reasoning_config"] {
+        if map.get(key).and_then(|cfg| cfg.get("enabled")) == Some(&Value::Bool(false)) {
+            map.remove(key);
+        }
+    }
+}
+
+fn apply_kimi_profile(body: &mut Value, effective_model: &str, extra_body: Option<&Value>) {
     remove_key(body, "temperature");
     remove_key(body, "reasoning");
     let reasoning = reasoning_config(extra_body);
-    let enabled = reasoning
-        .and_then(|cfg| cfg.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let enabled = !kimi_can_stop_thinking(effective_model)
+        || reasoning
+            .and_then(|cfg| cfg.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
     body["thinking"] = serde_json::json!({
         "type": if enabled { "enabled" } else { "disabled" },
     });
@@ -836,14 +1001,14 @@ pub(crate) fn echoes_empty_reasoning(profile: Option<&str>, model: &str) -> bool
     kimi_profile || id.to_ascii_lowercase().starts_with("kimi") || is_deepseek_thinking_model(id)
 }
 
-/// DeepSeek V4 and later, and the legacy `deepseek-reasoner`, think unless a
-/// request turns it off; V3 (`deepseek-chat`) has no thinking mode. The
+/// DeepSeek V4 and later, `deepseek-flash` and the legacy `deepseek-reasoner`
+/// think unless a request turns it off; V3 has no thinking mode. The
 /// model id is DeepSeek's own, as upstream matches it: a relay strips its
 /// vendor prefix first.
 pub(crate) fn is_deepseek_thinking_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     (model.starts_with("deepseek-v") && !model.starts_with("deepseek-v3"))
-        || model == "deepseek-reasoner"
+        || matches!(model.as_str(), "deepseek-flash" | "deepseek-reasoner")
 }
 
 /// DeepSeek's effort scale is low, medium, high and max: the levels above
@@ -894,6 +1059,14 @@ fn apply_minimax_profile(
     base_url: &str,
     extra_body: Option<&Value>,
 ) {
+    let enabled = reasoning_config(extra_body)
+        .and_then(|cfg| cfg.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !enabled {
+        // Off for M3 must not reach another MiniMax model as an unknown field.
+        remove_key(body, "reasoning");
+    }
     if !is_minimax_global_openai_base_url(base_url)
         || !is_minimax_reasoning_split_model(effective_model)
     {
@@ -902,11 +1075,6 @@ fn apply_minimax_profile(
 
     remove_key(body, "reasoning");
     body["reasoning_split"] = Value::Bool(true);
-    let reasoning = reasoning_config(extra_body);
-    let enabled = reasoning
-        .and_then(|cfg| cfg.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
     // M4 and M3.1-Flash always think and reject `disabled` with a 400.
     let disabled = !enabled && is_minimax_m3(effective_model);
     body["thinking"] = serde_json::json!({
@@ -949,9 +1117,14 @@ fn apply_openrouter_profile(body: &mut Value, effective_model: &str, extra_body:
             if let Some(effort) = effort {
                 body["verbosity"] = Value::String(effort.to_string());
             }
+        } else if openrouter_claude_can_stop_reasoning(effective_model) {
+            body["reasoning"] = serde_json::json!({"enabled": false});
         }
     } else if let Some(reasoning) = reasoning_config(extra_body) {
-        body["reasoning"] = reasoning.clone();
+        let off = reasoning.get("enabled") == Some(&Value::Bool(false));
+        if !(off && openrouter_always_reasons(effective_model)) {
+            body["reasoning"] = reasoning.clone();
+        }
     } else if let Some(effort) = string_field(extra_body, "reasoning_effort") {
         body["reasoning"] = serde_json::json!({"enabled": true, "effort": effort});
     } else if supports_reasoning {
@@ -984,6 +1157,33 @@ fn apply_qwen_profile(body: &mut Value, extra_body: Option<&Value>) {
     body["vl_high_resolution_images"] = Value::Bool(true);
     if let Some(metadata) = extra_body.and_then(|v| v.get("qwen_session_metadata")) {
         body["metadata"] = metadata.clone();
+    }
+}
+
+const DASHSCOPE_PRESERVE_THINKING_MODELS: &[&str] =
+    &["qwen3.6", "qwen3.7", "qwen3.8", "kimi-k2.6", "kimi-k2.7"];
+
+/// Returns the DashScope `extra_body` flag that preserves replayed prior-turn
+/// `reasoning_content` for models that otherwise drop it.
+pub fn dashscope_preserve_thinking_extras(model: &str) -> Option<(&'static str, bool)> {
+    let normalized = model.trim().to_ascii_lowercase();
+    if DASHSCOPE_PRESERVE_THINKING_MODELS
+        .iter()
+        .any(|token| normalized.contains(token))
+    {
+        return Some(("preserve_thinking", true));
+    }
+    if normalized.starts_with("glm-5") {
+        return Some(("clear_thinking", false));
+    }
+    None
+}
+
+fn apply_dashscope_profile(body: &mut Value, effective_model: &str) {
+    if let Some((key, value)) = dashscope_preserve_thinking_extras(effective_model) {
+        if let Some(obj) = body.as_object_mut() {
+            obj.entry(key.to_string()).or_insert(Value::Bool(value));
+        }
     }
 }
 
@@ -1053,11 +1253,15 @@ fn requested_reasoning(extra_body: Option<&Value>) -> (Option<bool>, Option<Stri
 
 /// DeepInfra and Reka take a top-level `reasoning_effort`; `none` is the only off
 /// switch, and an unset effort is omitted so each model keeps its own default.
-fn apply_deepinfra_profile(body: &mut Value, extra_body: Option<&Value>) {
+fn apply_deepinfra_profile(body: &mut Value, effective_model: &str, extra_body: Option<&Value>) {
     remove_key(body, "reasoning");
     remove_key(body, "reasoning_effort");
     match requested_reasoning(extra_body) {
-        (Some(false), _) => body["reasoning_effort"] = Value::String("none".to_string()),
+        (Some(false), _) => {
+            if !open_model_always_reasons(effective_model) {
+                body["reasoning_effort"] = Value::String("none".to_string());
+            }
+        }
         (_, Some(effort)) => {
             let clamped = clamp_effort(&effort, OPENAI_COMPAT_WIRE_EFFORTS);
             if OPENAI_COMPAT_WIRE_EFFORTS.contains(&clamped.as_str()) {
@@ -1070,7 +1274,7 @@ fn apply_deepinfra_profile(body: &mut Value, extra_body: Option<&Value>) {
 
 /// Fireworks rejects a nested `reasoning` object; its control is a top-level
 /// `reasoning_effort`, with `none` switching thinking off.
-fn apply_fireworks_profile(body: &mut Value, extra_body: Option<&Value>) {
+fn apply_fireworks_profile(body: &mut Value, effective_model: &str, extra_body: Option<&Value>) {
     remove_key(body, "reasoning");
     remove_key(body, "reasoning_effort");
     let config = reasoning_config(extra_body);
@@ -1079,7 +1283,9 @@ fn apply_fireworks_profile(body: &mut Value, extra_body: Option<&Value>) {
         .and_then(Value::as_bool)
         == Some(false)
     {
-        body["reasoning_effort"] = Value::String("none".to_string());
+        if !open_model_always_reasons(effective_model) {
+            body["reasoning_effort"] = Value::String("none".to_string());
+        }
         return;
     }
     // Upstream passes the effort through as written, with no clamping or case change.
@@ -1233,6 +1439,10 @@ fn remove_key(body: &mut Value, key: &str) {
         obj.remove(key);
     }
 }
+
+#[cfg(test)]
+#[path = "provider_profiles_dashscope_tests.rs"]
+mod dashscope_tests;
 
 #[cfg(test)]
 #[path = "provider_profiles_alias_tests.rs"]

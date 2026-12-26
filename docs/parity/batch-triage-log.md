@@ -30,9 +30,7 @@
 - Actions:
   - Marked `199` docs/meta-only commits as `superseded`.
   - Assigned all remaining `4175` commits to explicit implementation work groups (`WG1`–`WG7`) via per-commit notes in `upstream-missing-queue.json`.
-- Artifacts:
-  - `docs/parity/full-queue-triage-groups.json`
-  - `docs/parity/full-queue-triage-groups.md`
+- Commit `c5f1fe0892bd838bb282c172a855152e8a497fe1` preserves the original JSON and Markdown snapshots of the 7 work groups.
 - Resulting disposition totals:
   - `pending=4175`, `ported=12`, `superseded=349`, `total=4536`
 

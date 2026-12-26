@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared platform helper functions.
 //!
 //! Common text manipulation utilities used across platform adapters.
@@ -5,6 +8,9 @@
 use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
+
+#[path = "media_markers.rs"]
+mod media_markers;
 
 /// Write downloaded remote image bytes to a unique temporary file under `dir`,
 /// preserving the extension from `file_name` (defaulting to `png`).
@@ -296,7 +302,7 @@ pub async fn download_media_url_with_limit(
 /// - HTML images: `<img src="https://...">`
 ///
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
-/// the text and captured in `images`.
+/// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
 pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
     let md_re = Regex::new(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)").expect("valid regex");
     let html_re =
@@ -343,29 +349,17 @@ pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
         })
         .to_string();
 
-    let cleaned = without_html
+    let mut cleaned = without_html
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .trim()
         .to_string();
+    if !images.is_empty() && cleaned.chars().all(media_markers::is_marker_residue) {
+        cleaned.clear();
+    }
 
     (cleaned, images)
-}
-
-fn clean_media_marker_path(raw: &str) -> String {
-    let mut cleaned = raw
-        .trim()
-        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
-        .to_string();
-    while cleaned
-        .chars()
-        .last()
-        .is_some_and(|c| matches!(c, ',' | '}' | ']' | '"' | '\'' | '`'))
-    {
-        cleaned.pop();
-    }
-    cleaned.trim().to_string()
 }
 
 /// Extract `MEDIA:<path>` output markers and `[[audio_as_voice]]` directives.
@@ -374,30 +368,7 @@ fn clean_media_marker_path(raw: &str) -> String {
 /// inside tool JSON or plain text. The gateway strips these markers from the
 /// chat text and delivers the local paths through platform-native file APIs.
 pub fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>) {
-    let as_voice = text.contains("[[audio_as_voice]]");
-    let voice_re = Regex::new(r"\[\[audio_as_voice\]\]").expect("valid regex");
-    let media_re = Regex::new(r"MEDIA:([^\r\n]+)").expect("valid regex");
-    let blank_re = Regex::new(r"\n{3,}").expect("valid regex");
-
-    let mut media = Vec::new();
-    for caps in media_re.captures_iter(text) {
-        let path = caps
-            .get(1)
-            .map(|m| clean_media_marker_path(m.as_str()))
-            .unwrap_or_default();
-        if !path.is_empty() {
-            media.push(MediaMarkerRef { path, as_voice });
-        }
-    }
-
-    let without_voice = voice_re.replace_all(text, "");
-    let without_media = media_re.replace_all(&without_voice, "");
-    let cleaned = blank_re
-        .replace_all(&without_media, "\n\n")
-        .trim()
-        .to_string();
-
-    (cleaned, media)
+    media_markers::extract_media_markers(text)
 }
 
 /// Format a code block with optional language tag.
@@ -408,18 +379,19 @@ pub fn format_code_block(code: &str, lang: Option<&str>) -> String {
     }
 }
 
-/// Sanitize HTML by stripping tags, keeping only text content.
+/// Sanitize HTML by stripping tags, comments, and script/style blocks into
+/// whitespace-normalized text (replacing stripped markup and `&nbsp;` with
+/// spaces) with common HTML entities decoded.
 pub fn sanitize_html(text: &str) -> String {
-    let re = Regex::new(r"<[^>]+>").expect("valid regex");
-    let cleaned = re.replace_all(text, "");
-    // Decode common HTML entities
+    let stripped = hermes_core::html_strip::strip_html_to_text(text).replace("&nbsp;", " ");
+    let cleaned = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Decode common HTML entities (decode `&amp;` last to avoid double-unescaping).
     cleaned
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 /// Estimate reading time in seconds for the given text.
@@ -600,6 +572,18 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_inline_images_drops_punctuation_left_alone() {
+        for (text, expected) in [
+            ("(![a](https://example.com/a.png)).", ""),
+            ("- <img src=\"https://example.com/a.png\">", ""),
+            (":) ![a](https://example.com/a.png)", ":)"),
+            ("...", "..."),
+        ] {
+            assert_eq!(extract_inline_images(text).0, expected, "{text}");
+        }
+    }
+
+    #[test]
     fn test_extract_inline_images_keeps_non_image_html() {
         let text = "A <img src=\"https://example.com/not-image\"> B";
         let (cleaned, images) = extract_inline_images(text);
@@ -642,6 +626,16 @@ mod tests {
         assert_eq!(
             sanitize_html("<b>bold</b> &amp; <i>italic</i>"),
             "bold & italic"
+        );
+        assert_eq!(
+            sanitize_html("<script>alert(1)</script><!-- comment --><b>safe</b> &amp;lt;"),
+            "safe &lt;"
+        );
+        assert_eq!(sanitize_html("&nbsp;a&nbsp;&nbsp;b&nbsp;"), "a b");
+        assert_eq!(sanitize_html("<a title=x&nbsp;y>ok</a>"), "ok");
+        assert_eq!(
+            sanitize_html("&amp;gt; &amp;quot; &amp;#39; &amp;nbsp; &amp;amp;"),
+            "&gt; &quot; &#39; &nbsp; &amp;"
         );
     }
 

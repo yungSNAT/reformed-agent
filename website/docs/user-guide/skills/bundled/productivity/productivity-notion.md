@@ -2,6 +2,7 @@
 title: "Notion — Notion API + ntn CLI: pages, databases, markdown, Workers"
 sidebar_label: "Notion"
 description: "Notion API + ntn CLI: pages, databases, markdown, Workers"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Notion API + ntn CLI: pages, databases, markdown, Workers.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/notion` |
@@ -65,7 +66,7 @@ export NOTION_API_TOKEN=$NOTION_API_KEY      # ntn reads NOTION_API_TOKEN
 export NOTION_KEYRING=0                       # don't try to use the OS keychain
 ```
 
-Add those exports to your shell profile (or to `${HERMES_HOME:-~/.hermes}/.env`) so every session inherits them.
+Add those exports to your shell profile so every session inherits them. Also list `NOTION_API_KEY` and `NOTION_API_TOKEN` in `terminal.env_passthrough` in `config.yaml` and restart.
 
 ### 3. Choose path at runtime
 

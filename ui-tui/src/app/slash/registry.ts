@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { gatewayCommandName } from '../../domain/slash.js'
 import type { CompletionItem } from '../interfaces.js'
 

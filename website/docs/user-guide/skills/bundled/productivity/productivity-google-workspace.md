@@ -2,6 +2,7 @@
 title: "Google Workspace — Gmail, Calendar, Drive, Docs, Sheets via gws CLI or Python"
 sidebar_label: "Google Workspace"
 description: "Gmail, Calendar, Drive, Docs, Sheets via gws CLI or Python"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Gmail, Calendar, Drive, Docs, Sheets via gws CLI or Python.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/google-workspace` |
@@ -298,6 +299,8 @@ $GAPI docs create --title "Draft" --body "First paragraph..."
 # Append text to the end of an existing Doc
 $GAPI docs append DOC_ID --text "Additional content to append"
 ```
+
+In a Doc with several tabs, `get` reads only the first tab and names the others in `warning`, and `append` writes nothing and exits with an error. Tell the user which tabs were not read. A `google-api-python-client` older than 2.140.0 cannot list tabs: `get` then warns that other tabs may be missing, and `append` is refused until the package is upgraded.
 
 ## Output Format
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Roundtrip (serialization <-> deserialization) tests for configuration types.
 //!
 //! Requirement 19: For all valid config objects, serializing then deserializing

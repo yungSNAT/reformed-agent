@@ -10,14 +10,14 @@
 <div align="center">
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Mutation score (cron notifications)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2Freformed-agent%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
-[![rust: 1.99.1](.github/assets/badges/rust.svg)](./rust-toolchain.toml) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
+[![rust: 1.100.1](.github/assets/badges/rust.svg)](docs/releases/v0.25.0.md#rust-11001) [![licence: MIT](.github/assets/badges/licence.svg)](#licence)
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/reformed-agent/)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent) [![Glama MCP server](https://glama.ai/mcp/servers/yungSNAT/reformed-agent/badges/score.svg)](https://glama.ai/mcp/servers/yungSNAT/reformed-agent)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md)
 
-[Install](#install) · [Verify downloads](#verify-downloads) · [Use](#use) · [Against Hermes Agent](#against-hermes-agent) · [Against OpenClaw](#against-openclaw) · [Status](#status) · [Footprint](#footprint) · [What Reformed changes](#what-reformed-changes) · [Documentation](#documentation) · [Development](#development) · [Runtime features](#runtime-features) · [Credits](#credits) · [Licence](#licence)
+[Install](#install) · [Use](#use) · [Against Hermes Agent](#against-hermes-agent) · [Against OpenClaw](#against-openclaw) · [Status](#status) · [Footprint](#footprint) · [What Reformed changes](#what-reformed-changes) · [Documentation](#documentation) · [Development](#development) · [Runtime features](#runtime-features) · [Credits](#credits) · [Licence](#licence)
 
 </div>
 
@@ -26,8 +26,6 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 ## Install
 
 ### Prebuilt binaries
-
-[Check the installer’s SHA-256 checksum](./README_QUICKSTART.md#install-the-cli) with the version-pinned commands, or [verify a release archive](#verify-downloads) before unpacking it.
 
 Linux (`x86_64`, `aarch64`, `armv7` hard float, `i686` and `riscv64`) and macOS (`x86_64` and `aarch64`):
 
@@ -54,10 +52,10 @@ brew install local/reformed/reformed-agent
 
 The repository copy of the formula is [`packaging/homebrew/reformed-agent.rb`](./packaging/homebrew/reformed-agent.rb).
 
-Debian, Ubuntu, Fedora and Rocky Linux packages are available for `x86_64` and `aarch64`.
-Current releases include a `.deb` and an `.rpm` for each architecture, such as
-`reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`.
-The packages are listed in `SHA256SUMS`, signed and attested like the archives. Each installs `reformed` to
+Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first release after
+v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
+`reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
+`SHA256SUMS` and signed and attested like the archives. Each installs `reformed` to
 `/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`. Install with your system package manager (with administrator privileges):
 
 ```bash
@@ -76,30 +74,18 @@ Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which ne
 architecture before installing. The workflow tests `armv7` and `riscv64` under
 QEMU user emulation. We have no test results from physical boards for those targets.
 
-### Verify downloads
-
-To verify the build provenance of a current release archive, run this command
-with the name of your download. It checks both the repository and the release
-workflow that signed the attestation.
-
-```bash
-gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent --signer-workflow yungSNAT/reformed-agent/.github/workflows/release.yml
-```
-
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
 against its signature from this repository's release workflow for that tag. Releases after
-v0.22.0 are signed with cosign 3: verify them with cosign 3.1.3 or later, and use each
+v0.22.0 are signed with cosign 3: verify them with cosign 3.0 or later, and use each
 archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle`. Set
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
 `install.sh` refuses a cosign older than 3.1.3 (2.6.5 on the 2 line), which can accept a
 forged signature bundle.
-
-### Installed command and updates
-
-The installers, Homebrew and the default Cargo build provide `reformed`.
-The default home directory is `~/.reformed-agent`. To build the compatibility
-wrapper from source, select the `legacy-cli` feature and the `hermes` target explicitly.
+Both installers and the default Cargo build expose `reformed`. Until the first
+release with the new names, the installers and the Homebrew commands above
+install the v0.22.0 binary under the name `reformed`; it keeps v0.22.0's home
+`~/.hermes-agent-ultra` and welcome screen. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
 
 To update an installed binary in place on Linux or macOS, run `reformed update --apply`.
 It installs only releases of `yungSNAT/reformed-agent` signed by that repository's release
@@ -116,6 +102,15 @@ the per-archive bundles or the build provenance attestations below. It runs the 
 update running at the same time, Homebrew, Nix, cargo and system-package installs, and
 Windows; use the installers or the package manager for those. `reformed update` alone
 only reports whether a newer release exists, and names the repository it checked.
+
+Each release archive also carries a build provenance attestation. To confirm that this
+repository's release workflow built a downloaded archive, run the command below with that
+archive's name. v0.22.0's Linux archive is `hermes-linux-x86_64.tar.gz`; from the first
+release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
+
+```bash
+gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
+```
 
 ### Container image
 
@@ -217,9 +212,11 @@ system web view:
 - **Linux:** the AppImage needs WebKitGTK 4.1 from the system. On Debian or
   Ubuntu, install it with `apt install libwebkit2gtk-4.1-0` (with
   administrator privileges). Then launch the app from the download directory.
+  If WebKitGTK is missing, the app names the package to install, in a window
+  when `zenity`, `kdialog` or `xmessage` is there and always in the terminal.
 - **Windows:** the app needs the WebView2 Runtime. Windows 11 includes it. If
-  the app does not open on Windows 10, install the WebView2 Runtime from
-  Microsoft.
+  it is missing, the installer stops, says where to get it and leaves any
+  earlier version of the app as it was.
 - **macOS:** no extra package is needed.
 
 ```bash
@@ -227,19 +224,42 @@ chmod +x reformed-desktop-linux-x86_64.AppImage
 ./reformed-desktop-linux-x86_64.AppImage
 ```
 
+#### Remove the app
+
+Removing the app leaves your profile in place. It also leaves the folder where
+the web view keeps your light or dark theme and its own files. To remove that
+folder too, close the app and delete it:
+
+- **Windows:** `%LOCALAPPDATA%\dev.yungsnat.reformed-desktop`
+- **Linux:** `~/.local/share/dev.yungsnat.reformed-desktop`, or the same name in
+  `$XDG_DATA_HOME` if you set it
+
 #### Keep a turn running after closing the window
 
-The desktop normally starts a private engine.
-Closing the window stops that engine. When you reopen the same profile, the
-app warns you about an interrupted turn. Check whether any tools ran before
-choosing **Dismiss**. The app does not resend the prompt.
+If this profile's shared gateway is already running, the app joins it and leaves
+it running when you close the window, so a turn continues. Otherwise the app
+starts a private engine, which stops when you close the window.
 
-On first use, open the desktop without `--attach-gateway`, then close it.
-The desktop creates its profile folder if it is missing.
+To let turns continue every time, choose **Keep running** when the app asks
+'Keep replies going after you close the window?'. From the next launch, the app
+starts the shared gateway if it is not already running. That gateway also runs
+the messaging platforms you have set up, and it stays on after the window
+closes. **Stop with the window** uses the private engine, unless the shared
+gateway is already running. You can change your choice in the **Gateway** view.
 
-To let a turn continue, start a shared gateway for an existing profile and
-open the desktop with `--attach-gateway`. On Windows, use matching builds of
-both executables from [v0.24.0](./docs/releases/v0.24.0.md) or later. Earlier installers cannot attach.
+To stop the shared gateway, run `reformed gateway stop`. To use a private engine
+for one launch, whatever you chose, open the app with `--private-engine`. Stop
+the shared gateway first, as the private engine cannot start beside it.
+
+If a private engine stopped during a turn, the app warns you when you reopen the
+same profile. Check whether any tools ran before choosing **Dismiss**. The app
+does not resend the prompt.
+
+You can also start the shared gateway yourself and open the app with
+`--attach-gateway`, which never starts a private engine. On first use, open the
+app without options and close it, as that creates a missing profile folder. On
+Windows, use matching builds of both executables from
+[v0.24.0](./docs/releases/v0.24.0.md) or later. Earlier installers cannot attach.
 
 ```powershell
 $install = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
@@ -249,7 +269,7 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-Reopen with the same option and profile. The window can rejoin a running
+Reopen the app with the same profile. The window can rejoin a running
 turn or show its completed reply. Keep the gateway running until the result
 appears. If the gateway restarts, the app may have to report an unknown
 outcome. Check the gateway with `reformed gateway status` and stop it with
@@ -425,6 +445,14 @@ reformed chat --query "summarize this repository"
 
 `chat --query-file <path>` reads the prompt from a UTF-8 file of at most 4 MiB, and `--query-file -` reads it from standard input, so a long prompt stays off the command line.
 
+For scripts, add `--output-format json` to `-z`, `chat --query` or `chat --query-file`. The result includes the reply, model, turn count, completion and interruption flags, usage, estimated cost in USD and exit code. Usage and cost can be `null`. Text remains the default.
+
+```bash
+reformed chat --query-file task.txt --output-format ndjson
+```
+
+`ndjson` (alias `jsonl`) emits one JSON object per line. Each `tool_start` and `tool_complete` record names the tool and omits its arguments and output. The last record has `"type":"result"`. The reply itself can quote tool output. Diagnostics go to stderr. Check the process exit code and the final record. A provider failure can end the stream before a result arrives. Structured queries skip interactive sign-in repair and reject slash commands and the one-shot app runtime.
+
 A one-shot run (`-z "<prompt>"`, `chat --query` or `chat --query-file`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
 
 ```bash
@@ -434,9 +462,9 @@ reformed -z "fix the failing test" --max-turns 20 --max-cost 0.50
 | Exit code | One-shot outcome |
 | --- | --- |
 | 0 | Finished, or stopped by a limit set only in config (a cost stop prints the guard's note on stderr) |
-| 1 | Error; the flags outside a query run, on a slash command or on a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover; or `--max-cost` on a run whose estimated spend stayed $0 (no usage or price reported, or a $0 price), which it could not stop, even when `--max-turns` also stopped it (an interrupted run excepted) |
+| 1 | Error; no reply text from a model that finished (not checked on a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`); the flags outside a query run, on a slash command or on a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover; or `--max-cost` on a run whose estimated spend stayed $0 (no usage or price reported, or a $0 price), which it could not stop, even when `--max-turns` also stopped it (an interrupted run excepted) |
 | 2 | Usage error, such as `--max-cost NaN` |
-| 3 | Stopped by `--max-turns` or `--max-cost`, also when the reply that crossed the cost cap was the complete final answer |
+| 3 | Stopped by `--max-turns` or `--max-cost`, also when the reply that crossed the cost cap was the complete final answer; or the reply was still cut off at the model's output limit, wherever that is set, after up to 3 more requests for the rest, or reached that limit before any text, unless a cost cap set only in config stopped the run first, which is 0 (not detected on streamed Responses API replies) |
 
 The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and its text, if any, is printed, and the exit code is 3 even when that reply was the complete final answer (stdout then holds the whole answer). A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count. The summary request after a tool-loop guard stop (tool calls failing turn after turn) is not counted either; it cannot follow a cost stop, so spend still passes the cap by at most one reply. A query run the flags accept starts no sub-agent: `delegate_task` returns a pending request and spends nothing. Either flag also turns off, for that run, the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`, which is refused), as each runs its own loop, which the limits would not count. A slash command (such as `/init` or a skill command) and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` run in the app runtime, which can start one, so the flags refuse both. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag.
 
@@ -516,7 +544,7 @@ let reply = agent.ask("What time is it?").await?; // reply.text, reply.ending
 
 ## Against Hermes Agent
 
-What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence.
+What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence. The [competitive position](./docs/competitive/README.md) compares both projects as of 22 December 2026, including where Reformed is behind.
 
 | Area | Reformed Agent | Hermes Agent v0.23.1 |
 | --- | --- | --- |
@@ -525,7 +553,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | Install | Prebuilt release binaries (Linux, macOS and Windows) via [`scripts/install.sh`](./scripts/install.sh), [`scripts/install.ps1`](./scripts/install.ps1) and [Homebrew formula](#install), plus `cargo install` from source; no Termux APT repository or MSIX package ([Install](#install)) | One-line installers for Linux, macOS, WSL2 and Windows, a Termux APT repository and an MSIX package ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L35-L61)) |
 | Desktop app | None on 16 November. [Desktop installers](#desktop-app) from v0.23.0 | Hermes Desktop ([`apps/desktop`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/apps/desktop)) |
 | Terminal UI | Yes, on Ratatui ([`hermes-cli/src/tui`](./crates/hermes-cli/src/tui)) | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L24)) |
-| Chat platforms | 17 built in: BlueBubbles, DingTalk, Discord, Email, Feishu, Home Assistant, Matrix, Mattermost, ntfy, QQ Bot, Signal, Slack, SMS, Telegram, WeCom, Weixin and WhatsApp ([`platforms`](./crates/hermes-gateway/src/platforms), enabled by [`gateway-adapters-all`](./crates/hermes-cli/Cargo.toml)) | 26 bundled, adding A2A, Buzz, Google Chat, IRC, LINE, Photon, Raft, SimpleX, Teams and WhatsApp Cloud ([`plugins/platforms`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/plugins/platforms)); Home Assistant is an official plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/homeassistant.yaml)) |
+| Chat platforms | 21 built in: BlueBubbles, DingTalk, Discord, Email, Feishu, Google Chat, Home Assistant, IRC, LINE, Matrix, Mattermost, ntfy, QQ Bot, Signal, Slack, SMS, Telegram, WeCom, Weixin, WhatsApp and WhatsApp Cloud ([`platforms`](./crates/hermes-gateway/src/platforms), enabled by [`gateway-adapters-all`](./crates/hermes-cli/Cargo.toml)) | 26 bundled, adding A2A, Buzz, Photon, Raft, SimpleX and Teams ([`plugins/platforms`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/plugins/platforms)); Home Assistant is an official plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/homeassistant.yaml)) |
 | API server and webhooks | Yes ([`api_server`](./crates/hermes-gateway/src/platforms/api_server.rs), [`webhook`](./crates/hermes-gateway/src/platforms/webhook.rs)) | Yes ([`api_server.py`](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/gateway/platforms/api_server.py), [`webhook.py`](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/gateway/platforms/webhook.py)) |
 | Terminal backends | Local, Docker, SSH and Singularity in every build. Modal and Daytona are left out of the build; configuring one stops commands and file operations with an error rather than running them locally ([`manager.rs`](./crates/hermes-environments/src/manager.rs)) | Local, Docker, SSH, Modal, Daytona and Vercel Sandbox ([`tools/environments`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/tools/environments)); Singularity is an official plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/singularity.yaml)) |
 | Importing another agent | From Hermes ([`migrate`](./crates/hermes-cli/src/commands/hermes_migrate.rs), with a dry run by default), Claude Code, Codex and Cursor ([`import-agent`](./crates/hermes-cli/src/agent_import.rs), likewise) and OpenClaw ([`claw migrate`](./crates/hermes-cli/src/claw_migrate.rs)) | From OpenClaw, Claude Code, Codex and others through the official `agent-importers` plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/agent-importers.yaml)) |
@@ -546,7 +574,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 | Start-up and size | 46.7 ms cold `--version`; 44.8 MB binary ([Footprint](#footprint), measured against v2026.11.3) | 577 ms cold `--version`; 546.8 MB npm prefix, at v2026.11.3 ([Footprint](#footprint)) |
 | Install | Prebuilt release binaries for Linux, macOS, WSL2 and Windows, Homebrew formula, and `cargo install` from source; no npm package ([Install](#install)) | Installers for macOS, Linux, WSL2 and Windows, and the `openclaw` npm package ([README](https://github.com/openclaw/openclaw/blob/v2026.11.4/README.md?plain=1#L24-L47)) |
 | Desktop and mobile apps | None on 16 November. [Desktop installers](#desktop-app) from v0.23.0 | Apps for macOS, iOS, Android, Windows and Linux ([README](https://github.com/openclaw/openclaw/blob/v2026.11.4/README.md?plain=1#L18), [`apps`](https://github.com/openclaw/openclaw/tree/v2026.11.4/apps)) |
-| Chat platforms | 17 built in ([Against Hermes Agent](#against-hermes-agent)); OpenClaw has no channel for BlueBubbles, DingTalk, Home Assistant, ntfy, QQ Bot, WeCom or Weixin | 25 bundled channel plugins, adding Buzz, ClickClack, Google Chat, iMessage, IRC, LINE, Microsoft Teams, Nextcloud Talk, Nostr, Raft, Synology Chat, Tlon, Twitch, X, Zalo and Zalo Personal (the plugins in [`extensions`](https://github.com/openclaw/openclaw/tree/v2026.11.4/extensions) whose `openclaw.plugin.json` has the `channels` category); email arrives through an IMAP trigger ([`imap`](https://github.com/openclaw/openclaw/blob/v2026.11.4/extensions/imap/openclaw.plugin.json)) |
+| Chat platforms | 21 built in ([Against Hermes Agent](#against-hermes-agent)); OpenClaw has no channel for BlueBubbles, DingTalk, Home Assistant, ntfy, QQ Bot, WeCom or Weixin | 25 bundled channel plugins, adding Buzz, ClickClack, iMessage, Microsoft Teams, Nextcloud Talk, Nostr, Raft, Synology Chat, Tlon, Twitch, X, Zalo and Zalo Personal (the plugins in [`extensions`](https://github.com/openclaw/openclaw/tree/v2026.11.4/extensions) whose `openclaw.plugin.json` has the `channels` category); email arrives through an IMAP trigger ([`imap`](https://github.com/openclaw/openclaw/blob/v2026.11.4/extensions/imap/openclaw.plugin.json)) |
 | Importing another agent | From Hermes ([`migrate`](./crates/hermes-cli/src/commands/hermes_migrate.rs)), Claude Code, Codex and Cursor ([`import-agent`](./crates/hermes-cli/src/agent_import.rs)) and OpenClaw ([`claw migrate`](./crates/hermes-cli/src/claw_migrate.rs)) | From Hermes, Claude Code and Claude Desktop ([`migrate-hermes`](https://github.com/openclaw/openclaw/blob/v2026.11.4/extensions/migrate-hermes/openclaw.plugin.json), [`migrate-claude`](https://github.com/openclaw/openclaw/blob/v2026.11.4/extensions/migrate-claude/openclaw.plugin.json)) |
 | Licence | MIT ([LICENSE](./LICENSE)) | MIT ([LICENSE](https://github.com/openclaw/openclaw/blob/v2026.11.4/LICENSE)) |
 
@@ -557,7 +585,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 - **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
-- **Windows CI** runs CLI integration tests and tests for selected crates on `windows-latest`. The [`windows-test` job](./.github/workflows/ci-ready.yml) lists the crates. On pull requests, it waits until the request is ready for review and skips the tests if CI reports no Rust changes. The separate [desktop workflow](./.github/workflows/desktop-tauri.yml) also tests relevant changes on draft pull requests. Local shell commands and cron scripts need a POSIX `sh` from Git for Windows or MSYS2 on `PATH`. They run without shell init files.
+- **Windows:** hosted CI only cross-builds for Windows. The tests of `hermes-config`, `hermes-cron`, `hermes-environments` and `hermes-tools` pass in a local Windows run (`cargo test -p hermes-config -p hermes-cron -p hermes-environments -p hermes-tools`); the other crates' tests have not been run on Windows. Local shell commands and cron scripts need Git for Windows with its `cmd` folder on PATH, as its installer sets up by default, or another POSIX `sh` on PATH, such as MSYS2's. They run without shell init files.
 - **Code analysis:** the [SonarCloud](https://sonarcloud.io/project/overview?id=yungSNAT_reformed-agent) ratings cover the Rust crates in `crates/` and the other files outside the excluded paths. Content inherited from the Rust port (`scripts/`, `skills/`, `optional-skills/`, `ui-tui/`, `plugins/`, `tests/` and `website/`) and the vendored crates in `third_party/` are excluded from analysis; [`.sonarcloud.properties`](./.sonarcloud.properties) lists each path and why.
 
 ## Footprint
@@ -621,7 +649,7 @@ These are start-up and size figures from 1 machine, not a general speed comparis
 - `Provider routing`: retries keep the configured endpoint and provider-specific credentials. Vertex AI supports service-account credentials and application default credentials.
 - `Gateway replies`: API replies keep the final answer after tool progress messages and handle streaming previews and UTF-8 chunks.
 - `Browser tools`: local and cloud browsers use Chrome DevTools Protocol, with HTTP discovery for cloud sessions and screenshot analysis through the configured vision model.
-- `Windows`: cron scripts and local shell commands find `sh` through the inherited PATH, cron refuses rooted and drive-relative script paths, text-to-speech command providers run without a shell and debug builds of the CLI no longer overflow the stack.
+- `Windows`: cron scripts and local shell commands find `sh` through the inherited PATH, also when it lists only the `cmd` folder of Git for Windows, cron refuses rooted and drive-relative script paths, text-to-speech command providers run without a shell and debug builds of the CLI no longer overflow the stack.
 - `Container image`: the Dockerfile builds with the pinned toolchain and the image runs as an unprivileged user.
 - `Lint gate`: `cargo clippy --workspace --all-targets -- -D warnings` passes on Linux and Windows, and the warning allowlist is empty.
 
@@ -638,6 +666,7 @@ Guides for this fork live in the repository, and the documentation site is at [y
 - [Demo and readiness](./docs/demo.md): the source-tree proof path and the release smoke evidence.
 - [Parity reports](./docs/parity/README.md) and [upstream sync](./docs/upstream-sync.md): how parity is measured and upstream changes are brought in.
 - [How a turn runs](./docs/architecture/how-a-turn-runs.md): from a prompt to the answer, with the file that owns each step.
+- [Competitive position](./docs/competitive/README.md), [target architecture](./docs/architecture/target-architecture.md) and [roadmap](./docs/roadmap.md): where Reformed leads and trails, and what comes next.
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): development setup, PR rules and the no-stub gate.
 
@@ -707,7 +736,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 - `Memory fusion`: ContextLattice + external memory providers with scoring/fusion logic
 - `One-true-harness cockpit`: `/harness` and `harness_cockpit` unify skills, proof, OIDC, replay, objectives, onboarding, and chaos probes
 - `Ultra autonomy cockpit`: `ultra_autonomy`, `/harness autonomy`, and `harness.autonomy` expose task boards, loop detection, resource-governed subagents, ContextLattice-first memory lifecycle, channel surfaces, and objective-to-board planning
-- `One-command always-on UX`: `reformed up` composes gateway service install/start/status into a single operator command
+- `One-command gateway service`: `reformed up` installs, starts and reports the gateway service on macOS; on Linux and Windows it prints how to start the gateway instead
 - `Advanced sync gates`: differential parity checks, red-team/adversarial gating, elite sync gate
 - `Operational tooling`: deep doctor snapshots, replay traces, queue-based upstream webhook sync
 - `Rust-only implementation strategy`: parity in Rust first; no direct Python runtime vendoring
@@ -858,7 +887,18 @@ Reformed Agent loads project and persona context:
 - `.hermes.md` / `HERMES.md`
 - `MEMORY.md` / `USER.md`
 
-Subdirectory discovery is enabled so context follows the code path being edited.
+At startup the search runs from the verified Git root to the working directory, or just in the
+working directory without a verified root. A matching Hermes project file takes priority over
+`AGENTS.md`. Discovery **below** the working directory is [roadmap item 3.6](./docs/roadmap.md#milestone-3-less-context-better-used).
+
+### Perplexity web search
+
+Set `HERMES_WEB_SEARCH_BACKEND=perplexity` (or `web.search_backend: perplexity` in
+your profile configuration) and set `PERPLEXITY_API_KEY` in the profile's `.env`.
+A key alone does not select Perplexity. `PERPLEXITY_BASE_URL` is an optional
+HTTPS API base override (HTTP is allowed for loopback IPs for development).
+This uses the direct Search API only; `web_extract`, `web_crawl`, and managed
+Nous routing are unchanged.
 
 ### Skills and Registry Surface
 
@@ -869,11 +909,13 @@ Skills commands support multi-registry search/install and local tap flows.
   and MiniMax roots where those repos expose a clear skill directory.
 - Registry-aware installs include:
   - `official/...`
-  - `skills.sh/...`
   - `github/...`
   - `lobehub/...`
-  - `clawhub/...`
   - `claude-marketplace/...`
+- `skills.sh` and ClawHub are not skill sources, because nobody reviews the skills they list. Install
+  the skill from its GitHub repository instead.
+- Each release ships with a list of skill repositories revoked as malicious. Install, update and load
+  refuse skills from them.
 - Mandatory skill security scanning runs before install and before use.
 
 Use `/harness` in the TUI or the `harness_cockpit` tool for the curated
@@ -882,7 +924,7 @@ one-true-harness index, including Matt Pocock `teach`, `domain-modeling`,
 Use `/harness autonomy` or the `ultra_autonomy` tool for board execution,
 loop detection, resource admission, ContextLattice-first memory lifecycle, and
 objective-to-board planning. Dashboard clients can call `harness.autonomy` via
-`/v1/rpc`; see [Ultra Autonomy Surfaces](./docs/ultra-autonomy-surfaces.md).
+`/v1/rpc`; see the [operator reference](./docs/operator-surfaces.md#the-ultra_autonomy-tool).
 
 ### Dashboard OIDC
 
@@ -904,13 +946,7 @@ Optional env includes `HERMES_DASHBOARD_OIDC_CLIENT_SECRET`,
 `HERMES_DASHBOARD_COOKIE_SECURE`, and explicit authorization/token/JWKS endpoint
 overrides.
 
-OpenHuman runbooks and matrices:
-- `docs/implementation/openhuman-p0-p1-runbook.md`
-- `docs/implementation/openhuman-p0-p1-surface-matrix.md`
-- `docs/implementation/openhuman-p2a-p2b-runbook.md`
-- `docs/implementation/openhuman-p2a-p2b-surface-matrix.md`
-- `docs/implementation/openhuman-p3-swarms-runbook.md`
-- `docs/implementation/openhuman-p3-swarms-surface-matrix.md`
+The [operator reference](./docs/operator-surfaces.md) lists the operator slash commands and tools.
 
 ### Security Posture
 
@@ -981,6 +1017,8 @@ The banner's lettering uses Cascadia Mono and Besley glyphs (SIL OFL 1.1); its a
 ## Licence
 
 Distributed under the MIT License. See [LICENSE](./LICENSE), [NOTICE](./NOTICE) and [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md).
+
+Include the copyright and permission notices in [LICENSE](./LICENSE) in all copies or substantial portions of the software. Check any separate licences that apply to the files you reuse. Please keep the source headers and upstream credits in [NOTICE](./NOTICE) to help readers trace the work to its authors.
 
 ---
 

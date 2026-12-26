@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
 #[allow(clippy::too_many_arguments)]
@@ -195,13 +198,10 @@ fn build_transcript_lines(
             lines.push(Line::from(String::new()));
         }
         lines.push(Line::from(vec![
-            Span::styled(
-                " ╭ ● ",
-                styles.assistant_response.add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(" ╭ ● ", styles.assistant_label.add_modifier(Modifier::BOLD)),
             Span::styled(
                 "REFORMED (streaming)",
-                styles.assistant_response.add_modifier(Modifier::BOLD),
+                styles.assistant_label.add_modifier(Modifier::BOLD),
             ),
         ]));
         let stream_lines = render_assistant_markdown_lines(&state.stream_buffer, styles, colors);

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """OpenAI image generation backend — ChatGPT/Codex OAuth variant.
 
 Identical model catalog and tier semantics to the ``openai`` image-gen plugin
@@ -139,7 +142,7 @@ def _read_codex_access_token() -> Optional[str]:
             return token.strip()
         return None
     except Exception as exc:
-        logger.debug("Could not resolve Codex access token: %s", exc)
+        logger.debug("Could not resolve Codex access token: %s", type(exc).__name__)
         return None
 
 

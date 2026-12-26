@@ -2,6 +2,7 @@
 title: "Telephony — Give Hermes phone capabilities without core tool changes"
 sidebar_label: "Telephony"
 description: "Give Hermes phone capabilities without core tool changes"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Give Hermes phone capabilities without core tool changes. Provision and persist 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/telephony` |
 | Path | `optional-skills/productivity/telephony` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Telephony — Numbers, Calls, and Texts without Core Tool Changes
+## Telephony — Numbers, Calls, and Texts without Core Tool Changes
 
 This optional skill gives Hermes practical phone capabilities while keeping telephony out of the core tool list.
 

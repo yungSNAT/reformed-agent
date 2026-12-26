@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """xAI Grok-Imagine video generation backend.
 
 Surface: text-to-video and image-to-video (animate an input image)
@@ -82,7 +85,7 @@ def _resolve_xai_credentials() -> Tuple[str, str]:
 
         creds = resolve_xai_http_credentials() or {}
     except Exception as exc:
-        logger.debug("xAI credential resolver failed: %s", exc)
+        logger.debug("xAI credential resolver failed: %s", type(exc).__name__)
         creds = {}
 
     api_key = str(creds.get("api_key") or os.getenv("XAI_API_KEY", "")).strip()

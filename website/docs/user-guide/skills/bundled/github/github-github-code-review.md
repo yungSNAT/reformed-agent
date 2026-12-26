@@ -1,18 +1,19 @@
 ---
-title: "Github Code Review — Review PRs: diffs, inline comments via gh or REST"
-sidebar_label: "Github Code Review"
+title: "GitHub Code Review — Review PRs: diffs, inline comments via gh or REST"
+sidebar_label: "GitHub Code Review"
 description: "Review PRs: diffs, inline comments via gh or REST"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Github Code Review
+# GitHub Code Review
 
 Review PRs: diffs, inline comments via gh or REST.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-code-review` |

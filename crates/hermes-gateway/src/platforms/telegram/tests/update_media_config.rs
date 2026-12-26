@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 pub(super) fn make_chat(id: i64, chat_type: &str) -> Chat {
@@ -42,6 +45,9 @@ pub(super) fn make_text_message(
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     }
 }
 
@@ -97,6 +103,9 @@ fn parse_update_voice_message() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -141,6 +150,9 @@ fn parse_update_photo_message() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -198,6 +210,9 @@ fn parse_update_sticker_message() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -238,6 +253,9 @@ fn parse_update_document_message() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -282,6 +300,9 @@ fn parse_update_video_message_exposes_bounded_video_metadata() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -325,6 +346,9 @@ fn parse_update_callback_query() {
                 rich_message: None,
                 message_thread_id: None,
                 is_topic_message: None,
+                forward_origin: None,
+                forward_date: None,
+                via_bot: None,
             }),
             data: Some("btn_action_1".into()),
             chat_instance: Some("inst".into()),
@@ -384,6 +408,9 @@ fn parse_update_with_reply_and_thread() {
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -406,6 +433,9 @@ fn parse_update_with_reply_and_thread() {
             rich_message: None,
             message_thread_id: Some(999),
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -442,6 +472,9 @@ fn parse_update_text_reply_to_photo_exposes_replied_media() {
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -464,6 +497,9 @@ fn parse_update_text_reply_to_photo_exposes_replied_media() {
             rich_message: None,
             message_thread_id: Some(999),
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -499,6 +535,9 @@ fn parse_update_current_media_does_not_merge_replied_media() {
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -526,6 +565,9 @@ fn parse_update_current_media_does_not_merge_replied_media() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -563,6 +605,9 @@ fn parse_update_text_reply_ignores_oversized_replied_document() {
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -585,6 +630,9 @@ fn parse_update_text_reply_ignores_oversized_replied_document() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -626,6 +674,9 @@ fn parse_update_ignores_oversized_current_video() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };
@@ -665,6 +716,9 @@ fn parse_update_text_reply_ignores_oversized_replied_video() {
         rich_message: None,
         message_thread_id: None,
         is_topic_message: None,
+        forward_origin: None,
+        forward_date: None,
+        via_bot: None,
     };
 
     let update = Update {
@@ -687,6 +741,9 @@ fn parse_update_text_reply_ignores_oversized_replied_video() {
             rich_message: None,
             message_thread_id: None,
             is_topic_message: None,
+            forward_origin: None,
+            forward_date: None,
+            via_bot: None,
         }),
         callback_query: None,
     };

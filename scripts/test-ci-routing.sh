@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Exercise the workflow's classifier and required check without a runner.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp"/{classify,gate,output,summary,docs}; rmdir "$tmp"' EXIT
+
+extract() {
+    awk -v name="$1" '
+        { sub(/\r$/, "") }
+        $0 == "      - name: " name { step = 1 }
+        step && /^        run: \|$/ { body = 1; next }
+        body && NF && !/^          / { exit }
+        body { sub(/^          /, ""); print }
+    ' .github/workflows/ci.yml > "$tmp/$2"
+    test -s "$tmp/$2"
+}
+extract 'Classify changed paths' classify
+extract 'Docs/metadata fast-pass check' docs
+extract 'Check required test jobs' gate
+export GITHUB_OUTPUT="$tmp/output" GITHUB_STEP_SUMMARY="$tmp/summary"
+git() {
+    case "$1" in
+        rev-parse) [[ $ROUTE_CASE != badref ]] ;;
+        diff) [[ $ROUTE_CASE != baddiff ]] && printf '%s\0' "$ROUTE_CASE" ;;
+        *) exit 1 ;;
+    esac
+}
+python3() {
+    [[ $* == '-m py_compile scripts/upstream_webhook_sync.py scripts/publish_automation_summary.py' && $ROUTE_CASE != bad.md ]]
+}
+export -f git python3
+
+classify() {
+    : > "$GITHUB_OUTPUT"
+    ROUTE_CASE=$1 GITHUB_EVENT_NAME=${2:-pull_request} bash "$tmp/classify"
+}
+classify docs/agents/guide.md
+grep -qx rust_changed=false "$GITHUB_OUTPUT"
+grep -qx ci_script_changed=false "$GITHUB_OUTPUT"
+for path in README.md crates/foo/src/lib.rs scripts/tool.sh ui-tui/index.ts unknown badref baddiff; do
+    classify "$path"
+    grep -Eq '^(rust_changed|ci_script_changed)=true$' "$GITHUB_OUTPUT"
+done
+for event in push workflow_dispatch; do
+    classify docs/guide.md "$event"
+    grep -qx rust_changed=true "$GITHUB_OUTPUT"
+done
+ROUTE_CASE=docs.md bash -e "$tmp/docs"
+if ROUTE_CASE=bad.md bash -e "$tmp/docs"; then exit 1; fi
+
+gate() {
+    FAST_PASS=$1 TEST_CORE=$2 RESULTS="${4:-success} $2 $3" bash -e "$tmp/gate" > /dev/null
+}
+gate true skipped 'skipped skipped'
+gate false success 'success success'
+if gate false skipped 'skipped skipped' || gate true skipped 'failure skipped' ||
+    gate false skipped 'skipped skipped' failure || gate true cancelled 'skipped skipped'; then exit 1; fi

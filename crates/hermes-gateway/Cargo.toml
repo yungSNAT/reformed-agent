@@ -13,11 +13,14 @@ telegram = []
 discord = []
 slack = []
 whatsapp = []
+whatsapp-cloud = []
 signal = []
-matrix = ["dep:matrix-sdk-crypto", "dep:ruma"]
+matrix = ["dep:matrix-sdk-crypto", "dep:ruma", "nix/signal"]
+irc = []
 mattermost = []
 dingtalk = []
 feishu = []
+line = []
 wecom = []
 wecom-callback = ["dep:aes"]
 weixin = ["dep:aes", "dep:rand"]
@@ -27,13 +30,15 @@ email = []
 sms = []
 homeassistant = []
 ntfy = []
+google-chat = ["dep:jsonwebtoken"]
 api-server = []
-webhook = ["dep:rusqlite"]
+webhook = ["dep:rusqlite", "dep:nix"]
 # Exposes `platforms::webhook::fuzz_request` to the fuzz target in `fuzz/`.
 fuzzing = ["webhook"]
 
 [dependencies]
 hermes-core = { workspace = true }
+hermes-environments = { workspace = true }
 hermes-config = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-tools = { workspace = true }
@@ -58,13 +63,26 @@ hmac = "0.12"
 sha2 = "0.10"
 sha1 = "0.10"
 base64 = { workspace = true }
-matrix-sdk-crypto = { version = "0.19", optional = true }
-ruma = { version = "0.17", features = ["client-api-c", "rand"], optional = true }
+matrix-sdk-crypto = { version = "0.20.1", optional = true }
+ruma = { version = "0.18", features = ["client-api-c", "rand"], optional = true }
 aes = { version = "0.8", optional = true }
+jsonwebtoken = { workspace = true, optional = true }
 rand = { version = "0.10.1", optional = true }
 rusqlite = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
+winsafe = { version = "0.0.19", features = ["kernel"] }
+process-wrap = { version = "10.0.2", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+nix = { version = "0.31", features = ["fs"], optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
 [dev-dependencies]

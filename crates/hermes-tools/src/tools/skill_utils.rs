@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill utility functions for parsing, discovering, and managing skills.
 //!
 //! Provides helpers for YAML frontmatter extraction, skill directory scanning,
@@ -7,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub use hermes_skills::RevokedInstalls;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

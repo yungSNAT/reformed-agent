@@ -1,5 +1,8 @@
-use super::strip_html_to_text;
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use crate::context_references::sanitize_html_to_text;
+use hermes_core::html_strip::strip_html_to_text;
 
 fn assert_sanitized(cases: &[(&str, &str)]) {
     for &(html, expected) in cases {

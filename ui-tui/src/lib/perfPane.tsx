@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Perf instrumentation for the full render pipeline.
 //
 //   PerfPane (React.Profiler)  → per-pane commit times
@@ -102,6 +105,3 @@ export const logFrameEvent = ENABLED
       })
     }
   : undefined
-
-export const PERF_ENABLED = ENABLED
-export const PERF_LOG_PATH = LOG_PATH

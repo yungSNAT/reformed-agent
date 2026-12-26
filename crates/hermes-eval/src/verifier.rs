@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Output verification for benchmark tasks.
 //!
 //! A [`Verifier`] is the component that decides whether an agent's final
@@ -9,7 +12,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::adapter::TaskSpec;
-use crate::error::EvalResult;
+use crate::error::EvalError;
 
 /// The result of a single verification attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,5 +56,5 @@ pub trait Verifier: Send + Sync {
         &self,
         task: &TaskSpec,
         agent_final_state: &serde_json::Value,
-    ) -> EvalResult<VerificationOutcome>;
+    ) -> Result<VerificationOutcome, EvalError>;
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -261,6 +264,7 @@ async fn stop_and_about_commands_cover_interrupt_mcp_and_absent_repo() {
             headers: Default::default(),
             supports_parallel_tool_calls: false,
             keepalive_interval: None,
+            ..Default::default()
         });
     handle_about_command(&mut app).unwrap();
 }

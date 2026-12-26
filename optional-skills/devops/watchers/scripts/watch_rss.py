@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Watch an RSS 2.0 or Atom feed; print new items to stdout, silent on empty.
 
 Usage (via cron with --no-agent):

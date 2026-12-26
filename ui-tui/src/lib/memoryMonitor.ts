@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { type HeapDumpResult, performHeapDump } from './memory.js'
 
 export type MemoryLevel = 'critical' | 'high' | 'normal'
@@ -68,6 +71,7 @@ export function startMemoryMonitor({
 
     if (level === 'normal') {
       dumped.clear()
+
       return
     }
 
@@ -93,6 +97,7 @@ export function startMemoryMonitor({
 
       dumped.add(level)
       const dump = await performHeapDump(level === 'critical' ? 'auto-critical' : 'auto-high').catch(() => null)
+
       const snap: MemorySnapshot = { heapUsed, level, rss }
 
       ;(level === 'critical' ? onCritical : onHigh)?.(snap, dump)

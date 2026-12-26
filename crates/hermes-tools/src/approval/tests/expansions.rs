@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Programs, wrapper words and shell arguments given by an expansion, and zsh
 // code: not known until the shell runs, so a person decides (not blocked).
 

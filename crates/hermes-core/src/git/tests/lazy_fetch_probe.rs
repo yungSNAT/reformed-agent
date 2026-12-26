@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// A stand-in `git` that, like git before 2.45, rejects `--no-lazy-fetch`,
 /// records each call in `log` and runs the real git after `prelude`.
 #[cfg(unix)]
@@ -12,6 +15,36 @@ fn git_without_flag(dir: &Path, prelude: &str) -> (std::path::PathBuf, std::path
         ),
     );
     (git, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn lazy_fetch_probes_drop_parent_configuration() {
+    const CHILD: &str = "HERMES_TEST_LAZY_FETCH_PROBE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git::tests::lazy_fetch_probes_drop_parent_configuration",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "alias.invalid")
+            .env("GIT_CONFIG_VALUE_0", "canary")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (git, _) = git_without_flag(
+        dir.path(),
+        "test -z \"$GIT_CONFIG_COUNT$HERMES_TEST_LAZY_FETCH_PROBE\" || exit 1\n",
+    );
+    assert_eq!(
+        probe_lazy_fetch_guard(git.as_os_str()),
+        Some(LazyFetchGuard::NoLazyFetchEnv)
+    );
 }
 
 /// Ubuntu 24.04's git reports 2.43.0, has no `--no-lazy-fetch` and honours
@@ -52,7 +85,10 @@ fn a_git_before_2_39_1_gets_no_guard_without_a_probe() {
     let (git, log) = git_without_flag(dir.path(), "echo 'git version 2.30.0'; exit 0\n");
     assert_eq!(probe_lazy_fetch_guard(git.as_os_str()), None);
     let calls = std::fs::read_to_string(log).unwrap();
-    assert_eq!(calls.lines().collect::<Vec<_>>(), ["--no-lazy-fetch version", "version"]);
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        ["--no-lazy-fetch version", "version"]
+    );
 }
 
 /// A temporary directory that cannot be made reads as unmeasured.
@@ -107,7 +143,9 @@ fn a_promisor_remote_keeps_its_snapshot_under_the_measured_guard() {
     git(&repo, &["config", "remote.origin.promisor", "true"]);
     git(&repo, &["config", "extensions.partialClone", "origin"]);
     assert!(workspace_git(&repo, LazyFetchGuard::NoPromisorRemote).is_none());
-    let command = workspace_git(&repo, LazyFetchGuard::NoLazyFetchEnv).unwrap().0;
+    let command = workspace_git(&repo, LazyFetchGuard::NoLazyFetchEnv)
+        .unwrap()
+        .0;
     assert!(command
         .get_envs()
         .any(|(key, value)| key == "GIT_NO_LAZY_FETCH" && value == Some("1".as_ref())));

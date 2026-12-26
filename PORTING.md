@@ -9,9 +9,12 @@ connect to it through a local named pipe. No Python service is required.
 | `hermes_cli/gateway_runtime_discovery.py` and `gateway_runtime_start.py` find or start the owner | [Local runtime](crates/hermes-desktop-gateway/src/local.rs) and [Windows transport](crates/hermes-desktop-gateway/src/local/windows.rs) claim the pipe, start the gateway once and verify the gateway process on discovery. |
 | `hermes_cli/gateway_runtime_tickets.py` issues short-lived tickets | [Desktop attachment](desktop/src/attach.rs) checks the profile and instance before using the existing one-use ticket and loopback protocol. |
 
-The desktop app uses a private child by default. With `--attach-gateway`
-the desktop records the session ID, submission ID and gateway replay epoch
-before sending. [Recovery](desktop/src/recovery.rs)
+The desktop app joins the profile's shared gateway when one is already running
+and leaves it running when the window closes. Otherwise it uses a private child,
+unless the user chose **Keep running**, which starts the shared gateway.
+`--attach-gateway` allows only the shared gateway and `--private-engine` only a
+private child. With a shared gateway the desktop records the session ID,
+submission ID and gateway replay epoch before sending. [Recovery](desktop/src/recovery.rs)
 resumes that session without submitting again. The gateway returns the saved
 messages, the matching turn's status and a position in the event stream.
 For a running turn it includes the available reply text. The window then

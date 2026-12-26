@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::redact::{redact_text_with_budget, RedactedCapture};
 
 /// Inputs from earlier reviews, each with the secrets in it.

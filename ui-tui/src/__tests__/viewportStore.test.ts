@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { describe, expect, it } from 'vitest'
 
 import { getScrollbarSnapshot, getViewportSnapshot, scrollbarSnapshotKey, viewportSnapshotKey } from '../lib/viewportStore.js'
@@ -70,16 +73,19 @@ describe('viewportStore', () => {
       top: 10,
       viewportHeight: 20
     })
+    expect(getScrollbarSnapshot(handle as any, true).top).toBe(34)
     expect(scrollbarSnapshotKey(scrollbar)).toBe('10:20:100')
   })
 
   it('clamps scrollbar position to committed scroll bounds', () => {
     const handle = {
+      getPendingDelta: () => -60,
       getScrollHeight: () => 30,
       getScrollTop: () => 50,
       getViewportHeight: () => 20
     }
 
     expect(getScrollbarSnapshot(handle as any).top).toBe(10)
+    expect(getScrollbarSnapshot(handle as any, true).top).toBe(0)
   })
 })

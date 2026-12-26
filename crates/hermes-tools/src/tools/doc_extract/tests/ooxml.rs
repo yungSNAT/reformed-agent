@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::opendoc::fails_at_the_text_budget;
 use super::{docx_of, zip_of};
 use crate::tools::doc_extract::ooxml::{docx, pptx};

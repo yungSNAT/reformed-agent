@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native Nous billing client and terminal surface.
 //!
 //! This ports the upstream terminal billing contract into the Rust runtime:
@@ -6,8 +9,8 @@
 //! operations for charge / auto-reload endpoints.
 
 use crate::auth::{
-    login_nous_device_code, read_nous_auth_state, NousAuthState, NousDeviceCodeOptions,
-    DEFAULT_NOUS_SCOPE,
+    login_nous_device_code, read_nous_auth_state, save_nous_auth_state_async, NousAuthState,
+    NousDeviceCodeOptions, DEFAULT_NOUS_SCOPE,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hermes_core::AgentError;
@@ -623,6 +626,8 @@ async fn run_billing_step_up() -> Result<String, AgentError> {
         options.client_id = Some(state.client_id);
     }
     let state = login_nous_device_code(options).await?;
+    // Every billing command reads its token from the store, so an unsaved one grants nothing.
+    save_nous_auth_state_async(&state).await?;
     let granted = nous_token_has_billing_scope(state.scope.as_deref(), Some(&state.access_token));
     Ok(if granted {
         "Billing permission granted for Nous Portal.".to_string()

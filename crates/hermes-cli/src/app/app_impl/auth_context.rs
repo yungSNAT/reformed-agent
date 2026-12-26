@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl App {
     fn should_force_preflight_auth_refresh(provider: &str) -> bool {
         if let Some(explicit) = Self::bool_env("HERMES_FORCE_RUNTIME_AUTH_REFRESH") {
@@ -78,7 +81,6 @@ impl App {
             return;
         }
         let base = Self::contextlattice_orchestrator_url();
-        let url = format!("{}/status", base);
         let topic = std::env::var("CONTEXTLATTICE_TOPIC_PATH")
             .ok()
             .map(|v| v.trim().to_string())
@@ -86,11 +88,13 @@ impl App {
             .unwrap_or_else(|| "runbooks/hermes".to_string());
         Self::emit_lifecycle_event(
             &self.stream_handle_shared,
-            format!("contextlattice preflight ping {} (topic={})", base, topic),
+            format!(
+                "contextlattice preflight ping {} (topic={topic})",
+                hermes_core::redact_base_url(&base)
+            ),
         );
         self.emit_contextlattice_connectivity_status_with_client(
             &base,
-            &url,
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(Self::contextlattice_ping_timeout_secs()))
                 .build(),
@@ -101,9 +105,9 @@ impl App {
     async fn emit_contextlattice_connectivity_status_with_client(
         &self,
         base: &str,
-        url: &str,
         client_result: Result<reqwest::Client, reqwest::Error>,
     ) {
+        let shown = hermes_core::redact_base_url(base);
         let client = match client_result {
             Ok(c) => c,
             Err(err) => {
@@ -114,7 +118,7 @@ impl App {
                 return;
             }
         };
-        match client.get(url).send().await {
+        match client.get(format!("{base}/status")).send().await {
             Ok(resp) => {
                 let status_code = resp.status();
                 if status_code.is_success() {
@@ -132,7 +136,7 @@ impl App {
                         &self.stream_handle_shared,
                         format!(
                             "contextlattice {} (service={} status={} endpoint={})",
-                            detail, service, status_code, base
+                            detail, service, status_code, shown
                         ),
                     );
                     Self::emit_phase_event(
@@ -149,8 +153,8 @@ impl App {
                     Self::emit_lifecycle_event(
                         &self.stream_handle_shared,
                         format!(
-                            "contextlattice status endpoint returned {} ({})",
-                            status_code, url
+                            "contextlattice status endpoint returned {} ({}/status)",
+                            status_code, shown
                         ),
                     );
                 }
@@ -158,7 +162,10 @@ impl App {
             Err(err) => {
                 Self::emit_lifecycle_event(
                     &self.stream_handle_shared,
-                    format!("contextlattice preflight failed: {} ({})", err, url),
+                    format!(
+                        "contextlattice preflight failed: {} ({shown}/status)",
+                        err.without_url()
+                    ),
                 );
             }
         }

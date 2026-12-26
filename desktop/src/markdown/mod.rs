@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pure-Rust Markdown parser, URL sanitiser, and XSS-safe HTML renderer.
 
 mod block;
@@ -59,6 +62,8 @@ pub enum MarkdownBlock {
     },
     List {
         ordered: bool,
+        /// The number of the first item, for an ordered list. HTML allows an `i32`.
+        start: i32,
         items: Vec<Vec<InlineNode>>,
     },
     Table {

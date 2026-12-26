@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `worker` subcommand: the script's `worker` flags, with the same
 //! names, defaults and environment variables, and a stop on SIGTERM or
 //! SIGINT.

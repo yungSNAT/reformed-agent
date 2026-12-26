@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The CLI-surface comparison the worker runs after a sync (`rust_fn_block`
 //! to `compute_cli_surface_drift` in the script): the top-level commands
 //! and per-command actions read from `hermes-cli`'s Rust source, and which

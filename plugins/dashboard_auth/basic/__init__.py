@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """BasicAuthProvider — username/password dashboard auth (no OAuth IDP).
 
 A self-hosted "just put a password on my dashboard" provider. It plugs
@@ -485,7 +488,4 @@ def register(ctx) -> None:
         return
 
     ctx.register_dashboard_auth_provider(provider)
-    logger.info(
-        "dashboard-auth-basic: registered password provider (username=%s)",
-        username,
-    )
+    logger.info("dashboard-auth-basic: registered password provider")

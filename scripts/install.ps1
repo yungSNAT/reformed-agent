@@ -2,13 +2,13 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
-    [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } elseif ($env:VERSION) { $env:VERSION } else { 'latest' }),
+    [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:HERMES_INSTALL_DIR) { $env:HERMES_INSTALL_DIR } elseif ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { '' }),
     [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
     [string]$HermesHome = '',
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*\.exe$')]
     [string]$ArchiveMember,
-    [string]$Repo = $(if ($env:REPO) { $env:REPO } else { 'yungSNAT/reformed-agent' }),
+    [string]$Repo = $(if ($env:HERMES_REPO) { $env:HERMES_REPO } else { 'yungSNAT/reformed-agent' }),
     [string]$ReleaseBaseUrl = $(if ($env:HERMES_RELEASE_BASE_URL) { $env:HERMES_RELEASE_BASE_URL } else { '' }),
     [switch]$LegacyAlias,
     [switch]$NoModifyPath,
@@ -52,7 +52,7 @@ Options:
   -Help                  Show this help
 
 Environment variables:
-  REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
+  HERMES_REPO            GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_VERSION         Release tag override (same as -Version)
   HERMES_INSTALL_DIR     Destination folder override (same as -InstallDir)
   HERMES_HOME            Config dir override (default: $REFORMED_AGENT_HOME, then $HERMES_AGENT_ULTRA_HOME, else ~\.reformed-agent or an earlier ~\.hermes-agent-ultra)
@@ -114,6 +114,29 @@ function Resolve-LocalPath {
         throw "Refusing to install: path '$Path' must resolve to a filesystem location."
     }
     return $resolved
+}
+
+$script:ProfileFiles = @('config.yaml', 'cli-config.yaml', 'gateway.json', 'state.db', 'auth.json')
+
+function Test-ProfileEntry {
+    param([string]$Path, [string]$PathType = 'Any')
+    try {
+        return (Test-Path -LiteralPath $Path -PathType $PathType -ErrorAction Stop)
+    } catch [System.UnauthorizedAccessException] {
+        # Inaccessible settings still belong to an existing profile.
+        return $true
+    }
+}
+
+function Resolve-ProfileHome {
+    param([string]$Selected, [string]$Current, [string]$Earlier)
+    if (-not [string]::IsNullOrWhiteSpace($Selected)) { return $Selected }
+    foreach ($candidate in $Current, $Earlier) {
+        foreach ($entry in $script:ProfileFiles + @('.env', 'profiles')) {
+            if (Test-ProfileEntry -Path (Join-Path $candidate $entry)) { return $candidate }
+        }
+    }
+    return $Current
 }
 
 function Invoke-VerifiedWebRequest {
@@ -444,15 +467,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     # its earlier home whilst the new one holds no profile. Nothing is moved.
     $earlierHome = Join-Path $homeRoot '.hermes-agent-ultra'
     $newHome = Join-Path $homeRoot '.reformed-agent'
-    $newHomeHoldsData = @('config.yaml', 'cli-config.yaml', 'gateway.json', 'state.db', 'auth.json', '.env', 'profiles') |
-        Where-Object { Test-Path -LiteralPath (Join-Path $newHome $_) }
-    $rawHermesHome = if (-not [string]::IsNullOrWhiteSpace($HermesHome)) {
-        $HermesHome
-    } elseif ((Test-Path -PathType Container -LiteralPath $earlierHome) -and -not $newHomeHoldsData) {
-        $earlierHome
-    } else {
-        $newHome
-    }
+    $rawHermesHome = Resolve-ProfileHome -Selected $HermesHome -Current $newHome -Earlier $earlierHome
     $resolvedHermesHome = Resolve-LocalPath -Path $rawHermesHome
     $installLegacy = $LegacyAlias.IsPresent -or (Test-Truthy $env:INSTALL_LEGACY_ALIAS)
     $skipPathUpdate = $NoModifyPath.IsPresent -or (Test-Truthy $env:HERMES_NO_MODIFY_PATH)
@@ -604,8 +619,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             $profileSelected = $false
             Write-Output 'This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI.'
         } elseif (-not $profileSelected) {
-            foreach ($marker in @('config.yaml', 'cli-config.yaml', 'gateway.json', 'state.db', 'auth.json')) {
-                if (Test-Path -PathType Leaf -LiteralPath (Join-Path $resolvedHermesHome $marker)) {
+            foreach ($marker in $script:ProfileFiles) {
+                if (Test-ProfileEntry -Path (Join-Path $resolvedHermesHome $marker) -PathType Leaf) {
                     $profileSelected = $true
                     break
                 }
@@ -613,10 +628,10 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         if (-not $profileSelected) {
             Write-Output 'Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile.'
-            if (Test-Path -PathType Container -LiteralPath $earlierHome) {
+            if (Test-ProfileEntry -Path $earlierHome -PathType Container) {
                 Write-Output "Your earlier home $earlierHome is still there; set HERMES_HOME=$earlierHome to keep using it."
             }
-        } elseif ($explicitHome -and -not (Test-Path -LiteralPath $soulPath)) {
+        } elseif ($explicitHome -and -not (Test-ProfileEntry -Path $soulPath)) {
             New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
             [IO.File]::WriteAllText($soulPath, $script:DefaultSoulMd, [Text.UTF8Encoding]::new($false))
             Write-Output "Created $soulPath (edit to customize personality)."

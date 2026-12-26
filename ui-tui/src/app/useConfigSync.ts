@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { useEffect, useRef } from 'react'
 
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
@@ -92,6 +95,8 @@ export interface ServerReloadState {
   applied?: Revision
   refused?: { failures: number; retryAt: number; revision: Revision; sid: string }
   reloading?: boolean
+  /** The revision last reported as not reloaded, because the gateway leaves out `reload.mcp`. */
+  unsupported?: Revision
 }
 
 const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
@@ -187,6 +192,18 @@ export function watchDisplayConfig(
       return
     }
 
+    if (!gw.supports('reload.mcp')) {
+      if (servers.unsupported !== revision) {
+        servers.unsupported = revision
+        turnController.pushActivity(
+          'Display settings reloaded. MCP tools were not: this gateway cannot refresh them.',
+          'warn'
+        )
+      }
+
+      return
+    }
+
     if (refused && Date.now() < refused.retryAt) {
       return
     }
@@ -202,8 +219,8 @@ export function watchDisplayConfig(
         servers.applied = revision
         servers.refused = undefined
 
-        if (active) {
-          turnController.pushActivity('MCP reloaded after config change')
+        if (active && reply.status === 'reloaded') {
+          turnController.pushActivity('MCP tools refreshed after config change')
         }
       } else {
         const failures = (refused?.failures ?? 0) + 1

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Webhook V2 cryptographic, strict-framing, scheme-pinning, and SQLite durable replay tests.
 
 #![cfg(feature = "webhook")]

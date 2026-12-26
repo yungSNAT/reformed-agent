@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("mcp_presets.rs");
 include!("mcp_actions.rs");
 
@@ -139,6 +142,8 @@ fn update_yaml_mcp_server(
             headers: Default::default(),
             supports_parallel_tool_calls,
             keepalive_interval,
+            allowed_tools: None,
+            denied_tools: Vec::new(),
         });
         cfg.mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
     }
