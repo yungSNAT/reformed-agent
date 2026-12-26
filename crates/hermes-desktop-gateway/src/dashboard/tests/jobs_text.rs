@@ -9,7 +9,8 @@ use hermes_cron::JobStatus;
 use super::jobs::{assert_says, assert_silent, drawn, files, job, named, said};
 
 fn key_shaped_text() -> String {
-    format!("sk-{}", "x".repeat(30))
+    // Keep distinct ends so the checks also verify which characters remain visible.
+    format!("sk-Zq8{}5hJ0", "x".repeat(23))
 }
 
 #[test]
