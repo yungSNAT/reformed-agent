@@ -1,0 +1,55 @@
+use super::*;
+
+const START_UP: &str = r#"# OpenClaw completion
+export OPENCLAW_HOME="$HOME/.openclaw"
+if [ -d "$HOME/.openclaw" ]; then
+  source "$HOME/.openclaw/env"
+fi
+alias oc='clawdbot'
+export KEEP=1"#;
+
+const CLEANED: &str = r#"# OpenClaw completion
+: # export OPENCLAW_HOME="$HOME/.openclaw"
+if [ -d "$HOME/.openclaw" ]; then
+  : # source "$HOME/.openclaw/env"
+fi
+: # alias oc='clawdbot'
+export KEEP=1"#;
+
+fn backups(home: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(home)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(".bak."))
+        .collect()
+}
+
+#[test]
+fn cleaning_keeps_blocks_and_line_endings_and_a_copy_of_the_original() {
+    for (name, ending) in [(".bashrc", "\n"), (".zshrc", "\r\n")] {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(name);
+        let original = START_UP.replace('\n', ending);
+        std::fs::write(&path, &original).unwrap();
+
+        let found = find_openclaw_shell_refs(&[home.path().to_path_buf()]);
+        assert_eq!(found, std::slice::from_ref(&path));
+        clean_openclaw_shell_refs(&found);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            CLEANED.replace('\n', ending)
+        );
+        let kept = backups(home.path());
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), original);
+        #[cfg(unix)]
+        if ending == "\n" {
+            let checked = std::process::Command::new("bash")
+                .arg("-n")
+                .arg(&path)
+                .status();
+            assert!(checked.map_or(true, |status| status.success()));
+        }
+    }
+}
