@@ -372,7 +372,14 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
                     .trim()
                     .to_string();
                 if !url.is_empty() {
-                    lines.push(format!("[Attached image]\nURL: {url}"));
+                    if url
+                        .get(..5)
+                        .is_some_and(|head| head.eq_ignore_ascii_case("data:"))
+                    {
+                        lines.push("[Attached image]".to_string());
+                    } else {
+                        lines.push(format!("[Attached image]\nURL: {url}"));
+                    }
                 }
             }
             _ => {
@@ -484,6 +491,15 @@ mod coverage_extra {
             serde_json::json!({"type": "custom", "text": ""}),
         ];
         assert_eq!(flatten_multimodal_parts_text(&parts), "fallback");
+        let images = vec![
+            serde_json::json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": "DATA:image/png;base64,BBBB"}}),
+            serde_json::json!({"type": "image_url", "image_url": {"url": "https://example.invalid/a.png"}}),
+        ];
+        assert_eq!(
+            flatten_multimodal_parts_text(&images),
+            "[Attached image]\n[Attached image]\n[Attached image]\nURL: https://example.invalid/a.png"
+        );
         let blocks = anthropic_blocks_from_multimodal_parts(&parts);
         assert_eq!(
             blocks,
