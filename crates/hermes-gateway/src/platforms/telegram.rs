@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -843,6 +843,8 @@ type ApprovalCard = (String, String, i64);
 pub struct TelegramAdapter {
     base: BasePlatformAdapter,
     config: TelegramConfig,
+    /// The bot's name as Telegram reports it, asked for before the first poll.
+    learned_bot_username: OnceLock<String>,
     client: Client,
     /// Base URL for Telegram Bot API calls.
     api_base: String,
@@ -1169,6 +1171,7 @@ mod telegram_cov_tests {
         let mut cfg = base_cfg();
         cfg.reactions = true;
         cfg.rich_messages = true;
+        cfg.bot_username = Some("fixture_bot".into());
         let adapter = mk_adapter(cfg, server.uri());
 
         // image_approval.rs: invalid reaction message_id & non-approval callback

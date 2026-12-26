@@ -1,4 +1,12 @@
 impl TelegramAdapter {
+    /// The bot's own name: the configured one, or else the one Telegram reported.
+    fn bot_username(&self) -> Option<&str> {
+        self.config
+            .bot_username
+            .as_deref()
+            .or_else(|| self.learned_bot_username.get().map(String::as_str))
+    }
+
     pub fn should_process_message(&self, msg: &TelegramMessage, is_command: bool) -> bool {
         self.should_process_message_with_sender_auth(msg, is_command, true)
     }
@@ -112,7 +120,7 @@ impl TelegramAdapter {
         if !from.is_bot.unwrap_or(false) {
             return false;
         }
-        let Some(bot_username) = self.config.bot_username.as_deref() else {
+        let Some(bot_username) = self.bot_username() else {
             return false;
         };
         let bot_username = bot_username.trim().trim_start_matches('@');
@@ -222,7 +230,7 @@ impl TelegramAdapter {
     }
 
     pub(super) fn has_direct_bot_mention(&self, msg: &TelegramMessage, is_command: bool) -> bool {
-        let Some(bot_username) = self.config.bot_username.as_deref() else {
+        let Some(bot_username) = self.bot_username() else {
             return !self.config.exclusive_bot_mentions && !self.config.require_mention;
         };
         let bot_username = bot_username.trim().trim_start_matches('@');
@@ -307,7 +315,7 @@ impl TelegramAdapter {
         if user.is_bot == Some(true) {
             return true;
         }
-        match (&self.config.bot_username, &user.username) {
+        match (self.bot_username(), &user.username) {
             (Some(bot), Some(username)) => bot
                 .trim_start_matches('@')
                 .eq_ignore_ascii_case(username.trim_start_matches('@')),

@@ -63,10 +63,10 @@ impl TelegramAdapter {
     /// Check whether a text message mentions this bot (for group filtering).
     ///
     /// Returns `true` if the message contains `@bot_username` or if the
-    /// bot_username is not configured (pass-through).
+    /// bot_username is not known (pass-through).
     pub fn is_mentioned_in(&self, text: &str) -> bool {
-        match self.config.bot_username {
-            Some(ref bot_user) => {
+        match self.bot_username() {
+            Some(bot_user) => {
                 let mention = format!("@{}", bot_user);
                 text.contains(&mention)
             }
@@ -76,8 +76,8 @@ impl TelegramAdapter {
 
     /// Strip the bot mention from text, returning the cleaned message.
     pub fn strip_mention(&self, text: &str) -> String {
-        match self.config.bot_username {
-            Some(ref bot_user) => {
+        match self.bot_username() {
+            Some(bot_user) => {
                 let mention = format!("@{}", bot_user);
                 text.replace(&mention, "").trim().to_string()
             }
