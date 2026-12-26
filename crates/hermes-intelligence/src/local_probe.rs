@@ -4,6 +4,7 @@
 //! Uses a dedicated short-timeout HTTP client with redirects disabled so local
 //! context discovery never blocks long completions or follows off-host redirects.
 
+mod ip_policy;
 mod parse;
 
 use std::collections::hash_map::RandomState;
@@ -22,12 +23,15 @@ use serde_json::Value;
 
 use crate::model_metadata::get_model_context_length;
 
-use parse::strip_provider_prefix;
-pub use parse::{
-    is_local_inference_provider, is_permitted_local_ip, is_plausible_context_length,
-    openai_models_url, parse_llama_cpp_props, parse_ollama_show_context,
-    parse_openai_models_context, server_root_url, validate_local_probe_url,
+pub use ip_policy::{
+    is_permitted_local_ipv4_bits, is_permitted_local_ipv6_halves, is_plausible_context_length,
 };
+pub use parse::{
+    is_local_inference_provider, is_permitted_local_ip, openai_models_url, parse_llama_cpp_props,
+    parse_ollama_show_context, parse_openai_models_context, server_root_url,
+    should_forward_auth_to_root_probe, validate_local_probe_url,
+};
+use parse::{model_id_matches, parse_openai_models_probe, strip_provider_prefix};
 
 /// Default timeout for each local server metadata request.
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -89,6 +93,10 @@ pub struct LocalModelProbe {
     pub model_id: Option<String>,
     /// Which server endpoint supplied the context length.
     pub source: LocalProbeSource,
+    /// `true` when the server matched the requested model ID; `false` for
+    /// server-wide `/props` without a matching alias or single-entry `/v1/models`
+    /// fallbacks.
+    pub model_matched: bool,
 }
 
 /// Structured error returned when local context probing fails.
@@ -211,9 +219,13 @@ impl LocalContextProber {
         let parsed = validate_local_probe_url(base_url)?;
         let root = server_root_url(&parsed);
         let auth = normalize_api_key(api_key);
+        let root_auth = auth.filter(|_| should_forward_auth_to_root_probe(&parsed));
         let mut last_err = None;
 
-        if let Some(found) = self.try_llama_cpp_props(&root, auth, &mut last_err).await? {
+        if let Some(found) = self
+            .try_llama_cpp_props(&root, model, root_auth, &mut last_err)
+            .await?
+        {
             return Ok(found);
         }
         if let Some(found) = self
@@ -226,7 +238,7 @@ impl LocalContextProber {
         let ollama = if bare.is_empty() {
             None
         } else {
-            self.try_ollama_show(&root, bare, auth).await?
+            self.try_ollama_show(&root, bare, root_auth).await?
         };
         ollama.ok_or_else(|| {
             last_err.unwrap_or_else(|| LocalProbeError {
@@ -240,16 +252,23 @@ impl LocalContextProber {
     async fn try_llama_cpp_props(
         &self,
         root: &str,
+        model: &str,
         auth: Option<&str>,
         last_err: &mut Option<LocalProbeError>,
     ) -> Result<Option<LocalModelProbe>, LocalProbeError> {
         let props_url = format!("{root}/props");
         match self.fetch_text(&props_url, None, auth).await {
             Ok(body) => Ok(
-                parse_llama_cpp_props(&body).map(|(context_length, model_id)| LocalModelProbe {
-                    context_length,
-                    model_id,
-                    source: LocalProbeSource::LlamaCppProps,
+                parse_llama_cpp_props(&body).map(|(context_length, model_id)| {
+                    let model_matched = model_id
+                        .as_deref()
+                        .is_some_and(|id| model_id_matches(id, model));
+                    LocalModelProbe {
+                        context_length,
+                        model_id,
+                        source: LocalProbeSource::LlamaCppProps,
+                        model_matched,
+                    }
                 }),
             ),
             Err(err) if is_transport_failure(err.kind) => Err(err),
@@ -269,11 +288,12 @@ impl LocalContextProber {
     ) -> Result<Option<LocalModelProbe>, LocalProbeError> {
         let models_url = openai_models_url(parsed);
         match self.fetch_text(&models_url, None, auth).await {
-            Ok(body) => Ok(parse_openai_models_context(&body, model).map(
-                |(context_length, model_id)| LocalModelProbe {
+            Ok(body) => Ok(parse_openai_models_probe(&body, model).map(
+                |(context_length, model_id, model_matched)| LocalModelProbe {
                     context_length,
                     model_id,
                     source: LocalProbeSource::OpenAiModels,
+                    model_matched,
                 },
             )),
             Err(err) if is_transport_failure(err.kind) => Err(err),
@@ -298,6 +318,7 @@ impl LocalContextProber {
                 context_length,
                 model_id: Some(bare.to_string()),
                 source: LocalProbeSource::OllamaShow,
+                model_matched: true,
             }),
         )
     }

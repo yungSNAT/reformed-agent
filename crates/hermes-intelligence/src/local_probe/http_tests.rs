@@ -58,7 +58,12 @@ async fn spawn_mock_server(
                 let (status, body, delay) = match routes.get(path.as_str()) {
                     Some(route) => {
                         if let Some(expected) = route.expect_auth {
-                            if auth_header.as_deref() != Some(expected) {
+                            let auth_ok = if expected.is_empty() {
+                                auth_header.is_none()
+                            } else {
+                                auth_header.as_deref() == Some(expected)
+                            };
+                            if !auth_ok {
                                 ("401 Unauthorized", b"{}".to_vec(), None)
                             } else {
                                 (route.status, route.body.clone(), route.delay)
@@ -110,6 +115,48 @@ async fn prober_reads_llama_cpp_props_and_sends_bearer_auth() {
     assert_eq!(probed.context_length, 24_576);
     assert_eq!(probed.model_id.as_deref(), Some("my-gguf"));
     assert_eq!(probed.source, LocalProbeSource::LlamaCppProps);
+    assert!(!probed.model_matched);
+
+    let mut matched_routes = HashMap::new();
+    matched_routes.insert(
+        "/props",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"n_ctx": 32768, "model_alias": "local-gguf"}"#.to_vec(),
+            delay: None,
+            expect_auth: Some("Bearer test-key"),
+        },
+    );
+    let matched_base = spawn_mock_server(matched_routes, 1).await;
+    let matched = prober
+        .probe(
+            &format!("{matched_base}/v1"),
+            "llama-cpp:local-gguf",
+            Some("test-key"),
+        )
+        .await
+        .expect("matching props probe succeeds");
+    assert_eq!(matched.context_length, 32_768);
+    assert!(matched.model_matched);
+
+    let mut anonymous_routes = HashMap::new();
+    anonymous_routes.insert(
+        "/props",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"n_ctx": 8192}"#.to_vec(),
+            delay: None,
+            expect_auth: None,
+        },
+    );
+    let anonymous_base = spawn_mock_server(anonymous_routes, 1).await;
+    let anonymous = prober
+        .probe(&anonymous_base, "llama-cpp:local-gguf", None)
+        .await
+        .expect("anonymous props probe succeeds");
+    assert_eq!(anonymous.context_length, 8_192);
+    assert_eq!(anonymous.model_id, None);
+    assert!(!anonymous.model_matched);
 }
 
 #[tokio::test]
@@ -132,6 +179,25 @@ async fn prober_falls_back_to_openai_models_then_ollama_show() {
         .expect("v1/models probe succeeds");
     assert_eq!(probed.context_length, 40_960);
     assert_eq!(probed.source, LocalProbeSource::OpenAiModels);
+    assert!(probed.model_matched);
+
+    let mut fallback_routes = HashMap::new();
+    fallback_routes.insert(
+        "/v1/models",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"data":[{"id":"loaded-other","max_model_len":16384}]}"#.to_vec(),
+            delay: None,
+            expect_auth: None,
+        },
+    );
+    let fallback_base = spawn_mock_server(fallback_routes, 2).await;
+    let fallback_probed = prober
+        .probe(&format!("{fallback_base}/v1"), "vllm:requested-model", None)
+        .await
+        .expect("single-entry fallback succeeds");
+    assert_eq!(fallback_probed.context_length, 16_384);
+    assert!(!fallback_probed.model_matched);
 
     let mut ollama_routes = HashMap::new();
     ollama_routes.insert(
@@ -140,7 +206,7 @@ async fn prober_falls_back_to_openai_models_then_ollama_show() {
             status: "200 OK",
             body: br#"{"model_info":{"llama.context_length":65536}}"#.to_vec(),
             delay: None,
-            expect_auth: None,
+            expect_auth: Some("Bearer ollama-key"),
         },
     );
     let ollama_base = spawn_mock_server(ollama_routes, 3).await;
@@ -148,12 +214,13 @@ async fn prober_falls_back_to_openai_models_then_ollama_show() {
         .probe(
             &format!("{ollama_base}/v1"),
             "ollama-local:custom-local",
-            None,
+            Some("ollama-key"),
         )
         .await
         .expect("ollama /api/show probe succeeds");
     assert_eq!(ollama_probed.context_length, 65_536);
     assert_eq!(ollama_probed.source, LocalProbeSource::OllamaShow);
+    assert!(ollama_probed.model_matched);
 }
 
 #[tokio::test]
@@ -484,4 +551,110 @@ async fn local_dns_resolver_accepts_localhost_and_rejects_unresolvable_hosts() {
 
     let invalid: Name = "nonexistent.invalid".parse().expect("valid DNS name");
     assert!(resolver.resolve(invalid).await.is_err());
+}
+
+#[tokio::test]
+async fn prober_withholds_bearer_auth_on_custom_reverse_proxy_root_routes() {
+    let prober = LocalContextProber::default();
+
+    // Under a custom path prefix (/proxy/v1), /proxy/props succeeds ONLY when no
+    // bearer token is leaked onto the stripped route.
+    let mut props_routes = HashMap::new();
+    props_routes.insert(
+        "/proxy/props",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"n_ctx": 12288, "model_alias": "proxied-props"}"#.to_vec(),
+            delay: None,
+            expect_auth: Some(""),
+        },
+    );
+    let props_base = spawn_mock_server(props_routes, 1).await;
+    let props_probed = prober
+        .probe(
+            &format!("{props_base}/proxy/v1"),
+            "llama-cpp:proxied-props",
+            Some("proxy-secret"),
+        )
+        .await
+        .expect("proxied /props succeeds only when bearer auth is withheld");
+    assert_eq!(props_probed.context_length, 12_288);
+    assert_eq!(props_probed.source, LocalProbeSource::LlamaCppProps);
+    assert!(props_probed.model_matched);
+
+    // Under a custom path prefix (/proxy/v1), the configured OpenAI endpoint
+    // (/proxy/v1/models) still receives Bearer auth.
+    let mut models_routes = HashMap::new();
+    models_routes.insert(
+        "/proxy/props",
+        MockRoute {
+            status: "404 Not Found",
+            body: b"{}".to_vec(),
+            delay: None,
+            expect_auth: Some(""),
+        },
+    );
+    models_routes.insert(
+        "/proxy/v1/models",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"data":[{"id":"proxied-model","context_length":32768}]}"#.to_vec(),
+            delay: None,
+            expect_auth: Some("Bearer proxy-secret"),
+        },
+    );
+    let models_base = spawn_mock_server(models_routes, 2).await;
+    let probed = prober
+        .probe(
+            &format!("{models_base}/proxy/v1"),
+            "vllm:proxied-model",
+            Some("proxy-secret"),
+        )
+        .await
+        .expect("proxied /v1/models probe succeeds with auth");
+    assert_eq!(probed.context_length, 32_768);
+    assert_eq!(probed.source, LocalProbeSource::OpenAiModels);
+    assert!(probed.model_matched);
+
+    // Stripped /proxy/api/show also withholds bearer auth.
+    let mut ollama_routes = HashMap::new();
+    ollama_routes.insert(
+        "/proxy/props",
+        MockRoute {
+            status: "404 Not Found",
+            body: b"{}".to_vec(),
+            delay: None,
+            expect_auth: Some(""),
+        },
+    );
+    ollama_routes.insert(
+        "/proxy/v1/models",
+        MockRoute {
+            status: "404 Not Found",
+            body: b"{}".to_vec(),
+            delay: None,
+            expect_auth: Some("Bearer proxy-secret"),
+        },
+    );
+    ollama_routes.insert(
+        "/proxy/api/show",
+        MockRoute {
+            status: "200 OK",
+            body: br#"{"model_info":{"llama.context_length":16384}}"#.to_vec(),
+            delay: None,
+            expect_auth: Some(""),
+        },
+    );
+    let ollama_base = spawn_mock_server(ollama_routes, 3).await;
+    let ollama = prober
+        .probe(
+            &format!("{ollama_base}/proxy/v1"),
+            "ollama:proxied-ollama",
+            Some("proxy-secret"),
+        )
+        .await
+        .expect("proxied /api/show succeeds without leaked bearer token");
+    assert_eq!(ollama.context_length, 16_384);
+    assert_eq!(ollama.source, LocalProbeSource::OllamaShow);
+    assert!(ollama.model_matched);
 }

@@ -1,25 +1,16 @@
 //! URL safety checks and payload parsers for local inference server probing.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use reqwest::Url;
 use serde_json::Value;
 
 use crate::model_metadata::is_local_endpoint;
 
+use super::ip_policy::{
+    is_permitted_local_ipv4_bits, is_permitted_local_ipv6_halves, is_plausible_context_length,
+};
 use super::{LocalProbeError, LocalProbeErrorKind};
-
-/// Lowest plausible context window accepted from a local server.
-const MIN_PROBED_CONTEXT_LENGTH: u64 = 1_024;
-
-/// Highest plausible context window accepted from a local server.
-const MAX_PROBED_CONTEXT_LENGTH: u64 = 10_000_000;
-
-/// AWS IPv6 EC2 instance metadata address (`fd00:ec2::254`).
-const AWS_METADATA_IPV6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
-
-/// Alibaba Cloud IPv4 instance metadata address (`100.100.100.200`).
-const ALIBABA_METADATA_IPV4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
 
 /// Validate that `base_url` is an `http`/`https` local endpoint without embedded
 /// credentials or cloud-metadata / link-local hosts.
@@ -70,6 +61,17 @@ pub fn server_root_url(base: &Url) -> String {
         .to_string()
 }
 
+/// Return `true` when bearer credentials configured for `base` may be forwarded
+/// to server-root metadata routes (`/props`, `/api/show`).
+///
+/// Permitted only when `base` sits at the origin root (`""`, `"/"`) or the
+/// standard `"/v1"` prefix, so a custom reverse-proxy path prefix (for example
+/// `"/tenant-a/v1"`) does not forward bearer tokens onto stripped sibling paths.
+#[must_use]
+pub fn should_forward_auth_to_root_probe(base: &Url) -> bool {
+    matches!(base.path().trim_end_matches('/'), "" | "/v1")
+}
+
 /// Build the OpenAI-compatible `/v1/models` URL from a local provider base URL.
 #[must_use]
 pub fn openai_models_url(base: &Url) -> String {
@@ -114,15 +116,22 @@ pub fn parse_openai_models_context(
     body: &str,
     requested_model: &str,
 ) -> Option<(u64, Option<String>)> {
+    parse_openai_models_probe(body, requested_model).map(|(ctx, id, _)| (ctx, id))
+}
+
+pub(super) fn parse_openai_models_probe(
+    body: &str,
+    requested_model: &str,
+) -> Option<(u64, Option<String>, bool)> {
     let value: Value = serde_json::from_str(body).ok()?;
     let entries = value
         .get("data")
         .or_else(|| value.get("models"))
         .and_then(Value::as_array)?;
-    let entry = select_model_entry(entries, requested_model)?;
+    let (entry, matched) = select_model_entry(entries, requested_model)?;
     let context_length = extract_model_context_length(entry)?;
     let model_id = non_empty_str(entry.get("id"));
-    Some((context_length, model_id))
+    Some((context_length, model_id, matched))
 }
 
 /// Parse Ollama `/api/show` JSON for the loaded model's context length.
@@ -143,12 +152,6 @@ pub fn parse_ollama_show_context(body: &str) -> Option<u64> {
         .filter(|(key, _)| key.ends_with(".context_length"))
         .filter_map(|(_, val)| val.as_u64())
         .find(|&n| is_plausible_context_length(n))
-}
-
-/// Check whether a reported context length sits within plausible bounds.
-#[must_use]
-pub const fn is_plausible_context_length(tokens: u64) -> bool {
-    tokens >= MIN_PROBED_CONTEXT_LENGTH && tokens <= MAX_PROBED_CONTEXT_LENGTH
 }
 
 /// Return `true` when `provider` names a known local inference server backend
@@ -210,27 +213,28 @@ fn redact_raw_url(raw: &str) -> String {
     }
 }
 
+pub(super) fn model_id_matches(reported: &str, requested_model: &str) -> bool {
+    let full = requested_model.trim();
+    if full.is_empty() {
+        return false;
+    }
+    let bare = strip_provider_prefix(full);
+    let reported = reported.trim();
+    reported.eq_ignore_ascii_case(full) || reported.eq_ignore_ascii_case(bare)
+}
+
 /// Return `true` when `ip` is a permitted local or private address (loopback,
 /// RFC 1918, IPv6 ULA or non-metadata CGNAT), excluding link-local,
 /// unspecified and cloud metadata addresses (including IPv4-mapped IPv6).
 #[must_use]
 pub fn is_permitted_local_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => is_permitted_local_ipv4(v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(mapped) => is_permitted_local_ipv4(mapped),
-            None => v6.is_loopback() || (v6.is_unique_local() && v6 != AWS_METADATA_IPV6),
-        },
+        IpAddr::V4(v4) => is_permitted_local_ipv4_bits(u32::from(v4)),
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            is_permitted_local_ipv6_halves((bits >> 64) as u64, bits as u64)
+        }
     }
-}
-
-fn is_permitted_local_ipv4(v4: Ipv4Addr) -> bool {
-    v4.is_loopback() || v4.is_private() || (is_cgnat_ipv4(v4) && v4 != ALIBABA_METADATA_IPV4)
-}
-
-fn is_cgnat_ipv4(v4: Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    octets[0] == 100 && (64..=127).contains(&octets[1])
 }
 
 fn is_permitted_local_host(url: &Url, raw_trimmed: &str) -> bool {
@@ -246,19 +250,17 @@ fn is_permitted_local_host(url: &Url, raw_trimmed: &str) -> bool {
     })
 }
 
-fn select_model_entry<'a>(entries: &'a [Value], requested_model: &str) -> Option<&'a Value> {
-    let full = requested_model.trim();
-    let bare = strip_provider_prefix(full);
-    (!full.is_empty())
-        .then(|| {
-            entries.iter().find(|entry| {
-                non_empty_str(entry.get("id")).is_some_and(|id| {
-                    id.eq_ignore_ascii_case(full) || id.eq_ignore_ascii_case(bare)
-                })
-            })
+fn select_model_entry<'a>(
+    entries: &'a [Value],
+    requested_model: &str,
+) -> Option<(&'a Value, bool)> {
+    entries
+        .iter()
+        .find(|entry| {
+            non_empty_str(entry.get("id")).is_some_and(|id| model_id_matches(&id, requested_model))
         })
-        .flatten()
-        .or_else(|| (entries.len() == 1).then(|| &entries[0]))
+        .map(|entry| (entry, true))
+        .or_else(|| (entries.len() == 1).then(|| (&entries[0], false)))
 }
 
 fn extract_model_context_length(entry: &Value) -> Option<u64> {

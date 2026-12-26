@@ -79,6 +79,19 @@ fn url_builders_normalise_root_and_models_paths() {
         openai_models_url(&prefixed),
         "http://127.0.0.1:8080/llama/v1/models"
     );
+
+    assert!(should_forward_auth_to_root_probe(&v1));
+    assert!(should_forward_auth_to_root_probe(&bare));
+    assert!(should_forward_auth_to_root_probe(
+        &Url::parse("http://127.0.0.1:8080").expect("valid URL")
+    ));
+    assert!(!should_forward_auth_to_root_probe(&prefixed));
+    assert!(!should_forward_auth_to_root_probe(
+        &Url::parse("http://127.0.0.1:8080/proxy").expect("valid URL")
+    ));
+    assert!(!should_forward_auth_to_root_probe(
+        &Url::parse("http://127.0.0.1:8080/v2").expect("valid URL")
+    ));
 }
 
 #[test]
@@ -139,6 +152,14 @@ fn parse_openai_models_matches_model_and_extracts_all_context_fields() {
 
     let single = r#"{"models":[{"id":"loaded.gguf","n_ctx":12288}]}"#;
     assert_eq!(
+        parse_openai_models_probe(multi, "vllm:first-model"),
+        Some((8_192, Some("first-model".to_string()), true))
+    );
+    assert_eq!(
+        parse_openai_models_probe(single, "local-gguf"),
+        Some((12_288, Some("loaded.gguf".to_string()), false))
+    );
+    assert_eq!(
         parse_openai_models_context(single, "local-gguf"),
         Some((12_288, Some("loaded.gguf".to_string())))
     );
@@ -147,6 +168,12 @@ fn parse_openai_models_matches_model_and_extracts_all_context_fields() {
         Some((12_288, Some("loaded.gguf".to_string())))
     );
     assert_eq!(parse_openai_models_context("{}", "m"), None);
+
+    assert!(model_id_matches("first-model", "vllm:first-model"));
+    assert!(model_id_matches("vllm:first-model", "vllm:first-model"));
+    assert!(model_id_matches(" FIRST-MODEL ", "first-model"));
+    assert!(!model_id_matches("other-model", "first-model"));
+    assert!(!model_id_matches("first-model", "   "));
 }
 
 #[test]
@@ -221,19 +248,41 @@ fn permitted_local_ip_and_dns_filter_enforce_local_and_metadata_rules() {
 
     for ok_ip in [
         "127.0.0.1",
-        "10.0.0.5",
+        "127.255.255.254",
+        "10.0.0.1",
+        "10.255.255.254",
         "172.16.0.1",
-        "192.168.1.50",
+        "172.31.255.254",
+        "192.168.0.1",
+        "192.168.255.254",
         "100.64.0.1",
+        "100.100.100.199",
+        "100.100.100.201",
         "100.127.255.254",
         "::1",
+        "fc00::1",
         "fd12::1",
+        "fd00:ec2::255",
+        "fd00:ec3::254",
+        "fdff:ffff::1",
         "::ffff:127.0.0.1",
+        "::ffff:10.0.0.5",
+        "::ffff:172.16.0.1",
+        "::ffff:192.168.1.1",
+        "::ffff:100.64.0.1",
     ] {
         let ip: IpAddr = ok_ip.parse().expect("valid IP");
         assert!(is_permitted_local_ip(ip), "expected permitted IP {ok_ip}");
     }
     for bad_ip in [
+        "9.255.255.255",
+        "11.0.0.1",
+        "126.255.255.255",
+        "128.0.0.1",
+        "172.15.255.255",
+        "172.32.0.1",
+        "192.167.255.255",
+        "192.169.0.1",
         "100.63.255.255",
         "100.128.0.1",
         "101.64.0.1",
@@ -241,9 +290,17 @@ fn permitted_local_ip_and_dns_filter_enforce_local_and_metadata_rules() {
         "169.254.169.254",
         "0.0.0.0",
         "8.8.8.8",
+        "255.255.255.255",
+        "fbff::1",
+        "fe00::1",
         "fe80::1",
         "fd00:ec2::254",
         "::",
+        "::2",
+        "1::1",
+        "0:0:0:0:1:ffff:7f00:1",
+        "1::ffff:7f00:1",
+        "::fffe:7f00:1",
         "2001:4860::1",
         "::ffff:100.100.100.200",
         "::ffff:169.254.169.254",
@@ -253,6 +310,17 @@ fn permitted_local_ip_and_dns_filter_enforce_local_and_metadata_rules() {
         let ip: IpAddr = bad_ip.parse().expect("valid IP");
         assert!(!is_permitted_local_ip(ip), "must reject IP {bad_ip}");
     }
+
+    assert!(is_plausible_context_length(1_024));
+    assert!(is_plausible_context_length(10_000_000));
+    assert!(!is_plausible_context_length(1_023));
+    assert!(!is_plausible_context_length(10_000_001));
+    assert!(!is_permitted_local_ipv4_bits(0x6464_64c8));
+    assert!(is_permitted_local_ipv6_halves(0, 1));
+    assert!(!is_permitted_local_ipv6_halves(
+        0xfd00_0ec2_0000_0000,
+        0x0254
+    ));
 
     let mixed: Vec<SocketAddr> = vec![
         "169.254.169.254:80".parse().unwrap(),

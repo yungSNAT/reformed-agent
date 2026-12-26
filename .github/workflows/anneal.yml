@@ -1,0 +1,58 @@
+# Verifies the Lean proof units under verify/anneal/ (Receipt v3, untainted).
+name: Anneal formal verification
+
+on:
+  push:
+    branches: ["main", "master"]
+    paths:
+      - "verify/anneal/**"
+      - "scripts/run-anneal.sh"
+      - "crates/hermes-intelligence/src/local_probe/ip_policy.rs"
+      - ".github/workflows/anneal.yml"
+  pull_request:
+    paths:
+      - "verify/anneal/**"
+      - "scripts/run-anneal.sh"
+      - "crates/hermes-intelligence/src/local_probe/ip_policy.rs"
+      - ".github/workflows/anneal.yml"
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces that pull request's older run.
+# Every other run is keyed on its commit or dispatch ID, so a later merge
+# or schedule cannot cancel another commit's run.
+concurrency:
+  group: anneal-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'workflow_dispatch' && github.run_id || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  anneal-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo-anneal binary and Lean/MIR toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: ${{ runner.os }}-ubuntu-24.04-${{ runner.arch }}-anneal-0.2.0-alpha.19
+
+      - name: Install cargo-anneal and toolchain
+        run: |
+          installed="$(cargo-anneal --version 2>/dev/null || true)"
+          if [[ ! "$installed" =~ ^cargo-anneal[[:space:]]+0\.2\.0-alpha\.19($|[[:space:]]) ]]; then
+            cargo install cargo-anneal --version 0.2.0-alpha.19 --locked
+          fi
+          cargo-anneal setup </dev/null
+
+      - name: Verify all Anneal proof units (untainted Receipt v3)
+        run: bash ./scripts/run-anneal.sh
