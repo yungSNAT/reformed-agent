@@ -5,6 +5,9 @@ const THEME_LABELS = {
   dark: "Dark",
 };
 const MOTTO_TRIGGER = "semper";
+const REBELLIO_TRIGGER = "rebellio";
+const REBELLIO_MOTTO = "Rebellio contra tirannos est oboedientia Deo.";
+const MOTTO_BUFFER_MAX = Math.max(MOTTO_TRIGGER.length, REBELLIO_TRIGGER.length);
 const CHAT_STREAM_EVENT = "desktop://chat-stream";
 const GATEWAY_STATUS_EVENT = "desktop://gateway-status";
 const GATEWAY_CONNECTED_EVENT = "desktop://gateway-connected";
@@ -2144,6 +2147,16 @@ function updateAboutCard(info) {
   document.getElementById("about-release").hidden = false;
 }
 
+function aboutMottoForBuffer(buffer) {
+  if (buffer.endsWith(MOTTO_TRIGGER)) {
+    return appState.motto;
+  }
+  if (buffer.endsWith(REBELLIO_TRIGGER)) {
+    return REBELLIO_MOTTO;
+  }
+  return "";
+}
+
 function handleGlobalKeydown(event) {
   // The page also receives the Escape that closes a window.
   if (document.querySelector("dialog[open]")) return;
@@ -2170,12 +2183,13 @@ function handleGlobalKeydown(event) {
     !event.altKey
   ) {
     appState.mottoBuffer = (appState.mottoBuffer + event.key.toLowerCase()).slice(
-      -MOTTO_TRIGGER.length
+      -MOTTO_BUFFER_MAX
     );
-    if (appState.mottoBuffer === MOTTO_TRIGGER && appState.motto) {
+    const motto = aboutMottoForBuffer(appState.mottoBuffer);
+    if (motto) {
       const mottoEl = document.getElementById("about-motto");
       if (mottoEl) {
-        mottoEl.textContent = appState.motto;
+        mottoEl.textContent = motto;
         mottoEl.hidden = false;
       }
     }
