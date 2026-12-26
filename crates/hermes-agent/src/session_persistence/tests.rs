@@ -1620,6 +1620,152 @@ fn delete_session_removes_rows_search_entries_and_transcript() {
     assert!(sp.delete_session("../gone").is_err());
 }
 
+/// Every session row with its parent, by id.
+fn session_parents(sp: &SessionPersistence) -> Vec<(String, Option<String>)> {
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, parent_session_id FROM sessions ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Stores sessions from (id, parent, end reason).
+fn store_lineage(sp: &SessionPersistence, rows: &[(&str, Option<&str>, Option<&str>)]) {
+    let now = hermes_core::time::now_rfc3339();
+    for (id, parent, end_reason) in rows {
+        sp.persist_session(id, &[Message::user("hi")], None, None, None, None)
+            .unwrap();
+        set_session_lineage(sp, id, *parent, *end_reason, &now, None);
+    }
+}
+
+#[test]
+fn delete_session_removes_the_transcripts_compaction_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    store_lineage(
+        &sp,
+        &[("origin", None, None), ("gone", Some("origin"), None)],
+    );
+    let compact = |id: &str, replaced: &[&str]| {
+        let replaced: Vec<_> = replaced.iter().map(|w| vec![Message::user(*w)]).collect();
+        let after = [Message::user("otter")];
+        sp.persist_session_after_compression(id, &replaced, &after, None, None, None)
+            .unwrap();
+    };
+    compact("other", &["willow"]);
+    let kept = session_parents(&sp);
+    compact("gone", &["heron", "kingfisher"]);
+    compact("gone", &["falcon"]);
+    assert_eq!(session_parents(&sp).len(), kept.len() + 3);
+
+    assert!(sp.delete_session("gone").unwrap());
+
+    let left: Vec<_> = kept.into_iter().filter(|(id, _)| id != "gone").collect();
+    assert_eq!(session_parents(&sp), left);
+    for word in ["heron", "kingfisher", "falcon"] {
+        assert!(fts_hit_sessions(&sp, word).is_empty(), "{word}");
+    }
+    assert_eq!(fts_hit_sessions(&sp, "willow").len(), 1);
+    assert_eq!(fts_hit_sessions(&sp, "otter"), ["other"]);
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    let messages: i64 = conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(messages, 3, "one each for origin, other and its transcript");
+}
+
+#[test]
+fn delete_session_keeps_transcripts_another_session_continues_from() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let ended = Some("compression");
+    store_lineage(
+        &sp,
+        &[
+            ("root", None, ended),
+            ("shared", Some("root"), ended),
+            ("own", Some("shared"), ended),
+            ("gone", Some("own"), None),
+            ("kept", Some("shared"), None),
+        ],
+    );
+
+    assert!(sp.delete_session("gone").unwrap());
+
+    let row = |id: &str, parent: Option<&str>| (id.to_string(), parent.map(str::to_string));
+    assert_eq!(
+        session_parents(&sp),
+        [
+            row("kept", Some("shared")),
+            row("root", None),
+            row("shared", Some("root")),
+        ]
+    );
+}
+
+#[test]
+fn delete_session_keeps_the_conversation_it_branched_from() {
+    for marker in ["_branched_from", "_delegate_from"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sp = SessionPersistence::new(tmp.path());
+        store_lineage(
+            &sp,
+            &[
+                ("origin", None, Some("compression")),
+                ("gone", Some("origin"), None),
+            ],
+        );
+        set_session_model_config(&sp, "gone", &format!(r#"{{"{marker}":"origin"}}"#));
+        let replaced = [vec![Message::user("heron")]];
+        sp.persist_session_after_compression("gone", &replaced, &[], None, None, None)
+            .unwrap();
+        assert_eq!(session_parents(&sp).len(), 3);
+
+        assert!(sp.delete_session("gone").unwrap());
+
+        assert_eq!(
+            session_parents(&sp),
+            [("origin".to_string(), None)],
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn delete_session_ends_on_a_parent_cycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let ended = Some("compression");
+    store_lineage(&sp, &[("a", Some("b"), ended), ("b", Some("a"), ended)]);
+
+    assert!(sp.delete_session("a").unwrap());
+
+    assert!(session_parents(&sp).is_empty());
+}
+
+#[test]
+fn delete_session_reports_database_delete_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    store_lineage(&sp, &[("gone", None, None)]);
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER block_message_delete BEFORE DELETE ON messages \
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .unwrap();
+
+    let err = sp.delete_session("gone").unwrap_err().to_string();
+    assert!(err.contains("Failed to delete session data"), "{err}");
+
+    let empty = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(SessionPersistence::with_compacted_transcripts(&empty, "gone").is_err());
+}
+
 /// Archives one tool result for each session; returns the archive folder.
 fn archive_a_result_for(home: &Path, sessions: &[&str]) -> PathBuf {
     use crate::context::tool_result_prune::{prune_tool_results, PRUNED_SUBDIR};
