@@ -366,7 +366,8 @@ async fn handle_model_explain_command(
     client.fetch(false).await;
     let mut capabilities = resolve_model_capabilities(provider, model_id, client, Some(&app.config));
     let mut local_probe_source: Option<&'static str> = None;
-    if !provider_is_openai_codex_oauth(provider, Some(&app.config))
+    if hermes_intelligence::is_local_inference_provider(provider)
+        && !provider_is_openai_codex_oauth(provider, Some(&app.config))
         && model_context_override_for_config(provider, model_id, &app.config).is_none()
     {
         if let Some((_, provider_cfg)) =

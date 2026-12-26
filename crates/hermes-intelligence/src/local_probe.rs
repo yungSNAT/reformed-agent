@@ -20,8 +20,8 @@ use crate::model_metadata::get_model_context_length;
 
 use parse::strip_provider_prefix;
 pub use parse::{
-    is_plausible_context_length, openai_models_url, parse_llama_cpp_props,
-    parse_ollama_show_context, parse_openai_models_context, server_root_url,
+    is_local_inference_provider, is_plausible_context_length, openai_models_url,
+    parse_llama_cpp_props, parse_ollama_show_context, parse_openai_models_context, server_root_url,
     validate_local_probe_url,
 };
 

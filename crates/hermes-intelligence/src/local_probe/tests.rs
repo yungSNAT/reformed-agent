@@ -179,4 +179,8 @@ fn error_and_source_labels_and_key_normalisation_are_consistent() {
         "qwen2.5-coder:7b"
     );
     assert_eq!(strip_provider_prefix("plain-model"), "plain-model");
+    assert!(is_local_inference_provider("llama-cpp"));
+    assert!(is_local_inference_provider("OLLAMA-LOCAL"));
+    assert!(!is_local_inference_provider("openai"));
+    assert!(!is_local_inference_provider("local"));
 }

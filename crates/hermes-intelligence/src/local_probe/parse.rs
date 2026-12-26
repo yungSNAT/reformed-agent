@@ -151,32 +151,39 @@ pub const fn is_plausible_context_length(tokens: u64) -> bool {
     tokens >= MIN_PROBED_CONTEXT_LENGTH && tokens <= MAX_PROBED_CONTEXT_LENGTH
 }
 
+/// Return `true` when `provider` names a known local inference server backend
+/// (`ollama`, `llama-cpp`, `vllm`, `mlx`, `sglang`, `tgi`, `lmstudio`, etc.).
+#[must_use]
+pub fn is_local_inference_provider(provider: &str) -> bool {
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "ollama"
+            | "ollama-local"
+            | "llama-cpp"
+            | "llama.cpp"
+            | "llamacpp"
+            | "vllm"
+            | "mlx"
+            | "sglang"
+            | "tgi"
+            | "lmstudio"
+            | "lm-studio"
+            | "lmdeploy"
+            | "localai"
+            | "local-ai"
+            | "koboldcpp"
+            | "tabbyapi"
+    )
+}
+
 pub(super) fn strip_provider_prefix(model: &str) -> &str {
     let trimmed = model.trim();
     if let Some((prefix, rest)) = trimmed.split_once(':') {
         let rest = rest.trim();
-        if matches!(
-            prefix.trim().to_ascii_lowercase().as_str(),
-            "ollama"
-                | "ollama-local"
-                | "llama-cpp"
-                | "llama.cpp"
-                | "llamacpp"
-                | "vllm"
-                | "mlx"
-                | "sglang"
-                | "tgi"
-                | "lmstudio"
-                | "lm-studio"
-                | "lmdeploy"
-                | "localai"
-                | "local-ai"
-                | "koboldcpp"
-                | "tabbyapi"
-                | "openai"
-                | "openai-compatible"
-                | "custom"
-        ) && !rest.is_empty()
+        let lower = prefix.trim().to_ascii_lowercase();
+        if (is_local_inference_provider(&lower)
+            || matches!(lower.as_str(), "openai" | "openai-compatible" | "custom"))
+            && !rest.is_empty()
         {
             return rest;
         }

@@ -13,6 +13,9 @@ impl AgentLoop {
         let Some(content) = msg.content.clone() else {
             return;
         };
+        if !content.contains('@') {
+            return;
+        }
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let context_length = self.resolve_effective_context_length().await;
         let expand = |text: String| {
@@ -59,14 +62,17 @@ impl AgentLoop {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .or_else(|| self.config.model.split_once(':').map(|(p, _)| p.trim()));
-        let endpoint = provider_key.and_then(|key| {
-            self.config.runtime_providers.get(key).or_else(|| {
-                self.config
-                    .runtime_providers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                    .map(|(_, v)| v)
-            })
+        let Some(provider_key) =
+            provider_key.filter(|key| hermes_intelligence::is_local_inference_provider(key))
+        else {
+            return get_model_context_length(&self.config.model);
+        };
+        let endpoint = self.config.runtime_providers.get(provider_key).or_else(|| {
+            self.config
+                .runtime_providers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(provider_key))
+                .map(|(_, v)| v)
         });
         let Some(base_url) = endpoint.and_then(|cfg| cfg.base_url.as_deref()) else {
             return get_model_context_length(&self.config.model);
@@ -188,6 +194,29 @@ mod local_probe_methods_run_tests {
         assert_eq!(
             static_agent.resolve_effective_context_length().await,
             get_model_context_length("unknown-static-model")
+        );
+
+        // Cloud or generic provider slugs bypass probing even if pointed at a loopback URL.
+        let mut cloud_cfg = AgentConfig {
+            model: "openai:unknown-static-model".to_string(),
+            provider: Some("openai".to_string()),
+            ..AgentConfig::default()
+        };
+        cloud_cfg.runtime_providers.insert(
+            "openai".to_string(),
+            RuntimeProviderConfig {
+                base_url: Some("http://127.0.0.1:9/v1".to_string()),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        let cloud_agent = AgentLoop::new(
+            cloud_cfg,
+            Default::default(),
+            std::sync::Arc::new(crate::provider::OpenAiProvider::new("unused-key")),
+        );
+        assert_eq!(
+            cloud_agent.resolve_effective_context_length().await,
+            get_model_context_length("openai:unknown-static-model")
         );
     }
 }

@@ -62,8 +62,8 @@ pub use context_engine::{
 };
 pub use credential_pool::{CredentialPool, PoolManager, PoolStrategy, PooledCredential};
 pub use local_probe::{
-    resolve_context_length_for_endpoint, LocalContextProber, LocalModelProbe, LocalProbeError,
-    LocalProbeErrorKind, LocalProbeSource, DEFAULT_PROBE_TIMEOUT,
+    is_local_inference_provider, resolve_context_length_for_endpoint, LocalContextProber,
+    LocalModelProbe, LocalProbeError, LocalProbeErrorKind, LocalProbeSource, DEFAULT_PROBE_TIMEOUT,
 };
 pub use model_metadata::{
     build_model_switch_preflight_warning, estimate_messages_tokens_rough,
