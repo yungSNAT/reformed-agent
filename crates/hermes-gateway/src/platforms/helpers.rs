@@ -300,59 +300,57 @@ pub async fn download_media_url_with_limit(
 ///
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
 /// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
+/// The rest keeps its line breaks and indentation, and text without an image is returned as is.
 pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
-    let md_re = Regex::new(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)").expect("valid regex");
+    let md_re =
+        Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex");
     let html_re =
-        Regex::new(r#"<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>"#).expect("valid regex");
+        Regex::new(r#"([ \t]*)<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>([ \t]*)"#)
+            .expect("valid regex");
+    // One of the two gaps around a removed image is enough.
+    let gap =
+        |before: &str, after: &str| if before.is_empty() { after } else { before }.to_string();
 
     let mut images: Vec<InlineImageRef> = Vec::new();
 
     let without_md = md_re
         .replace_all(text, |caps: &regex::Captures| {
-            let url = caps.get(2).map(|m| m.as_str().trim()).unwrap_or_default();
-            let alt = caps
-                .get(1)
-                .map(|m| m.as_str().trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
+            let url = &caps[3];
             if looks_like_image_url(url) {
+                let alt = caps[2].trim();
                 images.push(InlineImageRef {
                     url: url.to_string(),
-                    alt_text: alt,
+                    alt_text: (!alt.is_empty()).then(|| alt.to_string()),
                 });
-                "".to_string()
+                gap(&caps[1], &caps[4])
             } else {
-                caps.get(0)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default()
+                caps[0].to_string()
             }
         })
         .to_string();
 
     let without_html = html_re
         .replace_all(&without_md, |caps: &regex::Captures| {
-            let url = caps.get(1).map(|m| m.as_str().trim()).unwrap_or_default();
+            let url = &caps[2];
             if looks_like_image_url(url) {
                 images.push(InlineImageRef {
                     url: url.to_string(),
                     alt_text: None,
                 });
-                "".to_string()
+                gap(&caps[1], &caps[3])
             } else {
-                caps.get(0)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default()
+                caps[0].to_string()
             }
         })
         .to_string();
 
-    let mut cleaned = without_html
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    if images.is_empty() {
+        return (text.to_string(), images);
+    }
+    let mut cleaned = media_markers::collapse_blank_lines(&without_html)
         .trim()
         .to_string();
-    if !images.is_empty() && cleaned.chars().all(media_markers::is_marker_residue) {
+    if cleaned.chars().all(media_markers::is_marker_residue) {
         cleaned.clear();
     }
 
@@ -578,6 +576,33 @@ mod tests {
         ] {
             assert_eq!(extract_inline_images(text).0, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn test_extract_inline_images_keeps_the_reply_layout() {
+        let image = "![chart](https://example.com/a.png)";
+        for (text, expected) in [
+            (
+                format!(
+                    "# Sales\n\n{image}\n\n- one\n  - two\n\n```\nfn a() {{\n    b();\n}}\n```"
+                ),
+                "# Sales\n\n- one\n  - two\n\n```\nfn a() {\n    b();\n}\n```",
+            ),
+            (format!("First\n{image}\nSecond"), "First\n\nSecond"),
+            (format!("See {image} below"), "See below"),
+            (format!("See{image} below"), "See below"),
+            (format!("See {image}\nbelow"), "See \nbelow"),
+            (format!("{image}{image}\nTwo"), "Two"),
+            (
+                "A\n<img src=\"https://example.com/a.png\">\nB".to_string(),
+                "A\n\nB",
+            ),
+        ] {
+            assert_eq!(extract_inline_images(&text).0, expected, "{text}");
+        }
+        // Text without an image comes back untouched.
+        let plain = "  One  two\n\n\n![doc](https://example.com/not-image)\tthree \n";
+        assert_eq!(extract_inline_images(plain), (plain.to_string(), vec![]));
     }
 
     #[test]
