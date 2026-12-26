@@ -227,6 +227,22 @@ fn modal_keys_do_not_act_on_a_closed_picker() {
 }
 
 #[test]
+fn a_picker_filter_takes_typed_characters_and_no_shortcuts() {
+    let mut state = TuiState::default();
+    state.open_modal(PickerModal::new(PickerKind::Personality, "Pick", vec![]));
+    for (ch, modifiers) in [
+        ('A', KeyModifiers::SHIFT),
+        ('@', KeyModifiers::CONTROL | KeyModifiers::ALT),
+        ('x', KeyModifiers::ALT),
+        ('x', KeyModifiers::CONTROL),
+        ('b', KeyModifiers::NONE),
+    ] {
+        state.handle_modal_key(KeyEvent::new(KeyCode::Char(ch), modifiers));
+    }
+    assert_eq!(state.modal.as_ref().unwrap().query, "A@b");
+}
+
+#[test]
 fn display_control_chords_toggle_back_and_update_the_status() {
     let mut state = TuiState::default();
     assert!(!state.handle_insert_control_chord(plain_key(KeyCode::Char('l'))));
@@ -341,9 +357,30 @@ fn horizontal_editor_motion_clamps_mid_character_offsets_and_stops_at_the_ends()
         assert_eq!(state.cursor_position, expected);
     }
 
-    state.apply_editor_input(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT));
-    assert_eq!(state.input, "aé界");
-    assert_eq!(state.cursor_position, 0);
+    let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    for (ch, modifiers) in [
+        ('x', KeyModifiers::ALT),
+        ('@', KeyModifiers::ALT),
+        ('@', KeyModifiers::CONTROL),
+        ('@', KeyModifiers::SUPER),
+        ('@', KeyModifiers::META),
+        ('@', KeyModifiers::HYPER),
+        ('@', alt_gr | KeyModifiers::SUPER),
+        ('\u{3}', KeyModifiers::NONE),
+        ('x', alt_gr),
+        ('1', alt_gr),
+        ('\u{1}', alt_gr),
+    ] {
+        state.apply_editor_input(KeyEvent::new(KeyCode::Char(ch), modifiers));
+        assert_eq!(state.input, "aé界", "{ch:?} {modifiers:?}");
+        assert_eq!(state.cursor_position, 0);
+    }
+    // Windows reports AltGr as Ctrl+Alt.
+    for ch in ['@', '{', '\\', '€', 'ę'] {
+        state.apply_editor_input(KeyEvent::new(KeyCode::Char(ch), alt_gr));
+    }
+    state.apply_editor_input(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
+    assert_eq!(state.input, "@{\\€ęXaé界");
 }
 
 #[test]
