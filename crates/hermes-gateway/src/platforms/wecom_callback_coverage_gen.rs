@@ -251,6 +251,21 @@ fn xml_tag_extracts_and_handles_missing() {
 }
 
 #[test]
+fn xml_tag_reads_cdata_and_ignores_tags_inside_it() {
+    let tag = WeComCallbackAdapter::xml_tag;
+    let xml = "<xml><From><![CDATA[alice]]></From><Content>\n<![CDATA[a < b </Content> <ChatId>x</ChatId>]]></Content><ChatId>real</ChatId></xml>";
+    assert_eq!(tag(xml, "From").as_deref(), Some("alice"));
+    assert_eq!(
+        tag(xml, "Content").as_deref(),
+        Some("a < b </Content> <ChatId>x</ChatId>")
+    );
+    assert_eq!(tag(xml, "ChatId").as_deref(), Some("real"));
+    assert_eq!(tag("<A><![CDATA[]]></A>", "A").as_deref(), Some(""));
+    assert_eq!(tag("<A><![CDATA[open</A>", "A"), None);
+    assert_eq!(tag("<![CDATA[open<A>x</A>", "A"), None);
+}
+
+#[test]
 fn pkcs7_unpad_validates_padding() {
     let e = err_text(WeComCallbackAdapter::pkcs7_unpad(&[]));
     assert!(e.contains("empty decrypted payload"), "{e}");

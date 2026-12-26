@@ -162,12 +162,28 @@ impl WeComCallbackAdapter {
         *self.inbound_tx.write().await = Some(tx);
     }
 
+    /// Text of the first `<tag>` in `xml`, without the CDATA section WeCom puts
+    /// around most values.
     fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+        const CDATA_OPEN: &str = "<![CDATA[";
+        const CDATA_CLOSE: &str = "]]>";
         let open = format!("<{tag}>");
-        let close = format!("</{tag}>");
-        let start = xml.find(&open)? + open.len();
-        let end = xml[start..].find(&close)? + start;
-        Some(xml[start..end].to_string())
+        let mut rest = xml;
+        loop {
+            rest = &rest[rest.find('<')?..];
+            if let Some(section) = rest.strip_prefix(CDATA_OPEN) {
+                // A sender's own text is in here, and it may look like a tag.
+                rest = section.split_once(CDATA_CLOSE)?.1;
+            } else if let Some(value) = rest.strip_prefix(&open) {
+                let text = match value.trim_start().strip_prefix(CDATA_OPEN) {
+                    Some(section) => section.split_once(CDATA_CLOSE)?.0,
+                    None => value.split_once(&format!("</{tag}>"))?.0,
+                };
+                return Some(text.to_string());
+            } else {
+                rest = &rest[1..];
+            }
+        }
     }
 
     fn sha1_signature(token: &str, timestamp: &str, nonce: &str, encrypt: &str) -> String {
