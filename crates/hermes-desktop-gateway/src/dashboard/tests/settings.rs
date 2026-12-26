@@ -518,7 +518,7 @@ async fn settings_restart_state_renders_each_case() {
         .body
         .contains("<code>config.yaml</code> was saved after the gateway started."));
 
-    std::fs::write(&env, "HERMES_MODEL=a\n").unwrap();
+    std::fs::write(&env, "# comment\n\nHERMES_MODEL=a\n").unwrap();
     set_mtime(&env, later);
     let page = status_home(home.path(), running).await;
     assert!(page
@@ -530,4 +530,29 @@ async fn settings_restart_state_renders_each_case() {
     assert!(page
         .body
         .contains("The <code>.env</code> file was saved after the gateway started."));
+}
+
+#[test]
+fn settings_managed_dir_and_missing_mtimes() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!dash_settings::managed_dir_has_settings(dir.path()));
+
+    std::fs::write(dir.path().join("config.yaml"), "platforms: {}\n").unwrap();
+    assert!(dash_settings::managed_dir_has_settings(dir.path()));
+    std::fs::remove_file(dir.path().join("config.yaml")).unwrap();
+
+    std::fs::write(dir.path().join(".env"), "HERMES_MODEL=a\n").unwrap();
+    assert!(dash_settings::managed_dir_has_settings(dir.path()));
+
+    let pid = hermes_config::paths::gateway_pid_path_in(dir.path());
+    std::fs::write(&pid, "4242").unwrap();
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    assert_eq!(
+        dash_settings::restart_state(dir.path(), None, false, None, &Ok(Some(4242))),
+        "unknown"
+    );
+    assert_eq!(
+        dash_settings::restart_state(dir.path(), Some(base), true, None, &Ok(Some(4242))),
+        "unknown"
+    );
 }

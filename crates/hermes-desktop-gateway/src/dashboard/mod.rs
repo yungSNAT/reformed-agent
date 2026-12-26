@@ -458,10 +458,9 @@ fn enabled_platforms(cfg: &hermes_config::GatewayConfig) -> Vec<&str> {
 fn render_status(dashboard: &Dashboard) -> Response {
     let gateway = (dashboard.gateway)(&dashboard.home);
     let config = settings::read_config(&dashboard.home);
-    let managed_active = hermes_config::loader::managed_scope_dir().is_some_and(|dir| {
-        settings::path_may_exist(&dir.join("config.yaml"))
-            || settings::path_may_exist(&dir.join(".env"))
-    });
+    let managed_active = hermes_config::loader::managed_scope_dir()
+        .as_deref()
+        .is_some_and(settings::managed_dir_has_settings);
     let (platforms, settings_ctx) = match &config {
         Ok((raw, cfg, config_mtime)) => (
             enabled_platforms(cfg),

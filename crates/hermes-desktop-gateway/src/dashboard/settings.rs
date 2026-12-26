@@ -116,15 +116,18 @@ pub(super) fn read_config(
     Ok((raw, cfg, mtime))
 }
 
+/// Whether a managed settings directory contains `config.yaml` or `.env`.
+pub(super) fn managed_dir_has_settings(dir: &Path) -> bool {
+    path_may_exist(&dir.join("config.yaml")) || path_may_exist(&dir.join(".env"))
+}
+
 /// Matches the loader's key normalisation (`hermes_config::loader::config_write::env_name_key`).
 fn canonical_env_key(key: &str) -> Option<&'static str> {
-    ENV_NAMES.into_iter().find(|name| {
-        if cfg!(windows) {
-            key.eq_ignore_ascii_case(name)
-        } else {
-            key == *name
-        }
-    })
+    #[cfg(windows)]
+    let matches = |name: &&str| key.eq_ignore_ascii_case(name);
+    #[cfg(not(windows))]
+    let matches = |name: &&str| key == *name;
+    ENV_NAMES.into_iter().find(matches)
 }
 
 /// Extracts only [`ENV_NAMES`] from `.env` text. The last line for a name wins.
@@ -455,7 +458,7 @@ fn max_turns_row(
     row
 }
 
-fn restart_state(
+pub(super) fn restart_state(
     home: &Path,
     config_mtime: Option<SystemTime>,
     env_present: bool,
