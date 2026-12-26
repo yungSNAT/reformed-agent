@@ -203,7 +203,7 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
     if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
         return ErrorClass::Fatal;
     }
-    let status = |code| has_http_status(&lower, code);
+    let status = |code: &str| has_http_status(&lower, code);
     let model_not_found = MODEL_NOT_FOUND_PHRASES.iter().any(|p| lower.contains(p));
     let openrouter_privacy_guardrail =
         lower.contains("privacy guardrail") || lower.contains("openrouter privacy");
