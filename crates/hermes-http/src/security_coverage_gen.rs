@@ -175,6 +175,8 @@ fn oidc_required_security() -> HttpSecurity {
         metrics_require_auth: false,
         rate_limit_per_minute: 1,
         allowed_ips: None,
+        allowed_origins: Vec::new(),
+        allow_unauthenticated: false,
         dashboard_auth: DashboardAuthConfig {
             mode: crate::dashboard_oidc::DashboardAuthMode::Oidc,
             oidc: None,

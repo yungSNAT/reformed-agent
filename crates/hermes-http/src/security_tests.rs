@@ -31,6 +31,8 @@ fn security_with_allowlist(allowed_ips: Option<Vec<IpAddr>>, rate_limit: u32) ->
         metrics_require_auth: false,
         rate_limit_per_minute: rate_limit,
         allowed_ips,
+        allowed_origins: Vec::new(),
+        allow_unauthenticated: true,
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::None,
             oidc: None,
@@ -38,6 +40,82 @@ fn security_with_allowlist(allowed_ips: Option<Vec<IpAddr>>, rate_limit: u32) ->
             config_error: None,
         },
     }
+}
+
+#[test]
+fn origins_and_unauthenticated_default_fail_closed() {
+    let parsed = parse_allowed_origins_env_value(Some(
+        " *, https://App.Example.com/, https://user:pass@evil.example, https://a.example/path, https://*.example, ftp://bad.example, http://127.0.0.1:8080, https://app.example.com ",
+    ));
+    assert_eq!(
+        parsed,
+        vec!["https://app.example.com", "http://127.0.0.1:8080"]
+    );
+    assert!(parse_allowed_origins_env_value(None).is_empty());
+    assert_eq!(
+        parse_allowed_origin("https://example.com:443").as_deref(),
+        Some("https://example.com")
+    );
+    assert!(parse_allowed_origin("https://example.com?x=1").is_none());
+    assert!(parse_allowed_origin("https://example.com#frag").is_none());
+
+    let mut headers = HeaderMap::new();
+    assert!(origin_allowed(&headers, &parsed));
+    headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert!(!origin_allowed(&headers, &parsed));
+    headers.insert("origin", HeaderValue::from_static("https://evil.example"));
+    assert!(!origin_allowed(&headers, &parsed));
+    // With an explicit allowlist, matching Host cannot bypass it (DNS rebinding).
+    let mut rebind = HeaderMap::new();
+    rebind.insert("host", HeaderValue::from_static("evil.example:8787"));
+    rebind.insert(
+        "origin",
+        HeaderValue::from_static("http://evil.example:8787"),
+    );
+    assert!(!origin_allowed(&rebind, &parsed));
+    headers.insert(
+        "origin",
+        HeaderValue::from_static("https://app.example.com"),
+    );
+    assert!(origin_allowed(&headers, &parsed));
+    headers.append("origin", HeaderValue::from_static("https://evil.example"));
+    assert!(!origin_allowed(&headers, &parsed));
+
+    let mut dup_fetch = HeaderMap::new();
+    dup_fetch.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+    dup_fetch.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert!(!origin_allowed(&dup_fetch, &parsed));
+
+    let mut non_utf8 = HeaderMap::new();
+    non_utf8.insert("origin", HeaderValue::from_bytes(b"\xff").unwrap());
+    assert!(!origin_allowed(&non_utf8, &[]));
+
+    let mut same = HeaderMap::new();
+    same.insert("host", HeaderValue::from_static("127.0.0.1:8787"));
+    same.insert("origin", HeaderValue::from_static("http://127.0.0.1:8787"));
+    assert!(origin_allowed(&same, &[]));
+    same.insert("origin", HeaderValue::from_static("https://127.0.0.1:8787"));
+    assert!(origin_allowed(&same, &[]));
+    same.insert("origin", HeaderValue::from_static("null"));
+    assert!(!origin_allowed(&same, &[]));
+    same.insert("origin", HeaderValue::from_static("http://evil.example"));
+    assert!(!origin_allowed(&same, &[]));
+    same.insert("host", HeaderValue::from_static("user@127.0.0.1:8787"));
+    assert!(!origin_allowed(&same, &[]));
+    let mut no_host = HeaderMap::new();
+    no_host.insert("origin", HeaderValue::from_static("http://127.0.0.1:8787"));
+    assert!(!origin_allowed(&no_host, &[]));
+
+    let mut unauth = security_with_allowlist(None, 0);
+    unauth.allow_unauthenticated = false;
+    assert_eq!(
+        request_auth_rejection(&unauth, "/v1/rpc", &HeaderMap::new())
+            .unwrap()
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    unauth.allow_unauthenticated = true;
+    assert!(request_auth_rejection(&unauth, "/v1/rpc", &HeaderMap::new()).is_none());
 }
 
 fn guarded_router(security: HttpSecurity, rate: RateLimiter) -> Router {

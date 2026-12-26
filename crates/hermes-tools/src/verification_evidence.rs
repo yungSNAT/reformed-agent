@@ -99,14 +99,20 @@ fn canonical_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn workspace_root_from(start: &Path) -> Option<PathBuf> {
+fn workspace_root_from_within(start: &Path, bound: Option<&Path>) -> Option<PathBuf> {
     let start = canonical_path(start);
-    start.ancestors().find_map(|candidate| {
-        PROJECT_MARKERS
-            .iter()
-            .any(|marker| candidate.join(marker).exists())
-            .then(|| candidate.to_path_buf())
-    })
+    if bound.is_some_and(|b| !start.starts_with(b)) {
+        return None;
+    }
+    start
+        .ancestors()
+        .take_while(|candidate| bound.is_none_or(|b| candidate.starts_with(b)))
+        .find_map(|candidate| {
+            PROJECT_MARKERS
+                .iter()
+                .any(|marker| candidate.join(marker).exists())
+                .then(|| candidate.to_path_buf())
+        })
 }
 
 fn cwd_or_current(cwd: Option<&Path>) -> PathBuf {
@@ -147,8 +153,26 @@ pub fn record_terminal_result(
 }
 
 pub fn verification_status(session_id: Option<&str>, cwd: Option<&Path>) -> VerificationStatus {
+    verification_status_impl(session_id, cwd, None)
+}
+
+/// Like [`verification_status`], refusing to walk above `bound`.
+pub fn verification_status_within(
+    session_id: Option<&str>,
+    cwd: Option<&Path>,
+    bound: &Path,
+) -> VerificationStatus {
+    let bound = canonical_path(bound);
+    verification_status_impl(session_id, cwd, Some(&bound))
+}
+
+fn verification_status_impl(
+    session_id: Option<&str>,
+    cwd: Option<&Path>,
+    bound: Option<&Path>,
+) -> VerificationStatus {
     let cwd = cwd_or_current(cwd);
-    let Some(root) = workspace_root_from(&cwd) else {
+    let Some(root) = workspace_root_from_within(&cwd, bound) else {
         return VerificationStatus {
             status: "not_applicable".to_string(),
             evidence: None,
@@ -173,7 +197,7 @@ pub fn verification_status(session_id: Option<&str>, cwd: Option<&Path>) -> Veri
             continue;
         };
         let evidence_cwd = PathBuf::from(&evidence.cwd);
-        if workspace_root_from(&evidence_cwd).as_deref() != Some(root.as_path()) {
+        if workspace_root_from_within(&evidence_cwd, bound).as_deref() != Some(root.as_path()) {
             continue;
         }
         if let Some(query_session) = query_session.as_deref() {
@@ -264,7 +288,7 @@ mod tests {
     fn tempdir_outside_workspaces() -> tempfile::TempDir {
         [std::env::temp_dir(), PathBuf::from("/tmp")]
             .into_iter()
-            .find(|base| workspace_root_from(base).is_none())
+            .find(|base| workspace_root_from_within(base, None).is_none())
             .map(|base| tempfile::tempdir_in(base).unwrap())
             .expect("no temporary folder outside a workspace")
     }
@@ -330,5 +354,21 @@ mod tests {
         let unknown = verification_status(Some("other"), Some(&repo_a));
         assert_eq!(unknown.status, "unknown");
         assert!(unknown.evidence.is_none());
+
+        // Ancestor walk bounded to a markerless subdir does not escape to parent repo_a.
+        let sub = repo_a.join("nested");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(
+            verification_status_within(Some("s1"), Some(&sub), &sub).status,
+            "not_applicable"
+        );
+        assert_eq!(
+            verification_status_within(Some("s1"), Some(&repo_b), &sub).status,
+            "not_applicable"
+        );
+        assert_eq!(
+            verification_status_within(Some("s1"), Some(&sub), &repo_a).status,
+            "failed"
+        );
     }
 }

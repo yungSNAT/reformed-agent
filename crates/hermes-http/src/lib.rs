@@ -9,6 +9,7 @@ use hermes_core::sync::MutexExt;
 pub mod dashboard_basic;
 pub mod dashboard_oidc;
 mod security;
+pub use security::HttpSecurity;
 
 pub use security::parse_allowed_ips;
 pub use security::PolicyGuardConfig;
@@ -138,9 +139,17 @@ pub struct HttpServerState {
     pub tool_registry: Arc<ToolRegistry>,
     gateway: Arc<Gateway>,
     outbound: ChatOutboundBuffer,
+    workspace_root: PathBuf,
 }
 
 impl HttpServerState {
+    /// Restrict workspace-inspecting RPC `cwd` parameters to `root`.
+    pub fn with_workspace_root(mut self, root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        self.workspace_root = std::fs::canonicalize(&root).unwrap_or(root);
+        self
+    }
+
     pub async fn build(config: GatewayConfig) -> Result<Self, AgentError> {
         run_sessions_db_auto_maintenance(&config);
         let runtime_gateway_config = RuntimeGatewayConfig {
@@ -205,11 +214,19 @@ impl HttpServerState {
             .await
             .map_err(|e| AgentError::Io(e.to_string()))?;
 
+        let root = std::env::var_os("HERMES_HTTP_WORKSPACE_ROOT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let workspace_root = std::fs::canonicalize(&root).unwrap_or(root);
+
         Ok(Self {
             config: Arc::new(config),
             tool_registry,
             gateway,
             outbound,
+            workspace_root,
         })
     }
 }
@@ -362,12 +379,56 @@ fn max_request_body_bytes() -> usize {
         .unwrap_or(DEFAULT)
 }
 
+#[derive(Clone)]
+struct WsContext {
+    security: Arc<security::HttpSecurity>,
+    rate: Arc<security::RateLimiter>,
+    max_body_bytes: usize,
+}
+
+fn build_cors_layer(allowed_origins: &[String]) -> tower_http::cors::CorsLayer {
+    let layer = tower_http::cors::CorsLayer::new()
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static(SESSION_KEY_HEADER),
+        ]);
+    if allowed_origins.is_empty() {
+        return layer;
+    }
+    let values: Vec<header::HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|origin| security::parse_allowed_origin(origin))
+        .filter_map(|origin| header::HeaderValue::from_str(&origin).ok())
+        .collect();
+    if values.is_empty() {
+        return layer;
+    }
+    layer.allow_origin(values)
+}
+
 pub fn router(state: HttpServerState) -> Router {
-    let security = Arc::new(security::HttpSecurity::from_env());
+    router_with_security(state, security::HttpSecurity::from_env())
+}
+
+pub fn router_with_security(state: HttpServerState, security: security::HttpSecurity) -> Router {
+    let security = Arc::new(security);
     let rate = Arc::new(security::RateLimiter::new(security.rate_limit_per_minute));
     let sec_guard = security.clone();
     let rate_guard = rate.clone();
     let body_limit = max_request_body_bytes();
+    let cors = build_cors_layer(&security.allowed_origins);
+
+    let ws_context = WsContext {
+        security: security.clone(),
+        rate: rate.clone(),
+        max_body_bytes: body_limit,
+    };
 
     Router::new()
         .route("/health", get(health))
@@ -393,6 +454,7 @@ pub fn router(state: HttpServerState) -> Router {
         .route("/v1/ws/{session_id}", get(ws_upgrade))
         .with_state(state)
         .layer(axum::Extension(security))
+        .layer(axum::Extension(ws_context))
         .layer(middleware::from_fn(move |req, next| {
             let sec = sec_guard.clone();
             let rl = rate_guard.clone();
@@ -400,7 +462,7 @@ pub fn router(state: HttpServerState) -> Router {
         }))
         .layer(tower_http::limit::RequestBodyLimitLayer::new(body_limit))
         .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(cors)
 }
 
 pub async fn run_server(addr: SocketAddr, config: GatewayConfig) -> Result<(), AgentError> {
@@ -665,13 +727,43 @@ fn rpc_param_variables(params: &Value) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn rpc_harness_autonomy_payload(params: &Value) -> Value {
-    let cwd = rpc_param_str(params, "cwd").map(PathBuf::from);
-    hermes_tools::tools::harness_cockpit::harness_cockpit_action_snapshot(
-        "autonomy",
-        cwd.as_deref(),
-    )
-    .expect("autonomy is a built-in cockpit action")
+fn resolve_rpc_cwd(
+    params: &Value,
+    workspace_root: &std::path::Path,
+) -> Result<PathBuf, &'static str> {
+    let root =
+        std::fs::canonicalize(workspace_root).map_err(|_| "workspace root is unavailable")?;
+    let Some(raw) = rpc_param_str(params, "cwd") else {
+        return Ok(root);
+    };
+    let text = raw.replace('/', "\\");
+    if text.starts_with(r"\\.\")
+        || text.starts_with(r"\??\")
+        || text.starts_with(r"\\??\")
+        || text.strip_prefix(r"\\?\").is_some_and(|rest| {
+            !matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+        })
+        || text.starts_with(r"\\") && !text.starts_with(r"\\?\")
+    {
+        return Err("cwd must stay within the configured workspace root");
+    }
+    let path = std::path::Path::new(&raw);
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|_| "cwd must stay within the configured workspace root")?;
+    if !canonical.starts_with(&root) {
+        return Err("cwd must stay within the configured workspace root");
+    }
+    Ok(canonical)
+}
+
+fn rpc_harness_autonomy_payload(cwd: &std::path::Path) -> Value {
+    hermes_tools::tools::harness_cockpit::harness_cockpit_action_snapshot("autonomy", Some(cwd))
+        .expect("autonomy is a built-in cockpit action")
 }
 
 /// Whether the cloud and data retention limits, with those of the `managed` policy, let a turn use
@@ -745,21 +837,30 @@ async fn exec_rpc(
     let method = method.trim();
     match method {
         "project.facts" => {
-            let cwd = rpc_param_str(&params, "cwd").map(PathBuf::from);
-            let facts =
-                hermes_tools::tools::project_workspace::project_facts_snapshot(cwd.as_deref());
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
+            let facts = hermes_tools::tools::project_workspace::project_facts_snapshot_within(
+                Some(&cwd),
+                &state.workspace_root,
+            );
             rpc_ok(id, serde_json::json!({ "facts": facts }))
         }
         "project.tree" => {
-            let cwd = rpc_param_str(&params, "cwd").map(PathBuf::from);
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
             let max_depth = rpc_param_u32(&params, "max_depth", 3) as usize;
             let max_entries = rpc_param_u32(&params, "max_entries", 200) as usize;
             let include_hidden = params
                 .get("include_hidden")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let tree = hermes_tools::tools::project_workspace::project_tree_snapshot(
-                cwd.as_deref(),
+            let tree = hermes_tools::tools::project_workspace::project_tree_snapshot_within(
+                Some(&cwd),
+                &state.workspace_root,
                 max_depth,
                 max_entries,
                 include_hidden,
@@ -767,17 +868,25 @@ async fn exec_rpc(
             rpc_ok(id, serde_json::json!({ "tree": tree }))
         }
         "verification.status" => {
-            let cwd = rpc_param_str(&params, "cwd").map(PathBuf::from);
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
             let session_id = rpc_param_str(&params, "session_id")
                 .or_else(|| rpc_param_str(&params, "session_key"));
-            let verification = hermes_tools::verification_evidence::verification_status(
+            let verification = hermes_tools::verification_evidence::verification_status_within(
                 session_id.as_deref(),
-                cwd.as_deref(),
+                Some(&cwd),
+                &state.workspace_root,
             );
             rpc_ok(id, serde_json::json!({ "verification": verification }))
         }
         "harness.autonomy" => {
-            let payload = rpc_harness_autonomy_payload(&params);
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
+            let payload = rpc_harness_autonomy_payload(&cwd);
             rpc_ok(id, serde_json::json!({ "autonomy": payload }))
         }
         "llm.oneshot" => {
@@ -840,15 +949,37 @@ async fn ws_upgrade(
     ws: WebSocketUpgrade,
     Path(session_id): Path<String>,
     State(state): State<HttpServerState>,
+    axum::Extension(ctx): axum::Extension<WsContext>,
+    connect: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
+    if !security::origin_allowed(&headers, &ctx.security.allowed_origins) {
+        hermes_telemetry::record_http_reject();
+        return (StatusCode::FORBIDDEN, "cross-origin WebSocket rejected").into_response();
+    }
+    let client_key = security::client_key_from_ip(connect.map(|axum::Extension(info)| info.0.ip()));
     let session_key_override = session_key_from_headers(&headers);
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session_id, session_key_override))
+    let max_body_bytes = ctx.max_body_bytes;
+    let rate = ctx.rate;
+    ws.max_message_size(max_body_bytes)
+        .max_frame_size(max_body_bytes)
+        .on_upgrade(move |socket| {
+            handle_ws(
+                socket,
+                state,
+                rate,
+                client_key,
+                session_id,
+                session_key_override,
+            )
+        })
 }
 
 async fn handle_ws(
     mut socket: WebSocket,
     state: HttpServerState,
+    rate: Arc<security::RateLimiter>,
+    client_key: String,
     session_id: String,
     session_key_override: Option<String>,
 ) {
@@ -858,9 +989,20 @@ async fn handle_ws(
             format!("connected session={}", effective_session_id).into(),
         ))
         .await;
-    while let Some(Ok(msg)) = socket.next().await {
+    while let Some(item) = socket.next().await {
+        let Ok(msg) = item else {
+            hermes_telemetry::record_http_reject();
+            break;
+        };
         match msg {
             WsMessage::Text(text) => {
+                if !rate.allow(client_key.clone()).await {
+                    hermes_telemetry::record_http_reject();
+                    let _ = socket
+                        .send(WsMessage::Text("rate limit exceeded".into()))
+                        .await;
+                    continue;
+                }
                 let parsed: Option<SendMessageRequest> = serde_json::from_str(&text).ok();
                 let request = parsed.unwrap_or_else(|| SendMessageRequest {
                     text: text.to_string(),
@@ -883,6 +1025,14 @@ async fn handle_ws(
                     Err(err) => {
                         let _ = socket.send(WsMessage::Text(err.to_string().into())).await;
                     }
+                }
+            }
+            WsMessage::Binary(_) => {
+                if !rate.allow(client_key.clone()).await {
+                    hermes_telemetry::record_http_reject();
+                    let _ = socket
+                        .send(WsMessage::Text("rate limit exceeded".into()))
+                        .await;
                 }
             }
             WsMessage::Close(_) => break,
@@ -1411,11 +1561,107 @@ mod tests {
 
     #[test]
     fn rpc_harness_autonomy_exposes_dashboard_surface() {
-        let payload = rpc_harness_autonomy_payload(&serde_json::json!({}));
+        let cwd = std::env::current_dir().expect("cwd");
+        let payload = rpc_harness_autonomy_payload(&cwd);
         let rendered = serde_json::to_string(&payload).expect("render");
         assert!(rendered.contains("ultra_autonomy"));
         assert!(rendered.contains("contextlattice"));
         assert!(rendered.contains("resource_plan"));
+    }
+
+    #[test]
+    fn resolve_rpc_cwd_stays_within_workspace_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        let sub = root.join("sub");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let canon_root = std::fs::canonicalize(&root).unwrap();
+        let canon_sub = std::fs::canonicalize(&sub).unwrap();
+        assert_eq!(
+            resolve_rpc_cwd(&serde_json::json!({}), &root).unwrap(),
+            canon_root
+        );
+        assert_eq!(
+            resolve_rpc_cwd(&serde_json::json!({ "cwd": "sub" }), &root).unwrap(),
+            canon_sub
+        );
+        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": outside }), &root).is_err());
+        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": "../outside" }), &root).is_err());
+        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": r"\\server\share" }), &root).is_err());
+        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": r"\\?\UNC\s\p" }), &root).is_err());
+        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": r"\??\C:\x" }), &root).is_err());
+        // Programmatic wildcard origin must not panic in build_cors_layer.
+        let _ = build_cors_layer(&["*".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn router_denies_unlisted_cors_and_cross_origin_ws() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let state = HttpServerState::build(GatewayConfig::default())
+            .await
+            .unwrap();
+        let mut sec = security::HttpSecurity::from_env();
+        sec.allow_unauthenticated = true;
+        sec.allowed_origins = vec!["https://allowed.example".to_string()];
+        let app = router_with_security(state, sec);
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::OPTIONS)
+                    .uri("/v1/rpc")
+                    .header("origin", "https://evil.example")
+                    .header("access-control-request-method", "POST")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none());
+        let allowed_preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::OPTIONS)
+                    .uri("/v1/rpc")
+                    .header("origin", "https://allowed.example")
+                    .header("access-control-request-method", "POST")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed_preflight
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("https://allowed.example")
+        );
+        let ws_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ws/s1")
+                    .header("connection", "upgrade")
+                    .header("upgrade", "websocket")
+                    .header("sec-websocket-version", "13")
+                    .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .header("origin", "https://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ws_res.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
