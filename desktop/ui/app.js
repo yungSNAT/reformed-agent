@@ -1625,6 +1625,7 @@ async function handleSendMessage(event) {
     const buffered = sendContext.bufferedBySession.get(ack.session_id) || [];
     const finishedBeforeAck =
       ack.status === "terminal" ||
+      sendContext.completed ||
       buffered.some(
         (event) =>
           event.kind === "message_complete" &&
@@ -1636,6 +1637,7 @@ async function handleSendMessage(event) {
       sendContext.replayEpoch === appState.replayEpoch
     ) {
       listStartedChat(ack.session_id, messages);
+      renderSessionSidebar();
     }
     if (claimPendingSend(sendContext)) {
       appState.activeSessionId = ack.session_id;

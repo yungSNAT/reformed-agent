@@ -746,3 +746,42 @@ test("a late send ack after gateway change does not list a stale chat, and previ
   await settle();
   assert.deepEqual(titles(getLive), ["hello world!", "old"]);
 });
+
+test("a left new chat renders in the sidebar even whilst session refresh fails", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => Promise.reject(new Error("offline")),
+    send_message: () => sending.promise,
+  });
+  emit(attached, outcome({ sessions: [session("old")] }));
+  get("chat-input").value = "Pending chat";
+  get("chat-send-btn").click();
+  get("new-chat-btn").click();
+  sending.resolve({ session_id: "made", submission_id: "sub", admission_id: "reply" });
+  await settle();
+  assert.deepEqual(titles(get), ["Pending chat", "old"]);
+});
+
+test("a targeted chat whose reply completed before ack is not reinserted into started chats", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => page([session("old")]),
+    send_message: () => sending.promise,
+  });
+  emit(attached, outcome({
+    sessions: [session("old")],
+    active_session: history("preset"),
+  }));
+  get("chat-input").value = "Quick question";
+  get("chat-send-btn").click();
+  emit(stream, {
+    kind: "message_complete",
+    session_id: "preset",
+    message_id: "reply",
+    content: "Done",
+    reply_saved: false,
+  });
+  sending.resolve({ session_id: "preset", submission_id: "sub", admission_id: "reply", status: "started" });
+  await settle();
+  assert.deepEqual(titles(get), ["old"]);
+});
