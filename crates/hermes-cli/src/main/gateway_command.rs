@@ -1060,7 +1060,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         .collect();
     selected.sort();
     selected.dedup();
-    if selected.is_empty() {
+    let turned_off: Vec<_> = platform_catalog
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| pre_selected.contains(idx) && !selected_result.selected.contains(idx))
+        .map(|(_, platform)| platform)
+        .collect();
+    if selected.is_empty() && turned_off.is_empty() {
         println!("No valid platforms selected.");
         return Ok(());
     }
@@ -1187,10 +1193,18 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         }
     }
 
+    for (key, _) in &turned_off {
+        if let Some(platform) = disk.platforms.get_mut(*key) {
+            platform.enabled = false;
+        }
+    }
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
+    for (_, label) in &turned_off {
+        println!("Turned off {label}. Its settings are kept.");
+    }
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
     println!("Next step: `reformed gateway start`");
