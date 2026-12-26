@@ -138,6 +138,7 @@ fn lock_helpers_verify_held_lock_and_non_empty_admissions_db() {
     fs::write(&db_path, b"SQLite format 3\0").expect("initialized db");
     assert!(has_durable_admissions_store(dir.path()));
 
+    holder.unlock().expect("release the admissions lock");
     drop(holder);
     assert!(!has_durable_admissions_store(dir.path()));
 }

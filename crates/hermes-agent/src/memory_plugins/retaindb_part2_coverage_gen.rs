@@ -99,16 +99,16 @@ fn drain_stops_on_failure_and_marks_error() {
 }
 
 #[test]
-fn drain_flushes_all_rows_on_success() {
-    if run_isolated("drain_flushes_all_rows_on_success") {
-        return;
-    }
-
+fn drain_retries_pending_rows_in_order() {
+    // This test uses its own database and listener and changes no process state.
     let tmp = tempfile::tempdir().expect("tempdir");
-    let (base, rx) = serve(vec![(200, "{}"), (200, "{}")]);
+    let (base, rx) = serve(vec![(500, "{}"), (200, "{}"), (200, "{}")]);
     let st = state_at(&base, tmp.path());
     enqueue_retaindb_turn(&st.queue_db_path, &json!({"session_id": "a"})).expect("id1");
     enqueue_retaindb_turn(&st.queue_db_path, &json!({"session_id": "b"})).expect("id2");
+    drain_retaindb_queue(&st);
+    assert!(recv(&rx).contains("\"session_id\":\"a\""));
+    assert_eq!(pending_retaindb_rows(&st.queue_db_path).unwrap().len(), 2);
     drain_retaindb_queue(&st);
     assert!(recv(&rx).contains("\"session_id\":\"a\""));
     assert!(recv(&rx).contains("\"session_id\":\"b\""));

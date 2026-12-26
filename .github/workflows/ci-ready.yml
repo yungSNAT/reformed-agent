@@ -18,10 +18,10 @@ concurrency:
 
 jobs:
   # Classifies changed files on ready pull requests so heavy legs can skip
-  # unrelated work and use debug builds on ordinary PRs. Pushes, manual runs
-  # and diff failures fail open (all outputs 'true').
+  # unrelated work and use debug builds on ordinary PRs. Other events run
+  # the full suite directly. Diff failures set all outputs to 'true'.
   changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -136,7 +136,6 @@ jobs:
             esac
             # Keep scarce macOS runners focused on required checks unless a PR
             # directly touches desktop/gateway/TUI code or workspace manifests.
-            # Main pushes always fail open via emit_all_true above.
             case "$f" in
               Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
               .github/workflows/ci-ready.yml | crates/hermes-desktop-gateway/*)

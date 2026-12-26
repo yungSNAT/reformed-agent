@@ -549,13 +549,13 @@ mod tests {
                 (run.join().unwrap(), cancelled)
             });
             assert_ne!(completed, cancelled);
-            let expected = if cancelled {
-                (Some(TaskStatus::Cancelled), None)
-            } else {
-                (Some(TaskStatus::Completed), Some("answer".to_string()))
-            };
-            let outcome = (mgr.get_status("chat", &id), mgr.get_result("chat", &id));
-            assert_eq!(outcome, expected);
+            let status = mgr.get_status("chat", &id);
+            assert_eq!(status == Some(TaskStatus::Cancelled), cancelled);
+            assert_eq!(status == Some(TaskStatus::Completed), completed);
+            assert_eq!(
+                mgr.get_result("chat", &id).as_deref(),
+                completed.then_some("answer")
+            );
             // Either way the run has ended, so its place is free.
             mgr.submit("chat", "next".into()).unwrap();
         }
