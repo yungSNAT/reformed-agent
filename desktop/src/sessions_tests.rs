@@ -138,6 +138,47 @@ fn parses_submit_ack_and_setup_status_variants() {
     assert_eq!(parse_setup_status(&json!({})), None);
 }
 
+#[test]
+fn a_running_chat_shows_the_messages_that_are_not_saved_yet() {
+    let long = "a".repeat(MAX_INPUT_BYTES + 1);
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "running": true,
+            "messages": [{ "id": "user-dup", "role": "user", "content": "saved" }],
+            "pending": [
+                { "status": "unknown", "admission_id": "a0", "text": "cut off" },
+                { "status": "started", "admission_id": "a9", "input_id": "dup", "text": "saved" },
+                { "status": "started", "admission_id": "a1", "input_id": "i1", "text": "*now*" },
+                { "status": "queued", "admission_id": "a2", "input_id": "", "text": long },
+                { "status": "queued", "admission_id": "", "input_id": "", "text": "blank id" },
+                { "status": "queued", "admission_id": "a3" },
+                { "status": "queued", "text": "no id" }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let shown: Vec<_> = history
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message.content.len()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("user-dup", 5),
+            ("user-i1", 5),
+            ("user-a2", MAX_INPUT_BYTES)
+        ]
+    );
+    let running = &history.messages[1];
+    assert_eq!(running.content, "*now*");
+    assert_eq!(running.role, MessageRole::User);
+    assert_eq!(running.status, MessageStatus::Complete);
+    assert!(running.blocks.is_empty(), "shown as it was typed");
+    assert_eq!(history.message_count, 1, "only saved messages count");
+}
+
 fn make_note(
     kind: &str,
     seq: u64,
