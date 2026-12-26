@@ -241,7 +241,7 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
     let blocks = if role == MessageRole::User {
         Vec::new()
     } else {
-        markdown::render_markdown(bounded).blocks
+        markdown::parse_blocks(bounded)
     };
     let id = row["id"]
         .as_str()
@@ -374,7 +374,7 @@ impl StreamAccumulator {
         let bounded = bound_utf8(raw_delta, remaining);
         buf.push_str(bounded);
         let delta = bounded.to_owned();
-        let blocks = markdown::render_markdown(buf).blocks;
+        let blocks = markdown::parse_blocks(buf);
         self.remember_active_turn(&session_id, &message_id);
         StreamEvent::MessageDelta {
             session_id,
@@ -402,7 +402,7 @@ impl StreamAccumulator {
             }
             _ => accumulated,
         };
-        let blocks = markdown::render_markdown(&final_text).blocks;
+        let blocks = markdown::parse_blocks(&final_text);
         let status = parse_completion_status(note.payload["status"].as_str().unwrap_or("complete"));
         let error = note.payload["error"].as_str().map(str::to_owned);
         let warning = note.payload["warning"]
