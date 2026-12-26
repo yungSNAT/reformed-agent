@@ -11,15 +11,15 @@ pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(unix)]
 fn kill_process_tree(pid: u32) -> bool {
+    use rustix::process::{kill_process_group, Pid, Signal};
+
     let Ok(group) = libc::pid_t::try_from(pid) else {
         return false;
     };
     if hermes_core::subprocess::validate_signal_group(group).is_err() {
         return false;
     }
-    // SAFETY: the caller started this child in a separate process group
-    // identified by its PID. No pointers are passed to killpg.
-    unsafe { libc::killpg(group, libc::SIGKILL) == 0 }
+    Pid::from_raw(group).is_some_and(|pid| kill_process_group(pid, Signal::KILL).is_ok())
 }
 
 #[cfg(windows)]
