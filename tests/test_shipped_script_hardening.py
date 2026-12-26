@@ -429,9 +429,11 @@ class RealtimeSessionTests(unittest.TestCase):
         socket = mock.Mock()
         socket.send.side_effect = ConnectionError("update failed")
         session = client.RealtimeSession(api_key="fake")
-        with mock.patch.object(client, "_require_websockets", return_value=mock.Mock(return_value=socket)):
-            with self.assertRaisesRegex(ConnectionError, "update failed"):
-                session.connect()
+        with (
+            mock.patch.object(client, "_require_websockets", return_value=mock.Mock(return_value=socket)),
+            self.assertRaisesRegex(ConnectionError, "update failed"),
+        ):
+            session.connect()
         self.assertEqual(json.loads(socket.send.call_args.args[0])["type"], "session.update")
         socket.close.assert_called_once_with()
         session.close()
