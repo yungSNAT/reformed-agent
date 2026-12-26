@@ -32,6 +32,10 @@ fn mask_secret_value(secret: &str) -> String {
 // Slash commands
 // ---------------------------------------------------------------------------
 
+/// Help line for `/reload` and its subcommands.
+const RELOAD_HELP: &str = "Reload .env and config (bare), refresh registered tools (`mcp`) or \
+    rescan installed skills (`skills`). Restart the CLI to reconnect MCP servers.";
+
 /// All supported slash commands and their descriptions.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/start", "Acknowledge platform start pings without a reply"),
@@ -155,11 +159,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Rust-native ephemeral file cleanup (`status|dry-run|quick|deep|track|forget`)",
     ),
     ("/mcp", "List configured MCP servers"),
-    ("/reload", "Reload runtime env/config values"),
-    ("/reload-skills", "Refresh installed skill index/registry"),
-    ("/reload_skills", "Alias for /reload-skills"),
-    ("/reload-mcp", "Reload MCP server metadata"),
-    ("/reload_mcp", "Alias for /reload-mcp"),
+    ("/reload", RELOAD_HELP),
     ("/cron", "Show cron scheduler status"),
     (
         "/blueprint",
@@ -441,8 +441,6 @@ const GITHUB_API_BASE: &str = "https://api.github.com";
 const OFFICIAL_SKILLS_REPO: &str = "nousresearch/hermes-agent";
 const HERMES_SKILLS_INDEX_URL: &str =
     "https://hermes-agent.nousresearch.com/docs/api/skills-index.json";
-const SKILLS_SH_SEARCH_URL: &str = "https://skills.sh/api/search";
-const CLAWHUB_API_BASE: &str = "https://clawhub.ai/api/v1";
 const LOBEHUB_AGENTS_BASE: &str = "https://chat-agents.lobehub.com";
 const SKILLS_HUB_STATE_DIR: &str = ".hub";
 const SKILLS_HUB_LOCK_FILE: &str = "lock.json";
@@ -480,10 +478,6 @@ enum RegistryInstallSource {
     LobeRegistry {
         slug: String,
     },
-    ClawRegistry {
-        slug: String,
-        version: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone)]
@@ -495,26 +489,27 @@ struct RegistrySkillRecord {
     install_source: RegistryInstallSource,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InstallFallbackSource {
-    SkillsSh,
-    Tap,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SkillHubInstalledEntry {
     name: String,
     source: String,
     identifier: String,
+    // An older Hermes Agent record may lack any field from here on.
+    #[serde(default)]
     trust_level: String,
+    #[serde(default)]
     scan_verdict: String,
+    #[serde(default)]
     content_hash: String,
+    #[serde(default)]
     install_path: String,
     #[serde(default)]
     files: Vec<String>,
     #[serde(default)]
     metadata: serde_json::Value,
+    #[serde(default)]
     installed_at: String,
+    #[serde(default)]
     updated_at: String,
 }
 
@@ -522,7 +517,7 @@ struct SkillHubInstalledEntry {
 struct SkillsHubLockFile {
     #[serde(default = "default_skills_hub_lock_version")]
     version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "hermes_skills::installed_entries")]
     installed: Vec<SkillHubInstalledEntry>,
 }
 
@@ -585,25 +580,6 @@ struct HermesSkillsIndexEntry {
     tags: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct SkillsShSearchResponse {
-    #[serde(default)]
-    skills: Vec<SkillsShSearchEntry>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct SkillsShSearchEntry {
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    #[serde(rename = "skillId")]
-    skill_id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    source: String,
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 struct LobeHubMeta {
     #[serde(default)]
@@ -631,19 +607,6 @@ struct LobeHubConfig {
     #[serde(default)]
     #[serde(rename = "systemRole")]
     system_role: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ClawHubSkillDetailResponse {
-    #[serde(default)]
-    #[serde(rename = "latestVersion")]
-    latest_version: ClawHubLatestVersion,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ClawHubLatestVersion {
-    #[serde(default)]
-    version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -732,7 +695,7 @@ fn parse_explicit_github_skill(spec: &str) -> Option<(String, Option<String>, St
     if trimmed.is_empty() {
         return None;
     }
-    // Registry-prefixed identifiers (official/..., skills.sh/..., etc.)
+    // Registry-prefixed identifiers (official/..., lobehub/..., etc.)
     // must not be treated as direct GitHub owner/repo/path slugs.
     if parse_registry_prefixed_skill(trimmed).is_some() {
         return None;
@@ -821,9 +784,7 @@ fn parse_registry_prefixed_skill(spec: &str) -> Option<(String, String)> {
     let source = match normalized.as_str() {
         "official" => "official",
         "github" => "github",
-        "skills.sh" | "skills-sh" => "skills.sh",
         "lobehub" => "lobehub",
-        "clawhub" => "clawhub",
         "claude-marketplace" => "claude-marketplace",
         _ => return None,
     };
@@ -871,11 +832,9 @@ fn score_registry_match(entry: &HermesSkillsIndexEntry, query: &str) -> i32 {
 fn skill_source_priority(source: &str) -> usize {
     match source.trim().to_ascii_lowercase().as_str() {
         "official" => 0,
-        "skills.sh" | "skills-sh" => 1,
         "well-known" => 2,
         "url" => 3,
         "github" => 4,
-        "clawhub" => 5,
         "claude-marketplace" => 6,
         "lobehub" => 7,
         _ => 99,
@@ -910,10 +869,13 @@ async fn fetch_hermes_skills_index(
             status, body
         )));
     }
-    let payload = resp
+    let mut payload = resp
         .json::<HermesSkillsIndexResponse>()
         .await
         .map_err(|e| AgentError::Config(format!("Invalid skills index response: {}", e)))?;
+    payload.skills.retain(|entry| {
+        skill_sources::recorded_retired_registry(&entry.source, &entry.identifier).is_none()
+    });
     Ok(payload.skills)
 }
 
@@ -930,16 +892,6 @@ fn resolved_source_from_index(entry: &HermesSkillsIndexEntry) -> Option<Registry
             return None;
         }
         return Some(RegistryInstallSource::LobeRegistry { slug });
-    }
-    if source == "clawhub" {
-        let slug = entry.identifier.trim().to_string();
-        if slug.is_empty() {
-            return None;
-        }
-        return Some(RegistryInstallSource::ClawRegistry {
-            slug,
-            version: None,
-        });
     }
     if source == "official" {
         let path = entry.path.trim().trim_matches('/');
@@ -1004,6 +956,11 @@ async fn search_registry_index(
         let Some(install_source) = resolved_source_from_index(&entry) else {
             continue;
         };
+        if matches!(&install_source, RegistryInstallSource::GitRepo(found)
+            if hermes_skills::revoked_repo(&found.repo).is_some())
+        {
+            continue;
+        }
         matches.push(RegistrySkillRecord {
             identifier: entry.identifier.clone(),
             description: entry.description.clone(),
@@ -1135,8 +1092,8 @@ fn build_lobehub_skill_markdown(payload: &LobeHubAgentResponse, slug: &str) -> S
 fn default_trust_level_for_source(source: &str) -> &'static str {
     match source {
         "official" => "builtin",
-        "skills.sh" | "hermes-index" | "claude-marketplace" | "github" | "tap" => "trusted",
-        "lobehub" | "clawhub" => "community",
+        "hermes-index" | "claude-marketplace" | "github" | "tap" => "trusted",
+        "lobehub" => "community",
         _ => "community",
     }
 }
@@ -1157,15 +1114,40 @@ fn skills_hub_audit_path(skills_dir: &Path) -> PathBuf {
     skills_hub_state_dir(skills_dir).join(SKILLS_HUB_AUDIT_FILE)
 }
 
-fn read_skills_hub_lock(skills_dir: &Path) -> SkillsHubLockFile {
-    let path = skills_hub_lock_path(skills_dir);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return SkillsHubLockFile::default();
-    };
-    serde_json::from_str::<SkillsHubLockFile>(&raw).unwrap_or_default()
+fn normalize_install_path(skills_dir: &Path, install_path: &str, name: &str) -> String {
+    let path = Path::new(install_path);
+    let path = path.strip_prefix(skills_dir).unwrap_or(path);
+    let folder = path.to_string_lossy().replace('\\', "/");
+    let folder = folder.trim_start_matches("./").trim_end_matches('/');
+    // An older record may lack the path; the skill is then in the folder with its name.
+    if install_path.trim().is_empty() {
+        name.to_string()
+    } else {
+        folder.to_string()
+    }
+}
+
+/// An error rather than an empty record when the file cannot be read, so that a caller that
+/// rewrites it keeps where the installed skills came from. Each `install_path` is returned relative
+/// to the skills folder, with `/` between its parts.
+fn read_skills_hub_lock(skills_dir: &Path) -> Result<SkillsHubLockFile, AgentError> {
+    let mut lock: SkillsHubLockFile =
+        hermes_skills::read_install_record(skills_dir)?.unwrap_or_default();
+    for entry in &mut lock.installed {
+        entry.install_path = normalize_install_path(skills_dir, &entry.install_path, &entry.name);
+    }
+    Ok(lock)
 }
 
 fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), AgentError> {
+    let body = serde_json::to_string_pretty(lock)
+        .map_err(|e| AgentError::Config(format!("Failed to serialize skills hub lock: {}", e)))?;
+    if body.len() > hermes_skills::MAX_INSTALL_RECORD_BYTES {
+        return Err(AgentError::Config(format!(
+            "Skills hub lock exceeds the {} byte limit",
+            hermes_skills::MAX_INSTALL_RECORD_BYTES
+        )));
+    }
     let state_dir = skills_hub_state_dir(skills_dir);
     std::fs::create_dir_all(&state_dir).map_err(|e| {
         AgentError::Io(format!(
@@ -1175,9 +1157,7 @@ fn write_skills_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<
         ))
     })?;
     let path = skills_hub_lock_path(skills_dir);
-    let body = serde_json::to_string_pretty(lock)
-        .map_err(|e| AgentError::Config(format!("Failed to serialize skills hub lock: {}", e)))?;
-    std::fs::write(&path, body).map_err(|e| {
+    hermes_config::atomic_write_bytes(&path, body.as_bytes()).map_err(|e| {
         AgentError::Io(format!(
             "Failed to write skills hub lock '{}': {}",
             path.display(),
@@ -1226,7 +1206,7 @@ fn append_skills_hub_audit(
         .map_err(|e| AgentError::Io(format!("Failed to append skills hub audit log: {}", e)))
 }
 
-fn hash_skill_bundle(files: &[(String, Bytes)]) -> String {
+fn hash_skill_bundle<B: AsRef<[u8]>>(files: &[(String, B)]) -> String {
     let mut sorted: Vec<_> = files.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let mut h = Sha256::new();
@@ -1243,10 +1223,23 @@ fn skill_io_err(action: &str, path: &Path, e: impl std::fmt::Display) -> AgentEr
     AgentError::Io(format!("{action} '{}': {e}", path.display()))
 }
 
+/// Whether a tool, and not the user, left the file `name` in a skill folder. The files that the
+/// installed bundle `listed` belong to the skill.
+fn is_generated_skill_file(name: &str, listed: &[String]) -> bool {
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let generated = matches!(file, ".DS_Store" | "Thumbs.db")
+        || file.ends_with(".pyc")
+        || folder.split('/').any(|part| part == "__pycache__");
+    generated && !listed.iter().any(|path| path == name)
+}
+
+/// Reads the plain files of the skill folder `dir` into `out`. The names of entries that are
+/// neither a plain file nor a plain folder, such as links, go to `others`.
 fn collect_skill_files_recursive(
     root: &Path,
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
+    others: &mut Vec<String>,
 ) -> Result<(), AgentError> {
     for entry in std::fs::read_dir(dir).map_err(|e| skill_io_err("Failed to read dir", dir, e))? {
         let entry = entry.map_err(|e| skill_io_err("Failed to read dir entry", dir, e))?;
@@ -1255,10 +1248,7 @@ fn collect_skill_files_recursive(
             .file_type()
             .map_err(|e| skill_io_err("Failed to get file type for", &path, e))?;
         if file_type.is_dir() {
-            collect_skill_files_recursive(root, &path, out)?;
-            continue;
-        }
-        if !file_type.is_file() {
+            collect_skill_files_recursive(root, &path, out, others)?;
             continue;
         }
         let rel = path
@@ -1266,6 +1256,10 @@ fn collect_skill_files_recursive(
             .map_err(|e| AgentError::Io(format!("Failed to compute relative path: {}", e)))?
             .to_string_lossy()
             .replace('\\', "/");
+        if !file_type.is_file() {
+            others.push(rel);
+            continue;
+        }
         let bytes = std::fs::read(&path)
             .map_err(|e| AgentError::Io(format!("Failed to read '{}': {}", path.display(), e)))?;
         out.push((rel, bytes));
@@ -1273,7 +1267,14 @@ fn collect_skill_files_recursive(
     Ok(())
 }
 
-fn hash_installed_skill_dir(skill_dir: &Path) -> Result<String, AgentError> {
+/// The [`hash_skill_bundle`] of an installed skill, without the files that tools generated.
+fn hash_installed_skill_dir(skill_dir: &Path, listed: &[String]) -> Result<String, AgentError> {
+    if skill_dir.is_symlink() {
+        return Err(AgentError::Config(format!(
+            "Installed skill path is a symlink: {}",
+            skill_dir.display()
+        )));
+    }
     if !skill_dir.exists() {
         return Err(AgentError::Config(format!(
             "Installed skill path does not exist: {}",
@@ -1281,16 +1282,9 @@ fn hash_installed_skill_dir(skill_dir: &Path) -> Result<String, AgentError> {
         )));
     }
     let mut files = Vec::new();
-    collect_skill_files_recursive(skill_dir, skill_dir, &mut files)?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut h = Sha256::new();
-    for (rel_path, bytes) in files {
-        h.update(rel_path.as_bytes());
-        h.update([0]);
-        h.update(&bytes);
-        h.update([0xFF]);
-    }
-    Ok(format!("sha256:{:x}", h.finalize()))
+    collect_skill_files_recursive(skill_dir, skill_dir, &mut files, &mut Vec::new())?;
+    files.retain(|(name, _)| !is_generated_skill_file(name, listed));
+    Ok(hash_skill_bundle(&files))
 }
 
 fn record_skill_install_in_hub_lock(
@@ -1300,15 +1294,15 @@ fn record_skill_install_in_hub_lock(
     files: &[(String, Bytes)],
     provenance: &SkillInstallProvenance,
 ) -> Result<(), AgentError> {
-    let mut lock = read_skills_hub_lock(skills_dir);
+    let mut lock = read_skills_hub_lock(skills_dir)?;
     let now = now_rfc3339();
     let install_path_rel = install_path
         .strip_prefix(skills_dir)
         .unwrap_or(install_path)
         .to_string_lossy()
         .replace('\\', "/");
-    let content_hash = hash_installed_skill_dir(install_path)?;
     let files_rel: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let content_hash = hash_installed_skill_dir(install_path, &files_rel)?;
     let entry = SkillHubInstalledEntry {
         name: installed_name.to_string(),
         source: provenance.source.clone(),
@@ -1322,7 +1316,15 @@ fn record_skill_install_in_hub_lock(
         installed_at: now.clone(),
         updated_at: now,
     };
-    lock.installed.retain(|item| item.name != installed_name);
+    // A record stays whilst its folder is on disk, because the revoked check needs it.
+    let installed_dir = std::fs::canonicalize(install_path)
+        .map_err(|e| skill_io_err("Failed to resolve", install_path, e))?;
+    lock.installed.retain(
+        |item| match std::fs::canonicalize(skills_dir.join(&item.install_path)) {
+            Ok(dir) => dir != installed_dir,
+            Err(e) => item.name != installed_name || e.kind() != std::io::ErrorKind::NotFound,
+        },
+    );
     lock.installed.push(entry.clone());
     lock.installed.sort_by(|a, b| a.name.cmp(&b.name));
     write_skills_hub_lock(skills_dir, &lock)?;
@@ -1330,23 +1332,23 @@ fn record_skill_install_in_hub_lock(
     Ok(())
 }
 
+/// Drops the records of `skill_name` whose folder is gone, and returns them. A record stays whilst
+/// its folder is on disk, because the revoked check needs it.
 fn record_skill_uninstall_in_hub_lock(
     skills_dir: &Path,
     skill_name: &str,
-) -> Result<Option<SkillHubInstalledEntry>, AgentError> {
-    let mut lock = read_skills_hub_lock(skills_dir);
-    let mut removed: Option<SkillHubInstalledEntry> = None;
-    lock.installed.retain(|entry| {
-        if entry.name == skill_name {
-            removed = Some(entry.clone());
-            false
-        } else {
-            true
-        }
+) -> Result<Vec<SkillHubInstalledEntry>, AgentError> {
+    let mut lock = read_skills_hub_lock(skills_dir)?;
+    let (removed, kept): (Vec<_>, Vec<_>) = lock.installed.into_iter().partition(|entry| {
+        let on_disk = skills_dir.join(&entry.install_path).try_exists();
+        entry.name == skill_name && matches!(on_disk, Ok(false))
     });
-    write_skills_hub_lock(skills_dir, &lock)?;
-    if let Some(ref removed_entry) = removed {
-        append_skills_hub_audit(skills_dir, "UNINSTALL", removed_entry)?;
+    if !removed.is_empty() {
+        lock.installed = kept;
+        write_skills_hub_lock(skills_dir, &lock)?;
+    }
+    for entry in &removed {
+        append_skills_hub_audit(skills_dir, "UNINSTALL", entry)?;
     }
     Ok(removed)
 }
@@ -1399,6 +1401,7 @@ async fn github_default_branch_with_base(
     api_base: &str,
     repo: &str,
 ) -> Result<String, AgentError> {
+    skill_sources::check_github_repo(repo)?;
     let url = format!("{}/repos/{}", api_base.trim_end_matches('/'), repo);
     let resp = github_request(client, &url, "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(20))
@@ -1434,6 +1437,7 @@ async fn github_repo_tree_with_base(
     repo: &str,
     branch: &str,
 ) -> Result<Vec<GitHubTreeEntry>, AgentError> {
+    skill_sources::check_github_repo(repo)?;
     let encoded_branch = urlencoding::encode(branch);
     let url = format!(
         "{}/repos/{}/git/trees/{}?recursive=1",

@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { turnController } from '../app/turnController.js'
 import { useConfigSync, type UseConfigSyncOptions, watchDisplayConfig } from '../app/useConfigSync.js'
 
+import { advertisedGateway } from './advertisedGateway.js'
+
 // Failed reads, file times and reload retries of the display watcher, and the hook around it.
 describe('watchDisplayConfig failures', () => {
   it('keeps the last display while the file does not parse and applies it once fixed', async () => {
@@ -57,7 +59,7 @@ describe('watchDisplayConfig failures', () => {
     const full = vi.fn().mockResolvedValue({ config: {} })
     const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -92,7 +94,7 @@ describe('watchDisplayConfig failures', () => {
     const full = vi.fn().mockResolvedValue({ config: { display: { bell_on_complete: true } } })
     const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -127,7 +129,7 @@ describe('watchDisplayConfig failures', () => {
 
     const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -157,7 +159,7 @@ describe('watchDisplayConfig failures', () => {
     let revision = 'a'
     const reload = vi.fn().mockResolvedValue({ status: 'refused' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -189,13 +191,14 @@ describe('watchDisplayConfig failures', () => {
     }
   })
 
-  it('reloads once a change on a gateway that reports no server revision', async () => {
+  it.each([undefined, 'refused', 'reloaded'])('reports only confirmed refreshes without revisions (%s)', async status => {
     vi.useFakeTimers()
 
     let mtime = 1
-    const reload = vi.fn().mockResolvedValue({})
+    const activity = vi.spyOn(turnController, 'pushActivity').mockImplementation(() => {})
+    const reload = vi.fn().mockResolvedValue({ status })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload()
       }
@@ -210,8 +213,70 @@ describe('watchDisplayConfig failures', () => {
       mtime = 2
       await vi.advanceTimersByTimeAsync(30000)
       expect(reload).toHaveBeenCalledTimes(1)
+
+      if (status === 'reloaded') {
+        expect(activity).toHaveBeenCalledExactlyOnceWith('MCP tools refreshed after config change')
+      } else {
+        expect(activity).not.toHaveBeenCalled()
+      }
+    } finally {
+      activity.mockRestore()
+      stop()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('reload.mcp support', () => {
+  it.each([
+    { calls: 2, methods: ['config.get', 'reload.mcp'], name: 'present' },
+    { calls: 2, methods: undefined, name: 'not advertised' },
+    { calls: 0, methods: ['config.get'], name: 'absent' }
+  ])('follows a config change when the method is $name', async ({ calls, methods }) => {
+    vi.useFakeTimers()
+
+    let revision = 'a'
+    const activity = vi.spyOn(turnController, 'pushActivity').mockImplementation(() => {})
+
+    const { gw, sent } = advertisedGateway(methods, async (method, params) => {
+      if (method === 'reload.mcp') {
+        return { status: 'reloaded' }
+      }
+
+      return params.key === 'mtime' ? { mcp_rev: revision, mtime: 1 } : { config: {} }
+    })
+
+    const servers = {}
+    const reloads = () => sent.mock.calls.filter(([method]) => method === 'reload.mcp').length
+    let stop = watchDisplayConfig(gw, 'first', vi.fn(), undefined, servers)
+
+    const notice = calls
+      ? ['MCP tools refreshed after config change']
+      : [
+          'Display settings reloaded. MCP tools were not: this gateway cannot refresh them.',
+          'warn'
+        ]
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(activity).not.toHaveBeenCalled()
+      revision = 'b'
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(activity.mock.calls).toEqual([notice])
+
+      // Another session on the same gateway does not repeat the notice.
+      stop()
+      stop = watchDisplayConfig(gw, 'second', vi.fn(), undefined, servers)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(activity).toHaveBeenCalledTimes(1)
+
+      revision = 'c'
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(activity.mock.calls).toEqual([notice, notice])
+      expect(reloads()).toBe(calls)
     } finally {
       stop()
+      activity.mockRestore()
       vi.useRealTimers()
     }
   })
@@ -250,7 +315,7 @@ it.each(['reloaded', 'refused'])('shares an in-flight reload across sessions whe
   const pending = new Promise(done => { finish = done })
   const reload = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({ status: 'reloaded' })
 
-  const gw = { request: vi.fn((method, params) => {
+  const gw = { supports: () => true, request: vi.fn((method, params) => {
     if (method === 'reload.mcp') {
       return reload(params)
     }
@@ -286,7 +351,7 @@ describe('useConfigSync', () => {
     let revision = 'a'
     const reload = vi.fn().mockResolvedValueOnce({ status: 'refused' }).mockResolvedValue({ status: 'reloaded' })
 
-    const gw = { request: vi.fn((method, params) => {
+    const gw = { supports: () => true, request: vi.fn((method, params) => {
       if (method === 'reload.mcp') {
         return reload(params)
       }

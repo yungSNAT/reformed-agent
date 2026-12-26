@@ -143,7 +143,7 @@ async fn drive_browserless_login(
             .text()
             .await
             .expect("callback page")
-            .contains("Signed in to Google"));
+            .contains("Authorization Successful"));
 
         while let Some(line) = lines.next_line().await.expect("read remaining stdout") {
             printed.push(line);
@@ -185,7 +185,7 @@ async fn browserless_login_exchanges_the_callback_code_and_saves_credentials() {
         assert_eq!(creds.provider, "google-gemini-cli");
         assert_eq!(creds.base_url, DEFAULT_GEMINI_CLOUDCODE_BASE_URL);
         assert_eq!(creds.source, "google-oauth");
-        assert_eq!(creds.api_key, expected_access);
+        assert!(creds.api_key == expected_access);
         assert_eq!(creds.auth_file, gemini_cli_auth_path());
         assert_eq!(creds.email, None);
         assert_eq!(creds.project_id.as_deref(), Some("fixture-project"));
@@ -249,7 +249,7 @@ async fn browserless_login_exchanges_the_callback_code_and_saves_credentials() {
     assert_eq!(form["grant_type"], "authorization_code");
     assert_eq!(form["code"], "fixture-code");
     assert_eq!(form["client_id"], "fixture-client");
-    assert_eq!(form["client_secret"], login_client_secret());
+    assert!(form["client_secret"] == login_client_secret());
     assert_eq!(form["redirect_uri"], authorize["redirect_uri"]);
     assert_eq!(
         BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())),
@@ -272,8 +272,8 @@ async fn browserless_login_exchanges_the_callback_code_and_saves_credentials() {
     )
     .expect("saved JSON");
     // The refresh token is packed with the project and an empty managed project.
-    assert_eq!(saved["refresh"], format!("{refresh}|fixture-project|"));
-    assert_eq!(saved["access"], access.as_str());
+    assert!(saved["refresh"] == format!("{refresh}|fixture-project|"));
+    assert!(saved["access"] == access.as_str());
     assert_eq!(saved["project_id"], "fixture-project");
     assert!(saved["email"].is_null());
     assert!(saved["managed_project_id"].is_null());
@@ -367,8 +367,13 @@ async fn browserless_login_rejects_bad_token_responses_without_saving_credential
     }
 
     // Closed local port triggers token exchange send failure (gemini.rs:704-705).
-    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_port = closed.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     let home = tempfile::tempdir().expect("temporary home");
     let env = vec![

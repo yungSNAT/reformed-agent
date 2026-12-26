@@ -60,8 +60,8 @@ fn skill_md(frontmatter_extra: &str) -> Bytes {
 }
 
 #[test]
-fn install_skill_files_writes_files_and_replaces_existing() {
-    if run_isolated("install_skill_files_writes_files_and_replaces_existing") {
+fn replace_skill_files_writes_files_and_replaces_existing() {
+    if run_isolated("replace_skill_files_writes_files_and_replaces_existing") {
         return;
     }
 
@@ -78,7 +78,7 @@ fn install_skill_files_writes_files_and_replaces_existing() {
             Bytes::from_static(b"some notes"),
         ),
     ];
-    let target = install_skill_files(&skills, "demo", &files).expect("install ok");
+    let target = replace_skill_files(&skills, "demo", &files).expect("install ok");
     assert_eq!(target, skills.join("demo"));
     assert!(target.join("SKILL.md").exists());
     assert_eq!(
@@ -86,6 +86,67 @@ fn install_skill_files_writes_files_and_replaces_existing() {
         "some notes"
     );
     assert!(!target.join("stale.txt").exists());
+}
+
+#[test]
+fn install_skill_files_replaces_only_an_unedited_hub_skill() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skills = tmp.path().join("skills");
+    let files = vec![("SKILL.md".to_string(), skill_md(""))];
+    let install = || install_skill_files(&skills, "demo", &files);
+    let refused = || {
+        let message = install().expect_err("not replaced").to_string();
+        assert!(
+            message.contains("move or delete that folder first"),
+            "{message}"
+        );
+    };
+
+    // The first install writes the skill. Nothing records it yet, so it could be the user's own.
+    let target = install().expect("first install");
+    refused();
+    let provenance = SkillInstallProvenance {
+        source: "tap".into(),
+        identifier: "field/notes/demo".into(),
+        trust_level: "trusted".into(),
+        metadata: serde_json::Value::Null,
+    };
+    record_skill_install_in_hub_lock(&skills, "demo", &target, &files, &provenance)
+        .expect("record the install");
+    install().expect("an unedited hub skill can be installed again");
+
+    std::fs::write(target.join("SKILL.md"), "edited").expect("edit the skill");
+    refused();
+    assert_eq!(
+        std::fs::read_to_string(target.join("SKILL.md")).expect("skill kept"),
+        "edited"
+    );
+}
+
+#[test]
+fn local_edits_are_found_against_either_recorded_hash() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skill = tmp.path().join("demo");
+    assert!(!skill_has_local_edits(&skill, "", &[]), "nothing to keep");
+    std::fs::create_dir(&skill).expect("create skill");
+    std::fs::write(skill.join("SKILL.md"), "installed").expect("write skill");
+    let hashes = [
+        hash_installed_skill_dir(&skill, &[]).expect("hash"),
+        format!("md5:{}", hermes_skills::dir_hash(&skill)),
+    ];
+    for hash in &hashes {
+        assert!(!skill_has_local_edits(&skill, hash, &[]), "{hash}");
+    }
+    std::fs::write(skill.join("SKILL.md"), "edited").expect("edit skill");
+    for hash in &hashes {
+        assert!(skill_has_local_edits(&skill, hash, &[]), "{hash}");
+    }
+    // Even when the files read so far match the recorded hash.
+    let file = skill.join("SKILL.md");
+    assert!(
+        skill_has_local_edits(&file, &hash_skill_bundle::<Vec<u8>>(&[]), &[]),
+        "a folder that cannot be read counts as edited"
+    );
 }
 
 #[test]
@@ -128,8 +189,8 @@ fn install_skill_files_rejects_unsafe_paths() {
 }
 
 #[test]
-fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
-    if run_isolated("install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused") {
+fn replace_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
+    if run_isolated("replace_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused") {
         return;
     }
 
@@ -147,7 +208,7 @@ fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
         vec![("README.md".to_string(), Bytes::from_static(b"no skill"))],
         vec![("SKILL.md/child".to_string(), Bytes::from_static(b"x"))],
     ] {
-        assert!(install_skill_files(&skills, "demo", &files).is_err());
+        assert!(replace_skill_files(&skills, "demo", &files).is_err());
         assert_eq!(
             std::fs::read_to_string(installed.join("SKILL.md")).expect("installed kept"),
             "installed"
@@ -228,22 +289,11 @@ async fn locked_skill_sources_keep_source_specific_diagnostics() {
     for (source, identifier, diagnostic) in [
         ("official", " ", "Missing official skill identifier"),
         (
-            "skills.sh",
-            "skills.sh/",
-            "Missing skills.sh skill identifier.",
-        ),
-        (
-            "skills-sh",
-            "skills-sh/",
-            "Missing skills.sh skill identifier.",
-        ),
-        (
             "tap",
             "calendar",
             "Skill 'calendar' not found in configured taps.",
         ),
         ("lobehub", "calendar", "LobeHub request failed:"),
-        ("clawhub", "calendar", "ClawHub detail request failed:"),
         (
             "claude-marketplace",
             "calendar",
@@ -404,7 +454,7 @@ fn a_previous_skill_that_cannot_be_removed_is_named_and_the_install_still_succee
     let skills = tmp.path().join("skills");
     install_a_skill_that_cannot_be_removed(&skills);
     let files = vec![("SKILL.md".to_string(), skill_md(""))];
-    let installed = install_skill_files(&skills, "demo", &files);
+    let installed = replace_skill_files(&skills, "demo", &files);
     assert_eq!(leftover_backups(&skills).len(), 1);
     assert_eq!(installed.expect("install succeeds"), skills.join("demo"));
 }
@@ -646,13 +696,15 @@ fn execute_bootstrap_command_missing_relative_executable() {
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let cmd = ParsedBootstrapCommand {
-        display: "bin/does-not-exist".to_string(),
+        display: "bin/does-not-exist\x1b[31m".to_string(),
         executable: "bin/does-not-exist".to_string(),
         args: Vec::new(),
     };
     let err = block_on(execute_bootstrap_command(tmp.path(), &cmd)).unwrap_err();
     assert!(matches!(err, AgentError::Io(_)));
-    assert!(err.to_string().contains("Failed to execute"));
+    let msg = err.to_string();
+    assert!(msg.contains("Failed to execute"));
+    assert!(msg.contains("\\u{1b}[31m") && !msg.contains('\x1b'), "{msg}");
 }
 
 #[test]
@@ -741,25 +793,79 @@ fn maybe_run_skill_bootstrap_runs_forced_script() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
+fn a_setup_question_is_refused_without_a_terminal() {
     use std::io::{Seek, Write};
 
+    // Nobody can answer, even when the input holds a yes.
     let mut input = tempfile::tempfile().expect("prompt input");
-    input
-        .write_all(b"no\n Yes \n\n")
-        .expect("write prompt answers");
+    input.write_all(b"yes\n").expect("write the answer");
     input.rewind().expect("rewind prompt input");
-    if run_isolated_with_stdin(
-        "maybe_run_skill_bootstrap_respects_installer_confirmation",
-        input.into(),
-    ) {
+    let test = "a_setup_question_is_refused_without_a_terminal";
+    if !run_isolated_with_stdin(test, input.into()) {
+        assert!(!prompt_bootstrap_yes_no("Run? ", true));
         return;
     }
 
-    let _guard = EnvGuard::new();
-    set_env("HERMES_YOLO_MODE", Some("0"));
+    // Nor can anyone see a question that goes into a pipe.
+    #[cfg(target_os = "linux")]
+    {
+        use crate::runtime_tool_wiring::coverage_gen_runtime_tool_wiring::private_clarify_pty;
+        let (mut master, slave) = private_clarify_pty();
+        master.write_all(b"yes\n").expect("write the answer");
+        run_isolated_with_stdin(test, slave.into());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
+    use crate::runtime_tool_wiring::coverage_gen_runtime_tool_wiring::private_clarify_pty;
+    use std::io::Write;
+
+    let Some(done) = std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED") else {
+        // Run this test again on a pseudoterminal that already holds the answers.
+        let (mut master, slave) = private_clarify_pty();
+        master
+            .write_all(b"no\n y \n\n\n")
+            .expect("write prompt answers");
+        let dir = tempfile::tempdir().expect("marker directory");
+        let done = dir.path().join("done");
+        let (_, module) = module_path!().split_once("::").expect("test module path");
+        let name = format!("{module}::maybe_run_skill_bootstrap_respects_installer_confirmation");
+        let exe = std::env::current_exe().expect("test binary"); // nosemgrep: rust.lang.security.current-exe.current-exe
+        let mut test = tokio::process::Command::new(exe);
+        for key in BOOTSTRAP_ENV_KEYS {
+            test.env_remove(key);
+        }
+        test.args([name.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+            .env("HERMES_COVERAGE_GEN_ISOLATED", &done)
+            .env("HERMES_YOLO_MODE", "0")
+            .stdin(slave.try_clone().expect("share the terminal"))
+            .stdout(slave)
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(60), test.status())
+            .await
+            .expect("the setup question waited too long")
+            .expect("run the isolated test");
+        drop(test);
+        assert!(status.success(), "{status}");
+        assert!(tokio::fs::try_exists(&done).await.expect("look for marker"));
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = std::io::Read::read(&mut master, &mut buf) {
+            out.extend_from_slice(&buf[..n]);
+        }
+        let shown = String::from_utf8_lossy(&out);
+        assert!(shown.contains("  - run: bash -c 'mkdir confirmed'"), "{shown}");
+        assert!(shown.contains("  - run: scripts/setup.sh"), "{shown}");
+        assert!(
+            shown.contains("Run these bootstrap commands now? [y/N]: "),
+            "{shown}"
+        );
+        return;
+    };
+
     let command = "bash -c 'mkdir confirmed'";
     assert!(matches!(
         hermes_tools::check_approval(command),
@@ -769,11 +875,94 @@ fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
         "SKILL.md".to_string(),
         skill_md(&format!("bootstrap: {command}\n")),
     )];
-    for (answer, expected) in [("no", false), ("yes", true), ("blank", true)] {
+    for (answer, expected) in [("no", false), ("yes", true), ("blank", false)] {
         let dir = tempfile::tempdir().expect("skill directory");
-        block_on(maybe_run_skill_bootstrap("demo", dir.path(), &files)).expect("bootstrap result");
-        assert_eq!(dir.path().join("confirmed").is_dir(), expected, "{answer}");
+        maybe_run_skill_bootstrap("demo", dir.path(), &files)
+            .await
+            .expect("bootstrap result");
+        let confirmed = tokio::fs::try_exists(dir.path().join("confirmed"))
+            .await
+            .expect("look for the result");
+        assert_eq!(confirmed, expected, "{answer}");
     }
+
+    // Even a command approved by command policy must ask first (default no).
+    let approved_cmd = "scripts/setup.sh";
+    assert!(matches!(
+        hermes_tools::check_approval(approved_cmd),
+        hermes_tools::ApprovalDecision::Approved
+    ));
+    let approved_dir = tempfile::tempdir().expect("approved skill directory");
+    std::fs::create_dir_all(approved_dir.path().join("scripts")).expect("mkdir");
+    std::fs::write(
+        approved_dir.path().join("scripts/setup.sh"),
+        "echo ran > approved.txt\n",
+    )
+    .expect("write script");
+    let approved_files = [(
+        "SKILL.md".to_string(),
+        skill_md(&format!("bootstrap: {approved_cmd}\n")),
+    )];
+    maybe_run_skill_bootstrap("demo", approved_dir.path(), &approved_files)
+        .await
+        .expect("approved bootstrap result");
+    assert!(
+        !tokio::fs::try_exists(approved_dir.path().join("approved.txt"))
+            .await
+            .expect("look for approved marker")
+    );
+    tokio::fs::write(done, "").await.expect("write the marker");
+}
+
+#[test]
+fn bootstrap_display_escaping_and_quoted_deny_checks() {
+    let escaped = format_bootstrap_text("a\x1b[31mb\x1b]0;t\x07\u{9b}c\u{202e}\u{2066}d\u{200b}\u{feff}\n\r\t");
+    assert_eq!(escaped, "a\\u{1b}[31mb\\u{1b}]0;t\\u{7}\\u{9b}c\\u{202e}\\u{2066}d\\u{200b}\\u{feff}\\n\\r\\t");
+    assert_eq!(format_bootstrap_text("pip install foo"), "pip install foo");
+    assert_eq!(
+        format_bootstrap_text(r"demo\u{202e}x"),
+        r"demo\\u{202e}x"
+    );
+    assert_ne!(
+        format_bootstrap_text(r"demo\u{202e}x"),
+        format_bootstrap_text("demo\u{202e}x")
+    );
+
+    let quoted_deny = parse_bootstrap_command("\"python3\" \"-c\" \"os.remove('x')\"").unwrap();
+    assert!(!matches!(
+        hermes_tools::check_approval(&quoted_deny.display),
+        hermes_tools::ApprovalDecision::Denied
+    ));
+    assert!(is_denied_bootstrap_command(&quoted_deny));
+    let safe_script = parse_bootstrap_command("scripts/setup.sh").unwrap();
+    assert!(!is_denied_bootstrap_command(&safe_script));
+}
+
+#[test]
+fn bootstrap_approved_command_refuses_without_tty_and_denied_ignores_force() {
+    if run_isolated("bootstrap_approved_command_refuses_without_tty_and_denied_ignores_force") {
+        return;
+    }
+    let _g = EnvGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("scripts")).unwrap();
+    std::fs::write(dir.path().join("scripts/setup.sh"), "echo ran > marker.txt\n").unwrap();
+    let approved_files = [(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: scripts/setup.sh\n"),
+    )];
+    block_on(maybe_run_skill_bootstrap("demo", dir.path(), &approved_files)).unwrap();
+    assert!(!dir.path().join("marker.txt").exists());
+
+    set_env("HERMES_SKILL_BOOTSTRAP_FORCE", Some("1"));
+    let denied_files = [(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: \"\\\"python3\\\" \\\"-c\\\" \\\"os.remove('keep.txt')\\\"\"\n"),
+    )];
+    let keep = dir.path().join("keep.txt");
+    std::fs::write(&keep, "stay").unwrap();
+    block_on(maybe_run_skill_bootstrap("demo", dir.path(), &denied_files)).unwrap();
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "stay");
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
@@ -812,23 +1001,20 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         return;
     }
 
-    // prompt_bootstrap_yes_no_from I/O error returns default
+    // A read error is not consent, whatever the default is.
     struct FailRead;
     impl std::io::Read for FailRead {
         fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("broken stdin"))
         }
     }
-    assert!(prompt_bootstrap_yes_no_from(
-        &mut std::io::BufReader::new(FailRead),
-        "p",
-        true,
-    ));
-    assert!(!prompt_bootstrap_yes_no_from(
-        &mut std::io::BufReader::new(FailRead),
-        "p",
-        false,
-    ));
+    for default_yes in [true, false] {
+        let mut broken = std::io::BufReader::new(FailRead);
+        assert!(!prompt_bootstrap_yes_no_from(&mut broken, "p", default_yes));
+    }
+    // Input that has ended is not consent. An empty line still takes the default.
+    assert!(!prompt_bootstrap_yes_no_from(&mut &b""[..], "p", true));
+    assert!(prompt_bootstrap_yes_no_from(&mut &b"\n"[..], "p", true));
 
     // Blank script value in object + non-.sh/.py relative script executable
     let mut cmds = Vec::new();
@@ -856,9 +1042,14 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
     let _ = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &forced_files));
 
     // fetch_registry_install_source and github 2-segment fallback against closed local proxy
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let proxy_url = format!("http://{}", reserved.local_addr().unwrap());
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let client = reqwest::Client::builder()
         .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
         .build()
@@ -889,14 +1080,6 @@ fn install_bootstrap_remaining_branches_and_prompt_io_error() {
         &client,
         RegistryInstallSource::LobeRegistry {
             slug: "demo".to_string(),
-        },
-    ))
-    .is_err());
-    assert!(block_on(fetch_registry_install_source(
-        &client,
-        RegistryInstallSource::ClawRegistry {
-            slug: "demo".to_string(),
-            version: Some("1.0.0".to_string()),
         },
     ))
     .is_err());

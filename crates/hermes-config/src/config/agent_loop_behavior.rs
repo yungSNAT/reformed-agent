@@ -217,7 +217,7 @@ where
             match value.trim().to_ascii_lowercase().as_str() {
                 "" | "0" | "false" | "no" | "off" => Ok(false),
                 "1" | "true" | "yes" | "on" => Ok(true),
-                other => Err(E::custom(format!("invalid bool-like value `{other}`"))),
+                _ => Err(E::invalid_value(serde::de::Unexpected::Other("another value"), &self)),
             }
         }
     }

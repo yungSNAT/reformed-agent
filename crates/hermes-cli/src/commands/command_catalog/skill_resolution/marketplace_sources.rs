@@ -29,71 +29,24 @@ async fn resolve_claude_marketplace_skill_from_request(
     requested: &str,
 ) -> Result<ResolvedSkillSource, AgentError> {
     let resp = request
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| AgentError::Config(format!("Claude marketplace request failed: {}", e)))?;
+        .map_err(|e| AgentError::Config(format!("Claude marketplace request failed: {e}")))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_bounded_http_error_body(resp, REGISTRY_ERROR_BODY_MAX_BYTES).await;
         return Err(AgentError::Config(format!(
-            "Claude marketplace lookup failed ({}): {}",
-            status, body
+            "Claude marketplace lookup failed ({status}): {body}"
         )));
     }
-    let manifest = resp
-        .json::<ClaudeMarketplaceManifest>()
-        .await
-        .map_err(|e| AgentError::Config(format!("Invalid Claude marketplace payload: {}", e)))?;
-    let req = requested.trim().trim_matches('/').to_ascii_lowercase();
-    let mut candidate_paths: Vec<String> = Vec::new();
-    for plugin in manifest.plugins {
-        let plugin_name = plugin.name.to_ascii_lowercase();
-        for skill_path in plugin.skills {
-            let normalized = skill_path
-                .trim()
-                .trim_start_matches("./")
-                .trim_start_matches('/')
-                .to_string();
-            if normalized.is_empty() {
-                continue;
-            }
-            let basename = normalized
-                .split('/')
-                .next_back()
-                .unwrap_or(normalized.as_str())
-                .to_ascii_lowercase();
-            if req == basename
-                || req == normalized.to_ascii_lowercase()
-                || req == format!("{}/{}", plugin_name, basename)
-                || req == format!("{}/{}", plugin_name, normalized.to_ascii_lowercase())
-            {
-                return Ok(ResolvedSkillSource {
-                    repo: "anthropics/skills".to_string(),
-                    branch: "main".to_string(),
-                    skill_dir: normalized,
-                });
-            }
-            if basename.contains(&req) || normalized.to_ascii_lowercase().contains(&req) {
-                candidate_paths.push(normalized);
-            }
-        }
-    }
-    candidate_paths.sort();
-    candidate_paths.dedup();
-    Err(AgentError::Config(format!(
-        "Claude marketplace skill '{}' not found. Suggestions: {}",
-        requested,
-        if candidate_paths.is_empty() {
-            "none".to_string()
-        } else {
-            candidate_paths
-                .into_iter()
-                .take(8)
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    )))
+    let manifest = read_bounded_registry_json::<ClaudeMarketplaceManifest>(
+        resp,
+        REGISTRY_MANIFEST_MAX_BYTES,
+        "Invalid Claude marketplace payload",
+    )
+    .await?;
+    select_claude_marketplace_skill(manifest, requested)
 }
 
 async fn resolve_official_skill_source(
@@ -205,190 +158,6 @@ fn official_skill_path_candidates(path_like: &str) -> Vec<String> {
     ]
 }
 
-async fn resolve_skills_sh_source(
-    client: &reqwest::Client,
-    requested: &str,
-) -> Result<ResolvedSkillSource, AgentError> {
-    resolve_skills_sh_source_with(
-        requested,
-        client,
-        client,
-        GITHUB_API_BASE,
-        HERMES_SKILLS_INDEX_URL,
-        SKILLS_SH_SEARCH_URL,
-    )
-    .await
-}
-
-async fn resolve_skills_sh_source_with(
-    requested: &str,
-    tap_source: &impl SkillTapSource,
-    client: &reqwest::Client,
-    github_api_base: &str,
-    index_url: &str,
-    search_url: &str,
-) -> Result<ResolvedSkillSource, AgentError> {
-    let req = requested.trim().trim_matches('/');
-    if req.is_empty() {
-        return Err(AgentError::Config(
-            "Missing skills.sh skill identifier.".to_string(),
-        ));
-    }
-    if let Some((repo, _, skill_dir)) = parse_explicit_github_skill(req) {
-        let branch = github_default_branch_with_base(client, github_api_base, &repo).await?;
-        return Ok(ResolvedSkillSource {
-            repo,
-            branch,
-            skill_dir,
-        });
-    }
-
-    if let Ok(RegistrySkillRecord {
-        install_source: RegistryInstallSource::GitRepo(source),
-        ..
-    }) = resolve_registry_index(client.get(index_url), req, Some("skills.sh")).await
-    {
-        let branch = github_default_branch_with_base(client, github_api_base, &source.repo).await?;
-        return Ok(ResolvedSkillSource { branch, ..source });
-    }
-
-    let payload = fetch_skills_sh_search_results(client, search_url, req, 20).await?;
-    let req_l = req.to_ascii_lowercase();
-    for hit in payload.skills {
-        let source = hit.source.trim();
-        if source.is_empty() {
-            continue;
-        }
-        let skill_id = if hit.skill_id.trim().is_empty() {
-            hit.name.trim().to_string()
-        } else {
-            hit.skill_id.trim().to_string()
-        };
-        let repo = source.to_string();
-        let branch = github_default_branch_with_base(client, github_api_base, &repo).await?;
-        if let Ok(found) = resolve_skill_in_repo(tap_source, &repo, &skill_id, Some("skills")).await
-        {
-            return Ok(found);
-        }
-        if let Ok(found) = resolve_skill_in_repo(tap_source, &repo, &req_l, Some("skills")).await {
-            return Ok(found);
-        }
-        if let Some((repo2, _, dir)) = parse_explicit_github_skill(&hit.id) {
-            return Ok(ResolvedSkillSource {
-                repo: repo2,
-                branch,
-                skill_dir: dir,
-            });
-        }
-    }
-
-    Err(AgentError::Config(format!(
-        "Unable to resolve skills.sh skill '{}'.",
-        requested
-    )))
-}
-
-async fn fetch_skills_sh_search_results(
-    client: &reqwest::Client,
-    search_url: &str,
-    query: &str,
-    limit: usize,
-) -> Result<SkillsShSearchResponse, AgentError> {
-    let capped_limit = limit.clamp(1, 50).to_string();
-    let search_resp = client
-        .get(search_url)
-        .query(&[("q", query), ("limit", capped_limit.as_str())])
-        .header("Accept", "application/json")
-        .header("User-Agent", "reformed-agent")
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| AgentError::Config(format!("skills.sh search request failed: {}", e)))?;
-    if !search_resp.status().is_success() {
-        let status = search_resp.status();
-        let body = search_resp.text().await.unwrap_or_default();
-        return Err(AgentError::Config(format!(
-            "skills.sh search failed ({}): {}",
-            status, body
-        )));
-    }
-    search_resp
-        .json::<SkillsShSearchResponse>()
-        .await
-        .map_err(|e| AgentError::Config(format!("Invalid skills.sh payload: {}", e)))
-}
-
-async fn search_skills_sh_registry(
-    client: &reqwest::Client,
-    search_url: &str,
-    query: &str,
-    limit: usize,
-) -> Result<Vec<(String, String)>, AgentError> {
-    let payload = fetch_skills_sh_search_results(client, search_url, query, limit).await?;
-
-    let mut seen = std::collections::BTreeSet::new();
-    let mut out = Vec::new();
-    for hit in payload.skills {
-        let id = hit.id.trim();
-        if id.is_empty() {
-            continue;
-        }
-        let identifier = format!("skills.sh/{}", id);
-        if !seen.insert(identifier.clone()) {
-            continue;
-        }
-        let display_name = if hit.name.trim().is_empty() {
-            id.to_string()
-        } else {
-            hit.name.trim().to_string()
-        };
-        out.push((display_name, identifier));
-    }
-    Ok(out)
-}
-
-async fn resolve_install_via_fallback_router(
-    client: &reqwest::Client,
-    skill_name: &str,
-    taps: &[String],
-) -> Result<(ResolvedSkillSource, InstallFallbackSource), AgentError> {
-    resolve_install_via_fallback_router_with(
-        skill_name,
-        taps,
-        client,
-        client,
-        GITHUB_API_BASE,
-        HERMES_SKILLS_INDEX_URL,
-        SKILLS_SH_SEARCH_URL,
-    )
-    .await
-}
-
-async fn resolve_install_via_fallback_router_with(
-    skill_name: &str,
-    taps: &[String],
-    tap_source: &impl SkillTapSource,
-    client: &reqwest::Client,
-    github_api_base: &str,
-    index_url: &str,
-    search_url: &str,
-) -> Result<(ResolvedSkillSource, InstallFallbackSource), AgentError> {
-    if let Ok(resolved) = resolve_skills_sh_source_with(
-        skill_name,
-        tap_source,
-        client,
-        github_api_base,
-        index_url,
-        search_url,
-    )
-    .await
-    {
-        return Ok((resolved, InstallFallbackSource::SkillsSh));
-    }
-    let resolved = resolve_skill_via_taps(tap_source, taps, skill_name).await?;
-    Ok((resolved, InstallFallbackSource::Tap))
-}
-
 fn parse_repo_skill_identifier(identifier: &str) -> Option<(String, String)> {
     let trimmed = identifier.trim().trim_start_matches("github/");
     let pieces: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
@@ -398,14 +167,6 @@ fn parse_repo_skill_identifier(identifier: &str) -> Option<(String, String)> {
     let repo = format!("{}/{}", pieces[0], pieces[1]);
     let skill_dir = pieces[2..].join("/");
     Some((repo, skill_dir))
-}
-
-fn canonicalize_skills_sh_identifier(identifier: &str) -> String {
-    identifier
-        .trim()
-        .trim_start_matches("skills.sh/")
-        .trim_start_matches("skills-sh/")
-        .to_string()
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

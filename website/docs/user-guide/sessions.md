@@ -109,7 +109,7 @@ When you resume a session, Hermes displays a compact recap of the previous conve
 <p className="docs-figure-caption">Resume mode shows a compact recap panel with recent user and assistant turns before returning you to the live prompt.</p>
 
 The recap:
-- Shows **user messages** (gold `●`) and **assistant responses** (green `◆`)
+- Marks **your messages** with `●` and **assistant responses** with `◆`
 - **Truncates** long messages (300 chars for user, 200 chars / 3 lines for assistant)
 - **Collapses tool calls** to a count with tool names (e.g., `[3 tool calls: terminal, web_search]`)
 - **Hides** system messages, tool results, and internal reasoning
@@ -237,6 +237,10 @@ hermes sessions delete 20250305_091523_a1b2c3d4
 # Delete without confirmation
 hermes sessions delete 20250305_091523_a1b2c3d4 --yes
 ```
+
+This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows. A running gateway still holds a chat's current conversation and saves it again with the next message, so send `/new` in the chat or stop the gateway before you delete it.
+
+If a conversation was compressed, its older turns are deleted with it, unless another session also continues from them.
 
 ### Rename a Session
 

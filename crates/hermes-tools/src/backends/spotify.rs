@@ -263,7 +263,7 @@ fn auth_store_candidates() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     candidates.push(hermes_config::paths::auth_json_path());
-    if let Some(home) = user_home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         candidates.push(home.join(".reformed-agent").join("auth.json"));
         candidates.push(home.join(".hermes").join("auth.json"));
     }
@@ -281,15 +281,6 @@ fn auth_store_candidates() -> Vec<PathBuf> {
             }
         })
         .collect()
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 fn read_spotify_credentials_from_auth_store(path: &PathBuf) -> Option<SpotifyRuntimeCredentials> {
@@ -372,6 +363,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn auth_stores_follow_userprofile_when_home_is_empty() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = sandbox.path().join(".hermes").join("auth.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, "{}").unwrap();
+        let candidates = crate::test_env::with_env(
+            &[
+                ("HOME", Some(std::path::Path::new(""))),
+                ("USERPROFILE", Some(sandbox.path())),
+                ("HERMES_AUTH_FILE", None),
+            ],
+            auth_store_candidates,
+        );
+        assert!(candidates.contains(&store), "{candidates:?}");
     }
 
     #[test]
@@ -599,8 +607,13 @@ mod tests {
         )
         .contains("failed with status 500"));
 
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let closed_addr = closed.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         let closed_backend = SpotifyWebApiBackend::new(SpotifyRuntimeCredentials {
             access_token: "tok".into(),

@@ -314,7 +314,10 @@ mod tests {
         let _lock = test_env_lock::lock();
         let _visual = EnvVarGuard::remove("VISUAL");
         let _editor = EnvVarGuard::remove("EDITOR");
-        assert_eq!(prompt_editor_command(), "notepad");
+        assert_eq!(
+            prompt_editor_command().unwrap().get_program(),
+            "notepad.exe"
+        );
     }
 
     #[tokio::test]
@@ -925,6 +928,123 @@ note the fixtures"));
     }
 
     #[cfg(unix)]
+    #[test]
+    fn prompt_editor_walks_path_by_preference_and_preserves_arguments() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::prompt_editor_walks_path_by_preference_and_preserves_arguments",
+        ) {
+            return;
+        }
+        let tmp = tempdir().expect("editor sandbox");
+        let tools = tmp.path().join("tools");
+        let first = tools.join("first");
+        let second = tools.join("other tools");
+        let path = std::env::join_paths([&first, &second]).expect("PATH");
+        let _path = EnvVarGuard::set("PATH", path);
+        let _visual = EnvVarGuard::set("VISUAL", "  ");
+        let _editor = EnvVarGuard::set("EDITOR", " ");
+        let vi = tmp.path().join("vi");
+        std::fs::write(&vi, b"").unwrap();
+        assert_eq!(system_vi(&vi).get_program(), "/bin/vi");
+        write_test_executable(&vi);
+        assert_eq!(system_vi(&vi).get_program(), vi.as_os_str());
+        for path in [None, Some("")] {
+            let _empty = match path {
+                Some(value) => EnvVarGuard::set("PATH", value),
+                None => EnvVarGuard::remove("PATH"),
+            };
+            let fallback = prompt_editor_command().unwrap();
+            assert!(matches!(
+                fallback.get_program().to_str(),
+                Some("/usr/bin/vi" | "/bin/vi")
+            ));
+            assert!(fallback.get_envs().all(|(key, _)| key != "PATH"));
+        }
+        std::fs::create_dir_all(first.join("editor")).expect("not a program");
+        std::fs::create_dir(&second).unwrap();
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for dir in [tmp.path(), &tools, &first, &second] {
+            mode(dir, 0o700);
+        }
+        std::fs::write(first.join("pico"), b"").expect("not executable");
+        let draft = || {
+            compose_prompt_in_editor("")
+                .expect("editor")
+                .expect("draft")
+        };
+        for (dir, name) in [
+            (&first, "emacs"),
+            (&first, "vi"),
+            (&second, "pico"),
+            (&first, "nano"),
+            (&second, "editor"),
+        ] {
+            let file = dir.join(name);
+            write_test_executable(&file);
+            std::fs::write(&file, "#!/bin/sh\nprintf '%s' \"${0##*/}\" > \"$1\"\n").unwrap();
+            assert_eq!(draft(), name);
+        }
+        let named = second.join("editor");
+        mode(&tools, 0o1777);
+        assert_eq!(draft(), "editor");
+        mode(&second, 0o1777);
+        assert_eq!(draft(), "nano");
+        mode(&second, 0o777);
+        assert_eq!(draft(), "nano");
+        mode(&second, 0o755);
+        mode(&named, 0o775);
+        assert_eq!(draft(), "nano");
+        mode(&named, 0o755);
+        let actual = tmp.path().canonicalize().unwrap().join("private/editor-driver");
+        write_test_executable(&actual);
+        std::fs::remove_file(&named).unwrap();
+        symlink(&actual, &named).unwrap();
+        mode(actual.parent().unwrap(), 0o1777);
+        assert_eq!(draft(), "nano");
+        mode(actual.parent().unwrap(), 0o777);
+        assert_eq!(draft(), "nano");
+        mode(actual.parent().unwrap(), 0o755);
+        std::fs::write(&actual, "#!/bin/sh\nprintf trusted > \"$1\"\n").unwrap();
+        assert_eq!(draft(), "trusted");
+        std::fs::write(&actual, "#!/bin/sh\nprintf '%s' \"${0##*/}\" > \"$1\"\n").unwrap();
+        assert_eq!(draft(), "editor");
+        std::fs::remove_file(&named).unwrap();
+        symlink("../../private/editor-driver", &named).unwrap();
+        assert_eq!(draft(), "editor");
+        // An indirect alias must use the verified canonical script path.
+        let indirect = second.join("driver");
+        symlink(&actual, &indirect).unwrap();
+        std::fs::remove_file(&named).unwrap();
+        symlink("driver", &named).unwrap();
+        assert_eq!(draft(), "editor-driver");
+        symlink(actual.parent().unwrap(), second.join("via")).unwrap();
+        std::fs::remove_file(&named).unwrap();
+        symlink("via/editor-driver", &named).unwrap();
+        assert_eq!(draft(), "editor-driver");
+        {
+            let _relative = EnvVarGuard::set("PATH", "bin:.");
+            let command = prompt_editor_command().unwrap();
+            assert!(matches!(
+                command.get_program().to_str(),
+                Some("/usr/bin/vi" | "/bin/vi")
+            ));
+            assert!(command.get_envs().all(|(key, _)| key != "PATH"));
+        }
+        std::fs::write(&named, "#!/bin/sh\nprintf '%s' \"$1\" > \"$2\"\n").unwrap();
+        let _editor = EnvVarGuard::set("EDITOR", "editor --wait");
+        assert_eq!(draft(), "--wait");
+        let _visual = EnvVarGuard::set("VISUAL", "editor 'visual argument'");
+        assert_eq!(draft(), "visual argument");
+        let _visual = EnvVarGuard::set("VISUAL", "# no command");
+        let err = prompt_editor_command().expect_err("missing command");
+        assert!(err.to_string().contains("No editor command configured"));
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn prompt_editor_failures_report_the_error_and_remove_drafts() {
         if !crate::isolated_test_profile::enter(
@@ -1332,7 +1452,10 @@ note the fixtures"));
                 None,
             );
         }
-        Arc::make_mut(&mut app.config).tools_config.disabled = vec!["terminal".into()];
+        let tools_config = &mut Arc::make_mut(&mut app.config).tools_config;
+        tools_config.enabled = vec!["document_preview".into()];
+        tools_config.disabled = vec!["terminal".into()];
+        app.refresh_agent_tool_snapshot();
         let result = handle_slash_command(&mut app, "/tools", &["list"])
             .await
             .unwrap();
@@ -1341,6 +1464,8 @@ note the fixtures"));
         assert!(list.contains("Registered tools (4)"));
         assert!(list.contains("`document_preview` [enabled]"));
         assert!(list.contains("`terminal` [disabled]"));
+        // Registered, but outside the default list and not turned on.
+        assert!(list.contains("`markdown_preview` [disabled]"));
 
         let result = handle_slash_command(&mut app, "/tools", &["trust"])
             .await

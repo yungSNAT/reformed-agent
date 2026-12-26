@@ -227,64 +227,22 @@ async fn fetch_github_skill_entries(
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
     let tree = tree.await?;
     let prefix = format!("{}/", source.skill_dir.trim_matches('/'));
+    let endpoints = GitHubSkillFetchEndpoints {
+        raw_base,
+        api_base,
+        api_request,
+    };
     let mut files = Vec::new();
-
     for entry in tree {
         if entry.kind != "blob" || !entry.path.starts_with(&prefix) {
             continue;
         }
         let rel_path = entry.path[prefix.len()..].to_string();
         ensure_safe_relative_path(&rel_path)?;
-        let encoded_path = entry
-            .path
-            .split('/')
-            .map(urlencoding::encode)
-            .collect::<Vec<_>>()
-            .join("/");
-        let raw_url = format!(
-            "{raw_base}/{}/{}/{encoded_path}",
-            source.repo, source.branch
-        );
-        let bytes = match client
-            .get(&raw_url)
-            .header("User-Agent", "reformed-agent")
-            .timeout(std::time::Duration::from_secs(25))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => resp
-                .bytes()
-                .await
-                .map_err(|e| AgentError::Config(format!("Invalid file payload: {}", e)))?,
-            _ => {
-                let api_url = format!(
-                    "{api_base}/repos/{}/contents/{encoded_path}?ref={}",
-                    source.repo,
-                    urlencoding::encode(&source.branch)
-                );
-                let resp = api_request(client, &api_url, "application/vnd.github.v3.raw")
-                    .timeout(std::time::Duration::from_secs(25))
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        AgentError::Config(format!("GitHub file download failed: {}", e))
-                    })?;
-                if !resp.status().is_success() {
-                    let status = resp.status();
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(AgentError::Config(format!(
-                        "Failed to download {} from {} ({}): {}",
-                        rel_path, source.repo, status, body
-                    )));
-                }
-                resp.bytes()
-                    .await
-                    .map_err(|e| AgentError::Config(format!("Invalid file payload: {}", e)))?
-            }
-        };
+        let bytes =
+            fetch_github_skill_file(client, source, &endpoints, &entry.path, &rel_path).await?;
         files.push((rel_path, bytes));
     }
-
     if !files.iter().any(|(path, _)| path == "SKILL.md") {
         return Err(AgentError::Config(format!(
             "Resolved source {}/{} is missing SKILL.md",
@@ -304,211 +262,25 @@ async fn fetch_lobehub_skill_files(
         .get(&url)
         .header("Accept", "application/json,text/plain,*/*")
         .header("User-Agent", "Mozilla/5.0 reformed-agent")
-        .timeout(std::time::Duration::from_secs(25))
+        .timeout(REGISTRY_DEFAULT_TIMEOUT)
         .send()
         .await
-        .map_err(|e| AgentError::Config(format!("LobeHub request failed: {}", e)))?;
+        .map_err(|e| AgentError::Config(format!("LobeHub request failed: {e}")))?;
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_bounded_http_error_body(resp, REGISTRY_ERROR_BODY_MAX_BYTES).await;
         return Err(AgentError::Config(format!(
-            "LobeHub lookup failed for '{}' ({}): {}",
-            slug, status, body
+            "LobeHub lookup failed for '{slug}' ({status}): {body}"
         )));
     }
-    let payload = resp
-        .json::<LobeHubAgentResponse>()
-        .await
-        .map_err(|e| AgentError::Config(format!("Invalid LobeHub payload: {}", e)))?;
+    let payload = read_bounded_registry_json::<LobeHubAgentResponse>(
+        resp,
+        REGISTRY_MANIFEST_MAX_BYTES,
+        "Invalid LobeHub payload",
+    )
+    .await?;
     let md = build_lobehub_skill_markdown(&payload, slug);
     Ok(vec![("SKILL.md".to_string(), Bytes::from(md))])
-}
-
-fn detect_archive_format(bytes: &[u8]) -> &'static str {
-    if bytes.len() >= 4
-        && bytes[0] == 0x50
-        && bytes[1] == 0x4B
-        && bytes[2] == 0x03
-        && bytes[3] == 0x04
-    {
-        return "zip";
-    }
-    if bytes.len() >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B {
-        return "tar.gz";
-    }
-    "unknown"
-}
-
-fn decode_zip_entry_name(
-    name: zip::result::ZipResult<std::borrow::Cow<'_, str>>,
-) -> Result<String, AgentError> {
-    name.map(std::borrow::Cow::into_owned)
-        .map_err(|e| AgentError::Config(format!("Invalid ClawHub zip entry name: {}", e)))
-}
-
-fn extract_clawhub_archive(bytes: &[u8]) -> Result<Vec<(String, Bytes)>, AgentError> {
-    match detect_archive_format(bytes) {
-        "zip" => {
-            let cursor = std::io::Cursor::new(bytes);
-            let mut zip = zip::ZipArchive::new(cursor).map_err(|e| {
-                AgentError::Config(format!("Failed to parse ClawHub zip payload: {}", e))
-            })?;
-            let mut out = Vec::new();
-            for i in 0..zip.len() {
-                let mut file = zip.by_index(i).map_err(|e| {
-                    AgentError::Config(format!("Failed to read ClawHub zip entry: {}", e))
-                })?;
-                if file.is_dir() {
-                    continue;
-                }
-                let name = decode_zip_entry_name(file.name())?;
-                let raw_name = name.replace('\\', "/");
-                let segments: Vec<&str> = raw_name.split('/').filter(|s| !s.is_empty()).collect();
-                let normalized = if segments.is_empty() {
-                    name
-                } else if segments.len() == 1 {
-                    segments[0].to_string()
-                } else {
-                    // Drop top-level archive folder if present.
-                    segments[1..].join("/")
-                };
-                ensure_safe_relative_path(&normalized)?;
-                let mut buf = Vec::new();
-                std::io::Read::read_to_end(&mut file, &mut buf).map_err(|e| {
-                    AgentError::Config(format!("Failed to read ClawHub file payload: {}", e))
-                })?;
-                out.push((normalized, Bytes::from(buf)));
-            }
-            Ok(out)
-        }
-        "tar.gz" => {
-            let decoder = flate2::read::GzDecoder::new(bytes);
-            let mut archive = tar::Archive::new(decoder);
-            let mut out = Vec::new();
-            let entries = archive
-                .entries()
-                .expect("fresh tar archive supports reading entries");
-            for entry in entries {
-                let mut entry = entry.map_err(|e| {
-                    AgentError::Config(format!("Failed to read ClawHub tar entry: {}", e))
-                })?;
-                if !entry.header().entry_type().is_file() {
-                    continue;
-                }
-                let path = entry
-                    .path()
-                    .map_err(|e| AgentError::Config(format!("Invalid tar entry path: {}", e)))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let normalized = path.split('/').skip(1).collect::<Vec<_>>().join("/");
-                if normalized.is_empty() {
-                    continue;
-                }
-                ensure_safe_relative_path(&normalized)?;
-                let mut buf = Vec::new();
-                std::io::Read::read_to_end(&mut entry, &mut buf).map_err(|e| {
-                    AgentError::Config(format!("Failed to read ClawHub tar payload: {}", e))
-                })?;
-                out.push((normalized, Bytes::from(buf)));
-            }
-            Ok(out)
-        }
-        _ => Err(AgentError::Config(
-            "Unsupported ClawHub archive format (expected zip or tar.gz).".to_string(),
-        )),
-    }
-}
-
-async fn fetch_clawhub_skill_files(
-    client: &reqwest::Client,
-    registry: &str,
-    slug: &str,
-    version_hint: Option<&str>,
-) -> Result<Vec<(String, Bytes)>, AgentError> {
-    fetch_clawhub_skill_files_with_retry_delay(client, registry, slug, version_hint, 2000).await
-}
-
-async fn fetch_clawhub_skill_files_with_retry_delay(
-    client: &reqwest::Client,
-    registry: &str,
-    slug: &str,
-    version_hint: Option<&str>,
-    retry_base_ms: u64,
-) -> Result<Vec<(String, Bytes)>, AgentError> {
-    let detail_url = format!("{registry}/skills/{slug}");
-    let detail = client
-        .get(&detail_url)
-        .header("Accept", "application/json")
-        .header("User-Agent", "Mozilla/5.0 reformed-agent")
-        .timeout(std::time::Duration::from_secs(25))
-        .send()
-        .await
-        .map_err(|e| AgentError::Config(format!("ClawHub detail request failed: {}", e)))?;
-    if !detail.status().is_success() {
-        let status = detail.status();
-        let body = detail.text().await.unwrap_or_default();
-        return Err(AgentError::Config(format!(
-            "ClawHub detail lookup failed for '{}' ({}): {}",
-            slug, status, body
-        )));
-    }
-    let payload = detail
-        .json::<ClawHubSkillDetailResponse>()
-        .await
-        .map_err(|e| AgentError::Config(format!("Invalid ClawHub detail payload: {}", e)))?;
-    let version = version_hint
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| v.to_string())
-        .or_else(|| {
-            let v = payload.latest_version.version.trim();
-            if v.is_empty() {
-                None
-            } else {
-                Some(v.to_string())
-            }
-        })
-        .ok_or_else(|| {
-            AgentError::Config(format!("No ClawHub version available for '{}'.", slug))
-        })?;
-
-    let download_url = format!(
-        "{registry}/download?slug={}&version={}",
-        urlencoding::encode(slug),
-        urlencoding::encode(&version)
-    );
-    let mut last_err = String::new();
-    for attempt in 1..=4 {
-        let resp = client
-            .get(&download_url)
-            .header("Accept", "*/*")
-            .header("User-Agent", "Mozilla/5.0 reformed-agent")
-            .timeout(std::time::Duration::from_secs(40))
-            .send()
-            .await
-            .map_err(|e| AgentError::Config(format!("ClawHub download request failed: {}", e)))?;
-        if resp.status().is_success() {
-            let bytes = resp.bytes().await.map_err(|e| {
-                AgentError::Config(format!("Invalid ClawHub download payload: {e}"))
-            })?;
-            return extract_clawhub_archive(&bytes);
-        }
-        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let wait_ms = retry_base_ms.saturating_mul(attempt as u64);
-            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
-            last_err = "rate limited (429)".to_string();
-            continue;
-        }
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(AgentError::Config(format!(
-            "ClawHub download failed for '{}@{}' ({}): {}",
-            slug, version, status, body
-        )));
-    }
-    Err(AgentError::Config(format!(
-        "ClawHub download for '{}@{}' failed after retries: {}",
-        slug, version, last_err
-    )))
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

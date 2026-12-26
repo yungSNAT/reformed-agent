@@ -119,6 +119,7 @@ impl TelegramAdapter {
         Some(IncomingMessage {
             chat_id: msg.chat.id,
             user_id,
+            sender_chat_id: msg.sender_chat.as_ref().map(|c| c.id).filter(|&id| id != 0),
             username,
             text,
             message_id: msg.message_id,
@@ -142,6 +143,7 @@ impl TelegramAdapter {
             message_thread_id: msg.message_thread_id,
             chat_type,
             is_group,
+            is_forwarded: msg.is_forwarded(),
             callback_query_id: None,
             callback_data: None,
         })
@@ -161,6 +163,7 @@ impl TelegramAdapter {
         Some(IncomingMessage {
             chat_id,
             user_id: Some(cq.from.id),
+            sender_chat_id: None,
             username: cq.from.username.clone(),
             text: cq.data.clone(),
             message_id,
@@ -184,6 +187,7 @@ impl TelegramAdapter {
             message_thread_id: msg.and_then(|m| m.message_thread_id),
             chat_type,
             is_group,
+            is_forwarded: msg.is_some_and(TelegramMessage::is_forwarded),
             callback_query_id: Some(cq.id.clone()),
             callback_data: cq.data.clone(),
         })

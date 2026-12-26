@@ -43,7 +43,7 @@ fn require_nous_runtime_api_key_rejects_missing_key_and_returns_present_key() {
         "unexpected error: {err:?}"
     );
     state.agent_key = Some("nk-live-key".to_string());
-    assert_eq!(require_nous_runtime_api_key(&state).unwrap(), "nk-live-key");
+    assert!(require_nous_runtime_api_key(&state).unwrap() == "nk-live-key");
 }
 
 #[cfg(unix)]
@@ -97,11 +97,8 @@ fn anthropic_flat_import_accepts_aliases_and_normalizes_expiry() {
 
     let imported = load_anthropic_oauth_import_from_path(&path).unwrap();
     assert_eq!(imported.source_path, path);
-    assert_eq!(imported.state.access_token, "fixture-access");
-    assert_eq!(
-        imported.state.refresh_token.as_deref(),
-        Some("fixture-refresh")
-    );
+    assert!(imported.state.access_token == "fixture-access");
+    assert!(imported.state.refresh_token.as_deref() == Some("fixture-refresh"));
     assert_eq!(imported.state.expires_at_ms, Some(1_700_000_000_000));
     assert_eq!(imported.source, "discovered_external");
 
@@ -118,7 +115,7 @@ fn anthropic_flat_import_accepts_aliases_and_normalizes_expiry() {
     )
     .unwrap();
     let imported = load_anthropic_oauth_import_from_path(&path).unwrap();
-    assert_eq!(imported.state.access_token, "preferred");
+    assert!(imported.state.access_token == "preferred");
     assert!(imported.state.refresh_token.is_none());
     assert_eq!(imported.state.expires_at_ms, Some(1_700_000_000_123));
     assert_eq!(imported.source, "fixture-source");
@@ -254,7 +251,7 @@ fn check_openai_discovery(root: &Path, store_path: &Path) {
     fs::write(&openai_path, &external).unwrap();
     let imported = discover_existing_openai_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path, openai_path);
-    assert_eq!(imported.state.tokens.access_token, "fixture-external");
+    assert!(imported.state.tokens.access_token == "fixture-external");
     fs::remove_file(openai_path).unwrap();
 
     let mut codex = CodexAuthState {
@@ -293,12 +290,12 @@ fn check_openai_discovery(root: &Path, store_path: &Path) {
     assert!(discover_existing_openai_oauth().unwrap().is_none());
     let imported = discover_existing_openai_codex_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path, codex_path);
-    assert_eq!(imported.state.tokens.access_token, "fixture-external");
+    assert!(imported.state.tokens.access_token == "fixture-external");
     fs::remove_file(codex_path).unwrap();
 
     let imported = discover_existing_openai_codex_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path.as_path(), store_path);
-    assert_eq!(imported.state.tokens.access_token, "fixture-codex");
+    assert!(imported.state.tokens.access_token == "fixture-codex");
     assert_eq!(imported.state.base_url, DEFAULT_CODEX_BASE_URL);
     assert!(parse_iso_timestamp_utc(&imported.state.last_refresh).is_some());
     assert_eq!(imported.state.auth_mode.as_deref(), Some("chatgpt"));
@@ -323,7 +320,7 @@ fn check_anthropic_discovery(root: &Path, store_path: &Path) {
     let imported = discover_existing_anthropic_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path, path);
     assert_eq!(imported.source, "claude_code_credentials_file");
-    assert_eq!(imported.state.access_token, "fixture-claude");
+    assert!(imported.state.access_token == "fixture-claude");
     assert_eq!(imported.state.expires_at_ms, Some(1_700_000_000_000));
     fs::remove_file(path).unwrap();
 
@@ -341,11 +338,8 @@ fn check_anthropic_discovery(root: &Path, store_path: &Path) {
     let imported = discover_existing_anthropic_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path.as_path(), store_path);
     assert_eq!(imported.source, "hermes_pkce");
-    assert_eq!(imported.state.access_token, "fixture-stored");
-    assert_eq!(
-        imported.state.refresh_token.as_deref(),
-        Some("fixture-refresh")
-    );
+    assert!(imported.state.access_token == "fixture-stored");
+    assert!(imported.state.refresh_token.as_deref() == Some("fixture-refresh"));
     assert_eq!(imported.state.expires_at_ms, Some(1_700_000_001_000));
 }
 
@@ -393,7 +387,7 @@ async fn check_nous_discovery_and_resolution(root: &Path, store_path: &Path) {
     fs::write(&path, serde_json::to_string(&state).unwrap()).unwrap();
     let imported = discover_existing_nous_oauth().unwrap().unwrap();
     assert_eq!(imported.source_path, path);
-    assert_eq!(imported.state.access_token, token);
+    assert!(imported.state.access_token == token);
     fs::remove_file(path).unwrap();
 
     assert_eq!(save_nous_auth_state(&state).unwrap().as_path(), store_path);
@@ -410,7 +404,7 @@ async fn check_nous_discovery_and_resolution(root: &Path, store_path: &Path) {
         .await
         .unwrap();
     assert_eq!(resolved.provider, "nous");
-    assert_eq!(resolved.api_key, token);
+    assert!(resolved.api_key == token);
     assert_eq!(resolved.scope.as_deref(), Some(DEFAULT_NOUS_SCOPE));
     assert!(resolved.key_id.is_none());
 
@@ -420,7 +414,7 @@ async fn check_nous_discovery_and_resolution(root: &Path, store_path: &Path) {
     .unwrap();
     assert_eq!(saved.client_id, DEFAULT_NOUS_CLIENT_ID);
     assert_eq!(saved.scope.as_deref(), Some(DEFAULT_NOUS_SCOPE));
-    assert_eq!(saved.agent_key.as_deref(), Some(token.as_str()));
+    assert!(saved.agent_key.as_deref() == Some(token.as_str()));
     assert_eq!(saved.agent_key_reused, Some(false));
     assert_eq!(
         fs::metadata(store_path).unwrap().permissions().mode() & 0o777,

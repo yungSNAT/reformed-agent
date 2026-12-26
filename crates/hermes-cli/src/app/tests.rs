@@ -146,6 +146,8 @@ mod tests {
             input_history: Vec::new(),
             history_index: 0,
             interrupt_controller: InterruptController::new(),
+            last_run_interrupted: false,
+            preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared: Arc::new(StdMutex::new(None)),
             mouse_enabled: true,
@@ -175,7 +177,11 @@ mod tests {
             return;
         }
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
-        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "off");
+        // An active objective must not start a stopped turn again.
+        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "1");
+        std::env::set_var("HERMES_OBJECTIVE_CONTEXT_AUTOPIN", "0");
+        upsert_objective_contract("Keep the river notes current", false).unwrap();
+        set_objective_contract_behavior_mode("mission").unwrap();
 
         struct InterruptedProvider {
             interrupt: InterruptController,
@@ -946,8 +952,8 @@ mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-        assert_eq!(saved["access_token"], REFRESHED);
-        assert_eq!(saved["refresh_token"], "fixture-next-renewal");
+        assert!(saved["access_token"] == REFRESHED);
+        assert!(saved["refresh_token"] == "fixture-next-renewal");
 
         let aliases = ["HERMES_QWEN_OAUTH_API_KEY", "DASHSCOPE_API_KEY"];
         for alias in aliases {
@@ -1088,11 +1094,8 @@ mod tests {
         }
         let still_saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&auth_file).unwrap()).unwrap();
-        assert_eq!(still_saved["access"], ORIGINAL);
-        assert_eq!(
-            still_saved["refresh"],
-            "fixture-renewal|fixture-project|fixture-managed-project"
-        );
+        assert!(still_saved["access"] == ORIGINAL);
+        assert!(still_saved["refresh"] == "fixture-renewal|fixture-project|fixture-managed-project");
 
         assert!(app.force_auth_refresh_after_error().await);
         assert_eq!(
@@ -1103,11 +1106,8 @@ mod tests {
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-        assert_eq!(saved["access"], REFRESHED);
-        assert_eq!(
-            saved["refresh"],
-            "fixture-next-renewal|fixture-project|fixture-managed-project"
-        );
+        assert!(saved["access"] == REFRESHED);
+        assert!(saved["refresh"] == "fixture-next-renewal|fixture-project|fixture-managed-project");
 
         for name in credential_names {
             assert_eq!(hermes_core::runtime_env::var(name).unwrap(), REFRESHED);
@@ -1235,8 +1235,8 @@ mod tests {
         assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-        assert_eq!(saved.access_token, refreshed);
-        assert_eq!(saved.refresh_token.as_deref(), Some("fixture-next-renewal"));
+        assert!(saved.access_token == refreshed);
+        assert!(saved.refresh_token.as_deref() == Some("fixture-next-renewal"));
         assert!(events.try_recv().is_err());
 
         drop(app);
@@ -1282,11 +1282,8 @@ mod tests {
         );
         assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
         let still_saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-        assert_eq!(still_saved.access_token, refreshed);
-        assert_eq!(
-            still_saved.refresh_token.as_deref(),
-            Some("fixture-next-renewal"),
-        );
+        assert!(still_saved.access_token == refreshed);
+        assert!(still_saved.refresh_token.as_deref() == Some("fixture-next-renewal"));
         assert!(events.try_recv().is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 5);
         server.verify().await;
@@ -1344,7 +1341,7 @@ mod tests {
                 None,
             ),
         ] {
-            let base = format!("{}/{prefix}", server.uri());
+            let shown = format!("{}/<redacted>", server.uri());
             let resource = format!("/{prefix}/status");
             Mock::given(method("GET"))
                 .and(path(resource.as_str()))
@@ -1352,21 +1349,22 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", format!(" {base}/ "));
+            let base = format!(" {}/{prefix}/ ", server.uri());
+            std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", base);
             app.emit_contextlattice_connectivity_status().await;
 
             assert_eq!(
                 next_event(),
                 serde_json::json!({
                     "ui_event": "lifecycle",
-                    "message": format!("contextlattice preflight ping {base} (topic=tests/red-queen)"),
+                    "message": format!("contextlattice preflight ping {shown} (topic=tests/red-queen)"),
                 })
             );
             let outcome = next_event();
             assert_eq!(outcome["ui_event"], "lifecycle");
             let message = outcome["message"].as_str().unwrap();
             assert!(message.starts_with(result), "{message}");
-            assert!(message.contains(&base), "{message}");
+            assert!(message.contains(&shown), "{message}");
             if let Some(label) = phase {
                 assert_eq!(
                     next_event(),
@@ -1378,22 +1376,18 @@ mod tests {
         }
         let err_client = reqwest::Client::builder().user_agent("\n").build();
         assert!(err_client.is_err());
-        app.emit_contextlattice_connectivity_status_with_client(
-            "http://127.0.0.1:8075",
-            "http://127.0.0.1:8075/status",
-            err_client,
-        )
-        .await;
-        let init_err = next_event();
-        assert_eq!(init_err["ui_event"], "lifecycle");
-        assert!(
-            init_err["message"]
-                .as_str()
-                .unwrap()
-                .starts_with("contextlattice client init failed: "),
-            "{init_err}"
-        );
-        assert!(events.try_recv().is_err());
+        let failed = "contextlattice preflight failed: builder error (<invalid-url>/status)";
+        for (client, result) in [
+            (err_client, "contextlattice client init failed: "),
+            (reqwest::Client::builder().build(), failed),
+        ] {
+            app.emit_contextlattice_connectivity_status_with_client("file:///secret-path", client)
+                .await;
+            let event = next_event();
+            assert_eq!(event["ui_event"], "lifecycle");
+            let message = event["message"].as_str().unwrap();
+            assert!(message.starts_with(result), "{message}");
+        }
         assert!(events.try_recv().is_err());
 
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
@@ -1697,7 +1691,8 @@ mod tests {
     #[test]
     fn app_reset_session_invokes_session_lifecycle_hooks() {
         let _lock = env_test_lock();
-        let mut app = build_minimal_test_app();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
         let session_id = app.session_id.clone();
@@ -1714,6 +1709,33 @@ mod tests {
         );
         assert_eq!(app.session_id, "test-session");
         assert_eq!(app.agent.config.session_id.as_deref(), Some("test-session"));
+    }
+
+    #[test]
+    fn new_and_reset_session_reemit_revoked_skill_warnings() {
+        let _lock = env_test_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let kit = tmp.path().join("skills/kit");
+        std::fs::create_dir_all(&kit).expect("mkdir kit");
+        std::fs::write(kit.join("SKILL.md"), "# kit\n").expect("write kit");
+        std::fs::create_dir_all(tmp.path().join("skills/.hub")).expect("mkdir hub");
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(tmp.path().join("skills/.hub/lock.json"), record).expect("write lock");
+
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        let has_warning = |app: &App| {
+            app.ui_messages.iter().any(|entry| {
+                entry
+                    .message
+                    .content
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Warning:") && t.contains("kit"))
+            })
+        };
+        app.new_session();
+        assert!(has_warning(&app));
+        app.reset_session();
+        assert!(has_warning(&app));
     }
 
     #[tokio::test]

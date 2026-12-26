@@ -3,9 +3,9 @@
 //! the sessions database the CLI uses.
 //!
 //! Turns run the configured model with the gateway's tools for the `desktop` platform's
-//! toolsets ([`tools`]): the terminal holds a command that needs confirmation (only one matching
-//! the approval patterns does) for the session's approval, and each call is reported with
-//! `tool.start` and `tool.complete`. Besides what its
+//! toolsets ([`tools`]): the terminal refuses a command that needs confirmation (only one
+//! matching the approval patterns does), and each call is reported with `tool.start` and
+//! `tool.complete`. Besides what its
 //! tools write, a request writes only an attachment under `<working folder>/.hermes/attachments`
 //! and an image (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the
 //! model. The agent expands a prompt's `@file:` references, confined to the working folder, so
@@ -45,16 +45,17 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
-mod catalog_mcp_rpc;
+pub(crate) mod catalog_mcp_rpc;
 #[cfg(test)]
 mod catalog_mcp_rpc_tests;
+mod cloud_policy;
 #[cfg(test)]
 mod code_index_tests;
 mod defaults;
 mod hello_catalog;
 #[cfg(test)]
 mod hello_catalog_tests;
-mod history;
+pub(crate) mod history;
 mod host;
 mod images;
 mod interrupt;
@@ -618,13 +619,13 @@ impl Chat {
             }
         };
         tidy(&store);
-        let _ = self.admissions.set(store);
-        self.requeue(rows);
+        let _ = self.admissions.set(Arc::clone(&store));
+        self.requeue(&store, rows);
     }
 
     /// Makes each session with recovered admissions live again, on the model its waiting
     /// prompts were recorded to run on, and starts a runner for each with prompts waiting.
-    fn requeue(self: &Arc<Self>, rows: Vec<Row>) {
+    fn requeue(self: &Arc<Self>, store: &Admissions, rows: Vec<Row>) {
         let mut sessions: HashMap<String, Vec<Row>> = HashMap::new();
         for row in rows {
             sessions
@@ -633,6 +634,15 @@ impl Chat {
                 .push(row);
         }
         for (id, rows) in sessions {
+            // A chat platform's conversation does not open here, so its prompts do not run. One
+            // that cannot be settled stays waiting, for the next start to check again.
+            if self.history(&id).is_none() {
+                for row in &rows {
+                    let reason = Some("its conversation is from a chat platform");
+                    let _ = store.set(&row.admission_id, "failed", None, reason);
+                }
+                continue;
+            }
             // `config.set model` keeps every waiting prompt's model the session's choice.
             let model = rows
                 .iter()
@@ -826,7 +836,9 @@ impl Chat {
             Err(Unready::NoModel) => {
                 json!({"ok": false, "error": "No model is configured: run `hermes model`."})
             }
-            Err(Unready::KeyRemoved(error)) => json!({"ok": false, "error": error}),
+            Err(Unready::KeyRemoved(error) | Unready::Refused((_, error))) => {
+                json!({"ok": false, "error": error})
+            }
             Err(Unready::NoKey(provider)) => json!({
                 "ok": false,
                 "error": format!("No API key for provider '{provider}'."),
@@ -837,8 +849,15 @@ impl Chat {
 
     /// The provider and model a turn would use, or why it cannot reach one yet.
     fn readiness(&self) -> Result<(String, String), Unready> {
-        let model = self.model().ok_or(Unready::NoModel)?;
+        let Some(model) = self.model() else {
+            // Start-up takes no model from a file that it cannot read, so that file comes first.
+            return Err(match hermes_config::files_allow_cloud(self.home()) {
+                Ok(_) => Unready::NoModel,
+                Err(error) => Unready::Refused(cloud_policy::unreadable(error)),
+            });
+        };
         let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
+        cloud_policy::for_call(&config, model).map_err(Unready::Refused)?;
         let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);
         if route.api_key_present || route.local_no_key_allowed {
             Ok((route.requested_provider, route.model))
@@ -1274,13 +1293,14 @@ impl Chat {
     }
 
     /// The user and assistant messages saved for `id`, oldest first, each with its position
-    /// among the session's active rows as `id`. `None` when `id` is not a session id.
+    /// among the session's active rows as `id`. `None` when `id` is not a session id, or names
+    /// a conversation from a chat platform.
     pub(crate) fn history(&self, id: &str) -> Option<Result<Vec<Value>, String>> {
         if !valid_session_id(id) {
             return None;
         }
-        let rows = match SessionPersistence::new(&self.home).load_session(id) {
-            Ok(rows) => rows,
+        let rows = match SessionPersistence::new(&self.home).load_local_session(id) {
+            Ok(rows) => rows?,
             Err(err) => return Some(Err(err.to_string())),
         };
         let messages = rows
@@ -1422,6 +1442,8 @@ enum Unready {
     KeyRemoved(String),
     /// The provider named has no key and needs one.
     NoKey(String),
+    /// The profile's cloud rule refuses the model's provider, or cannot be read.
+    Refused(cloud_policy::Refusal),
 }
 
 /// Session ids are this gateway's UUIDs or the CLI's; anything else names no session.
@@ -1606,9 +1628,10 @@ impl Turn {
         let id = self.id.clone();
         let mut transcript = self
             .chat
-            .with_store(move |store| store.load_session(&id))
+            .with_store(move |store| store.load_local_session(&id))
             .await?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .ok_or("session not found")?;
         // The leading system rows hold the stored system prompt, which the agent adds itself.
         let prompt_rows = transcript
             .iter()
@@ -1736,6 +1759,7 @@ impl Turn {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
+        let cloud = cloud_policy::for_call(&config, model).map_err(|(_, error)| error)?;
         let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
             &config,
             model,
@@ -1760,7 +1784,8 @@ impl Turn {
             agent_config.workspace_dir = None;
             agent_config
         };
-        let provider = hermes_provider_runtime::build_provider(&config, model);
+        let provider =
+            hermes_provider_runtime::build_provider_with_policy(&config, model, None, cloud);
         let stop = InterruptController::new();
         let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);
         let tools = Arc::new(turn_tools.agent);

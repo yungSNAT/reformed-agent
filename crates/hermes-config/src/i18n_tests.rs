@@ -20,8 +20,12 @@ fn write_overlay(home: &Path, name: &str, contents: &[u8]) {
 }
 
 fn bundled(lang: &str) -> HashMap<String, String> {
-    let (_, text) = BUNDLED.iter().find(|(id, _)| *id == lang).unwrap();
-    parse_catalog(text).unwrap()
+    let (_, bytes) = BUNDLED_COMPRESSED
+        .iter()
+        .find(|(id, _)| *id == lang)
+        .expect("bundled language id");
+    let text = decode_bundled(bytes).expect("bundled locale inflates to UTF-8");
+    parse_catalog(&text).expect("bundled locale parses as YAML")
 }
 
 #[derive(Clone, Default)]
@@ -39,7 +43,7 @@ impl std::io::Write for Logs {
 }
 
 /// `run`'s result and the warnings it logged on this thread.
-fn with_logs<R>(run: impl FnOnce() -> R) -> (R, String) {
+pub(crate) fn with_logs<R>(run: impl FnOnce() -> R) -> (R, String) {
     let logs = Logs::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -57,7 +61,7 @@ fn bundled_catalogues_match_english() {
     let english = bundled("en");
     assert!(english.len() > 3_000, "{} English keys", english.len());
     assert_eq!(english[RETRY], RETRY_EN);
-    for (lang, _) in BUNDLED {
+    for (lang, _) in BUNDLED_COMPRESSED {
         let catalogue = bundled(lang);
         let mut missing: Vec<_> = english
             .keys()
@@ -67,6 +71,10 @@ fn bundled_catalogues_match_english() {
         assert!(missing.is_empty(), "{lang} lacks {missing:?}");
         assert_eq!(catalogue.len(), english.len(), "{lang} has extra keys");
         for (key, text) in &english {
+            assert!(
+                !catalogue[key].contains(r"\n"),
+                "{lang} {key} contains a literal \\n"
+            );
             assert_eq!(
                 placeholders(&catalogue[key]),
                 placeholders(text),
@@ -345,7 +353,7 @@ fn overlay_keys_and_leaves_that_are_not_text_are_dropped() {
 fn every_alias_names_a_bundled_catalogue() {
     for (name, id) in ALIASES {
         assert!(
-            BUNDLED.iter().any(|(bundled, _)| bundled == id),
+            BUNDLED_COMPRESSED.iter().any(|(bundled, _)| bundled == id),
             "{name} -> {id}"
         );
     }
@@ -433,6 +441,53 @@ fn a_translation_that_cannot_be_filled_never_loses_the_value() {
     let (text, logs) = with_logs(|| translate(h, "pl", "raw", &[]));
     assert_eq!(text, "{{b}} { x }");
     assert_eq!(logs, "");
+}
+
+#[test]
+fn bundled_locales_round_trip_source_yaml_byte_for_byte() {
+    let locales_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    let mut yaml_ids: Vec<String> = std::fs::read_dir(&locales_dir)
+        .expect("read crates/hermes-config/locales")
+        .filter_map(|entry| {
+            let name = entry.expect("locale dir entry").file_name();
+            name.to_str()
+                .and_then(|s| s.strip_suffix(".yaml"))
+                .map(str::to_owned)
+        })
+        .collect();
+    yaml_ids.sort();
+    let bundled_ids: Vec<&str> = BUNDLED_COMPRESSED.iter().map(|(id, _)| *id).collect();
+    assert_eq!(bundled_ids, yaml_ids, "bundled table must cover locales");
+    for (id, compressed) in BUNDLED_COMPRESSED {
+        let expected = std::fs::read_to_string(locales_dir.join(format!("{id}.yaml")))
+            .expect("read source locale YAML");
+        let decoded = decode_bundled(compressed).expect("bundled locale inflates to UTF-8");
+        assert_eq!(decoded, expected, "{id}.yaml mismatch");
+        let (packed, raw) = (compressed.len(), expected.len());
+        assert!(packed < raw, "{id}: {packed} >= {raw}");
+    }
+}
+
+#[test]
+fn decode_bundled_handles_valid_and_invalid_deflate_inputs() {
+    use flate2::write::DeflateEncoder;
+    use flate2::Compression;
+    use std::io::Write as _;
+
+    let encode = |raw: &[u8]| {
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(raw).expect("encode deflate payload");
+        encoder.finish().expect("finish deflate stream")
+    };
+
+    let sample = "greeting: Hallo Welt\nemoji: \u{1f980}\n";
+    assert_eq!(
+        decode_bundled(&encode(sample.as_bytes())).as_deref(),
+        Some(sample)
+    );
+    assert_eq!(decode_bundled(&[]).as_deref(), Some(""));
+    assert_eq!(decode_bundled(&encode(&[0xff, 0xfe])), None);
+    assert_eq!(decode_bundled(&[0xff, 0xff, 0xff]), None);
 }
 
 #[path = "i18n_call_sites_tests.rs"]

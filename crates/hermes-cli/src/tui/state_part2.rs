@@ -87,10 +87,7 @@ impl TuiState {
                     ModalAction::None
                 }
             }
-            KeyCode::Char(ch)
-                if (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-                    && !is_interactive_question =>
-            {
+            KeyCode::Char(ch) if typed_char(&key).is_some() && !is_interactive_question => {
                 modal.query.push(ch);
                 modal.refresh_filter();
                 ModalAction::None

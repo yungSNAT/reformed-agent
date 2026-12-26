@@ -26,11 +26,12 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
+      cross_build: ${{ steps.classify.outputs.cross_build }}
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
-      desktop: ${{ steps.classify.outputs.desktop }}
       macos_desktop_gateway: ${{ steps.classify.outputs.macos_desktop_gateway }}
-      macos_desktop: ${{ steps.classify.outputs.macos_desktop }}
+      desktop_ui: ${{ steps.classify.outputs.desktop_ui }}
+      webview: ${{ steps.classify.outputs.webview }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
@@ -47,11 +48,12 @@ jobs:
           emit_all_true() {
             {
               echo "rust_changed=true"
+              echo "cross_build=true"
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
-              echo "desktop=true"
               echo "macos_desktop_gateway=true"
-              echo "macos_desktop=true"
+              echo "desktop_ui=true"
+              echo "webview=true"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -68,21 +70,41 @@ jobs:
           fi
 
           rust_changed=false
+          cross_build=false
           release_sensitive=false
           desktop_gateway=false
-          desktop=false
           macos_desktop_gateway=false
-          macos_desktop=false
+          desktop_ui=false
+          webview=false
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
+            if [[ "$f" == desktop/ui/app.js ]]; then webview=true; fi
             # Whitelist known-safe docs/metadata paths; fail open to rust_changed=true
             # on any unrecognised path (scripts, tests, config, etc.) so windows-test
             # and coverage are never bypassed for test-affecting changes.
             case "$f" in
-              # Rust tests read these files or embed them at compile time.
-              README.md|crates/*.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+              # Rust tests read these files, but no program embeds them.
+              README.md|skills/productivity/google-workspace/SKILL.md)
                 rust_changed=true
+                ;;
+              # Desktop WebView assets and Node tests are not compiled or read by
+              # the CLI workspace; Desktop (Tauri v2) runs them and uploads
+              # desktop coverage, so skip unrelated CLI Rust jobs without
+              # triggering codecov-docs.
+              desktop/ui/*|tests/desktop-ui/*)
+                desktop_ui=true
+                ;;
+              # Desktop (Tauri v2) triggers on these trees; keep ci-ready on the
+              # regular path so codecov-docs cannot race with desktop coverage.
+              desktop/*.md|packaging/desktop/*.md)
+                rust_changed=true
+                ;;
+              # Rust tests read these files or embed them at compile time, as a
+              # vendored crate can with its own README.
+              crates/*.md|third_party/*|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+                rust_changed=true
+                cross_build=true
                 ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
@@ -90,6 +112,7 @@ jobs:
                 ;;
               *)
                 rust_changed=true
+                cross_build=true
                 ;;
             esac
             case "$f" in
@@ -106,13 +129,9 @@ jobs:
               .github/workflows/ci.yml | .github/workflows/ci-ready.yml | \
               crates/hermes-desktop-gateway/*)
                 desktop_gateway=true
-                desktop=true
                 ;;
               ui-tui/*)
                 desktop_gateway=true
-                ;;
-              packaging/desktop/* | crates/reformed-desktop/*)
-                desktop=true
                 ;;
             esac
             # Keep scarce macOS runners focused on required checks unless a PR
@@ -122,38 +141,41 @@ jobs:
               Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
               .github/workflows/ci-ready.yml | crates/hermes-desktop-gateway/*)
                 macos_desktop_gateway=true
-                macos_desktop=true
                 ;;
               ui-tui/*)
                 macos_desktop_gateway=true
-                ;;
-              packaging/desktop/* | crates/reformed-desktop/*)
-                macos_desktop=true
                 ;;
             esac
           done < "$tmp"
 
           {
             echo "rust_changed=$rust_changed"
+            echo "cross_build=$cross_build"
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
-            echo "desktop=$desktop"
             echo "macos_desktop_gateway=$macos_desktop_gateway"
-            echo "macos_desktop=$macos_desktop"
+            echo "desktop_ui=$desktop_ui"
+            echo "webview=$webview"
           } >> "$GITHUB_OUTPUT"
 
   # The workspace tests once more under instrumentation, for Codecov, unless
-  # Sonar PR coverage has already measured this exact tree (see the reuse step).
-  # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
-  # skipped while macos-test -> codecov-macos still uploads flags: macos so
-  # Codecov receives a commit upload, carries forward flags: core (per
-  # codecov.yml), and reports the required codecov/patch check as passing.
+  # Sonar PR coverage has already measured this exact tree or the base moved
+  # only on non-Rust paths (see the reuse step). On same-repo docs/metadata-only
+  # ready PRs (rust_changed == 'false', desktop_ui != 'true'), this job is
+  # skipped whilst macos-test fast-passes on ubuntu-latest and codecov-docs
+  # sends a forced empty-upload via OIDC. Desktop WebView-only PRs run only the
+  # fast WebView step here (when app.js changed) and let Desktop (Tauri v2)
+  # upload desktop coverage. Fork docs-only PRs still run macos-test ->
+  # codecov-macos for tokenless public-repo uploads.
   coverage:
     needs: [changes]
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')))
+        (!github.event.pull_request.draft &&
+          (needs.changes.result != 'success' ||
+            needs.changes.outputs.rust_changed != 'false' ||
+            needs.changes.outputs.webview == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -164,14 +186,17 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
+      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       # A draft is marked ready once Sonar PR coverage has passed, and its measure
       # job runs the same instrumented suite as below on the head. When this merge
-      # has the head's own tree, take that report rather than run it again. Reader records
+      # has the head's own tree, or the base moved only on paths the Rust suite
+      # never reads, take that report rather than run it again. Reader records
       # (.github/sonar) are not Codecov's, so such a report is measured afresh, as
       # is any failure to find, fetch or check one.
       - name: Reuse Sonar PR coverage of this exact tree
@@ -179,6 +204,7 @@ jobs:
         # Only a run of this same pull request counts: a head SHA alone can also
         # belong to another pull request against another base, or to a fork.
         if: >-
+          env.RUN_RUST == 'true' &&
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         env:
@@ -188,9 +214,37 @@ jobs:
         run: |
           [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ && $PR_NUMBER =~ ^[0-9]+$ ]] || exit 0
           tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
+          reuse_note=""
           if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
-            echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            if [[ "$(git rev-parse --verify --quiet HEAD^2 || true)" != "$HEAD_SHA" ]]; then
+              echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            base_drift=$(mktemp)
+            trap 'rm -f "$base_drift"' EXIT
+            if ! git diff --name-only --no-renames -z HEAD^2 HEAD > "$base_drift"; then
+              echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            rust_base_drift=false
+            while IFS= read -r -d '' f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                *.rs|Cargo.*|*/Cargo.*|README.md|crates/*.md|third_party/*|skills/productivity/google-workspace/SKILL.md|docs/parity/*|docs/architecture/*|website/docs/*)
+                  rust_base_drift=true
+                  ;;
+                desktop/ui/*|tests/desktop-ui/*|*.md|docs/*|website/*|.coderabbit.yaml|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                  ;;
+                *)
+                  rust_base_drift=true
+                  ;;
+              esac
+            done < "$base_drift"
+            if [[ "$rust_base_drift" == true ]]; then
+              echo "The base has moved on from this head with Rust or build inputs, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            reuse_note=" (base moved only on non-Rust paths)"
           fi
           for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq ".workflow_runs[] | select(any(.pull_requests[]; .number == $PR_NUMBER)) | .id"); do
             dir="$RUNNER_TEMP/sonar-pr-$run"
@@ -201,35 +255,35 @@ jobs:
               [[ $(tail -n 1 "$report") == end_of_record ]]; then
               mv "$report" coverage-rust.lcov
               echo 'reused=true' >> "$GITHUB_OUTPUT"
-              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA${reuse_note}." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           done
       - name: Fetch upstream parity reference
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
-        if: steps.reuse.outputs.reused != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display and mold linker
-        if: steps.reuse.outputs.reused != 'true'
-        run: &install_xvfb |
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
           retry_apt() {
             local attempt
             for attempt in 1 2 3; do
@@ -247,16 +301,10 @@ jobs:
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Run the tests with line coverage
         id: measure_coverage
-        if: steps.reuse.outputs.reused != 'true'
-        shell: bash
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
-        run: |
-          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
-            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
+        run: bash scripts/ci-linux-coverage.sh
       - name: Identify invalid LLVM raw profiles
-        if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
+        if: ${{ failure() && env.RUN_RUST == 'true' && steps.measure_coverage.outcome == 'failure' }}
         shell: bash
         run: |
           mapfile -t names < <(sed -nE \
@@ -285,11 +333,15 @@ jobs:
             done
           done < <(find "$dir/debug" -maxdepth 2 -type f -executable -print0)
       - name: Keep the coverage report for the Codecov upload
+        if: env.RUN_RUST == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-rust
           path: coverage-rust.lcov
           retention-days: 1
+      # This repository's own action at the running commit, so there is nothing to pin.
+      - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
+        if: needs.changes.outputs.webview != 'false' && hashFiles('desktop/ui/app.js') != ''
 
   # Process trees, command lines, program lookup and file access lists differ
   # on Windows; this required check fast-passes on docs/YAML-only ready PRs.
@@ -322,7 +374,7 @@ jobs:
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: env.RUN_RUST == 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -358,9 +410,9 @@ jobs:
           $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
           cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
-            -p hermes-skills -p hermes-app-runtime -p reformed-desktop
+            -p hermes-skills -p hermes-app-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($suite in @(
+          $suites = @(
             @{
               pkg = 'hermes-acp'
               filters = @('handler::file_uri::tests::')
@@ -374,9 +426,11 @@ jobs:
                 'chat::pty',
                 'attach::tests::',
                 'chat::host::tests::',
+                'chat::relay::tests::',
                 'chat::slash::tests::',
                 'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
-                'webapp::routes::store::tests::'
+                'webapp::routes::store::tests::',
+                'dashboard::tests::sessions_and_tickets::same_user_is_false_off_unix'
               )
             },
             @{
@@ -392,6 +446,8 @@ jobs:
                 'credential_guard::tests::write_deny_matches_upstream_sensitive_paths',
                 'credential_guard::tests::write_deny_judges_the_path_after_folding_dots_and_separators',
                 'credential_guard::tests::write_deny_expands_tilde_as_the_local_backend_does',
+                'credential_guard::tests::write_deny_protects_the_selected_home_and_the_profile_folder',
+                'credential_guard::tests::a_selected_home_that_cannot_be_inventoried_protects_everything',
                 'credential_guard::tests::write_deny_judges_relative_paths_from_the_terminal_directory',
                 'tools::file::read_guard_tests::unc_tests::check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback',
                 'git_hook_approval::',
@@ -406,7 +462,14 @@ jobs:
                 'backends::file::tests::concurrent_patches_on_one_file_all_apply',
                 'backends::file::v4a_apply::tests::',
                 'backends::browser::coverage_gen::browser_environment_cases',
-                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply',
+                'tools::ultra_features::coverage_gen::home_resources_follow_userprofile_when_home_is_unset',
+                'tools::auth_snapshot::tests::discovery_follows_userprofile_when_home_is_empty',
+                'backends::spotify::tests::auth_stores_follow_userprofile_when_home_is_empty',
+                'backends::video_gen::coverage_gen::the_home_follows_userprofile_when_home_is_empty',
+                'tools::ultra_features::tests::codex_memories_resolve_under_userprofile_when_home_is_unset',
+                'tools::skill_commands::tests::default_roots_follow_userprofile_when_home_is_empty',
+                'the_real_home_follows_userprofile_when_home_is_empty'
               )
             },
             @{
@@ -416,6 +479,7 @@ jobs:
                 'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
                 'catalog_seed_lists_pending_and_is_idempotent',
                 'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion',
+                'tilde_workdir_skips_an_empty_home_and_follows_userprofile',
                 'lifecycle_guard::'
               )
             },
@@ -434,7 +498,10 @@ jobs:
                 'hooks::exec_guard_tests::run_bounded_command_captures_stdin_stdout_and_stderr',
                 'hooks::exec_guard_tests::run_bounded_command_kills_child_on_timeout_and_on_spawn_error',
                 'hooks::exec_guard_tests::run_bounded_command_returns_when_leader_exits_with_detached_background_descendant',
-                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped'
+                'hooks::exec_guard_tests::run_bounded_command_kills_child_when_future_is_dropped',
+                'media::tests::media_delivery_blocks_credentials_in_both_homes',
+                'media::tests::media_delivery_keeps_a_denied_home_the_environment_does_not_name',
+                'media::coverage_gen::environment_overrides_are_parsed_in_an_isolated_process'
               )
             },
             @{
@@ -447,6 +514,8 @@ jobs:
                 'absent_streams_are_skipped_and_an_unusable_one_is_reported',
                 'windows_local_mode_off_',
                 'isolated_test_profile',
+                'discover_setup_env_sources_orders_the_isolated_legacy_profiles',
+                'legacy_history_is_found_under_userprofile_when_home_is_empty',
                 'debug_redaction'
               )
             },
@@ -461,6 +530,7 @@ jobs:
                 'read_valid_nous_auth_state_ignores_malformed_fallback_store',
                 'cli_backup_import_round_trips_openviking_external_state',
                 'backup_external_restore::',
+                'attachments_root_honors_env_override_with_tilde',
                 'windows_profiles_reject_invalid_names_and_existing_destinations',
                 'windows_migration_resolves_local_app_data_and_fallback',
                 'windows_prompt_uses_notepad_without_editor_overrides',
@@ -519,6 +589,7 @@ jobs:
               pkg = 'hermes-agent'
               filters = @(
                 'context_files',
+                'coding_context::homes::tests::',
                 'plugin_provenance',
                 'context_references::tests::',
                 'explicit_state::io::unit_tests::',
@@ -526,19 +597,52 @@ jobs:
                 'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
                 'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
                 'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
+                'memory_plugins::account_home_tests::',
+                'memory_plugins::openviking::tests::expanduser_resolves_the_home_directory_prefix',
                 'memory_plugins::tests::',
                 'sub_agent_orchestrator::recovery::attempts::tests::'
               )
             }
-          )) {
-            $features = @()
-            if ($suite.features) { $features = @('--features', $suite.features) }
-            $target = @('--lib')
-            if ($suite.bin) { $target = @('--bin', $suite.bin) }
-            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
-            $rc = $LASTEXITCODE
-            $out | Write-Host
-            if ($rc -ne 0) { exit $rc }
+          )
+          # Share one dependency build. Keep the CLI and credential tests on their own feature graphs.
+          $shared = $suites | Where-Object { !$_.bin -and $_.pkg -notin 'hermes-cli', 'hermes-auth' }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'coverage-suites')
+          $packages = foreach ($suite in $shared) {
+            $suite.filters | Set-Content (Join-Path $dir "$($suite.pkg).filters")
+            '-p'
+            $suite.pkg
+            if ($suite.features) {
+              '--features'
+              "$($suite.pkg)/$($suite.features)"
+            }
+          }
+          # Cargo runs this once per library with that package's environment and working directory.
+          $runner = Join-Path $dir 'run.ps1'
+          @'
+          param($exe)
+          $ErrorActionPreference = 'Stop'
+          $file = Join-Path $PSScriptRoot $env:CARGO_PKG_NAME
+          $filters = @(Get-Content -LiteralPath "$file.filters")
+          if (!$filters.Count) { throw "No filters for $env:CARGO_PKG_NAME" }
+          & $exe --test-threads=1 @filters | Tee-Object -FilePath "$file.log"
+          exit $LASTEXITCODE
+          '@ | Set-Content $runner
+          $config = "target.x86_64-pc-windows-msvc.runner=['pwsh','-NoProfile','-File',$(ConvertTo-Json $runner)]"
+          cargo llvm-cov test --locked --no-report --lib @packages --config $config
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in $suites) {
+            if ($suite -in $shared) {
+              $out = Get-Content -LiteralPath (Join-Path $dir "$($suite.pkg).log")
+            } else {
+              $features = @()
+              if ($suite.features) { $features = @('--features', $suite.features) }
+              $target = @('--lib')
+              if ($suite.bin) { $target = @('--bin', $suite.bin) }
+              $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
+              $rc = $LASTEXITCODE
+              $out | Write-Host
+              if ($rc -ne 0) { exit $rc }
+            }
             $passed = @(
               $out | ForEach-Object {
                 if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $Matches[1] }
@@ -579,7 +683,7 @@ jobs:
             --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
             -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
             -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
-            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp -p reformed-desktop
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p hermes-acp
           exit $LASTEXITCODE
       - name: Native documentation tests
         if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
@@ -607,13 +711,19 @@ jobs:
   # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
   # isolated from test execution. Same-repo PRs and pushes authenticate via
   # OIDC; external fork PRs use Codecov's tokenless public-repo upload with no
-  # privileged credentials exposed. Docs-only PRs satisfy codecov/patch via
-  # codecov-macos + codecov.yml carryforward.
+  # privileged credentials exposed. Same-repo docs-only PRs satisfy
+  # codecov/patch via codecov-docs (forced empty-upload via OIDC),
+  # while fork docs-only PRs use codecov-macos.
   codecov:
     name: upload coverage to Codecov
-    needs: [coverage, windows-test]
+    needs: [changes, coverage, windows-test]
     if: >-
-      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success'
+      !cancelled() &&
+      needs.coverage.result == 'success' &&
+      needs.windows-test.result == 'success' &&
+      (github.event_name != 'pull_request' ||
+        needs.changes.result != 'success' ||
+        needs.changes.outputs.rust_changed != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -666,6 +776,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
+          $lld = Join-Path $lldDir 'rust-lld.exe'
+          if (Test-Path $lld) {
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Using fast linker: $lld"
+          } else {
+            Write-Output 'rust-lld not found; falling back to default MSVC linker.'
+          }
       - name: Desktop gateway tests
         run: cargo test --locked -p hermes-desktop-gateway
       - name: Desktop gateway clippy
@@ -686,58 +809,10 @@ jobs:
           npm run build --prefix packages/hermes-ink
           npm test -- src/__tests__/gatewayClient.test.ts
 
-  desktop-linux-win:
-    name: desktop (${{ matrix.runner }})
-    needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true')))
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      HERMES_HOME: ${{ github.workspace }}/../desktop-home
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install a virtual display
-        if: runner.os == 'Linux'
-        run: *install_xvfb
-      - name: Desktop app tests
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}cargo test --locked -p reformed-desktop
-      - name: Desktop app clippy
-        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
-      - name: First frame
-        timeout-minutes: 3
-        shell: bash
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}target/debug/reformed-desktop --exit-after-first-frame
-      - name: Release binary size
-        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        run: |
-          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
-          size=$(stat -c %s target/release/reformed-desktop)
-          echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-
   cross-build:
     needs: [changes]
     # Branch protection requires each target by name. Skipping the matrix
-    # leaves those checks pending even on documentation changes.
+    # leaves those checks pending, so a change that no build reads skips the steps.
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
@@ -745,6 +820,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
+      RUN_BUILD: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.cross_build != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -754,22 +830,32 @@ jobs:
           - x86_64-unknown-linux-musl
           - x86_64-pc-windows-gnu
     steps:
+      - name: Pass the required check without a build
+        if: env.RUN_BUILD != 'true'
+        run: echo "No change to what ${{ matrix.target }} builds."
       - name: Checkout
+        if: env.RUN_BUILD == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
+        if: env.RUN_BUILD == 'true'
         run: rustup toolchain install
       - name: Cache cargo
+        if: env.RUN_BUILD == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Only main saves. PRs can still reuse this target's registry and sources.
+          key: ${{ matrix.target }}-release-lto
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
+        if: env.RUN_BUILD == 'true'
         run: |
           if ! command -v cross >/dev/null 2>&1; then
             cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
           fi
       - name: Pull pinned cross container image with retry
+        if: env.RUN_BUILD == 'true'
         run: |
           image=$(awk -v section="[target.${{ matrix.target }}]" '
             $0 == section { in_target = 1; next }
@@ -797,6 +883,7 @@ jobs:
             sleep "$delay"
           done
       - name: Cross build hermes
+        if: env.RUN_BUILD == 'true'
         env:
           FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
         run: |
@@ -819,48 +906,63 @@ jobs:
             target: aarch64-apple-darwin
           - runner: macos-latest
             target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
+    # Hosted Macs are scarce, so a pull request takes one here only when it needs it. One
+    # with no Rust change does not. Nor does an Apple silicon build that is not release
+    # sensitive, because macos-test's linked-home test builds and starts that program.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' || needs.changes.result != 'success' ||
+      (needs.changes.outputs.rust_changed != 'false' &&
+      (matrix.target != 'aarch64-apple-darwin' || needs.changes.outputs.release_sensitive != 'false'))) &&
+      matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: "0"
-      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
-      - name: Docs/metadata fast-pass
-        if: env.RUN_RUST != 'true'
-        run: echo "No Rust changes; fast-passed required macos-build (${{ matrix.target }}) check."
+      - name: Pass the required check without a Mac
+        if: runner.os != 'macOS'
+        run: echo "No Rust changes, or macos-test builds ${{ matrix.target }} for this pull request."
       - name: Checkout
-        if: env.RUN_RUST == 'true'
+        if: runner.os == 'macOS'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        if: env.RUN_RUST == 'true'
+        if: runner.os == 'macOS'
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}
       - name: Cache cargo
-        if: env.RUN_RUST == 'true'
+        if: runner.os == 'macOS'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Match the profile main saves, even for a dev build on a pull request.
+          key: ${{ matrix.target }}-${{ matrix.target == 'x86_64-apple-darwin' && 'check' || 'release' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build hermes
-        if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
-        env:
-          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
-        run: |
-          if [ "$BUILD_RELEASE" = "true" ]; then
-            cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
-          else
-            cargo build --locked --target ${{ matrix.target }} -p hermes-cli
-          fi
+        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
+        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
       - name: Check hermes
-        if: env.RUN_RUST == 'true' && matrix.target == 'x86_64-apple-darwin'
+        if: runner.os == 'macOS' && matrix.target == 'x86_64-apple-darwin'
         run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
 
   macos-test:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    outputs:
+      uploaded: ${{ steps.upload_macos_coverage.outcome == 'success' }}
+      fast_passed: ${{ steps.fast_pass.outcome == 'success' }}
+    # Hosted Macs are scarce. Same-repo pull requests with no Rust changes fast-pass
+    # this required check on ubuntu-latest while codecov-docs sends an empty-upload
+    # via OIDC so codecov/patch still evaluates. Fork PRs keep macos-latest for
+    # tokenless public-repo uploads.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      needs.changes.result != 'success' ||
+      needs.changes.outputs.rust_changed != 'false') && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
@@ -868,22 +970,31 @@ jobs:
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:
+      - name: Pass the required check without a Mac
+        id: fast_pass
+        if: runner.os != 'macOS'
+        run: echo "No Rust changes; fast-passed required macos-test check."
       - name: Checkout
+        if: runner.os == 'macOS'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
+        if: runner.os == 'macOS'
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        if: runner.os == 'macOS'
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
+        if: runner.os == 'macOS'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Webhook launchd lifecycle
+        if: runner.os == 'macOS'
         timeout-minutes: 3
         env:
           HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
@@ -894,39 +1005,70 @@ jobs:
           grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
           grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
           grep -Fxq OK "$log"
-      - name: Write guard tests
-        run: cargo test --locked -p hermes-tools --lib credential_guard
-      - name: Update tests
-        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
-      - name: Linked-home refusal tests
-        if: ${{ !cancelled() }}
+      - name: Write guard, update, home selection, backup and linked-home tests
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
         run: |
-          cargo test --locked -p hermes-config --lib check_implicit_home
-          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
-          cargo test --locked -p hermes-cli --lib backup_command
-      - name: Reply recovery tests with line coverage
-        if: ${{ !cancelled() }}
+          # Build the libraries and all 3 linked-home integration tests together.
+          runner="$RUNNER_TEMP/macos-tests.sh"
+          cat > "$runner" <<'BASH'
+          set -euo pipefail
+          exe=$1
+          log="$RUNNER_TEMP/$CARGO_PKG_NAME.log"
+          run_tests() {
+            "$exe" "$@" | tee "$log" || return $?
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          }
+          case "$CARGO_PKG_NAME:${exe##*/}" in
+            hermes-cli:linked_home-*|hermes-http:linked_home-*|hermes-eval:linked_home-*) run_tests ;;
+            hermes-http:hermes_http-*|hermes-eval:hermes_eval-*) run_tests ;;
+            hermes-tools:hermes_tools-*) run_tests credential_guard ;;
+            hermes-cli:hermes_cli-*)
+              status=0
+              run_tests update::tests --test-threads=1 || status=$?
+              run_tests backup_command
+              exit "$status"
+              ;;
+            hermes-config:hermes_config-*)
+              linked=paths::tests::an_own_home_linked_into_upstreams_is_refused
+              selection=paths::tests::the_home_is_selected_once_at_start_for_every_state
+              run_tests check_implicit_home "$linked" "$selection"
+              grep -Fxq "test $linked ... ok" "$log"
+              grep -Fxq "test $selection ... ok" "$log"
+              ;;
+            *) echo "Unexpected target: $CARGO_PKG_NAME $exe" >&2; exit 1 ;;
+          esac
+          BASH
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo test --locked --no-fail-fast --lib -p hermes-tools -p hermes-cli -p hermes-config \
+            -p hermes-http -p hermes-eval --test linked_home \
+            --config "target.$host.runner=['bash','$runner']"
+      - name: Reply recovery and media cache tests with line coverage
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: >-
           cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
           -p hermes-gateway --lib -- reply_recovery a_separate_tool_group_ends_on_
+          media::tests::cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink
       - name: Native tests with line coverage
         id: macos_coverage
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
           cargo llvm-cov nextest --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-config -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
+          -p hermes-config -p hermes-environments -p hermes-mcp -p hermes-upstream-sync
       - name: Native documentation tests
-        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
       - name: Token store key in Keychain
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         timeout-minutes: 5
         run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
       - name: Keep the macOS coverage reports
+        id: upload_macos_coverage
+        if: runner.os == 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-rust-macos
@@ -936,16 +1078,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
-  # Uploads macOS coverage on every ready PR (including docs-only and fork PRs)
-  # so Codecov always receives a commit upload and evaluates codecov/patch.
+  # Uploads macOS coverage on Rust ready PRs, main pushes and fork docs-only PRs.
+  # Same-repo docs-only ready PRs skip macOS execution and satisfy codecov/patch
+  # through codecov-docs below.
   codecov-macos:
     name: upload macOS coverage to Codecov
     needs: [macos-test]
     if: >-
-      !cancelled() && needs.macos-test.result == 'success'
+      !cancelled() && needs.macos-test.result == 'success' &&
+      needs.macos-test.outputs.uploaded == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -966,6 +1110,41 @@ jobs:
           flags: macos
           files: coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov
           disable_search: true
+          fail_ci_if_error: true
+
+  # Same-repo ready PRs with no Rust changes fast-pass macos-test on ubuntu-latest
+  # and send a forced empty-upload via OIDC so Codecov reports passing checks
+  # without spending a macOS runner. Keep the changes filter aligned with
+  # desktop-tauri.yml and any Codecov-covered paths.
+  codecov-docs:
+    name: upload docs-only Codecov status
+    needs: [changes, macos-test]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.desktop_ui != 'true' &&
+      needs.macos-test.result == 'success' &&
+      needs.macos-test.outputs.fast_passed == 'true' &&
+      needs.macos-test.outputs.uploaded != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          run_command: empty-upload
+          force: true
           fail_ci_if_error: true
 
   desktop-gateway:
@@ -1010,38 +1189,3 @@ jobs:
           npm ci --ignore-scripts
           npm run build --prefix packages/hermes-ink
           npm test -- src/__tests__/gatewayClient.test.ts
-
-  desktop:
-    name: desktop (macos-latest)
-    needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.macos_desktop == 'true')))
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      HERMES_HOME: ${{ github.workspace }}/../desktop-home
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Desktop app tests
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-        run: cargo test --locked -p reformed-desktop
-      - name: Desktop app clippy
-        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
-      - name: First frame
-        timeout-minutes: 3
-        shell: bash
-        run: target/debug/reformed-desktop --exit-after-first-frame

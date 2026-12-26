@@ -569,6 +569,63 @@ mod tests {
     }
 
     #[test]
+    fn completions_popup_marks_the_selected_command_without_colour() {
+        let rendered = rendered_frame(92, 23, |frame, colors| {
+            render_completions_popup(
+                frame,
+                &[
+                    "/clear-queue".to_string(),
+                    "/dump-format".to_string(),
+                    "/fixture".to_string(),
+                ],
+                Some(1),
+                Rect::new(0, 0, 92, 20),
+                Rect::new(0, 19, 92, 3),
+                colors,
+            );
+        });
+        assert!(rendered.contains("│  /clear-queue"));
+        assert!(rendered.contains("│  /fixture"));
+        // The mark must not cut the end of the longest description.
+        assert!(rendered
+            .contains("│▶ /dump-format       Show concrete transcript snapshot schema  │"));
+        assert_eq!(rendered.matches('▶').count(), 1);
+    }
+
+    #[test]
+    fn completions_popup_keeps_each_row_on_one_line() {
+        let popup = |commands: &[&str], selected| {
+            let commands: Vec<String> = commands.iter().map(ToString::to_string).collect();
+            rendered_frame(38, 23, |frame, colors| {
+                render_completions_popup(
+                    frame,
+                    &commands,
+                    Some(selected),
+                    Rect::new(0, 0, 38, 20),
+                    Rect::new(0, 19, 38, 3),
+                    colors,
+                );
+            })
+        };
+        let full = popup(&["/model why-not --max-output-cost"], 0);
+        assert!(full.contains("│▶ /model why-not --max-output-cost│"));
+        // A longer list has a scrollbar in the last column, so the same row is cut.
+        let scrolled = popup(&["/model why-not --max-output-cost"; 12], 0);
+        assert_eq!(scrolled.matches("--max-output-co…").count(), 10);
+
+        // Wide characters take 2 columns, so the first row must not push out the second.
+        let wide = popup(
+            &[
+                "/handoff 界界界界界界界界abcdefgh",
+                "/handoff 界界界界界界界界abcdefgi",
+            ],
+            1,
+        );
+        assert_eq!(wide.matches('▶').count(), 1);
+        assert_eq!(wide.matches('…').count(), 2);
+    }
+
+    #[test]
     fn completions_popup_scrolls_to_the_current_match() {
         let commands = (0..12)
             .map(|n| format!("/fixture-{n:02}"))
@@ -947,6 +1004,8 @@ mod tests {
     include!("tests/backtrack_contract.rs");
     #[cfg(unix)]
     include!("tests/backtrack_rewind_contract.rs");
+
+    include!("tests/interrupt_contract.rs");
 
     #[test]
     fn test_animated_processing_bar_width_and_motion() {

@@ -854,10 +854,10 @@ fn gateway_results_save_only_under_a_session_key() {
         ..AgentResult::default()
     };
 
-    persist_gateway_result(Some(&home), " ", &result, "m", "telegram");
+    persist_gateway_result(Some(&home), " ", None, &result, "m", "telegram");
     assert!(!sp.db_path.exists(), "a blank session key saves nothing");
 
-    persist_gateway_result(Some(&home), "live", &result, "m", "telegram");
+    persist_gateway_result(Some(&home), "live", None, &result, "m", "telegram");
     assert_eq!(sp.load_session("live").unwrap(), result.messages);
 }
 
@@ -872,7 +872,7 @@ fn gateway_results_that_fail_to_save_are_logged() {
         ..AgentResult::default()
     };
     let (_, logged) = capture_storage_logs(|| {
-        persist_gateway_result(home.to_str(), "chat-42", &result, "m", "telegram");
+        persist_gateway_result(home.to_str(), "chat-42", None, &result, "m", "telegram");
     });
 
     assert!(
@@ -883,6 +883,303 @@ fn gateway_results_that_fail_to_save_are_logged() {
         !logged.contains("chat-42"),
         "the session key stays out of the log"
     );
+}
+
+const CHAT: &str = "telegram:1";
+
+fn save_chat_run(sp: &SessionPersistence, conversation: Option<&str>, result: &AgentResult) {
+    let home = sp.db_path.parent().unwrap().to_str();
+    persist_gateway_result(home, CHAT, conversation, result, "m", "telegram");
+}
+
+fn chat_run(messages: Vec<Message>) -> AgentResult {
+    AgentResult {
+        messages,
+        ..AgentResult::default()
+    }
+}
+
+/// A turn as a run returns it, tool rows included.
+fn tool_run(question: &str, reply: &str) -> AgentResult {
+    chat_run(vec![
+        Message::user(question),
+        Message::assistant_with_tool_calls(
+            None,
+            vec![ToolCall {
+                id: "call-1".into(),
+                function: FunctionCall {
+                    name: "lookup".into(),
+                    arguments: "{}".into(),
+                },
+                extra_content: None,
+            }],
+        ),
+        Message::tool_result_with_name("call-1", "lookup", "found it"),
+        Message::assistant(reply),
+    ])
+}
+
+fn stored_session_count(sp: &SessionPersistence) -> i64 {
+    open_db(sp)
+        .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// No message names a missing session, and the search index matches the messages.
+fn assert_store_is_consistent(sp: &SessionPersistence) {
+    let conn = open_db(sp);
+    let broken = conn
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap();
+    assert!(!broken, "a message names a missing session");
+    fts_index_check(&conn).expect("the search index matches the messages");
+}
+
+#[test]
+fn a_new_conversation_keeps_the_chats_earlier_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    sp.update_session_title(CHAT, "Herons").unwrap();
+    save_chat_run(&sp, Some("c2"), &second);
+
+    assert_eq!(sp.load_session(CHAT).unwrap(), second.messages);
+    assert_eq!(sp.load_session("c1").unwrap(), first.messages);
+    assert_eq!(stored_session_count(&sp), 2);
+    assert_eq!(
+        sp.get_session_title("c1").unwrap().as_deref(),
+        Some("Herons")
+    );
+    assert_eq!(sp.get_session_title(CHAT).unwrap(), None);
+    let ended: (Option<String>, bool) = open_db(&sp)
+        .query_row(
+            "SELECT end_reason, ended_at = updated_at FROM sessions WHERE id = 'c1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(ended, (Some("session_reset".to_string()), true));
+    assert_eq!(fts_hit_sessions(&sp, "willow"), ["c1"]);
+    assert_eq!(fts_hit_sessions(&sp, "mill"), [CHAT]);
+    assert_store_is_consistent(&sp);
+}
+
+#[test]
+fn a_moved_conversation_never_takes_the_id_of_another_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let other = [Message::user("and the kingfisher")];
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    sp.persist_session("c1", &other, None, None, None, None)
+        .unwrap();
+    save_chat_run(&sp, Some("c2"), &second);
+
+    assert_eq!(stored_session_count(&sp), 3);
+    assert_eq!(sp.load_session("c1").unwrap(), other);
+    let moved = fts_hit_sessions(&sp, "willow").remove(0);
+    assert_eq!(sp.load_session(&moved).unwrap(), first.messages);
+    assert_eq!(sp.load_session(CHAT).unwrap(), second.messages);
+    assert_store_is_consistent(&sp);
+}
+
+#[test]
+fn a_conversation_that_cannot_be_moved_is_kept_and_logged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    open_db(&sp)
+        .execute_batch(
+            "CREATE TRIGGER refuse_move BEFORE UPDATE OF id ON sessions
+             BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+        )
+        .unwrap();
+
+    let (_, logged) = capture_storage_logs(|| save_chat_run(&sp, Some("c2"), &second));
+
+    assert!(
+        logged.contains("Failed to keep the earlier conversation"),
+        "{logged:?}"
+    );
+    assert_eq!(sp.load_session(CHAT).unwrap(), first.messages);
+    assert_eq!(stored_session_count(&sp), 1);
+}
+
+#[test]
+fn a_conversation_that_cannot_be_saved_leaves_the_earlier_one_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, Some("c1"), &first);
+    open_db(&sp)
+        .execute_batch(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+        )
+        .unwrap();
+
+    let (_, logged) = capture_storage_logs(|| save_chat_run(&sp, Some("c2"), &second));
+
+    assert!(logged.contains("forced failure"), "{logged:?}");
+    assert_eq!(sp.load_session(CHAT).unwrap(), first.messages);
+    assert_eq!(stored_session_count(&sp), 1);
+}
+
+#[test]
+fn has_session_looks_up_the_exact_id_and_creates_no_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    assert!(!sp.has_session(CHAT).unwrap());
+    assert!(!sp.db_path.exists());
+
+    save_chat_run(&sp, Some("c1"), &tool_run("and the otter", "by the mill"));
+    assert!(sp.has_session(CHAT).unwrap());
+    assert!(!sp.has_session("missing").unwrap());
+}
+
+#[test]
+fn later_turns_of_one_conversation_replace_the_live_row() {
+    for compressed in [
+        Vec::new(),
+        vec![vec![Message::user("where did the heron nest")]],
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sp = SessionPersistence::new(tmp.path());
+        let sessions = 1 + compressed.len();
+        let mut first = tool_run("and the kingfisher", "on the weir");
+        first.compressed_transcripts = compressed;
+        let mut messages = first.messages.clone();
+        messages.push(Message::user("and the otter"));
+        messages.push(Message::assistant("beside the old mill"));
+        let second = chat_run(messages);
+
+        save_chat_run(&sp, Some("c1"), &first);
+        save_chat_run(&sp, Some("c1"), &second);
+
+        assert_eq!(sp.load_session(CHAT).unwrap(), second.messages);
+        assert_eq!(stored_session_count(&sp), sessions as i64);
+    }
+}
+
+#[test]
+fn a_chat_row_from_an_older_version_is_moved_not_deleted() {
+    for model_config in [None, Some("{not json")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sp = SessionPersistence::new(tmp.path());
+        let old = tool_run("where did the heron nest", "under the willow bridge");
+        sp.persist_agent_result(CHAT, &old, Some("m"), Some("telegram"))
+            .unwrap();
+        if let Some(model_config) = model_config {
+            set_session_model_config(&sp, CHAT, model_config);
+        }
+        let new = tool_run("and the otter", "beside the old mill");
+        save_chat_run(&sp, Some("c1"), &new);
+
+        assert_eq!(sp.load_session(CHAT).unwrap(), new.messages);
+        let moved = fts_hit_sessions(&sp, "willow").remove(0);
+        assert_ne!(moved, CHAT);
+        assert_eq!(sp.load_session(&moved).unwrap(), old.messages);
+        assert_eq!(stored_session_count(&sp), 2);
+        assert_store_is_consistent(&sp);
+
+        // The live row now names its conversation, so the next turn stays there.
+        save_chat_run(&sp, Some("c1"), &new);
+        assert_eq!(stored_session_count(&sp), 2);
+    }
+}
+
+#[test]
+fn a_late_turn_of_an_ended_conversation_updates_its_own_row() {
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let mut late = first.clone();
+    late.messages.push(Message::user("and the kingfisher"));
+    late.messages.push(Message::assistant("on the weir"));
+    let second = tool_run("and the otter", "beside the old mill");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    save_chat_run(&sp, Some("c1"), &first);
+    save_chat_run(&sp, Some("c2"), &second);
+    save_chat_run(&sp, Some("c1"), &late);
+    assert_eq!(sp.load_session("c1").unwrap(), late.messages);
+    assert_eq!(sp.load_session(CHAT).unwrap(), second.messages);
+    assert_eq!(stored_session_count(&sp), 2);
+
+    // The ended conversation's only save comes after the newer one's first.
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    save_chat_run(&sp, Some("c2"), &second);
+    save_chat_run(&sp, Some("c1"), &late);
+    save_chat_run(&sp, Some("c2"), &second);
+    for (word, saved) in [("willow", &late), ("mill", &second)] {
+        let holders = fts_hit_sessions(&sp, word);
+        assert_eq!(holders.len(), 1, "{word}: {holders:?}");
+        assert_eq!(sp.load_session(&holders[0]).unwrap(), saved.messages);
+    }
+    assert_eq!(stored_session_count(&sp), 2);
+    assert_store_is_consistent(&sp);
+}
+
+#[test]
+fn a_run_without_a_conversation_never_deletes_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let first = tool_run("where did the heron nest", "under the willow bridge");
+    let second = tool_run("and the otter", "beside the old mill");
+    save_chat_run(&sp, None, &first);
+    save_chat_run(&sp, None, &second);
+
+    let earlier = fts_hit_sessions(&sp, "willow").remove(0);
+    assert_eq!(sp.load_session(&earlier).unwrap(), first.messages);
+    assert_eq!(sp.load_session(CHAT).unwrap(), second.messages);
+}
+
+#[test]
+fn moving_a_conversation_keeps_its_compressed_turns_children_and_rewound_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let mut first = tool_run("and the kingfisher", "on the weir");
+    first.compressed_transcripts = vec![vec![
+        Message::user("where did the heron nest"),
+        Message::assistant("under the willow bridge"),
+    ]];
+    save_chat_run(&sp, Some("c1"), &first);
+    let child = [Message::user("a side branch")];
+    sp.persist_session("child", &child, None, None, None, None)
+        .unwrap();
+    let started = "2026-11-01T00:00:00+00:00";
+    set_session_lineage(&sp, "child", Some(CHAT), None, started, None);
+    open_db(&sp)
+        .execute(
+            "UPDATE messages SET active = 0 WHERE session_id = ?1 AND content = 'on the weir'",
+            [CHAT],
+        )
+        .unwrap();
+
+    save_chat_run(&sp, Some("c2"), &tool_run("and the otter", "by the mill"));
+
+    let parent = fts_hit_sessions(&sp, "willow").remove(0);
+    assert_eq!(sp.resolve_resume_session_id(&parent).unwrap(), "c1");
+    assert_eq!(lineage_row(&sp, "c1").0, Some(parent));
+    assert_eq!(lineage_row(&sp, "child").0.as_deref(), Some("c1"));
+    assert_eq!(lineage_row(&sp, CHAT).0, None);
+    let rewound: String = open_db(&sp)
+        .query_row(
+            "SELECT session_id FROM messages WHERE active = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rewound, "c1");
+    assert_store_is_consistent(&sp);
 }
 
 #[test]
@@ -1323,6 +1620,152 @@ fn delete_session_removes_rows_search_entries_and_transcript() {
     assert!(sp.delete_session("../gone").is_err());
 }
 
+/// Every session row with its parent, by id.
+fn session_parents(sp: &SessionPersistence) -> Vec<(String, Option<String>)> {
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, parent_session_id FROM sessions ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Stores sessions from (id, parent, end reason).
+fn store_lineage(sp: &SessionPersistence, rows: &[(&str, Option<&str>, Option<&str>)]) {
+    let now = hermes_core::time::now_rfc3339();
+    for (id, parent, end_reason) in rows {
+        sp.persist_session(id, &[Message::user("hi")], None, None, None, None)
+            .unwrap();
+        set_session_lineage(sp, id, *parent, *end_reason, &now, None);
+    }
+}
+
+#[test]
+fn delete_session_removes_the_transcripts_compaction_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    store_lineage(
+        &sp,
+        &[("origin", None, None), ("gone", Some("origin"), None)],
+    );
+    let compact = |id: &str, replaced: &[&str]| {
+        let replaced: Vec<_> = replaced.iter().map(|w| vec![Message::user(*w)]).collect();
+        let after = [Message::user("otter")];
+        sp.persist_session_after_compression(id, &replaced, &after, None, None, None)
+            .unwrap();
+    };
+    compact("other", &["willow"]);
+    let kept = session_parents(&sp);
+    compact("gone", &["heron", "kingfisher"]);
+    compact("gone", &["falcon"]);
+    assert_eq!(session_parents(&sp).len(), kept.len() + 3);
+
+    assert!(sp.delete_session("gone").unwrap());
+
+    let left: Vec<_> = kept.into_iter().filter(|(id, _)| id != "gone").collect();
+    assert_eq!(session_parents(&sp), left);
+    for word in ["heron", "kingfisher", "falcon"] {
+        assert!(fts_hit_sessions(&sp, word).is_empty(), "{word}");
+    }
+    assert_eq!(fts_hit_sessions(&sp, "willow").len(), 1);
+    assert_eq!(fts_hit_sessions(&sp, "otter"), ["other"]);
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    let messages: i64 = conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(messages, 3, "one each for origin, other and its transcript");
+}
+
+#[test]
+fn delete_session_keeps_transcripts_another_session_continues_from() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let ended = Some("compression");
+    store_lineage(
+        &sp,
+        &[
+            ("root", None, ended),
+            ("shared", Some("root"), ended),
+            ("own", Some("shared"), ended),
+            ("gone", Some("own"), None),
+            ("kept", Some("shared"), None),
+        ],
+    );
+
+    assert!(sp.delete_session("gone").unwrap());
+
+    let row = |id: &str, parent: Option<&str>| (id.to_string(), parent.map(str::to_string));
+    assert_eq!(
+        session_parents(&sp),
+        [
+            row("kept", Some("shared")),
+            row("root", None),
+            row("shared", Some("root")),
+        ]
+    );
+}
+
+#[test]
+fn delete_session_keeps_the_conversation_it_branched_from() {
+    for marker in ["_branched_from", "_delegate_from"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sp = SessionPersistence::new(tmp.path());
+        store_lineage(
+            &sp,
+            &[
+                ("origin", None, Some("compression")),
+                ("gone", Some("origin"), None),
+            ],
+        );
+        set_session_model_config(&sp, "gone", &format!(r#"{{"{marker}":"origin"}}"#));
+        let replaced = [vec![Message::user("heron")]];
+        sp.persist_session_after_compression("gone", &replaced, &[], None, None, None)
+            .unwrap();
+        assert_eq!(session_parents(&sp).len(), 3);
+
+        assert!(sp.delete_session("gone").unwrap());
+
+        assert_eq!(
+            session_parents(&sp),
+            [("origin".to_string(), None)],
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn delete_session_ends_on_a_parent_cycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let ended = Some("compression");
+    store_lineage(&sp, &[("a", Some("b"), ended), ("b", Some("a"), ended)]);
+
+    assert!(sp.delete_session("a").unwrap());
+
+    assert!(session_parents(&sp).is_empty());
+}
+
+#[test]
+fn delete_session_reports_database_delete_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    store_lineage(&sp, &[("gone", None, None)]);
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER block_message_delete BEFORE DELETE ON messages \
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+    )
+    .unwrap();
+
+    let err = sp.delete_session("gone").unwrap_err().to_string();
+    assert!(err.contains("Failed to delete session data"), "{err}");
+
+    let empty = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(SessionPersistence::with_compacted_transcripts(&empty, "gone").is_err());
+}
+
 /// Archives one tool result for each session; returns the archive folder.
 fn archive_a_result_for(home: &Path, sessions: &[&str]) -> PathBuf {
     use crate::context::tool_result_prune::{prune_tool_results, PRUNED_SUBDIR};
@@ -1378,6 +1821,26 @@ fn pruning_old_sessions_removes_their_tool_result_archives() {
     let left = archive_names(&archives);
     assert_eq!(left.len(), 1);
     assert!(left[0].starts_with("recent."), "{left:?}");
+}
+
+/// `dingtalk:a/b` is a path, and Windows refuses `slack:C1:U1` as a file name.
+#[test]
+fn delete_session_removes_chats_whose_id_is_no_file_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let ids = ["dingtalk:a/b", "slack:C1:U1"];
+    for id in ids {
+        let messages = [Message::user("remember the falcon")];
+        sp.persist_session(id, &messages, None, None, None, None)
+            .unwrap();
+    }
+    for id in ids {
+        assert!(sp.delete_session(id).unwrap(), "{id}");
+        assert!(!sp.has_session(id).unwrap(), "{id}");
+    }
+    assert_eq!(fts_hit_sessions(&sp, "falcon"), Vec::<String>::new());
+    // Not in the store any more, so refused as any other path is.
+    assert!(sp.delete_session("dingtalk:a/b").is_err());
 }
 
 #[test]

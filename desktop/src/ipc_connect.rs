@@ -141,7 +141,7 @@ fn resolve_connect_url(
     explicit
         .filter(|raw| !raw.trim().is_empty())
         .or(configured)
-        .ok_or_else(|| "No loopback gateway URL configured".to_owned())
+        .ok_or_else(|| "No gateway address is set. Enter one, then choose Connect.".to_owned())
 }
 
 async fn resolve_gateway_credential(state: &AppState) -> Result<Option<rpc::GatewayToken>, String> {
@@ -161,7 +161,7 @@ async fn load_gateway_token_async(
         .map_err(|err| err.to_string())
 }
 
-async fn query_setup_status(client: &RpcClient) -> Option<(bool, String, bool)> {
+pub(super) async fn query_setup_status(client: &RpcClient) -> Option<(bool, String, bool)> {
     let reply = client
         .request::<Value>("setup.status", json!({}))
         .await

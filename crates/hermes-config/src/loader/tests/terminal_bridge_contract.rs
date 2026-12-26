@@ -104,6 +104,11 @@ fn terminal_and_display_settings_round_trip() {
     assert_eq!(config.terminal, terminal);
     assert_eq!(config.display, display);
 
+    set_test_env("TERMINAL_TIMEOUT", "300");
+    apply_env_overrides(&mut config);
+    terminal.timeout = 300;
+    assert_eq!(config.terminal, terminal);
+
     for (backend, name) in [
         (TerminalBackendType::Singularity, "singularity"),
         (TerminalBackendType::Daytona, "daytona"),
@@ -333,7 +338,15 @@ fn prefill_paths_expand_home_and_fall_back_to_the_profile() {
         Some("Check the library catalogue")
     );
 
-    remove_test_env("HOME");
+    set_test_env("HOME", "");
+    set_test_env("USERPROFILE", home.path());
+    assert_eq!(expand_home_path("~"), home.path());
+    assert_eq!(
+        expand_home_path("~/croft-library.json"),
+        home.path().join("croft-library.json")
+    );
+
+    remove_test_env("USERPROFILE");
     assert_eq!(expand_home_path("~"), PathBuf::from("~"));
     assert_eq!(
         resolve_prefill_messages_path(&config),

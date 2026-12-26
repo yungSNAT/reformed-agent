@@ -32,10 +32,56 @@
         <button type="button" id="theme-toggle" class="btn-primary">
           Colour theme: Match system
         </button>
+        <p id="theme-error" class="field-error" role="alert" hidden>
+          Could not save the colour theme. It lasts until you close the app.
+        </p>
       </div>
     </header>
 
     <main id="main-content" class="app-main" tabindex="-1">
+      <!-- Not a live region: app.js announces each new reason once. -->
+      <section
+        id="gateway-notice"
+        class="onboarding-banner"
+        aria-labelledby="gateway-notice-title"
+        hidden
+      >
+        <div class="onboarding-copy">
+          <h2 id="gateway-notice-title">The app is not connected to a gateway</h2>
+          <p id="gateway-reason" class="onboarding-text" tabindex="0"></p>
+          <p id="gateway-next-step" class="onboarding-text"></p>
+        </div>
+      </section>
+      <div id="background-error" class="banner" role="status" hidden></div>
+      <section id="background-choice" class="onboarding-banner" aria-labelledby="background-title" hidden>
+        <div class="onboarding-copy">
+          <h2 id="background-title">Keep replies going after you close the window?</h2>
+          <p class="onboarding-text">
+            ‘Keep running’ also leaves on any messaging platforms you have set up.
+          </p>
+          <details>
+            <summary>What each choice does</summary>
+            <p class="onboarding-text">
+              The gateway is the program on this computer that runs your chats. If this profile’s
+              shared gateway is already running, the app joins it whichever choice you make, and leaves
+              it running when it closes. If not, ‘Keep running’ starts it the next time you open the
+              app, and it stays on after the window closes. It also runs any messaging platforms you
+              have set up. ‘Stop with the window’ then uses a private gateway that stops when you close
+              the app.
+            </p>
+            <p class="onboarding-text">
+              To stop the shared gateway, run <code>reformed gateway stop</code> for this profile in a
+              terminal.
+            </p>
+          </details>
+          <p id="background-result" class="onboarding-text" role="status"></p>
+        </div>
+        <div class="action-row">
+          <button type="button" class="btn-secondary" id="background-keep">Keep running</button>
+          <button type="button" class="btn-secondary" id="background-stop">Stop with the window</button>
+        </div>
+      </section>
+      <div id="background-saved" class="banner" role="status" hidden></div>
       <section
         id="onboarding-banner"
         class="onboarding-banner"
@@ -44,15 +90,14 @@
         hidden
       >
         <div class="onboarding-copy">
-          <h2 id="onboarding-title">Provider setup needed</h2>
+          <h2 id="onboarding-title">Set up a model provider</h2>
           <p id="onboarding-reason" class="onboarding-text">
-            Configure a provider or connect to your local gateway before sending prompts.
-            Navigation, About, Gateway settings and saved sessions remain accessible.
+            Set up a model provider before you send a message.
           </p>
         </div>
         <div class="action-row">
           <button type="button" id="onboarding-gateway-btn" class="btn-primary">
-            Open Gateway
+            Set up provider
           </button>
           <button type="button" id="onboarding-about-btn" class="btn-secondary">
             Open About
@@ -61,7 +106,7 @@
             type="button"
             id="onboarding-dismiss-btn"
             class="btn-secondary"
-            aria-label="Dismiss onboarding notice"
+            aria-label="Dismiss setup notice"
           >
             Dismiss
           </button>
@@ -76,7 +121,7 @@
         hidden
       >
         <div class="onboarding-copy" aria-live="polite">
-          <h2 id="recovery-title">Previous turn</h2>
+          <h2 id="recovery-title">Previous reply</h2>
           <p class="onboarding-text" hidden></p>
           <p class="onboarding-text" hidden></p>
           <p class="onboarding-text" hidden></p>
@@ -88,7 +133,7 @@
             type="button"
             id="recovery-dismiss-btn"
             class="btn-secondary"
-            aria-label="Dismiss previous turn notice"
+            aria-label="Dismiss previous reply notice"
           >
             Dismiss
           </button>
@@ -99,9 +144,9 @@
 
       <section id="view-workspace" class="view-panel" aria-labelledby="workspace-heading">
         <div class="chat-layout">
-          <aside class="card session-sidebar" aria-label="Saved sessions">
+          <aside class="card session-sidebar" aria-label="Saved chats">
             <div class="panel-header">
-              <h2 id="sessions-heading">Sessions</h2>
+              <h2 id="sessions-heading">Chats</h2>
               <span id="sessions-count" class="badge badge-neutral tabular">0</span>
             </div>
 
@@ -114,28 +159,37 @@
               </button>
             </div>
 
-            <p id="sessions-loading" class="status-note" hidden>Loading saved sessions...</p>
+            <p id="sessions-loading" class="status-note" hidden>Loading saved chats...</p>
             <p id="sessions-error" class="field-error" role="alert" hidden></p>
             <p id="sessions-empty" class="empty-state">
-              No saved sessions loaded yet. Connect to a local gateway to list history.
+              No saved chats to show. They appear here when the app is connected to a gateway.
             </p>
+            <div id="sessions-find" hidden>
+              <div class="field-group">
+                <label for="sessions-search">Find by name or start of first message</label>
+                <input id="sessions-search" type="search" autocomplete="off" spellcheck="false" />
+                <p id="sessions-search-status" class="field-hint" role="status"></p>
+                <button type="button" id="sessions-older-btn" class="btn-secondary" hidden>
+                  Search older chats
+                </button>
+              </div>
+            </div>
             <ul id="session-list" class="session-list" aria-labelledby="sessions-heading"></ul>
             <div id="sessions-pagination" class="sidebar-pagination" hidden>
               <button type="button" id="sessions-load-more-btn" class="btn-secondary">
-                Load more sessions
+                Load more chats
               </button>
             </div>
           </aside>
 
           <div class="card chat-pane">
             <div class="panel-header">
-              <h2 id="workspace-heading">Conversation</h2>
-              <span id="chat-stream-badge" class="badge badge-neutral" role="status">Idle</span>
+              <h2 id="workspace-heading">New chat</h2>
+              <span id="chat-stream-badge" class="badge badge-neutral" role="status">Not connected</span>
             </div>
 
             <p id="chat-empty" class="empty-state">
-              Connect to a loopback gateway or select a saved session from the sidebar to view
-              transcript history.
+              You can start a chat when the app is connected to a gateway.
             </p>
 
             <div
@@ -147,117 +201,167 @@
               hidden
             ></div>
 
+            <div id="unsent-messages"></div>
+
             <form id="chat-form" class="chat-composer" novalidate>
               <div class="field-group">
-                <label for="chat-input">Message</label>
+                <label for="chat-input" class="sr-only">Message</label>
                 <textarea
                   id="chat-input"
                   rows="3"
+                  placeholder="Write a message"
                   aria-describedby="chat-hint chat-error"
                   spellcheck="true"
                 ></textarea>
                 <p id="chat-hint" class="field-hint">
-                  Send with the button or Ctrl+Enter. Assistant replies stream over Rust IPC and
-                  render from sanitised Markdown AST nodes.
+                  To send, choose Send or press Enter. Shift+Enter starts a new line.
                 </p>
                 <p id="chat-error" class="field-error" role="alert" hidden></p>
               </div>
 
               <div class="action-row">
-                <button type="submit" id="chat-send-btn" class="btn-primary">
+                <button type="submit" id="chat-send-btn" class="btn-primary" disabled>
                   Send
                 </button>
                 <button type="button" id="chat-stop-btn" class="btn-secondary" disabled>
                   Stop
                 </button>
               </div>
+
+              <div class="chat-settings">
+                <div class="field-group">
+                  <label for="chat-model">Model</label>
+                  <select
+                    id="chat-model"
+                    aria-describedby="chat-settings-note chat-settings-hint chat-settings-error"
+                    disabled
+                  >
+                    <option value="">Default</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="chat-effort">Effort</label>
+                  <select
+                    id="chat-effort"
+                    aria-describedby="chat-settings-note chat-settings-hint chat-settings-error"
+                    disabled
+                  >
+                    <option value="">Automatic</option>
+                  </select>
+                </div>
+              </div>
+              <p id="chat-settings-note" class="sr-only">Changes apply from your next message.</p>
+              <p id="chat-settings-hint" class="field-hint" hidden></p>
+              <p id="chat-settings-error" class="field-error" role="alert" hidden></p>
             </form>
           </div>
         </div>
+      </section>
 
-        <details class="card markdown-sandbox">
-          <summary>Safe Markdown preview (offline Rust AST check)</summary>
-          <div class="sandbox-body">
-            <p class="lead">
-              Markdown is parsed and sanitised in Rust before crossing IPC. Raw HTML tags
-              and unsafe URL schemes are neutralised.
-            </p>
-
+      <section id="view-gateway" class="view-panel" aria-label="Gateway" hidden>
+        <div class="card">
+          <h2 id="provider-heading">Model provider</h2>
+          <form id="provider-form" aria-labelledby="provider-heading">
             <div class="field-group">
-              <label for="md-input">Markdown input</label>
-              <textarea
-                id="md-input"
-                rows="6"
-                aria-describedby="md-hint md-error"
-                spellcheck="true"
-              ></textarea>
-              <p id="md-hint" class="field-hint">
-                Supports headings, emphasis, inline and fenced code, lists, quotes, links and GFM tables.
+              <label for="provider-select">Provider</label>
+              <select id="provider-select">
+                <option value="ollama">Ollama on this computer</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="openrouter">OpenRouter</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="provider-key">API key</label>
+              <input
+                id="provider-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="provider-key-hint"
+                required
+                disabled
+              />
+              <p id="provider-key-hint" class="field-hint">
+                Ollama on this computer needs no key.
               </p>
-              <p id="md-error" class="field-error" role="alert" hidden></p>
+            </div>
+            <div class="field-group">
+              <label for="provider-model">Model (optional)</label>
+              <input
+                id="provider-model"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="provider-model-hint"
+              />
+              <p id="provider-model-hint" class="field-hint">
+                Used for the check and for the current chat.
+              </p>
             </div>
 
             <div class="action-row">
-              <button type="button" id="md-render-btn" class="btn-primary">
-                Render Markdown
-              </button>
-              <button type="button" id="md-sample-btn" class="btn-secondary">
-                Load sample
-              </button>
-              <button type="button" id="md-clear-btn" class="btn-secondary">
-                Clear
+              <button type="submit" id="provider-check-btn" class="btn-primary">
+                Check and save
               </button>
             </div>
 
-            <div class="sandbox-output" aria-live="polite">
-              <h3>Sanitised output</h3>
-              <p id="md-empty" class="empty-state">
-                Enter Markdown above and choose Render Markdown to preview safe output.
-              </p>
-              <p id="md-loading" class="status-note" hidden>Rendering in Rust...</p>
-              <div id="md-rendered" class="prose" hidden></div>
+            <div id="provider-result" class="validation-result" role="status" hidden></div>
+          </form>
+          <details class="own-endpoint">
+            <summary>Use your own provider</summary>
+            <p>
+              Run these commands in a terminal in this order. Replace ADDRESS with your provider’s web
+              address.
+              <span id="endpoint-restart" hidden>
+                This app uses the shared gateway, so also run <code>reformed gateway restart</code> and
+                leave that terminal open. A restart can interrupt a reply.
+              </span>
+              Then reopen the app, choose custom under Provider and check its key.
+            </p>
+            <div class="prose">
+              <pre><code>reformed config set llm_providers.custom.base_url ADDRESS</code></pre>
+              <pre><code>reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY</code></pre>
             </div>
-          </div>
-        </details>
-      </section>
+          </details>
+        </div>
 
-      <section id="view-gateway" class="view-panel" aria-labelledby="gateway-heading" hidden>
         <div class="card">
-          <h2 id="gateway-heading">Loopback gateway status</h2>
+          <h2>Gateway status</h2>
           <p class="lead">
-            The desktop shell communicates only with a local loopback gateway over Rust IPC.
-            Tokens remain strictly in Rust memory and are never exposed to the WebView.
+            The gateway is the program that runs your chats. It sends your messages to the model
+            provider that you choose. This app connects only to a gateway on this computer.
           </p>
 
           <dl class="meta-grid">
             <div class="meta-row">
-              <dt>Mode</dt>
-              <dd id="gw-mode">Owned</dd>
+              <dt>Uses the shared gateway</dt>
+              <dd id="gw-mode">Not automatically</dd>
             </div>
             <div class="meta-row">
-              <dt>State</dt>
-              <dd id="gw-state">Standby</dd>
+              <dt>Status</dt>
+              <dd id="gw-state">Not connected</dd>
             </div>
             <div class="meta-row">
-              <dt>Protocol</dt>
+              <dt>Protocol (for support)</dt>
               <dd id="gw-protocol">hermes-gateway-v1</dd>
             </div>
             <div class="meta-row">
-              <dt>Network boundary</dt>
-              <dd id="gw-boundary">Loopback only</dd>
+              <dt>Can connect to</dt>
+              <dd id="gw-boundary">This computer only</dd>
             </div>
             <div class="meta-row">
-              <dt>Configured endpoint</dt>
-              <dd id="gw-endpoint">None configured</dd>
+              <dt>Gateway address</dt>
+              <dd id="gw-endpoint">None set</dd>
             </div>
           </dl>
         </div>
 
         <div class="card">
-          <h2>Connect or validate gateway URL</h2>
+          <h2>Connect to another gateway</h2>
           <form id="gateway-form" novalidate>
             <div class="field-group">
-              <label for="gateway-url-input">Gateway URL</label>
+              <label for="gateway-url-input">Gateway address</label>
               <input
                 id="gateway-url-input"
                 name="gatewayUrl"
@@ -267,16 +371,17 @@
                 aria-describedby="gateway-url-hint gateway-url-result"
               />
               <p id="gateway-url-hint" class="field-hint">
-                Permitted loopback hosts: 127.0.0.1, [::1] or localhost. WebSocket dials use ws:// or http://.
+                The gateway must be on this computer. Start its address with ws:// or http://, then
+                127.0.0.1, [::1] or localhost and the port number.
               </p>
             </div>
 
             <div class="action-row">
               <button type="button" id="gateway-connect-btn" class="btn-primary">
-                Connect gateway
+                Connect
               </button>
               <button type="submit" id="gateway-validate-btn" class="btn-secondary">
-                Validate endpoint
+                Check address
               </button>
             </div>
 
@@ -308,10 +413,28 @@
               <dd id="about-repo">-</dd>
             </div>
             <div class="meta-row">
-              <dt>Desktop shell</dt>
-              <dd>Tauri v2 (native OS WebView)</dd>
+              <dt>Built with</dt>
+              <dd>Tauri 2</dd>
             </div>
           </dl>
+
+          <div id="about-release" hidden>
+            <div class="field-group">
+              <div class="action-row">
+                <button
+                  type="button"
+                  id="about-release-btn"
+                  class="btn-secondary"
+                  aria-describedby="about-release-hint"
+                >
+                  See the latest release
+                </button>
+              </div>
+              <p id="about-release-hint" class="field-hint">
+                The app does not check for updates. Compare the latest release with the version above.
+              </p>
+            </div>
+          </div>
 
           <p id="about-motto" class="motto-card" role="status" hidden></p>
 
@@ -324,8 +447,26 @@
       </section>
     </main>
 
+    <dialog
+      id="link-dialog"
+      class="card link-dialog"
+      aria-labelledby="link-title"
+      aria-describedby="link-site"
+    >
+      <h2 id="link-title">Open this link outside the app?</h2>
+      <p id="link-site"></p>
+      <p id="link-address" class="link-address" tabindex="-1"></p>
+      <p id="link-error" class="field-error" role="alert" hidden></p>
+      <div class="action-row">
+        <button type="button" id="link-open-btn" class="btn-primary">Open</button>
+        <button type="button" id="link-cancel-btn" class="btn-secondary">Cancel</button>
+        <button type="button" id="link-copy-btn" class="btn-secondary">Copy address</button>
+      </div>
+      <p id="link-status" class="sr-only" role="status"></p>
+    </dialog>
+
     <footer class="app-footer">
-      <p>Reformed Agent Desktop shell: strict CSP, loopback-only gateway boundary.</p>
+      <p>This app connects only to a gateway on this computer. Web links open in your browser, and only after you agree.</p>
       <div id="sr-live" class="sr-only" aria-live="polite"></div>
     </footer>
   </body>

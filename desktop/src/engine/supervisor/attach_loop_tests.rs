@@ -1,7 +1,9 @@
 //! Shared-gateway attach loop: fresh tickets per attempt, stale-loss immunity, loopback-only
 //! targets, permanent refusals and the restart backoff.
 
+use std::fs::File;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -16,8 +18,61 @@ use crate::engine::EngineState;
 use crate::engine::Event;
 use crate::engine::Resolve;
 use crate::engine::Supervisor;
+use crate::engine::launch_tests::CHILD_WAIT;
 use crate::engine::launch_tests::FastClock;
 use crate::rpc::GatewayToken;
+
+/// Closes the app whilst it looks for the gateway that serves its profile, as with Keep running or
+/// (`join`) without it. Returns whether the app then started its own gateway or joined that one.
+fn closed_during_discovery(join: bool) -> bool {
+    let profile = tempfile::tempdir().expect("profile");
+    let config = crate::engine::launch_tests::fake_engine_config(
+        profile.path(),
+        "ready",
+        1234,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let _lock = join.then(|| hold_lock(profile.path()));
+    let (entered, resolving) = channel();
+    let (release, hold) = channel();
+    let hold = Mutex::new(hold);
+    let (moved, observed) = channel();
+    let resolve: Resolve = Arc::new(move || {
+        entered.send(()).expect("entered");
+        hold.lock()
+            .expect("lock")
+            .recv_timeout(CHILD_WAIT)
+            .expect("release");
+        if join {
+            Ok((SocketAddr::from(([127, 0, 0, 1], 9)), ticket(1)))
+        } else {
+            Err("no peer".to_owned())
+        }
+    });
+    let clock = Arc::new(FastClock::default());
+    let on_change = Arc::new(|_: &EngineState| {});
+    let mut supervisor = if join {
+        let joined = Box::new(move || moved.send(()).expect("joined"));
+        Supervisor::private_or_join(config, resolve, clock, on_change, joined)
+    } else {
+        let fallback = Box::new(move |_: &str| moved.send(()).expect("fallback"));
+        Supervisor::background(config, resolve, clock, on_change, fallback)
+    };
+    resolving.recv_timeout(CHILD_WAIT).expect("resolving");
+    supervisor.events.send(Event::Stop).expect("stop");
+    release.send(()).expect("release");
+    supervisor.stop();
+    observed.try_recv().is_ok()
+}
+
+#[test]
+fn closing_during_discovery_neither_launches_a_private_engine_nor_joins_another() {
+    for join in [false, true] {
+        assert!(!closed_during_discovery(join), "join: {join}");
+    }
+}
 
 fn ticket(n: usize) -> GatewayToken {
     GatewayToken::ticket(format!("{n:0>40}")).expect("valid ticket")
@@ -43,6 +98,7 @@ fn start(
     });
     let (tx, rx) = channel();
     let sup = Supervisor::attach(
+        None,
         resolve,
         clock.clone(),
         Arc::new(move |state: &EngineState| {
@@ -53,8 +109,7 @@ fn start(
 }
 
 fn next(rx: &Receiver<EngineState>) -> EngineState {
-    rx.recv_timeout(Duration::from_secs(3))
-        .expect("state in time")
+    rx.recv_timeout(CHILD_WAIT).expect("state in time")
 }
 
 fn stopped_reason(rx: &Receiver<EngineState>) -> String {
@@ -90,7 +145,7 @@ fn attaches_ignores_stale_loss_and_reattaches_with_a_fresh_ticket() {
         panic!("expected a reconnect");
     };
     assert_eq!(retry_in, Duration::from_secs(1));
-    assert_eq!(reason, "Connection to the shared gateway ended");
+    assert_eq!(reason, "The connection to the shared gateway ended");
     assert!(matches!(next(&rx), EngineState::Starting));
     let EngineState::Attached(second) = next(&rx) else {
         panic!("expected the second attachment");
@@ -99,7 +154,7 @@ fn attaches_ignores_stale_loss_and_reattaches_with_a_fresh_ticket() {
     assert_eq!(second.ticket, ticket(2));
 
     sup.stop();
-    assert_eq!(stopped_reason(&rx), "Detached from the shared gateway.");
+    assert_eq!(stopped_reason(&rx), "Disconnected from the shared gateway.");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
@@ -112,7 +167,10 @@ fn a_non_loopback_target_is_refused_and_never_attached() {
     let EngineState::Stopped { reason } = next(&rx) else {
         panic!("expected a refusal, never an attachment");
     };
-    assert_eq!(reason, "Refused non-loopback shared gateway address.");
+    assert_eq!(
+        reason,
+        "The shared gateway is not on this computer, so the app did not connect."
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -120,19 +178,125 @@ fn a_non_loopback_target_is_refused_and_never_attached() {
 fn a_permanent_refusal_stops_without_retrying() {
     let (resolve, calls) = counted(|_| Err("permanent: gateway does not match".to_owned()));
     let (_sup, rx, clock) = start(resolve, false);
-    assert_eq!(stopped_reason(&rx), "gateway does not match");
+    assert_eq!(
+        stopped_reason(&rx),
+        "gateway does not match. Close and reopen the app to try again."
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(clock.waits.lock().expect("waits").is_empty());
+}
+
+/// Holds the lock that a gateway keeps for as long as it serves `home`.
+fn hold_lock(home: &Path) -> File {
+    let lock = File::create(home.join("desktop_admissions.lock")).expect("create the lock file");
+    lock.try_lock().expect("hold the lock");
+    lock
+}
+
+/// Starts as the app does on a profile whose gateway holds the lock and is refused with
+/// `refusal`, `background` as with Keep running. Returns why it stopped, how often the gateway
+/// was looked for, and whether the window joined it or fell back to a private one.
+fn refused_start(refusal: &'static str, background: bool) -> (String, usize, bool) {
+    let home = tempfile::tempdir().expect("profile");
+    let _lock = hold_lock(home.path());
+    let config = crate::engine::launch_tests::fake_engine_config(
+        home.path(),
+        "ready",
+        1234,
+        env!("CARGO_PKG_VERSION"),
+        &[],
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let (resolve, calls) = counted(move |_| Err(refusal.to_owned()));
+    let clock = Arc::new(FastClock::default());
+    let (tx, rx) = channel();
+    let on_change = Arc::new(move |state: &EngineState| {
+        let _ = tx.send(state.clone());
+    });
+    let (moved, observed) = channel();
+    let _supervisor = if background {
+        let fallback = Box::new(move |_: &str| moved.send(()).expect("fallback"));
+        Supervisor::background(config, resolve, clock, on_change, fallback)
+    } else {
+        let joined = Box::new(move || moved.send(()).expect("joined"));
+        Supervisor::private_or_join(config, resolve, clock, on_change, joined)
+    };
+    let reason = stopped_reason(&rx);
+    (
+        reason,
+        calls.load(Ordering::SeqCst),
+        observed.try_recv().is_ok(),
+    )
+}
+
+#[test]
+fn a_running_gateway_of_another_version_is_named_instead_of_the_held_lock() {
+    for background in [false, true] {
+        assert_eq!(
+            refused_start(
+                "permanent: The shared gateway is version 0.0.1, but",
+                background
+            ),
+            (
+                "The shared gateway is version 0.0.1, but".to_owned(),
+                1,
+                false
+            ),
+            "background: {background}"
+        );
+    }
+}
+
+#[test]
+fn any_other_refusal_of_a_running_gateway_keeps_the_advice_to_stop_it() {
+    let (reason, looked, joined) = refused_start("permanent: another profile", false);
+    assert!(
+        reason.starts_with("Another gateway is already using this profile"),
+        "{reason}"
+    );
+    assert_eq!((looked, joined), (1, false));
+}
+
+#[test]
+fn a_loop_that_ends_whilst_the_profile_is_held_says_how_to_stop_the_gateway() {
+    let home = tempfile::tempdir().expect("profile");
+    for (error, start) in [
+        ("permanent: another profile", "another profile. "),
+        (
+            "no answer",
+            "Could not connect to the shared gateway after 7 attempts. Last problem: no answer. ",
+        ),
+    ] {
+        for held in [true, false] {
+            let lock = held.then(|| hold_lock(home.path()));
+            let (tx, rx) = channel();
+            let _sup = Supervisor::attach(
+                Some(home.path().to_path_buf()),
+                Arc::new(|| Err(error.to_owned())),
+                Arc::new(FastClock::default()),
+                Arc::new(move |state: &EngineState| {
+                    let _ = tx.send(state.clone());
+                }),
+            );
+            let advice = if held {
+                "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."
+            } else {
+                "Close and reopen the app to try again."
+            };
+            assert_eq!(stopped_reason(&rx), format!("{start}{advice}"));
+            drop(lock);
+        }
+    }
 }
 
 #[test]
 fn a_missing_gateway_is_retried_with_backoff_then_given_up() {
     let (resolve, calls) =
-        counted(|_| Err("no running local gateway control socket found".to_owned()));
+        counted(|_| Err("No shared gateway was found for this profile".to_owned()));
     let (_sup, rx, clock) = start(resolve, false);
     assert_eq!(
         stopped_reason(&rx),
-        "Could not reconnect to the shared gateway after 7 attempts. Last: no running local gateway control socket found."
+        "Could not connect to the shared gateway after 7 attempts. Last problem: No shared gateway was found for this profile. Close and reopen the app to try again."
     );
     assert_eq!(calls.load(Ordering::SeqCst), 7);
     let waits: Vec<u64> = clock
@@ -151,7 +315,7 @@ fn closing_during_the_backoff_wait_detaches() {
     let (_sup, rx, _clock) = start(resolve, true);
     assert!(matches!(next(&rx), EngineState::Starting));
     assert!(matches!(next(&rx), EngineState::Restarting { .. }));
-    assert_eq!(stopped_reason(&rx), "Detached from the shared gateway.");
+    assert_eq!(stopped_reason(&rx), "Disconnected from the shared gateway.");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -194,13 +358,17 @@ fn slow_unsuccessful_discovery_does_not_reset_the_backoff() {
     let clock = Arc::new(SteadyClock::default());
     let (tx, rx) = channel();
     let _sup = Supervisor::attach(
+        None,
         resolve,
         clock.clone(),
         Arc::new(move |state: &EngineState| {
             let _ = tx.send(state.clone());
         }),
     );
-    assert_eq!(stopped_reason(&rx), "stop");
+    assert_eq!(
+        stopped_reason(&rx),
+        "stop. Close and reopen the app to try again."
+    );
     let waits = clock.waits.lock().expect("waits").clone();
     assert_eq!(waits, [1, 2, 4].map(Duration::from_secs));
 }
@@ -211,6 +379,7 @@ fn only_a_connected_run_can_reset_the_backoff() {
     let clock = Arc::new(SteadyClock::default());
     let (tx, rx) = channel();
     let mut sup = Supervisor::attach(
+        None,
         resolve,
         clock.clone(),
         Arc::new(move |state| {

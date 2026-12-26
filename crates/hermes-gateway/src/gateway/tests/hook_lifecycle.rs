@@ -794,7 +794,6 @@ async fn cancelled_or_unavailable_browser_retirement_preserves_the_gateway_sessi
     assert!(error
         .to_string()
         .contains("Browser release worker has stopped"));
-    assert_eq!(messages.lock().unwrap().len(), sent_before_failure);
     let after = manager.get_session(&key).await.unwrap();
     assert_eq!(after.id, before.id);
     assert_eq!(after.messages.len(), before.messages.len());
@@ -825,7 +824,14 @@ async fn cancelled_or_unavailable_browser_retirement_preserves_the_gateway_sessi
         .to_string()
         .contains("Browser release worker has stopped"));
     assert!(manager.get_session(&unknown_key).await.is_none());
-    assert_eq!(messages.lock().unwrap().len(), sent_before_failure);
+    // Each chat hears that its reset failed, but not the internal reason.
+    let notices = messages.lock().unwrap().split_off(sent_before_failure);
+    let chats: Vec<_> = notices.iter().map(|(chat, _)| chat.as_str()).collect();
+    assert_eq!(chats, ["chat1", "other", "unknown"]);
+    for (_, notice) in &notices {
+        assert!(notice.contains("something went wrong"), "{notice}");
+        assert!(!notice.contains("Browser"), "{notice}");
+    }
     let events = hooks_seen.lock().unwrap();
     assert_eq!(
         events.len(),
@@ -1279,12 +1285,18 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
     }))
     .await;
 
+    let session = gw
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     let running = gw
         .background_tasks
-        .submit("fetch timetable".into())
+        .submit(&session, "fetch timetable".into())
         .unwrap();
-    let completed = gw.background_tasks.submit("read timetable".into()).unwrap();
-    gw.background_tasks.complete(&completed, "9:15".into());
+    let completed = gw
+        .background_tasks
+        .submit(&session, "read timetable".into())
+        .unwrap();
+    assert!(gw.background_tasks.complete(&completed, "9:15".into()));
 
     let first = test_incoming("first");
     let commands = async {
@@ -1305,11 +1317,11 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
     first_result.expect("first route result");
 
     assert_eq!(
-        gw.background_tasks.get_status(&running),
+        gw.background_tasks.get_status(&session, &running),
         Some(TaskStatus::Cancelled)
     );
     assert_eq!(
-        gw.background_tasks.get_status(&completed),
+        gw.background_tasks.get_status(&session, &completed),
         Some(TaskStatus::Completed)
     );
     assert_eq!(

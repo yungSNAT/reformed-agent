@@ -64,24 +64,7 @@ fn configured_max_read_limit(home_dir: Option<&str>) -> i64 {
 }
 
 fn load_tool_output_config_without_env_side_effects(home: &Path) -> hermes_config::GatewayConfig {
-    let mut config = hermes_config::GatewayConfig::default();
-    let gateway_json_path = home.join("gateway.json");
-    if gateway_json_path.exists() {
-        if let Ok(json_config) = hermes_config::loader::load_from_json(&gateway_json_path) {
-            config = json_config;
-        }
-    }
-
-    for config_path in [home.join("config.yaml"), home.join("cli-config.yaml")] {
-        if !config_path.exists() {
-            continue;
-        }
-        if let Ok(yaml_config) = hermes_config::load_user_config_file(&config_path) {
-            config = hermes_config::merge_configs(&yaml_config, &config);
-        }
-    }
-
-    config
+    hermes_config::loader::load_config_files(home, |_, _| Ok(())).unwrap_or_default()
 }
 
 fn normalize_read_pagination_with_max_lines(
@@ -929,6 +912,10 @@ impl ToolHandler for WriteFileHandler {
             ));
         }
 
+        let lock_path = crate::credential_guard::local_write_path(Path::new(path))
+            .unwrap_or_else(|| PathBuf::from(path));
+        let edit_lock = file_edit_lock(&lock_path).await;
+        let _turn = edit_lock.lock().await;
         CredentialGuard::new().check_write_access(Path::new(path), content)?;
 
         let failed = |e: hermes_core::AgentError| ToolError::ExecutionFailed(e.to_string());
@@ -936,8 +923,6 @@ impl ToolHandler for WriteFileHandler {
             // The check and the write share the file's edit lock, so no other
             // tool's edit lands between them.
             Some(file) => {
-                let edit_lock = file_edit_lock(&file).await;
-                let _turn = edit_lock.lock().await;
                 if let Some(refusal) = crate::file_state::write_refusal(&params, path, &file).await
                 {
                     return Err(ToolError::ExecutionFailed(refusal));
@@ -950,7 +935,7 @@ impl ToolHandler for WriteFileHandler {
             }
             None => self
                 .backend
-                .write_file_for_tool(path, content)
+                .write_file(path, content)
                 .await
                 .map_err(failed)?,
         }
@@ -992,6 +977,10 @@ impl ToolHandler for WriteFileHandler {
 // ---------------------------------------------------------------------------
 
 /// Backend trait for file patching operations.
+///
+/// Implementations that write directly to the host filesystem must validate
+/// whole-file edits with `credential_guard::check_agent_config_write` before
+/// committing so `security.tool_guard` in agent configs stays immutable.
 #[async_trait]
 pub trait PatchBackend: Send + Sync {
     /// Whether this backend operates directly on the local host filesystem.
@@ -1071,7 +1060,7 @@ impl ToolHandler for PatchHandler {
         // backend runs; `LocalPatchBackend` re-checks inside its edit lock.
         let absolute = crate::credential_guard::local_write_path(Path::new(path))
             .unwrap_or_else(|| PathBuf::from(path));
-        CredentialGuard::new().check_write_access(&absolute, new_string)?;
+        CredentialGuard::new().check_patch_write_access(&absolute, new_string)?;
         let Some(absolute) = absolute.to_str() else {
             return Err(ToolError::InvalidParams(format!(
                 "Invalid path '{}': it is not valid UTF-8",
@@ -1410,6 +1399,10 @@ mod tests {
             .await
             .unwrap();
         assert!(result.contains("Successfully wrote"));
+        assert!(handler
+            .execute(json!({"path": "~nobody/test.txt", "content": "hello"}))
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -1470,6 +1463,10 @@ mod tests {
             "tool_output:\n  max_lines: 50\n",
         )
         .expect("config.yaml");
+        // A file that does not load and one that names no limit change nothing.
+        std::fs::write(tmp.path().join("gateway.json"), "{").expect("gateway.json");
+        std::fs::write(tmp.path().join("cli-config.yaml"), "max_turns: 5\n")
+            .expect("cli-config.yaml");
 
         let home = tmp.path().to_str().expect("utf-8 tempdir");
         let max_lines = configured_max_read_limit(Some(home));

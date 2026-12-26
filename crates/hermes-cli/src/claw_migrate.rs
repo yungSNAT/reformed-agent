@@ -74,22 +74,21 @@ impl Default for MigrateOptions {
 }
 
 /// Find the OpenClaw source directory: `explicit_source`, else the first
-/// known name in the home folder that is a folder. A lookup that fails other
+/// known name that is a folder, trying each home in turn. A lookup that fails other
 /// than with not-found is an error, so a folder that cannot be looked up is
 /// never taken for a missing one.
-fn openclaw_candidates(explicit_source: Option<&Path>, home: Option<PathBuf>) -> Vec<PathBuf> {
-    match (explicit_source, home) {
-        (Some(source), _) => vec![source.to_path_buf()],
-        (None, Some(home)) => OPENCLAW_DIR_NAMES
+fn openclaw_candidates(explicit_source: Option<&Path>, homes: &[PathBuf]) -> Vec<PathBuf> {
+    match explicit_source {
+        Some(source) => vec![source.to_path_buf()],
+        None => homes
             .iter()
-            .map(|name| home.join(name))
+            .flat_map(|home| OPENCLAW_DIR_NAMES.iter().map(move |name| home.join(name)))
             .collect(),
-        (None, None) => Vec::new(),
     }
 }
 
 pub fn find_openclaw_dir(explicit_source: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let candidates = openclaw_candidates(explicit_source, dirs::home_dir());
+    let candidates = openclaw_candidates(explicit_source, &crate::account_homes());
     for candidate in candidates {
         match std::fs::metadata(&candidate) {
             Ok(meta) if meta.is_dir() => return Ok(Some(candidate)),
@@ -1068,7 +1067,22 @@ mod tests {
 
     #[test]
     fn openclaw_candidates_without_home_is_empty() {
-        assert!(openclaw_candidates(None, None).is_empty());
+        assert!(openclaw_candidates(None, &[]).is_empty());
+    }
+
+    #[test]
+    fn openclaw_candidates_try_the_selected_home_before_the_profile_folder() {
+        let homes = [PathBuf::from("selected"), PathBuf::from("profile")];
+        let expected = [
+            "selected/.openclaw",
+            "selected/.clawdbot",
+            "selected/.moldbot",
+            "profile/.openclaw",
+            "profile/.clawdbot",
+            "profile/.moldbot",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(openclaw_candidates(None, &homes), expected);
     }
 
     #[cfg(unix)]

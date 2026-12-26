@@ -71,8 +71,8 @@ async fn runtime_sign_in_refreshes_the_approved_session_and_reuses_it() {
     );
     assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
     let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-    assert_eq!(saved.access_token, refreshed);
-    assert_eq!(saved.refresh_token.as_deref(), Some("next-renewal"));
+    assert!(saved.access_token == refreshed);
+    assert!(saved.refresh_token.as_deref() == Some("next-renewal"));
 
     hermes_core::runtime_env::remove("NOUS_API_KEY");
     app.refresh_runtime_provider_credentials_if_needed(false)
@@ -151,7 +151,7 @@ async fn attempt_interactive_nous_login_saves_device_code_tokens() {
     let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
     assert!(app.attempt_interactive_nous_login("expired").await);
     let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
-    assert_eq!(saved.refresh_token.as_deref(), Some("fixture-renewal"));
+    assert!(saved.refresh_token.as_deref() == Some("fixture-renewal"));
     assert_eq!(saved.token_type, "Bearer");
 }
 
@@ -188,8 +188,8 @@ async fn runtime_sign_in_does_not_reuse_expired_state_during_refresh_contention(
     assert!(runtime_auth_notice(&mut events).contains("Nous credential refresh skipped"));
     assert!(hermes_core::runtime_env::var_os("NOUS_API_KEY").is_none());
     let retained = crate::auth::read_nous_auth_state().unwrap().unwrap();
-    assert_eq!(retained.access_token, saved.access_token);
-    assert_eq!(retained.refresh_token, saved.refresh_token);
+    assert!(retained.access_token == saved.access_token);
+    assert!(retained.refresh_token == saved.refresh_token);
 }
 
 #[tokio::test]

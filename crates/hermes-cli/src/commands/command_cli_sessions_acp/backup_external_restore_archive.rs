@@ -155,7 +155,7 @@ fn restore_checked_backup(
             resolve_parsed_member_plan(&parsed, &hermes_resolved, external_roots, is_dir)
                 .map_err(create_dir_err)?
         else {
-            record_skipped_external(&parsed, is_dir, &mut skipped_seen, &mut report);
+            record_skipped(&parsed, is_dir, &mut skipped_seen, &mut report);
             return Ok(());
         };
         if is_dir {
@@ -191,12 +191,9 @@ fn restore_checked_backup(
 pub(super) fn restore_backup_archive(
     archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,
-    home_dir: &Path,
+    homes: &[PathBuf],
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     let declared_paths = installed_memory_provider_backup_paths();
-    #[cfg(all(test, windows))]
-    let declared_paths = rebase_on_account_home(declared_paths, home_dir);
-    let external_roots =
-        ExternalRestoreRoots::from_declared_paths(home_dir, hermes_dir, declared_paths);
+    let external_roots = ExternalRestoreRoots::from_homes(homes, hermes_dir, &declared_paths);
     restore_backup_archive_with_roots(archive, hermes_dir, &external_roots)
 }

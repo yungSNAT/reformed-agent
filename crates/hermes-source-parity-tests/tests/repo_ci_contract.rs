@@ -99,11 +99,20 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
             .find("done < \"$tmp\"")
             .expect("changed paths input");
         let script = format!(
-            "set -e\nrust_changed=false\n{}done < <(printf '%s\\0' \"$@\")\necho \"$rust_changed\"",
+            "set -e\nrust_changed=false\ncross_build=false\n{}done < <(printf '%s\\0' \"$@\")\n\
+             echo \"$rust_changed $cross_build\"",
             &workflow[start..end]
         );
         // Only the main job regenerates and checks the terminal coverage manifest.
         let tui_parity = if file == "ci.yml" { "true" } else { "false" };
+        // Only the ready job cross-builds the program, which may embed a vendored crate's README.
+        let ready = file == "ci-ready.yml";
+        // A missing output must build, too.
+        assert_eq!(
+            workflow.contains("needs.changes.outputs.cross_build != 'false'"),
+            ready,
+            "{file}"
+        );
         for (path, expected) in [
             ("docs/parity/fork-carry-contracts.v1.json", "true"),
             ("docs/parity/test-intent-domains.json", "true"),
@@ -114,6 +123,16 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
                 "true",
             ),
             ("README.md", "true"),
+            // The main job builds for its own host alone.
+            (
+                "Cross.toml",
+                if file == "ci.yml" { "false" } else { "true" },
+            ),
+            ("crates/hermes-cli/src/main.rs", "true"),
+            (
+                "third_party/vendored/README.md",
+                if ready { "true" } else { "false" },
+            ),
             ("docs/desktop-chats.md", "false"),
             ("website/sidebars.ts", "false"),
             ("ui-tui/src/index.ts", tui_parity),
@@ -125,9 +144,155 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
                 .expect("run workflow path classifier");
             assert!(result.status.success(), "{file} {path}: {result:?}");
             let value = String::from_utf8(result.stdout).unwrap();
-            assert_eq!(value.trim(), expected, "{file} {path}");
+            // Tests read the main README, but no build does.
+            let cross_build = if ready && path != "README.md" {
+                expected
+            } else {
+                "false"
+            };
+            assert_eq!(
+                value.trim(),
+                format!("{expected} {cross_build}"),
+                "{file} {path}"
+            );
         }
     }
+}
+
+#[cfg(unix)]
+fn assert_bash_classifier(script: &str, name: &str, cases: &[(&[&str], &str)]) {
+    for &(paths, expected) in cases {
+        let mut args = vec!["-c", script, name];
+        args.extend_from_slice(paths);
+        let out = std::process::Command::new("bash")
+            .args(&args)
+            .output()
+            .expect("run workflow classifier");
+        assert!(out.status.success(), "{name} {paths:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            expected,
+            "{name} {paths:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_ready_routes_desktop_ui_separately_from_docs() {
+    let workflow = read(".github/workflows/ci-ready.yml");
+    for needle in [
+        "needs.changes.outputs.desktop_ui != 'true'",
+        "needs.changes.outputs.webview == 'true'",
+        "env.RUN_RUST == 'true'",
+    ] {
+        assert!(workflow.contains(needle), "missing {needle}");
+    }
+    let start = workflow.find("while IFS=").expect("changes loop");
+    let end = workflow.find("done < \"$tmp\"").expect("changes loop end");
+    let classify = format!(
+        "set -e\nrust_changed=false\ncross_build=false\ndesktop_ui=false\nwebview=false\n\
+         {}done < <(printf '%s\\0' \"$@\")\necho \"$rust_changed $cross_build $desktop_ui $webview\"",
+        &workflow[start..end]
+    );
+    assert_bash_classifier(
+        &classify,
+        "ci-ready.yml",
+        &[
+            (&["desktop/ui/app.js"], "false false true true"),
+            (&["desktop/ui/styles.css"], "false false true false"),
+            (
+                &["tests/desktop-ui/shell.test.mjs"],
+                "false false true false",
+            ),
+            (
+                &["desktop/ui/app.js", "docs/guide.md"],
+                "false false true true",
+            ),
+            (
+                &["desktop/ui/app.js", "crates/hermes-cli/src/main.rs"],
+                "true true true true",
+            ),
+            (
+                &["skills/productivity/google-workspace/SKILL.md"],
+                "true false false false",
+            ),
+            (
+                &["docs/guide.md", "website/sidebars.ts"],
+                "false false false false",
+            ),
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_arm64_skips_desktop_ui_and_keeps_google_workspace_skill() {
+    let workflow = read(".github/workflows/ci-arm64.yml");
+    let start = workflow.find("while IFS=").expect("changes loop");
+    let end = workflow.find("done < \"$tmp\"").expect("changes loop end");
+    let classify = format!(
+        "set -e\nrust_changed=false\n{}done < <(printf '%s\\0' \"$@\")\necho \"$rust_changed\"",
+        &workflow[start..end]
+    );
+    assert_bash_classifier(
+        &classify,
+        "ci-arm64.yml",
+        &[
+            (
+                &["desktop/ui/app.js", "tests/desktop-ui/shell.test.mjs"],
+                "false",
+            ),
+            (&["skills/productivity/google-workspace/SKILL.md"], "true"),
+            (&["crates/hermes-cli/src/main.rs"], "true"),
+        ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_ready_reuses_coverage_only_on_non_rust_base_drift() {
+    let workflow = read(".github/workflows/ci-ready.yml");
+    let start = workflow.find("rust_base_drift=false").expect("base_drift");
+    let end = workflow
+        .find("done < \"$base_drift\"")
+        .expect("base_drift end");
+    let drift = format!(
+        "set -e\n{}done < <(printf '%s\\0' \"$@\")\necho \"$rust_base_drift\"",
+        &workflow[start..end]
+    );
+    assert_bash_classifier(
+        &drift,
+        "base-drift",
+        &[
+            (
+                &["desktop/ui/app.js", "tests/desktop-ui/shell.test.mjs"],
+                "false",
+            ),
+            (
+                &[
+                    "website/sidebars.ts",
+                    "docs/guide.md",
+                    ".coderabbit.yaml",
+                    "CHANGELOG.md",
+                ],
+                "false",
+            ),
+            (&["docs/guide.md", "crates/hermes-cli/src/main.rs"], "true"),
+            (&["docs/foo.rs"], "true"),
+            (&["website/Cargo.toml"], "true"),
+            (&["skills/productivity/google-workspace/SKILL.md"], "true"),
+            (&["README.md"], "true"),
+            (&["docs/parity/upstream-reference.txt"], "true"),
+            (
+                &["docs/architecture/documented-settings-exceptions.txt"],
+                "true",
+            ),
+            (&["website/docs/user-guide/cli.md"], "true"),
+            (&[".github/workflows/ci-ready.yml"], "true"),
+            (&["scripts/ci-linux-coverage.sh"], "true"),
+        ],
+    );
 }
 
 #[test]

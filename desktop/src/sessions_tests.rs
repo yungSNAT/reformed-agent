@@ -5,6 +5,7 @@ use serde_json::json;
 use crate::markdown::InlineNode;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::markdown::MarkdownBlock;
+use crate::markdown::render_markdown;
 use crate::rpc::GatewayNotification;
 
 use super::DEFAULT_SESSION_LIMIT;
@@ -95,6 +96,26 @@ fn parses_session_history_roles_and_sanitizes_markdown_blocks() {
 }
 
 #[test]
+fn a_persons_own_message_is_not_read_as_markdown() {
+    let typed = "x = 1\n# note\ny = a * b * c";
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "messages": [
+                { "role": "user", "content": typed },
+                { "role": "assistant", "content": typed }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let [mine, reply] = history.messages.as_slice() else {
+        panic!("both messages must be listed");
+    };
+    assert_eq!((mine.content.as_str(), mine.blocks.len()), (typed, 0));
+    assert_eq!((reply.content.as_str(), reply.blocks.len()), (typed, 3));
+}
+
+#[test]
 fn parses_submit_ack_and_setup_status_variants() {
     let ack = parse_submit_ack(
         "s1".to_owned(),
@@ -115,6 +136,47 @@ fn parses_submit_ack_and_setup_status_variants() {
         Some((false, "no_model".to_owned(), false))
     );
     assert_eq!(parse_setup_status(&json!({})), None);
+}
+
+#[test]
+fn a_running_chat_shows_the_messages_that_are_not_saved_yet() {
+    let long = "a".repeat(MAX_INPUT_BYTES + 1);
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "running": true,
+            "messages": [{ "id": "user-dup", "role": "user", "content": "saved" }],
+            "pending": [
+                { "status": "unknown", "admission_id": "a0", "text": "cut off" },
+                { "status": "started", "admission_id": "a9", "input_id": "dup", "text": "saved" },
+                { "status": "started", "admission_id": "a1", "input_id": "i1", "text": "*now*" },
+                { "status": "queued", "admission_id": "a2", "input_id": "", "text": long },
+                { "status": "queued", "admission_id": "", "input_id": "", "text": "blank id" },
+                { "status": "queued", "admission_id": "a3" },
+                { "status": "queued", "text": "no id" }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let shown: Vec<_> = history
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message.content.len()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("user-dup", 5),
+            ("user-i1", 5),
+            ("user-a2", MAX_INPUT_BYTES)
+        ]
+    );
+    let running = &history.messages[1];
+    assert_eq!(running.content, "*now*");
+    assert_eq!(running.role, MessageRole::User);
+    assert_eq!(running.status, MessageStatus::Complete);
+    assert!(running.blocks.is_empty(), "shown as it was typed");
+    assert_eq!(history.message_count, 1, "only saved messages count");
 }
 
 fn make_note(
@@ -169,6 +231,80 @@ fn streams_start_delta_and_complete_events() {
             ..
         }) if content == "Hi **world**"
     ));
+}
+
+#[test]
+fn a_finished_reply_keeps_what_the_model_wrote_before_its_tool_calls() {
+    let resent = "Chec\n\n[connection dropped mid tool-call; reconnecting...]\n\nChecking.";
+    for (deltas, last_part, expected) in [
+        (
+            ["Checking.", "\n\nFound it.\n"],
+            " Found it.",
+            "Checking.\n\nFound it.\n",
+        ),
+        (["Checking.", "\n\nFou"], "Found it.", "Found it."),
+        (
+            ["Checking.", "\n\nFound it."],
+            "   ",
+            "Checking.\n\nFound it.",
+        ),
+        ([resent, "\n\nFound it."], "Found it.", "Found it."),
+    ] {
+        let mut acc = StreamAccumulator::default();
+        for text in deltas {
+            let _ = acc.translate(&make_note(
+                "message.delta",
+                1,
+                Some("adm-1"),
+                json!({ "text": text }),
+            ));
+        }
+        let done = json!({ "status": "complete", "text": last_part });
+        let Some(StreamEvent::MessageComplete {
+            content, blocks, ..
+        }) = acc.translate(&make_note("message.complete", 2, Some("adm-1"), done))
+        else {
+            panic!("a finished reply must be forwarded");
+        };
+        assert_eq!(content, expected);
+        assert_eq!(blocks, render_markdown(expected).blocks);
+    }
+}
+
+#[test]
+fn a_reopened_chat_leaves_out_steps_that_only_called_tools() {
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "message_count": 7,
+            "messages": [
+                { "role": "user", "content": "q" },
+                { "role": "assistant", "content": "" },
+                { "role": "assistant", "content": " \n" },
+                { "role": "assistant", "content": "answer" },
+                { "role": "user", "content": "" },
+                { "role": "system", "content": "" },
+                { "role": "error", "content": " " }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let shown: Vec<_> = history
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message.content.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("msg-0", "q"),
+            ("msg-3", "answer"),
+            ("msg-4", ""),
+            ("msg-5", ""),
+            ("msg-6", " "),
+        ]
+    );
+    assert_eq!(history.message_count, 7);
 }
 
 #[test]
@@ -347,4 +483,124 @@ fn skips_active_turn_tracking_when_session_id_is_missing() {
             ..
         }) if session_id.is_empty() && message_id == "assistant-21"
     ));
+}
+
+fn tool_call(acc: &mut StreamAccumulator, note: &GatewayNotification) -> Option<serde_json::Value> {
+    acc.translate(note)
+        .map(|event| serde_json::to_value(event).expect("a stream event must serialise"))
+}
+
+#[test]
+fn a_tool_call_names_its_reply_from_the_admission_or_the_active_turn() {
+    let mut acc = StreamAccumulator::default();
+    let payload = json!({ "tool_id": "t-1", "name": "read_file", "context": "/tmp/a" });
+    let mut expected = json!({
+        "kind": "tool_call",
+        "session_id": "s1",
+        "message_id": "adm-1",
+        "tool_id": "t-1",
+        "name": "read_file",
+        "context": "/tmp/a",
+        "state": "running",
+        "result": ""
+    });
+
+    let admitted = make_note("tool.start", 1, Some("adm-1"), payload.clone());
+    assert_eq!(tool_call(&mut acc, &admitted), Some(expected.clone()));
+    let unnamed = make_note("tool.start", 2, None, payload);
+    assert_eq!(tool_call(&mut acc, &unnamed), None, "no reply is known");
+
+    let turn = json!({ "turn_id": "turn-1" });
+    let _ = acc.translate(&make_note("message.start", 3, None, turn));
+    expected["message_id"] = json!("turn-1");
+    assert_eq!(tool_call(&mut acc, &unnamed), Some(expected));
+
+    let _ = acc.translate(&make_note("message.complete", 4, None, json!({})));
+    assert_eq!(tool_call(&mut acc, &unnamed), None, "the turn has ended");
+}
+
+#[test]
+fn a_finished_tool_call_is_failed_only_when_it_reports_an_error() {
+    let mut acc = StreamAccumulator::default();
+    for (field, text, state) in [
+        ("summary", "3 lines", "done"),
+        ("summary", r#"{"errors":0}"#, "done"),
+        ("summary", r#"{"error":"","output":"ok"}"#, "done"),
+        ("summary", r#"{"content":"{\"error\":\"quoted\"}"}"#, "done"),
+        ("summary", r#"a log with "error":"text" in it"#, "done"),
+        ("summary", r#"{"error":"no such file"}"#, "failed"),
+        (
+            "summary",
+            r#"{"available_files":[],"error":"no such file","success":false}"#,
+            "failed",
+        ),
+        ("summary", "Error: the tool stopped", "failed"),
+        ("error", "stopped before it finished", "failed"),
+    ] {
+        let payload = json!({ "tool_id": "t-1", "name": "read_file", field: text });
+        let note = make_note("tool.complete", 1, Some("adm-1"), payload);
+        let event = tool_call(&mut acc, &note).expect("a finished call must be forwarded");
+        assert_eq!(event["state"], state, "{text}");
+        assert_eq!(event["result"], text);
+    }
+
+    let bare = json!({ "tool_id": "t-1" });
+    let note = make_note("tool.complete", 2, Some("adm-1"), bare);
+    let event = tool_call(&mut acc, &note).expect("a finish without a result must be forwarded");
+    assert_eq!(event["state"], "done");
+    assert_eq!(event["result"], "");
+}
+
+#[test]
+fn the_gateways_verdict_on_a_tool_call_outranks_its_text() {
+    let mut acc = StreamAccumulator::default();
+    for (is_error, text, state) in [
+        (json!(true), "The disk is full", "failed"),
+        (json!(true), r#"{"success":false}"#, "failed"),
+        (
+            json!(false),
+            "Error: is the first word of this file",
+            "done",
+        ),
+        (json!(null), "Error: the tool stopped", "failed"),
+        (json!("true"), "3 lines", "done"),
+    ] {
+        let payload = json!({ "tool_id": "t-1", "summary": text, "is_error": is_error });
+        let note = make_note("tool.complete", 1, Some("adm-1"), payload);
+        let event = tool_call(&mut acc, &note).expect("a finished call must be forwarded");
+        assert_eq!(event["state"], state, "{text}");
+        assert_eq!(event["result"], text);
+    }
+}
+
+#[test]
+fn drops_a_tool_call_without_an_id_and_bounds_long_text() {
+    let mut acc = StreamAccumulator::default();
+    for payload in [json!({ "name": "todo" }), json!({ "tool_id": "" })] {
+        let note = make_note("tool.start", 1, Some("adm-1"), payload);
+        assert_eq!(tool_call(&mut acc, &note), None);
+    }
+
+    // Each character takes 3 bytes, so every limit falls inside one.
+    let long = "\u{20ac}".repeat(2000);
+    let payload = json!({ "tool_id": long, "name": long, "context": long, "summary": long });
+    let note = make_note("tool.complete", 2, Some("adm-1"), payload);
+    let event = tool_call(&mut acc, &note).expect("a long call must be forwarded");
+    for (field, chars) in [
+        ("tool_id", 42),
+        ("name", 21),
+        ("context", 266),
+        ("result", 533),
+    ] {
+        assert_eq!(event[field], "\u{20ac}".repeat(chars), "{field}");
+    }
+
+    // The longest text the gateway sends arrives whole, even at 4 bytes a character.
+    let context = "\u{1f600}".repeat(200);
+    let summary = "\u{1f600}".repeat(400);
+    let payload = json!({ "tool_id": "t-1", "context": context, "summary": summary });
+    let note = make_note("tool.complete", 3, Some("adm-1"), payload);
+    let event = tool_call(&mut acc, &note).expect("the longest call must be forwarded");
+    assert_eq!(event["context"], context);
+    assert_eq!(event["result"], summary);
 }

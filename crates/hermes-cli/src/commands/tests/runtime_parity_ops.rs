@@ -170,8 +170,6 @@ fn test_debug_alias_maps_to_debug_dump() {
 #[test]
 fn test_upstream_compat_aliases_are_mapped() {
     assert_eq!(canonical_command("/topic"), "/title");
-    assert_eq!(canonical_command("/reload-skills"), "/reload-skills");
-    assert_eq!(canonical_command("/reload_skills"), "/reload-skills");
     assert_eq!(canonical_command("/swarms"), "/swarm");
     assert_eq!(canonical_command("/summary"), "/recap");
     assert_eq!(canonical_command("/whoami"), "/profile");
@@ -190,6 +188,20 @@ fn test_upstream_compat_aliases_are_mapped() {
     assert_eq!(canonical_command("/learning"), "/journey");
     assert_eq!(canonical_command("/memory-graph"), "/journey");
     assert_eq!(canonical_command("/rb"), "/runbook");
+}
+
+#[test]
+fn terminal_menus_offer_reload_with_its_subcommands_and_no_retired_name() {
+    let offered: Vec<_> = SLASH_COMMANDS
+        .iter()
+        .filter(|(name, _)| name.contains("reload"))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(offered, ["/reload"]);
+    assert_eq!(
+        autocomplete_contextual("/reload "),
+        ["/reload mcp ", "/reload skills "]
+    );
 }
 
 #[test]
@@ -1465,6 +1477,49 @@ async fn cli_sessions_delete_removes_the_conversation_from_the_store() {
 
     assert!(!sessions_dir.join(format!("{id}.json")).exists());
     assert!(store.load_session(id).expect("load").is_empty());
+}
+
+#[tokio::test]
+async fn cli_sessions_delete_removes_a_conversation_held_only_in_the_store() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempdir().expect("tempdir");
+    let _home_guard = TempHomeGuard::new(tmp.path());
+    let home = hermes_config::hermes_home();
+    let store = hermes_agent::SessionPersistence::new(&home);
+    let id = "3f0c3f0e-6b1e-4c35-9f2a-0d7c1f0a5b11";
+    let delete = |id: &str| {
+        handle_cli_sessions(CliSessionsOptions {
+            action: Some("delete".to_string()),
+            id: Some(id.to_string()),
+            older_than: None,
+            ..prune_options()
+        })
+    };
+    delete(id).await.expect("no store yet");
+    assert!(!store.db_path().exists(), "a lookup creates no database");
+
+    for saved in [id, "other"] {
+        let messages = [hermes_core::Message::user(format!("falcon {saved}"))];
+        store
+            .persist_session(saved, &messages, None, Some("telegram"), None, None)
+            .expect("persist");
+    }
+    delete("3f0c3f0e").await.expect("a prefix is not an exact ID");
+    assert_eq!(store.load_session(id).expect("load").len(), 1);
+
+    delete(id).await.expect("delete");
+
+    assert!(!store.has_session(id).expect("look up"));
+    assert!(store.has_session("other").expect("look up"));
+    let hits: Vec<String> = rusqlite::Connection::open(store.db_path())
+        .expect("open")
+        .prepare("SELECT session_id FROM messages_fts WHERE messages_fts MATCH 'falcon'")
+        .expect("select")
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("ids");
+    assert_eq!(hits, ["other"]);
 }
 
 #[tokio::test]

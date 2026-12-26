@@ -6,6 +6,10 @@ description: "Programmatic Python execution with RPC tool access — collapse mu
 
 # Code Execution (Programmatic Tool Calling)
 
+:::warning Withheld in this release
+The `execute_code` tool is not offered to the model and refuses every call, because it ran code without the approval checks that the `terminal` tool applies. No setting turns it back on. The agent uses the `terminal` tool instead. The rest of this page describes the tool for reference.
+:::
+
 The `execute_code` tool lets the agent write Python scripts that call Hermes tools programmatically, collapsing multi-step workflows into a single LLM turn. The script runs in a child process on the agent host, communicating with Hermes over a Unix domain socket RPC.
 
 ## How It Works
@@ -204,11 +208,9 @@ The child process runs with a **minimal environment**. API keys, tokens, and cre
 
 Environment variables containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, or `AUTH` in their names are excluded. Only safe system variables (`PATH`, `HOME`, `LANG`, `SHELL`, `PYTHONPATH`, `VIRTUAL_ENV`, etc.) are passed through.
 
-### Skill Environment Variable Passthrough
+### Environment Variable Passthrough
 
-When a skill declares `required_environment_variables` in its frontmatter, those variables are **automatically passed through** to both `execute_code` and `terminal` child processes after the skill is loaded. This lets skills use their declared API keys without weakening the security posture for arbitrary code.
-
-For non-skill use cases, you can explicitly allowlist variables in `config.yaml`:
+To pass a variable to child processes, including one that a skill declares, list it in `config.yaml`:
 
 ```yaml
 terminal:

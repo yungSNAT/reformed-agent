@@ -142,24 +142,25 @@ async fn run_doctor(
     }));
 
     let config_path = config_dir.join("config.yaml");
-    let config_yaml_ok = config_path.exists();
+    let config_yaml_exists = config_path.exists();
+    let config_problem = config_yaml_exists
+        .then(|| config_yaml_problem(&config_path))
+        .flatten();
     print!("config.yaml... ");
-    if config_yaml_ok {
-        println!("✓");
-    } else {
-        println!("✗ (run `reformed setup`)");
+    match &config_problem {
+        Some(problem) => println!("✗ ({problem})"),
+        None if config_yaml_exists => println!("✓"),
+        None => println!("✗ (run `reformed setup`)"),
     }
     checks.push(serde_json::json!({
         "name": "config_yaml",
-        "ok": config_yaml_ok,
+        "ok": config_yaml_exists && config_problem.is_none(),
+        "error": config_problem,
         "path": config_path.display().to_string()
     }));
 
     let env_path = config_dir.join(".env");
-    let project_env = std::env::current_dir()
-        .ok()
-        .map(|p| p.join(".env"))
-        .filter(|p| p.exists());
+    let project_env = hermes_config::loader::project_env_path(&config_dir);
     let env_ok = env_path.exists() || project_env.is_some();
     print!("~/.hermes/.env... ");
     if env_path.exists() {
@@ -191,7 +192,6 @@ async fn run_doctor(
     }));
 
     let env_file = config_dir.join(".env");
-    let project_env_file = std::env::current_dir().ok().map(|p| p.join(".env"));
     let has_key = |key: &str| -> bool {
         std::env::var(key)
             .ok()
@@ -199,7 +199,7 @@ async fn run_doctor(
             || read_env_key(&env_file, key)
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false)
-            || project_env_file
+            || project_env
                 .as_ref()
                 .and_then(|p| read_env_key(p, key))
                 .map(|v| !v.trim().is_empty())
@@ -303,36 +303,39 @@ async fn run_doctor(
     let mut loaded_config: Option<GatewayConfig> = None;
     println!("\nConfiguration:");
     print!("  Loading config... ");
-    match load_config(cli.config_dir.as_deref()) {
-        Ok(config) => {
-            println!("✓");
-            println!(
-                "  Model: {}",
-                config.model.as_deref().unwrap_or("(default)")
-            );
-            println!("  Max turns: {}", config.max_turns);
-            let platform_count = config.platforms.iter().filter(|(_, p)| p.enabled).count();
-            println!("  Enabled platforms: {}", platform_count);
-            loaded_config = Some(config.clone());
-            config_summary = serde_json::json!({
-                "loaded": true,
-                "model": config.model,
-                "max_turns": config.max_turns,
-                "enabled_platforms": platform_count,
-            });
-            checks.push(serde_json::json!({
-                "name": "config_load",
-                "ok": true
-            }));
+    let loaded = load_config(cli.config_dir.as_deref());
+    // The loader skips a broken config.yaml, or fails with an error that can quote it.
+    let load_error = match (&config_problem, &loaded) {
+        (Some(problem), _) if !hermes_config::loader::user_config_ignored() => {
+            Some(format!("config.yaml was not used: {problem}"))
         }
-        Err(e) => {
-            println!("✗ ({})", e);
-            checks.push(serde_json::json!({
-                "name": "config_load",
-                "ok": false,
-                "error": e.to_string()
-            }));
-        }
+        (_, Err(e)) => Some(e.to_string()),
+        (_, Ok(_)) => None,
+    };
+    match &load_error {
+        Some(error) => println!("✗ ({error})"),
+        None => println!("✓"),
+    }
+    checks.push(serde_json::json!({
+        "name": "config_load",
+        "ok": load_error.is_none(),
+        "error": load_error,
+    }));
+    if let Ok(config) = loaded {
+        println!(
+            "  Model: {}",
+            config.model.as_deref().unwrap_or("(default)")
+        );
+        println!("  Max turns: {}", config.max_turns);
+        let platform_count = config.platforms.iter().filter(|(_, p)| p.enabled).count();
+        println!("  Enabled platforms: {}", platform_count);
+        loaded_config = Some(config.clone());
+        config_summary = serde_json::json!({
+            "loaded": load_error.is_none(),
+            "model": config.model,
+            "max_turns": config.max_turns,
+            "enabled_platforms": platform_count,
+        });
     }
 
     println!("\nLocal backend endpoints:");
@@ -477,6 +480,146 @@ async fn run_doctor(
 
     println!("\nDone.");
     Ok(())
+}
+
+/// Why the loader cannot use the `config.yaml` at `path`, if it cannot. Parser messages can quote
+/// the file, which may hold secrets, so this gives only the kind of fault and its place.
+fn config_yaml_problem(path: &Path) -> Option<String> {
+    let error = hermes_config::loader::load_from_yaml(path).err()?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return Some(format!("cannot be read: {}", e.kind())),
+    };
+    let (kind, location) = match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+        Err(e) => ("not valid YAML", e.location()),
+        // The loader's own error has no place: take it from the same fault in the raw text.
+        Ok(_) => (
+            "a setting is not valid",
+            serde_yaml::from_str::<GatewayConfig>(&text)
+                .err()
+                .filter(|raw| {
+                    // The loader's error gives the key and expected type; anchor the key prefix and
+                    // expected suffix so another field whose name or value matches cannot claim the line.
+                    let raw = raw.to_string();
+                    matches!(&error, hermes_core::ConfigError::ParseError(message)
+                        if raw_error_matches_key_and_expected(&raw, message))
+                })
+                .and_then(|raw| raw.location()),
+        ),
+    };
+    Some(match location {
+        Some(at) => format!("{kind}: line {}, column {}", at.line(), at.column()),
+        None => kind.to_string(),
+    })
+}
+
+fn strip_trailing_location(raw: &str) -> &str {
+    let Some((head, tail)) = raw.rsplit_once(" at line ") else {
+        return raw;
+    };
+    let Some((line, col)) = tail.split_once(" column ") else {
+        return raw;
+    };
+    if [line, col].into_iter().all(|n| n.parse::<usize>().is_ok()) {
+        head
+    } else {
+        raw
+    }
+}
+
+fn is_root_expected_fault(text: &str) -> bool {
+    [
+        "invalid type: ",
+        "invalid value: ",
+        "invalid length ",
+        "unknown variant ",
+        "unknown field ",
+    ]
+    .into_iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
+fn raw_error_matches_key_and_expected(raw: &str, message: &str) -> bool {
+    let before_location = strip_trailing_location(raw);
+    if let Some(expected) = message.strip_prefix("expected ") {
+        return is_root_expected_fault(before_location)
+            && before_location
+                .rsplit_once(", expected ")
+                .is_some_and(|(_, raw_expected)| raw_expected == expected);
+    }
+    if let Some((key, expected)) = message.split_once(": expected ") {
+        return before_location
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .and_then(|rest| rest.rsplit_once(", expected "))
+            .is_some_and(|(_, raw_expected)| raw_expected == expected);
+    }
+    before_location == message
+}
+
+#[cfg(test)]
+mod doctor_route_error_match_tests {
+    use super::raw_error_matches_key_and_expected;
+
+    #[test]
+    fn anchors_key_prefix_and_expected_type() {
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line value\", expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line value\", expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line 1 column 2\", expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line 1 column 2\", expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "invalid type: string \"hello\", expected struct GatewayConfig at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "invalid type: sequence, expected struct GatewayConfig at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "model: invalid type: string \"x\", expected struct GatewayConfig at line 1 column 8",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "invalid type: string \"hello\", expected u32 at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "fallback_model: invalid type: string `model: expected u32`, expected string",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "mcp_servers[0]: missing field `name` at line 1 column 15",
+            "mcp_servers[0]: missing field `name`",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "fallback_model: invalid type: string `mcp_servers[0]: missing field `name``, expected string",
+            "mcp_servers[0]: missing field `name`",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected string at line 2 column 12",
+            "model: expected u32",
+        ));
+    }
 }
 
 async fn append_deep_doctor_checks(

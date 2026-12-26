@@ -212,8 +212,17 @@ pub fn render(frame: &mut Frame, app: &App, state: &mut TuiState, theme: &Theme)
     render_status(frame, app, state, status_area, &colors);
 }
 
-fn draw_frame_now(tui: &mut Tui, app: &App, state: &mut TuiState) -> Result<(), AgentError> {
+fn draw_frame_now(
+    tui: &mut Tui,
+    tab: &mut tab_status::TabStatus<Stdout>,
+    app: &App,
+    state: &mut TuiState,
+) -> Result<(), AgentError> {
     state.refresh_sticky_prompt(app);
+    tab.update(
+        state.processing,
+        state.modal.as_ref().map(|modal| &modal.kind),
+    );
     let active_theme = tui.theme().clone();
     tui.terminal
         .draw(|f| render(f, app, state, &active_theme))

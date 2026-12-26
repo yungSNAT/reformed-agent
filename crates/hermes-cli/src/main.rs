@@ -10,6 +10,7 @@ use base64::Engine as _;
 use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::{generate, Shell as CompletionShell};
+use hermes_agent::local_policy::config_for_home;
 use hermes_agent::provider_profiles;
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::{leading_system_prompt_for_persist, AgentCallbacks, AgentLoop};
@@ -48,8 +49,8 @@ use hermes_cli::cli::{
     KanbanArgs, LoginArgs, LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs,
     ModelArgs, PairingArgs, PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs,
     RotateProvenanceKeyArgs, RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs,
-    SessionsArgs, SetupArgs, SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs,
-    UpArgs, UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
+    SessionsArgs, SetupArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs,
+    UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
 use hermes_cli::commands::render_qr_to_terminal;
 use hermes_cli::config_env::hydrate_env_from_config;
@@ -64,7 +65,7 @@ use hermes_cli::runtime_tool_wiring::{
     wire_cron_scheduler_backend, wire_gateway_clarify_backend, wire_gateway_messaging_backend,
 };
 use hermes_cli::terminal_backend::build_terminal_backend;
-use hermes_cli::{try_open_url, App};
+use hermes_cli::App;
 use hermes_cli_ui::tool_preview::{
     build_gateway_tool_progress_message_with_labels, build_tool_label_from_value, tool_emoji,
 };
@@ -73,8 +74,8 @@ use hermes_config::{
     state_dir, user_config_field_display, validate_config, GatewayConfig, PlatformConfig,
     UnauthorizedDmBehavior,
 };
-use hermes_core::AgentError;
 use hermes_core::ParseMode;
+use hermes_core::{redact_url_origin, AgentError};
 use hermes_core::{MessageRole, StreamChunk};
 use hermes_cron::{
     cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
@@ -84,6 +85,7 @@ use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-telegram",
     feature = "gateway-webhook",
@@ -107,8 +109,12 @@ use hermes_gateway::platforms::discord::{
 use hermes_gateway::platforms::email::{EmailAdapter, EmailConfig};
 #[cfg(feature = "gateway-feishu")]
 use hermes_gateway::platforms::feishu::{FeishuAdapter, FeishuConfig};
+#[cfg(feature = "gateway-google-chat")]
+use hermes_gateway::platforms::google_chat::{GoogleChatAdapter, GoogleChatConfig};
 #[cfg(feature = "gateway-homeassistant")]
 use hermes_gateway::platforms::homeassistant::{HomeAssistantAdapter, HomeAssistantConfig};
+#[cfg(feature = "gateway-irc")]
+use hermes_gateway::platforms::irc::{IrcAdapter, IrcConfig};
 #[cfg(feature = "gateway-matrix")]
 use hermes_gateway::platforms::matrix::{MatrixAdapter, MatrixConfig};
 #[cfg(feature = "gateway-mattermost")]
@@ -137,6 +143,8 @@ use hermes_gateway::platforms::wecom_callback::{
 use hermes_gateway::platforms::weixin::{WeChatAdapter, WeixinConfig};
 #[cfg(feature = "gateway-whatsapp")]
 use hermes_gateway::platforms::whatsapp::{WhatsAppAdapter, WhatsAppConfig};
+#[cfg(feature = "gateway-whatsapp-cloud")]
+use hermes_gateway::platforms::whatsapp_cloud::{WhatsAppCloudAdapter, WhatsAppCloudConfig};
 use hermes_gateway::tool_backends::ClarifyDispatcher;
 use hermes_gateway::{
     ActiveSessionControl, DmManager, Gateway, GatewayRuntimeContext, SessionManager,
@@ -156,6 +164,7 @@ use tokio::sync::broadcast;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
+    feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-webhook",
     feature = "gateway-wecom-callback",
@@ -186,8 +195,12 @@ include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
 #[path = "main/config_cmd.rs"]
 mod config_cmd;
+#[path = "main/cron_inbox.rs"]
+mod cron_inbox;
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(test)]
+mod test_home_guard;
 
 #[cfg(test)]
 mod test_subprocess_helpers {

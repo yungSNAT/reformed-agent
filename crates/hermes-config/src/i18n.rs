@@ -12,32 +12,26 @@ use std::fmt::{Display, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
+use flate2::read::DeflateDecoder;
+
 /// The language every lookup falls back to.
 const DEFAULT_LANGUAGE: &str = "en";
 
 /// A named value for a `{name}` placeholder.
 pub type Arg<'a> = (&'a str, &'a dyn Display);
 
-/// Upstream's `locales/<lang>.yaml`, embedded unchanged (`locales/README.md`).
-const BUNDLED: [(&str, &str); 17] = [
-    ("af", include_str!("../locales/af.yaml")),
-    ("ar", include_str!("../locales/ar.yaml")),
-    ("de", include_str!("../locales/de.yaml")),
-    ("en", include_str!("../locales/en.yaml")),
-    ("es", include_str!("../locales/es.yaml")),
-    ("fr", include_str!("../locales/fr.yaml")),
-    ("ga", include_str!("../locales/ga.yaml")),
-    ("hu", include_str!("../locales/hu.yaml")),
-    ("it", include_str!("../locales/it.yaml")),
-    ("ja", include_str!("../locales/ja.yaml")),
-    ("ko", include_str!("../locales/ko.yaml")),
-    ("pt", include_str!("../locales/pt.yaml")),
-    ("ru", include_str!("../locales/ru.yaml")),
-    ("tr", include_str!("../locales/tr.yaml")),
-    ("uk", include_str!("../locales/uk.yaml")),
-    ("zh", include_str!("../locales/zh.yaml")),
-    ("zh-hant", include_str!("../locales/zh-hant.yaml")),
-];
+include!(concat!(env!("OUT_DIR"), "/bundled_locales.rs"));
+
+/// Inflates a raw-deflate bundled locale payload into UTF-8 YAML text.
+fn decode_bundled(bytes: &[u8]) -> Option<String> {
+    use std::io::Read as _;
+
+    let mut out = String::new();
+    DeflateDecoder::new(bytes)
+        .read_to_string(&mut out)
+        .ok()
+        .map(|_| out)
+}
 
 /// Natural names and regional tags for the bundled ids (upstream `_LANGUAGE_ALIASES`).
 const ALIASES: &[(&str, &str)] = &[
@@ -198,7 +192,7 @@ fn is_language_id(id: &str) -> bool {
 }
 
 fn supports(home: &Path, id: &str) -> bool {
-    BUNDLED.iter().any(|(bundled, _)| *bundled == id)
+    BUNDLED_COMPRESSED.iter().any(|(bundled, _)| *bundled == id)
         || (!crate::user_config_ignored() && overlay_languages(home).contains(id))
 }
 
@@ -255,10 +249,11 @@ fn catalog(home: Option<&Path>, lang: &str) -> Catalog {
     slot.get_or_init(|| {
         Arc::new(match home {
             Some(home) => overlay(home, lang),
-            None => BUNDLED
+            None => BUNDLED_COMPRESSED
                 .iter()
                 .find(|(id, _)| *id == lang)
-                .and_then(|(_, text)| parse_catalog(text).ok())
+                .and_then(|(_, bytes)| decode_bundled(bytes))
+                .and_then(|text| parse_catalog(&text).ok())
                 .unwrap_or_default(),
         })
     })
@@ -442,4 +437,4 @@ fn fill(text: &str, args: &[Arg]) -> Result<String, String> {
 
 #[cfg(test)]
 #[path = "i18n_tests.rs"]
-mod tests;
+pub(crate) mod tests;

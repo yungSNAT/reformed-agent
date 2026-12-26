@@ -24,13 +24,15 @@ use hermes_intelligence::anthropic_adapter::{
 };
 use hermes_intelligence::supports_vision;
 
-use crate::sse_buffer::SseEvents;
+use crate::sse_buffer::{read_bounded_error_body, SseEvents, MAX_ERROR_BODY_BYTES};
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
+    LlmResponse, Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta,
+    ToolSchema, UsageStats,
 };
 
+use crate::agent_loop::cut_reply::asks_for_rest;
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
@@ -38,6 +40,7 @@ use crate::tool_call_args::arguments_value_to_string;
 
 mod redirect_guard;
 mod strict_tool_call;
+mod think_scrubber;
 pub(crate) use redirect_guard::{format_reqwest_error, CROSS_ORIGIN_REDIRECT_ERR_LOWER};
 
 struct ChatRequestParams<'a> {
@@ -100,8 +103,11 @@ pub enum HttpTransportPolicy {
     /// Disable HTTP redirects and environment proxies (direct-endpoint isolation).
     NoRedirectNoProxy,
     /// Enforce local-only loopback transport: disable HTTP redirects, disable environment proxies,
-    /// and pin `localhost` resolution to `127.0.0.1`.
+    /// and pin `localhost` resolution to `127.0.0.1`. A model that Ollama runs in its cloud is
+    /// refused.
     LocalOnly,
+    /// The transport of `LocalOnly` where the cloud is allowed, so that every model may be asked.
+    Loopback,
 }
 
 pub(crate) fn build_same_origin_provider_http_client(request_timeout: Option<Duration>) -> Client {
@@ -137,7 +143,7 @@ pub(crate) fn build_provider_http_client_with_policy(
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy();
         }
-        HttpTransportPolicy::LocalOnly => {
+        HttpTransportPolicy::LocalOnly | HttpTransportPolicy::Loopback => {
             builder = builder
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
@@ -145,6 +151,23 @@ pub(crate) fn build_provider_http_client_with_policy(
         }
     }
     build_restricted_http_client(builder)
+}
+
+/// Refuses `body` when its model is one that Ollama runs in its cloud and `policy` keeps the call on
+/// this computer. The local Ollama would pass the conversation on.
+fn refuse_ollama_cloud_model(policy: HttpTransportPolicy, body: &Value) -> Result<(), AgentError> {
+    let model = body.get("model").and_then(Value::as_str).unwrap_or("");
+    if policy != HttpTransportPolicy::LocalOnly
+        || !hermes_config::safety::is_ollama_cloud_model(model)
+    {
+        return Ok(());
+    }
+    Err(AgentError::Config(format!(
+        "Cloud escalation blocked for model '{}': Ollama runs this model in its cloud, which is not \
+         allowed here (cloud_escalation=never), so nothing was sent. Choose a model that runs on \
+         this computer.",
+        model.trim()
+    )))
 }
 
 fn provider_http_client_builder(
@@ -156,6 +179,22 @@ fn provider_http_client_builder(
         builder = builder.timeout(timeout);
     }
     builder
+}
+
+pub(crate) fn cached_provider_http_client(
+    slot: &Mutex<Option<Client>>,
+    request_timeout: Option<Duration>,
+    policy: HttpTransportPolicy,
+) -> Client {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get_or_insert_with(|| {
+            build_provider_http_client_with_policy(request_timeout, policy)
+                .expect("provider HTTP client")
+        })
+        .clone()
 }
 
 #[cfg(test)]
@@ -211,17 +250,24 @@ pub fn openai_codex_provider_with_timeout(
         .with_model(model)
         .with_base_url(base_url.as_str())
         .with_optional_request_timeout_seconds(request_timeout_seconds);
-    if is_codex_cloudflare_base_url(base_url.as_str()) {
+    if is_chatgpt_codex_base_url(base_url.as_str()) {
         provider = provider.with_headers(codex_cloudflare_headers(Some(api_key.as_str())));
     }
     provider
 }
 
-fn is_codex_cloudflare_base_url(base_url: &str) -> bool {
-    base_url
-        .trim()
-        .to_ascii_lowercase()
-        .contains("chatgpt.com/backend-api/codex")
+pub(crate) fn is_chatgpt_codex_base_url(base_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if !host.eq_ignore_ascii_case("chatgpt.com") {
+        return false;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    path == "/backend-api/codex" || path.starts_with("/backend-api/codex/")
 }
 
 pub fn codex_chatgpt_account_id(token: &str) -> Option<String> {
@@ -265,8 +311,13 @@ pub fn resolve_openai_chatgpt_dynamic_wire_model(requested_model: &str, api_key:
 }
 
 fn is_native_openai_base_url(base_url: &str) -> bool {
-    let base_url = base_url.trim().to_ascii_lowercase();
-    base_url.contains("api.openai.com") || base_url.contains("chatgpt.com/backend-api/codex")
+    if is_chatgpt_codex_base_url(base_url) {
+        return true;
+    }
+    url::Url::parse(base_url.trim())
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+        .is_some_and(|host| host.eq_ignore_ascii_case("api.openai.com"))
 }
 
 fn resolve_openai_compatible_dynamic_wire_model(
@@ -407,6 +458,15 @@ mod codex_redirect_tests;
 
 #[cfg(test)]
 mod forwarding_tests;
+
+#[cfg(test)]
+mod error_masking_tests;
+
+#[cfg(test)]
+mod native_url_tests;
+
+#[cfg(test)]
+mod ollama_cloud_tests;
 
 #[cfg(test)]
 mod coverage_extra {

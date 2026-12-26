@@ -43,39 +43,71 @@ where
     Arc::new(move |text| Box::pin(send(text)))
 }
 
-/// Revocable permission scope and spend shared by the turns of one gateway session generation.
-#[derive(Clone, Default)]
+/// Revocable permission scope, spend and conversation ID shared by the turns of one gateway
+/// session generation.
+#[derive(Clone)]
 pub struct SessionGeneration {
-    retired: Arc<Mutex<bool>>,
+    state: Arc<GenerationState>,
+}
+
+struct GenerationState {
+    /// Names this conversation in the session store.
+    conversation_id: String,
+    retired: Mutex<bool>,
     /// US dollars spent by this generation's turns.
-    spent_usd: Arc<Mutex<f64>>,
+    spent_usd: Mutex<f64>,
+}
+
+impl Default for SessionGeneration {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(GenerationState {
+                conversation_id: uuid::Uuid::new_v4().to_string(),
+                retired: Mutex::default(),
+                spent_usd: Mutex::default(),
+            }),
+        }
+    }
 }
 
 impl SessionGeneration {
+    /// The ID shared by every turn of this conversation; a reset starts another.
+    pub fn conversation_id(&self) -> &str {
+        &self.state.conversation_id
+    }
+
     /// Revoke the old scope before clearing session permission state.
     pub fn retire(&self) {
-        *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *self.state.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
     /// Whether this generation has been retired by a session reset or expiry.
     pub fn is_retired(&self) -> bool {
-        *self.retired.lock().unwrap_or_else(|e| e.into_inner())
+        *self.state.retired.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
-        let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
+        let retired = self.state.retired.lock().unwrap_or_else(|e| e.into_inner());
         (!*retired).then(action)
     }
 
     /// What this generation's turns have spent, in US dollars.
     pub fn spent_usd(&self) -> f64 {
-        *self.spent_usd.lock().unwrap_or_else(|e| e.into_inner())
+        *self
+            .state
+            .spent_usd
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Count one turn's spend; negative or non-finite values count as nothing.
     pub fn add_spent_usd(&self, usd: f64) {
-        if usd.is_finite() && usd > 0.0 {
-            *self.spent_usd.lock().unwrap_or_else(|e| e.into_inner()) += usd;
+        if usd.is_finite() {
+            *self
+                .state
+                .spent_usd
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) += usd.max(0.0);
         }
     }
 }
@@ -84,7 +116,10 @@ impl std::fmt::Debug for SessionGeneration {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionGeneration")
             // `try_lock`: `while_current` holds the flag whilst its action runs.
-            .field("retired", &self.retired.try_lock().map(|flag| *flag).ok())
+            .field(
+                "retired",
+                &self.state.retired.try_lock().map(|flag| *flag).ok(),
+            )
             .field("spent_usd", &self.spent_usd())
             .finish()
     }
@@ -92,7 +127,7 @@ impl std::fmt::Debug for SessionGeneration {
 
 impl PartialEq for SessionGeneration {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.retired, &other.retired)
+        Arc::ptr_eq(&self.state, &other.state)
     }
 }
 
@@ -119,6 +154,8 @@ pub enum Resolution {
 struct Request {
     id: u64,
     user_id: String,
+    /// The tool that asked, by its own name: the model chooses `params`.
+    tool: &'static str,
     params: Value,
     at: Instant,
 }
@@ -143,27 +180,62 @@ fn refusal(reason: &str, command: &str) -> String {
     )
 }
 
-/// Decides a terminal call that needs confirmation. `Ok` consumes the
-/// session's grant for exactly these parameters. Otherwise the call is
-/// refused with the returned message; when the command can be shown in full
-/// and the user is told, it becomes the session's pending request.
+/// Decides a `terminal` call that needs confirmation, as `authorise_tool` does for any tool.
 pub async fn authorise(
     binding: &GatewayApprovalBinding,
     command: &str,
     params: &Value,
 ) -> Result<(), String> {
-    authorise_at(binding, command, params, Instant::now()).await
+    authorise_tool(binding, "terminal", command, params).await
+}
+
+/// Decides a call of `tool` that needs confirmation. `Ok` consumes the
+/// session's grant for exactly this tool and these parameters. Otherwise the
+/// call is refused with the returned message, which names only `command`; when
+/// the `command` in `params` can be shown in full and the user is told, it
+/// becomes the session's pending request.
+pub(crate) async fn authorise_tool(
+    binding: &GatewayApprovalBinding,
+    tool: &'static str,
+    command: &str,
+    params: &Value,
+) -> Result<(), String> {
+    authorise_tool_exact(binding, tool, command, params, params).await
+}
+
+/// As [`authorise_tool`], but displays `display_params` whilst binding the
+/// pending request and one-shot grant to `exact_params`.
+pub(crate) async fn authorise_tool_exact(
+    binding: &GatewayApprovalBinding,
+    tool: &'static str,
+    command: &str,
+    display_params: &Value,
+    exact_params: &Value,
+) -> Result<(), String> {
+    authorise_at(
+        binding,
+        tool,
+        command,
+        display_params,
+        exact_params,
+        Instant::now(),
+    )
+    .await
 }
 
 async fn authorise_at(
     binding: &GatewayApprovalBinding,
+    tool: &'static str,
     command: &str,
-    params: &Value,
+    display_params: &Value,
+    exact_params: &Value,
     now: Instant,
 ) -> Result<(), String> {
     let result = binding
         .generation
-        .while_current(|| consume_or_reserve(binding, command, params, now))
+        .while_current(|| {
+            consume_or_reserve(binding, tool, command, display_params, exact_params, now)
+        })
         .ok_or_else(|| refusal("the conversation has ended", command))?;
     let Some((id, prompt)) = result? else {
         return Ok(());
@@ -196,8 +268,10 @@ async fn authorise_at(
 /// the prompt to send once the request is pending.
 fn consume_or_reserve(
     binding: &GatewayApprovalBinding,
+    tool: &'static str,
     command: &str,
-    params: &Value,
+    display_params: &Value,
+    exact_params: &Value,
     now: Instant,
 ) -> Result<Option<(u64, String)>, String> {
     let mut guard = state();
@@ -207,7 +281,9 @@ fn consume_or_reserve(
         .grants
         .get(key)
         .filter(|grant| now.duration_since(grant.at) < GRANT_TTL);
-    if live_grant.is_some_and(|grant| grant.user_id == binding.user_id && grant.params == *params) {
+    if live_grant.is_some_and(|grant| {
+        grant.user_id == binding.user_id && grant.tool == tool && grant.params == *exact_params
+    }) {
         state.grants.remove(key);
         return Ok(None);
     }
@@ -217,7 +293,7 @@ fn consume_or_reserve(
             command,
         ));
     }
-    let Some(prompt) = approval_prompt(command, params) else {
+    let Some(prompt) = approval_prompt(display_params) else {
         return Err(refusal(
             "it cannot be shown to the user exactly as it would run",
             command,
@@ -239,21 +315,23 @@ fn consume_or_reserve(
         Request {
             id,
             user_id: binding.user_id.clone(),
-            params: params.clone(),
+            tool,
+            params: exact_params.clone(),
             at: now,
         },
     );
     Ok(Some((id, prompt)))
 }
 
-/// The text the user approves: the whole command in one code block and every
+/// The text the user approves: the `command` in one code block and every
 /// other parameter the grant is bound to in another, which the command cannot
 /// reach since it holds no backticks. `None` when the user might not see
 /// exactly what runs: the text would be cut or redacted, or a chat client
 /// could render it differently.
-fn approval_prompt(command: &str, params: &Value) -> Option<String> {
+fn approval_prompt(params: &Value) -> Option<String> {
     let mut others = params.as_object()?.clone();
-    others.remove("command");
+    let command = others.remove("command")?;
+    let command = command.as_str()?;
     let others = (!others.is_empty()).then(|| Value::Object(others).to_string());
     let shown = [Some(command), others.as_deref()];
     if shown
@@ -653,19 +731,24 @@ mod tests {
         let params = rm("/tmp/h");
         let start = Instant::now();
 
-        let _ = authorise_at(&alice, "rm -rf /tmp/h", &params, start).await;
+        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, &params, start).await;
         assert_eq!(
             approve_at("t:expiry", "alice", start + PENDING_TTL),
             Resolution::NothingPending
         );
 
-        let _ = authorise_at(&alice, "rm -rf /tmp/h", &params, start).await;
+        let _ = authorise_at(&alice, "terminal", "rm -rf /tmp/h", &params, &params, start).await;
         assert_eq!(approve_at("t:expiry", "alice", start), Resolution::Resolved);
-        assert!(
-            authorise_at(&alice, "rm -rf /tmp/h", &params, start + GRANT_TTL)
-                .await
-                .is_err()
-        );
+        assert!(authorise_at(
+            &alice,
+            "terminal",
+            "rm -rf /tmp/h",
+            &params,
+            &params,
+            start + GRANT_TTL
+        )
+        .await
+        .is_err());
         clear("t:expiry");
         assert_eq!(approve("t:expiry", "alice"), Resolution::NothingPending);
     }
@@ -705,6 +788,19 @@ mod tests {
         assert_eq!(generation.spent_usd(), 0.75);
         assert_eq!(SessionGeneration::default().spent_usd(), 0.0);
         assert!(format!("{generation:?}").contains("SessionGeneration"));
+    }
+
+    #[test]
+    fn each_generation_names_one_conversation() {
+        let generation = SessionGeneration::default();
+        let turn = generation.clone();
+        assert_eq!(turn, generation);
+        assert_ne!(SessionGeneration::default(), generation);
+        assert_eq!(turn.conversation_id(), generation.conversation_id());
+        assert_ne!(
+            SessionGeneration::default().conversation_id(),
+            generation.conversation_id()
+        );
     }
 
     #[tokio::test]

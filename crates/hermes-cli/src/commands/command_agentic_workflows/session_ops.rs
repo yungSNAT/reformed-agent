@@ -262,27 +262,9 @@ async fn handle_integrations_command(
         "n/a".to_string()
     };
 
-    let memory_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
-        .ok()
-        .or_else(|| std::env::var("MEMMCP_ORCHESTRATOR_URL").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:8075".to_string());
-    let health_url = format!("{}/health", memory_url.trim_end_matches('/'));
-    let probe_res: Result<reqwest::Response, reqwest::Error> = async {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build()?;
-        client.get(&health_url).send().await
-    }
-    .await;
-    let memory_probe = match probe_res {
-        Ok(resp) if resp.status().is_success() => format!("PASS ({})", health_url),
-        Ok(resp) => format!("WARN ({} status={})", health_url, resp.status()),
-        Err(err) => format!(
-            "WARN ({} error={})",
-            health_url,
-            truncate_chars(&err.to_string(), 96)
-        ),
-    };
+    let memory = probe_memory_health().await;
+    let memory_verdict = if memory.healthy { "PASS" } else { "WARN" };
+    let memory_probe = format!("{memory_verdict} ({})", memory.detail);
 
     let tools_count = app.tool_registry.list_tools().len();
     let plugins_count = discover_plugin_surface(true).len();
@@ -323,7 +305,7 @@ async fn handle_integrations_command(
                 "plugins": plugins_count,
                 "toolsets": app.config.platform_toolsets.len(),
                 "registered_tools": tools_count,
-                "contextlattice_url": memory_url,
+                "contextlattice_url": memory.base_url,
                 "memory_probe": memory_probe,
             }
         });
@@ -393,7 +375,7 @@ async fn handle_integrations_command(
 
     if action == "status" || action == "all" || action == "memory" {
         out.push_str("Memory panel\n------------\n");
-        let _ = writeln!(out, "contextlattice_url: {}", memory_url);
+        let _ = writeln!(out, "contextlattice_url: {}", memory.base_url);
         let _ = writeln!(out, "probe: {}", memory_probe);
         let _ = writeln!(out, "registered_tools: {}", tools_count);
         out.push('\n');
@@ -980,6 +962,7 @@ fn handle_mouse_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
 }
 
 include!("session_ops/catalog_readiness_walkthrough.rs");
+include!("session_ops/memory_health_probe.rs");
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_ops_coverage_gen.rs"]

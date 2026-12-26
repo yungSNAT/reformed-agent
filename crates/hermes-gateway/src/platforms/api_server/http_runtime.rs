@@ -11,7 +11,7 @@ async fn write_json(
 
 async fn handle_connection(
     stream: tokio::net::TcpStream,
-    _peer: SocketAddr,
+    peer: SocketAddr,
     runtime: ApiServerRuntime,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio::io::AsyncWriteExt;
@@ -41,6 +41,19 @@ async fn handle_connection(
                 &mut writer,
                 HTTP_UNAUTHORIZED,
                 &api_error("Unauthorized", "auth_error", 401),
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+
+    if runtime.auth_token.is_none() && !chronos_fire_route {
+        if let Some(header) = origin_guard::refused_header(&header_text) {
+            warn!(peer = %peer, header, "Refusing API request without an auth token; set platforms.api_server.auth_token in config.yaml to let in a client that can send it as a Bearer token");
+            write_json(
+                &mut writer,
+                peer_owner::HTTP_FORBIDDEN,
+                &api_error(origin_guard::refusal_message(header), "auth_error", 403),
             )
             .await?;
             return Ok(());
@@ -211,20 +224,13 @@ async fn handle_connection(
         }
         ("GET", _) if parse_run_events_path(path).is_some() => {
             let run_id = parse_run_events_path(path).expect("guard checked path");
-            let record = wait_for_run_event_snapshot(runtime.run_store.clone(), run_id).await;
-            if let Some(record) = record {
-                let header = sse_http_header();
-                writer.write_all(header.as_bytes()).await?;
-                let data = run_events_sse_body(&record);
-                writer.write_all(data.as_bytes()).await?;
-            } else {
-                write_json(
-                    &mut writer,
-                    HTTP_NOT_FOUND,
-                    &api_error("Run not found", "not_found", 404),
-                )
-                .await?;
-            }
+            handle_get_run_events(
+                &mut writer,
+                &runtime,
+                run_id,
+                req.headers.single("last-event-id"),
+            )
+            .await?;
         }
         ("GET", _) if parse_get_run_path(path).is_some() => {
             let run_id = parse_get_run_path(path).expect("guard checked path");

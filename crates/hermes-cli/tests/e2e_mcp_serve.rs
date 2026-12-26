@@ -1,6 +1,6 @@
 //! `reformed mcp serve` lists each built-in tool with the MCP behaviour hints
 //! its code supports. The server runs over stdio with an empty, isolated home
-//! and no inherited environment; no tool is called.
+//! and no inherited environment; the only tools called are withheld ones.
 
 #[path = "support/isolated_hermes.rs"]
 mod support;
@@ -19,7 +19,8 @@ const HINTS: [&str; 4] = [
     "openWorldHint",
 ];
 
-async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
+/// The `result` of each request, sent in turn to one server.
+async fn call_server(sandbox: &std::path::Path, requests: &[(&str, Value)]) -> Vec<Value> {
     let mut child = support::isolated_hermes(sandbox)
         .args(["mcp", "serve"])
         .stdin(Stdio::piped())
@@ -29,16 +30,19 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
         .expect("start reformed mcp serve");
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut reply = Value::Null;
-    for message in [
-        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    let mut messages = vec![
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
             "clientInfo": {"name": "hint-check", "version": "0"}
         }}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
-    ] {
+    ];
+    messages.extend(requests.iter().zip(1..).map(|((method, params), id)| {
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    }));
+    let mut results = Vec::new();
+    for message in messages {
         stdin
             .write_all(format!("{message}\n").as_bytes())
             .await
@@ -50,16 +54,28 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
                 .expect("MCP response timed out")
                 .unwrap()
                 .expect("server ended");
-            reply = serde_json::from_str(&line).expect("JSON-RPC response");
+            let reply: Value = serde_json::from_str(&line).expect("JSON-RPC response");
             assert_eq!(&reply["id"], id);
-            if id == 1 {
+            if id == 0 {
                 assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
+            } else {
+                assert!(reply["result"].is_object(), "{reply}");
+                results.push(reply["result"].clone());
             }
         }
     }
     drop(stdin);
-    let _ = child.kill().await;
-    reply["result"]["tools"]
+    // EOF ends the stdio server. Let it finish writing its coverage profile.
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait())
+        .await
+        .expect("MCP server did not exit after EOF")
+        .expect("wait for MCP server");
+    assert!(status.success(), "MCP server exited with {status}");
+    results
+}
+
+async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
+    call_server(sandbox, &[("tools/list", json!({}))]).await[0]["tools"]
         .as_array()
         .expect("tools/list result")
         .clone()
@@ -219,6 +235,22 @@ fn assert_every_tool_carries_all_four_hints(tools: &[Value]) {
         }
     }
     assert!(tools.len() >= 20, "only {} tools listed", tools.len());
+}
+
+#[tokio::test]
+async fn mcp_serve_neither_lists_nor_runs_withheld_tools() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let tools = list_tools(sandbox.path()).await;
+    let calls = hermes_tools::WITHHELD_TOOLS.map(|name| {
+        assert!(!tools.iter().any(|tool| tool["name"] == name), "{name}");
+        let arguments = json!({"action": "run", "language": "bash", "code": "echo ran"});
+        ("tools/call", json!({"name": name, "arguments": arguments}))
+    });
+    for result in call_server(sandbox.path(), &calls).await {
+        assert_eq!(result["isError"], true, "{result}");
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains("withheld in this release"), "{text}");
+    }
 }
 
 #[tokio::test]

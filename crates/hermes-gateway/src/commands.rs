@@ -48,8 +48,6 @@ pub enum GatewayCommandResult {
     ToggleYolo(String),
     /// Mute or unmute this chat (`/mute [duration]`).
     Mute(String),
-    /// Set the home/working directory.
-    SetHome { path: String, reply: String },
     /// Show the current session title.
     ShowTitle,
     /// Set or clear the current session title.
@@ -256,12 +254,6 @@ pub fn all_commands() -> Vec<CommandInfo> {
             usage: "/yolo",
         },
         CommandInfo {
-            name: "/sethome",
-            aliases: &[],
-            description: "Set the working directory",
-            usage: "/sethome <path>",
-        },
-        CommandInfo {
             name: "/status",
             aliases: &[],
             description: "Show current status",
@@ -316,16 +308,10 @@ pub fn all_commands() -> Vec<CommandInfo> {
             usage: "/deny <user_id>",
         },
         CommandInfo {
-            name: "/reload_mcp",
-            aliases: &["/mcp_reload"],
-            description: "Reload MCP tool/server registrations",
-            usage: "/reload_mcp",
-        },
-        CommandInfo {
-            name: "/reload-skills",
-            aliases: &["/reload_skills"],
-            description: "Refresh installed skill slash command inventory",
-            usage: "/reload-skills",
+            name: "/reload",
+            aliases: &[],
+            description: "Request an MCP reload (mcp) or rescan installed skills (skills)",
+            usage: "/reload <mcp|skills>",
         },
         CommandInfo {
             name: "/provider",
@@ -518,10 +504,37 @@ pub fn canonical_command_name(raw: &str) -> Option<String> {
     Some(token.to_ascii_lowercase().replace('-', "_"))
 }
 
+/// Retired name (hyphen spelling) -> the invocation that replaced it. A retired
+/// name runs nothing in the CLI or a chat; it answers [`retired_command_notice`].
+const RETIRED_COMMANDS: &[(&str, &str)] = &[
+    ("reload-mcp", "reload mcp"),
+    ("mcp-reload", "reload mcp"),
+    ("reload-skills", "reload skills"),
+];
+
+/// Usage line for `/reload` without a known subcommand.
+pub const RELOAD_USAGE: &str = "Usage: /reload <mcp|skills>\n\
+/reload mcp: Record a reload request without reconnecting servers\n\
+/reload skills: Rescan the skills directory for newly installed or removed skills";
+
+/// The one line that answers a retired command name, else None.
+pub fn retired_command_notice(raw: &str) -> Option<String> {
+    let name = canonical_command_name(raw)?.replace('_', "-");
+    RETIRED_COMMANDS
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map(|(old, new)| format!("`/{old}` is now `/{new}`."))
+}
+
+/// True for a registered command or alias, and for a retired name (answered
+/// with its rename notice).
 pub fn is_registered_command_name(raw: &str) -> bool {
     let Some(name) = canonical_command_name(raw) else {
         return false;
     };
+    if retired_command_notice(raw).is_some() {
+        return true;
+    }
     all_commands().into_iter().any(|info| {
         canonical_command_name(info.name).as_deref() == Some(name.as_str())
             || info
@@ -585,7 +598,7 @@ Body section order (omit a section only if it genuinely has no content):
 8. "## Verification" - one command/check that proves the skill worked.
 
 Hermes-tool framing:
-- Reference Hermes tools by name: `terminal`, `read_file`, `write_file`, `search_files`, `patch`, `web_extract`, `web_search`, `vision_analyze`, `browser_navigate`, `delegate_task`, `image_generate`, `text_to_speech`, `cronjob`, `memory`, `skill_view`, `execute_code`.
+- Reference Hermes tools by name: `terminal`, `read_file`, `write_file`, `search_files`, `patch`, `web_extract`, `web_search`, `vision_analyze`, `browser_navigate`, `delegate_task`, `image_generate`, `text_to_speech`, `cronjob`, `memory`, `skill_view`.
 - Do NOT name shell utilities the agent already has wrapped: say `read_file` not cat/head/tail, `search_files` not grep/rg/find/ls, `patch` not sed/awk, `web_extract` not curl-to-scrape, `write_file` not echo>file or heredocs.
 - Third-party CLIs are fine inside scripts, but prose still frames them as "invoke through the `terminal` tool".
 
@@ -615,6 +628,9 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
     }
 
     let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
+    if let Some(notice) = retired_command_notice(parts[0]) {
+        return GatewayCommandResult::Reply(notice);
+    }
     let cmd = canonical_command_name(parts[0])
         .map(|name| format!("/{name}"))
         .unwrap_or_else(|| parts[0].to_lowercase());
@@ -779,16 +795,6 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
         "/yolo" => GatewayCommandResult::ToggleYolo(
             "🤠 YOLO mode toggled. Auto-approving all actions.".to_string(),
         ),
-        "/sethome" => {
-            if args.is_empty() {
-                GatewayCommandResult::Reply("Usage: /sethome <path>".to_string())
-            } else {
-                GatewayCommandResult::SetHome {
-                    path: args.clone(),
-                    reply: format!("🏠 Home directory set to: {}", args),
-                }
-            }
-        }
         "/status" => {
             GatewayCommandResult::ShowStatus("Status information will be shown.".to_string())
         }
@@ -815,8 +821,11 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
             "↩️ Resume state is loaded from the configured session store when available."
                 .to_string(),
         ),
-        "/reload_mcp" | "/mcp_reload" => GatewayCommandResult::ReloadMcp,
-        "/reload_skills" => GatewayCommandResult::ReloadSkills,
+        "/reload" => match args.split_whitespace().next() {
+            Some(sub) if sub.eq_ignore_ascii_case("mcp") => GatewayCommandResult::ReloadMcp,
+            Some(sub) if sub.eq_ignore_ascii_case("skills") => GatewayCommandResult::ReloadSkills,
+            _ => GatewayCommandResult::Reply(RELOAD_USAGE.to_string()),
+        },
         "/provider" => {
             if args.is_empty() {
                 GatewayCommandResult::Reply(
@@ -1076,7 +1085,7 @@ mod tests {
 
     #[test]
     fn test_reload_skills_command() {
-        for command in ["/reload-skills", "/reload_skills"] {
+        for command in ["/reload skills", "/reload SKILLS"] {
             let reload = handle_command(command);
             assert_matches!(reload, GatewayCommandResult::ReloadSkills, "{command}");
         }
@@ -1164,7 +1173,7 @@ mod tests {
             GatewayCommandResult::StopAgent(_)
         ));
         assert!(matches!(
-            handle_command("/reload-mcp"),
+            handle_command("/reload mcp"),
             GatewayCommandResult::ReloadMcp
         ));
         assert!(matches!(
@@ -1203,7 +1212,7 @@ mod tests {
             "compress",
             "usage",
             "reload-mcp",
-            "sethome",
+            "reload",
             "topic",
         ] {
             assert!(should_bypass_active_session(Some(cmd)), "{cmd}");

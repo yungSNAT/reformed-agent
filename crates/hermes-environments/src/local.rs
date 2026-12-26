@@ -15,17 +15,16 @@ use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
-use hermes_config::{TerminalConfig, TerminalHomeMode};
+use hermes_config::{paths::env_home_dir, TerminalConfig, TerminalHomeMode};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 #[cfg(target_os = "macos")]
 mod macos_pty;
+pub mod piped;
 pub mod process_tree;
 use process_tree::ProcessTree;
 
 const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
-const PROCESS_PREVIEW_CHARS: usize = 1_000;
-const PROCESS_WAIT_OUTPUT_CHARS: usize = 2_000;
 const PROCESS_LOG_DEFAULT_LINES: usize = 200;
 const READER_DRAIN_TIMEOUT_MS: u64 = 170;
 
@@ -237,6 +236,9 @@ impl LocalBackend {
         self.max_output_size.max(PROCESS_OUTPUT_WINDOW_CHARS)
     }
 
+    /// The end of `input`, at most `keep` bytes. A line the cut falls in is left out whole when
+    /// another follows it, and otherwise the word it falls in (dropped if no safe boundary
+    /// remains): the rest of a cut secret would not be recognised and redacted.
     fn slice_to_tail_chars(input: &str, keep: usize) -> String {
         if input.len() <= keep {
             return input.to_string();
@@ -245,7 +247,17 @@ impl LocalBackend {
         while start < input.len() && !input.is_char_boundary(start) {
             start += 1;
         }
-        input[start..].to_string()
+        let (before, tail) = input.split_at(start);
+        if before.ends_with('\n') {
+            return tail.to_string();
+        }
+        ['\n', ' ', '\t']
+            .iter()
+            .filter_map(|&end| tail.split_once(end))
+            .map(|(_, rest)| rest)
+            .find(|rest| !rest.is_empty())
+            .unwrap_or("")
+            .to_string()
     }
 
     fn append_output(output: &Mutex<String>, text: &str, max_chars: usize) {
@@ -283,7 +295,7 @@ impl LocalBackend {
             "started_at": session.started_at,
             "uptime_seconds": uptime,
             "status": if status.exited { "exited" } else { "running" },
-            "output_preview": Self::slice_to_tail_chars(&output, PROCESS_PREVIEW_CHARS),
+            "output_preview": output,
         });
         if status.exited {
             summary["exit_code"] = json!(status.exit_code);
@@ -994,21 +1006,14 @@ impl TerminalBackend for LocalBackend {
             return Ok(content);
         }
 
-        let lines: Vec<&str> = content.lines().collect();
-
-        // Apply offset (0-indexed line number to start from)
-        let start = offset.unwrap_or(0) as usize;
-        let start = start.min(lines.len());
-
-        // Apply limit (max number of lines to return)
-        let end = if let Some(lim) = limit {
-            (start + lim as usize).min(lines.len())
-        } else {
-            lines.len()
-        };
-
-        let selected_lines = &lines[start..end];
-        Ok(selected_lines.join("\n"))
+        let start = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+        let count = usize::try_from(limit.unwrap_or(u64::MAX)).unwrap_or(usize::MAX);
+        Ok(content
+            .lines()
+            .skip(start)
+            .take(count)
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
@@ -1148,7 +1153,7 @@ impl TerminalBackend for LocalBackend {
                 let mut result = json!({
                     "status": "exited",
                     "exit_code": status.exit_code,
-                    "output": Self::slice_to_tail_chars(&output, PROCESS_WAIT_OUTPUT_CHARS),
+                    "output": output,
                 });
                 if let Some(note) = &timeout_note {
                     result["timeout_note"] = json!(note);
@@ -1160,7 +1165,7 @@ impl TerminalBackend for LocalBackend {
                 let output = Self::read_output_snapshot(&session);
                 let mut result = json!({
                     "status": "timeout",
-                    "output": Self::slice_to_tail_chars(&output, PROCESS_PREVIEW_CHARS),
+                    "output": output,
                 });
                 if let Some(note) = timeout_note.clone() {
                     result["timeout_note"] = json!(note);
@@ -1330,4 +1335,4 @@ impl TerminalBackend for LocalBackend {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

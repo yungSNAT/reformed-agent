@@ -301,7 +301,12 @@ async fn serve_paused_list_requests(
             }),
             "session.list" => {
                 entered_list.notify_one();
-                resume_list.notified().await;
+                if tokio::time::timeout(Duration::from_secs(10), resume_list.notified())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -327,7 +332,9 @@ fn connect_init_preserves_onboarding_dismissed_while_sessions_load() {
 
         let connect_fut = connect_gateway(app, Some(url));
         let dismiss_fut = async {
-            entered_list.notified().await;
+            tokio::time::timeout(Duration::from_secs(10), entered_list.notified())
+                .await
+                .expect("session.list never started");
             assert!(state.onboarding_status().visible);
             let dismissed = state.dismiss_onboarding();
             assert!(!dismissed.visible && dismissed.dismissed);

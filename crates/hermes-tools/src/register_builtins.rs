@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use hermes_core::{SkillProvider, TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use serde_json::Value;
 
+use crate::gateway_approval::GatewayApprovalBinding;
 use crate::terminal_requirements::non_local_terminal_backend;
 use crate::tools::browser::SharedBrowser;
 use crate::ToolRegistry;
@@ -81,6 +82,52 @@ impl ToolHandler for HostOnly {
     }
 }
 
+/// Tools this release withholds: each ran model-written code without the terminal's approval,
+/// hardline and tool-guard checks. No setting turns them back on.
+pub const WITHHELD_TOOLS: [&str; 2] = ["execute_code", "ultra-feature-13"];
+
+/// One of [`WITHHELD_TOOLS`]. It is registered hidden, so configuration that names it still
+/// resolves, and every call refuses, because dispatch does not check availability.
+struct Withheld(Arc<dyn ToolHandler>);
+
+#[async_trait]
+impl ToolHandler for Withheld {
+    async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+        Err(ToolError::ExecutionFailed(format!(
+            "`{}` is withheld in this release because it ran code without the terminal's \
+             approval checks. Use the `terminal` tool instead. No setting turns it back on.",
+            self.0.schema().name
+        )))
+    }
+
+    fn schema(&self) -> ToolSchema {
+        self.0.schema()
+    }
+}
+
+/// The handlers that give the model's text to a shell or an interpreter, by tool name: `terminal`
+/// and `process` on `terminal_backend`. Text that needs confirmation is put to the user
+/// `approval` names, or refused without one.
+pub fn command_tool_handlers(
+    terminal_backend: Arc<dyn TerminalBackend>,
+    approval: Option<GatewayApprovalBinding>,
+) -> [(&'static str, Arc<dyn ToolHandler>); 2] {
+    use crate::tools::terminal::{ProcessHandler, TerminalHandler, TerminalProcessBackendAdapter};
+
+    let mut terminal = TerminalHandler::new(terminal_backend.clone());
+    let mut process = ProcessHandler::new(Arc::new(TerminalProcessBackendAdapter::new(
+        terminal_backend,
+    )));
+    if let Some(binding) = approval {
+        terminal = terminal.with_gateway_approval(binding.clone());
+        process = process.with_gateway_approval(binding);
+    }
+    [
+        ("terminal", Arc::new(terminal)),
+        ("process", Arc::new(process)),
+    ]
+}
+
 /// Register all built-in tool handlers into the given registry.
 ///
 /// `terminal_backend` is shared by terminal, file read/write handlers.
@@ -148,8 +195,8 @@ pub fn browser_tool_handlers(browser: SharedBrowser) -> [(Arc<dyn ToolHandler>, 
 
 /// [`register_builtin_tools_with_browser`], keeping the tools' own data (autonomy and feature
 /// state) under `data_dir` instead of the process's Hermes home: for a host that serves a home
-/// other than its process's, such as the desktop gateway. Without `session_search`, nothing
-/// opens `<data_dir>/sessions.db`, which registering that tool creates and may index.
+/// other than its process's, such as the desktop gateway. Without `session_search`, the tool is
+/// omitted; when enabled, it opens `<data_dir>/sessions.db` lazily on first use.
 pub fn register_builtin_tools_with_data_dir(
     registry: &ToolRegistry,
     terminal_backend: Arc<dyn TerminalBackend>,
@@ -244,12 +291,11 @@ pub fn register_builtin_tools_with_data_dir(
     }
 
     // -- Terminal ------------------------------------------------------------
+    let [(_, terminal), (_, process)] = command_tool_handlers(terminal_backend.clone(), None);
     reg_with_check(
         registry,
         "terminal",
-        Arc::new(crate::tools::terminal::TerminalHandler::new(
-            terminal_backend.clone(),
-        )),
+        terminal,
         "💻",
         vec![],
         terminal_requirements_check.clone(),
@@ -257,9 +303,7 @@ pub fn register_builtin_tools_with_data_dir(
     reg_with_check(
         registry,
         "terminal",
-        Arc::new(crate::tools::terminal::ProcessHandler::new(Arc::new(
-            crate::tools::terminal::TerminalProcessBackendAdapter::new(terminal_backend.clone()),
-        ))),
+        process,
         "🧵",
         vec![],
         terminal_requirements_check.clone(),
@@ -357,7 +401,19 @@ pub fn register_builtin_tools_with_data_dir(
     for (handler, toolset, emoji) in
         crate::tools::ultra_features::builtin_ultra_feature_handlers(data_dir.clone())
     {
-        reg(registry, toolset, handler, emoji, vec![]);
+        if WITHHELD_TOOLS.contains(&handler.schema().name.as_str()) {
+            let handler = Arc::new(Withheld(handler));
+            reg_with_check(
+                registry,
+                toolset,
+                handler,
+                emoji,
+                vec![],
+                Arc::new(|| false),
+            );
+        } else {
+            reg(registry, toolset, handler, emoji, vec![]);
+        }
     }
 
     // -- Vision --------------------------------------------------------------
@@ -551,9 +607,9 @@ pub fn register_builtin_tools_with_data_dir(
     // -- Session search ------------------------------------------------------
     if session_search {
         let db_path = data_dir.join("sessions.db");
-        if let Ok(backend) = crate::backends::session_search::SqliteSessionSearchBackend::new(
-            &db_path.to_string_lossy(),
-        ) {
+        if let Ok(backend) =
+            crate::backends::session_search::SqliteSessionSearchBackend::new_lazy(db_path)
+        {
             reg(
                 registry,
                 "session_search",
@@ -598,14 +654,16 @@ pub fn register_builtin_tools_with_data_dir(
         registry,
         "code_execution",
         Arc::new(HostOnly(
-            Arc::new(crate::tools::code_execution::ExecuteCodeHandler::new(
-                Arc::new(crate::backends::code_execution::LocalCodeExecutionBackend::default()),
-            )),
+            Arc::new(Withheld(Arc::new(
+                crate::tools::code_execution::ExecuteCodeHandler::new(Arc::new(
+                    crate::backends::code_execution::LocalCodeExecutionBackend::default(),
+                )),
+            ))),
             &[],
         )),
         "🖥️",
         vec![],
-        host_only_check.clone(),
+        Arc::new(|| false),
     );
 
     // -- Delegation ----------------------------------------------------------
@@ -1015,6 +1073,10 @@ pub(crate) mod tests {
         async fn list_processes(&self) -> Result<Value, AgentError> {
             Ok(serde_json::json!([]))
         }
+
+        async fn poll_process(&self, _session_id: &str) -> Result<Value, AgentError> {
+            Ok(serde_json::json!({"command": "bash"}))
+        }
     }
 
     pub(crate) struct MockSkillProvider;
@@ -1073,6 +1135,36 @@ pub(crate) mod tests {
         );
     }
 
+    /// The handlers cron, the API server, one-shot, ACP and command-line runs share.
+    #[test]
+    fn registered_command_tools_refuse_text_that_needs_approval() {
+        crate::test_env::without_approval_env(|| {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let registry = ToolRegistry::new();
+            register_builtin_tools(
+                &registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+            let confirm = "chmod 777 no-such-fixture";
+            let calls = [
+                ("terminal", serde_json::json!({"command": confirm})),
+                (
+                    "process",
+                    serde_json::json!({"action": "submit", "session_id": "p1", "data": confirm}),
+                ),
+            ];
+            for (tool, params) in calls {
+                registry.reset_circuit_breaker();
+                let output = runtime.block_on(registry.dispatch_async(tool, params.clone()));
+                assert!(
+                    output.contains("Silence is not consent"),
+                    "{tool} {params}: {output}"
+                );
+            }
+        });
+    }
+
     fn registered_names() -> Vec<String> {
         let registry = ToolRegistry::new();
         register_builtin_tools(
@@ -1089,7 +1181,7 @@ pub(crate) mod tests {
         names
     }
 
-    fn registered_all_names_with_data_dir(data_dir: PathBuf, session_search: bool) -> Vec<String> {
+    fn registry_with_data_dir(data_dir: PathBuf, session_search: bool) -> ToolRegistry {
         let registry = ToolRegistry::new();
         register_builtin_tools_with_data_dir(
             &registry,
@@ -1099,6 +1191,11 @@ pub(crate) mod tests {
             SharedBrowser::lazy(crate::backends::browser::browser_backend_from_env),
             session_search,
         );
+        registry
+    }
+
+    fn registered_all_names_with_data_dir(data_dir: PathBuf, session_search: bool) -> Vec<String> {
+        let registry = registry_with_data_dir(data_dir, session_search);
         let mut names: Vec<String> = registry
             .list_tools()
             .into_iter()
@@ -1346,6 +1443,57 @@ pub(crate) mod tests {
         );
     }
 
+    /// With a local terminal, where nothing else hides them, the withheld tools are registered but
+    /// neither offered nor in any resolved toolset, and a call by name runs nothing.
+    #[test]
+    fn code_running_tools_are_withheld_and_refuse_by_name() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+        let _hermes_home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let _alias = EnvGuard::remove("TERMINAL_BACKEND");
+        let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
+        let registry = Arc::new(ToolRegistry::new());
+        register_builtin_tools(
+            &registry,
+            Arc::new(MockTerminalBackend),
+            Arc::new(MockSkillProvider),
+        );
+        let offered: Vec<String> = registry
+            .get_definitions()
+            .into_iter()
+            .map(|schema| schema.name)
+            .collect();
+        for kept in ["ultra-feature-12", "ultra-feature-14"] {
+            assert!(offered.iter().any(|name| name == kept), "{kept} is gone");
+        }
+
+        let toolsets = crate::toolset::ToolsetManager::new(Arc::clone(&registry));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for tool in WITHHELD_TOOLS {
+            assert!(registry.get_tool(tool).is_some(), "{tool} is unregistered");
+            assert!(!offered.iter().any(|name| name == tool), "{tool} offered");
+            assert!(!registry.is_available(tool), "{tool} available");
+            for toolset in ["code_execution", "coding", "ultra_features", "all"] {
+                let tools = toolsets.resolve_toolset(toolset).expect("toolset");
+                assert!(!tools.iter().any(|name| name == tool), "{toolset}: {tool}");
+            }
+
+            let marker = home.path().join(format!("{tool}.ran"));
+            // Forward slashes, which both a native and an MSYS shell read.
+            let path = marker.to_string_lossy().replace('\\', "/");
+            let params = serde_json::json!({
+                "action": "run",
+                "language": "bash",
+                "code": format!("echo ran > '{path}'"),
+            });
+            let out = runtime.block_on(registry.dispatch_async(tool, params));
+            assert!(out.contains("withheld in this release"), "{tool}: {out}");
+            assert!(!marker.exists(), "{tool} ran the code");
+        }
+    }
+
     struct Ran;
 
     #[async_trait]
@@ -1470,19 +1618,27 @@ pub(crate) mod tests {
         let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
         let _hermes_home =
             EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
+        let registry = registry_with_data_dir(hermes_home.path().to_path_buf(), true);
+        let names: Vec<String> = registry
+            .list_tools()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
 
         assert!(names.contains(&"terminal".to_string()));
         assert!(names.contains(&"process".to_string()));
         assert!(names.contains(&"execute_code".to_string()));
-        assert!(
-            hermes_home.path().join("sessions.db").is_file(),
-            "session search should initialize under HERMES_HOME"
-        );
-        assert!(
-            !home.path().join(".hermes").join("sessions.db").exists(),
-            "HERMES_HOME must not be nested below HOME/.hermes"
-        );
+        assert!(names.contains(&"session_search".to_string()));
+        assert!(!hermes_home.path().join("sessions.db").exists());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let out =
+            runtime.block_on(registry.dispatch_async("session_search", serde_json::json!({})));
+        assert!(out.contains("\"mode\":\"recent\""));
+        assert!(hermes_home.path().join("sessions.db").is_file());
+        assert!(!home.path().join(".hermes").join("sessions.db").exists());
     }
 
     /// Built without `session_search` (as the desktop gateway builds it), the registry lacks the
@@ -1596,7 +1752,7 @@ pub(crate) mod tests {
 
     /// The model gets no env_passthrough tool: its `read` returned any
     /// variable, provider keys included, and its `register` let a key through
-    /// the sanitiser to execute_code and the terminal. Passthrough stays a
+    /// the sanitiser to the terminal. Passthrough stays a
     /// setting (`terminal.env_passthrough`) and an internal call for skills.
     #[test]
     fn no_builtin_tool_or_toolset_offers_env_passthrough() {
@@ -1732,7 +1888,6 @@ pub(crate) mod tests {
             "ultra-feature-10",
             "ultra-feature-11",
             "ultra-feature-12",
-            "ultra-feature-13",
             "ultra-feature-14",
             "ultra-feature-15",
             "ultra-feature-16",

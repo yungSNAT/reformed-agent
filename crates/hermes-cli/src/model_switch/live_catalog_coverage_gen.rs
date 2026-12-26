@@ -12,12 +12,7 @@ const UNKNOWN_PROVIDERS: [&str; 3] = ["definitely-not-a-provider", "", "   "];
 async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
     let server = MockServer::start().await;
     let timeout = std::time::Duration::from_secs(5);
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
-        .unwrap();
+    let policy = live_catalog_http_policy();
     Mock::given(method("GET"))
         .and(path("/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -34,7 +29,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
         .mount(&server)
         .await;
 
-    let ids = fetch_model_catalog_ids("", client.get(format!("{}/models", server.uri()))).await;
+    let ep =
+        crate::auth_http::validate_http_url(&format!("{}/models", server.uri()), false).unwrap();
+    let ids = fetch_model_catalog_ids_with_policy("", &ep, None, &policy).await;
     assert_eq!(ids, ["Zeta-vision", "beta"]);
 
     for (route, response) in [
@@ -57,7 +54,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
             .expect(1)
             .mount(&server)
             .await;
-        let models = fetch_model_catalog_ids("", client.get(format!("{}{route}", server.uri()))).await;
+        let ep = crate::auth_http::validate_http_url(&format!("{}{route}", server.uri()), false)
+            .unwrap();
+        let models = fetch_model_catalog_ids_with_policy("", &ep, None, &policy).await;
         assert!(models.is_empty(), "{route} returned {models:?}");
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -71,8 +70,9 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
             .unwrap();
         drop(socket);
     };
+    let ep = crate::auth_http::validate_http_url(&format!("http://{addr}/models"), false).unwrap();
     let (models, ()) = tokio::join!(
-        fetch_model_catalog_ids("", client.get(format!("http://{addr}/models"))),
+        fetch_model_catalog_ids_with_policy("", &ep, None, &policy),
         disconnect
     );
     assert!(models.is_empty());
@@ -171,13 +171,15 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
     remove_env("DEEPINFRA_BASE_URL");
     let default_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // An explicit HTTPS override to a public host replaces the default and is trimmed.
-    set_env("DEEPINFRA_BASE_URL", "  https://1.1.1.1/v1  ");
+    // Only a valid HTTPS override replaces the default.
+    set_env("DEEPINFRA_BASE_URL", "https://1.1.1.1/v1");
     let override_result = openai_compatible_catalog_credentials("deepinfra");
 
-    // A whitespace-only base URL falls back to the default.
-    set_env("DEEPINFRA_BASE_URL", "   ");
-    let blank_base_result = openai_compatible_catalog_credentials("deepinfra");
+    // Empty base URL falls back to the default, whereas whitespace-only is preserved to fail closed.
+    set_env("DEEPINFRA_BASE_URL", "");
+    let empty_base_result = openai_compatible_catalog_credentials("deepinfra");
+    set_env("DEEPINFRA_BASE_URL", "  https://1.1.1.1/v1\n");
+    let padded_base_result = openai_compatible_catalog_credentials("deepinfra");
 
     // Without a token there are no credentials, whatever the base URL.
     remove_env("DEEPINFRA_API_KEY");
@@ -202,12 +204,14 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
         ))
     );
     assert_eq!(
-        blank_base_result,
+        empty_base_result,
         Some((
             "https://api.deepinfra.com/v1/openai".to_string(),
             "deepinfra-token".to_string()
         ))
     );
+    assert_eq!(padded_base_result, None);
+
     assert_eq!(missing_token_result, None);
 }
 
@@ -242,9 +246,9 @@ fn catalogue_plugin_catalog_credentials_use_their_env_vars() {
         .map(openai_compatible_catalog_credentials)
         .into();
 
-    set_env("TOGETHER_BASE_URL", " https://1.1.1.1/v1 ");
+    set_env("TOGETHER_BASE_URL", "https://1.1.1.1/v1");
     set_env("REKA_BASE_URL", "https://[2606:4700:4700::1111]/v1");
-    set_env("BF16_BASE_URL", " https://1.0.0.1/v1 ");
+    set_env("BF16_BASE_URL", "https://1.0.0.1/v1");
     let overrides: Vec<_> = ["together", "reka", "bf16"]
         .map(openai_compatible_catalog_credentials)
         .into();
@@ -256,6 +260,8 @@ fn catalogue_plugin_catalog_credentials_use_their_env_vars() {
         "https://169.254.169.254/v1",
         "https://metadata.google.internal/v1",
         "not-a-url",
+        " https://1.1.1.1/v1 ",
+        "   ",
     ] {
         set_env("TOGETHER_BASE_URL", bad_url);
         set_env("REKA_BASE_URL", bad_url);
@@ -325,7 +331,10 @@ fn together_catalog_keeps_only_chat_models() {
     // Upstream also accepts a bare array of rows.
     let bare = payload["data"].clone();
     assert_eq!(catalog_model_ids("together", &bare), together);
-    assert_eq!(catalog_model_ids("together", &json!({"data": false})).len(), 0);
+    assert_eq!(
+        catalog_model_ids("together", &json!({"data": false})).len(),
+        0
+    );
     // CoreWeave and bf16.ai keep every row, exactly.
     assert_eq!(catalog_model_ids("coreweave", &payload).len(), 9);
     assert_eq!(catalog_model_ids("bf16", &payload).len(), 9);
@@ -345,41 +354,40 @@ fn together_catalog_keeps_only_chat_models() {
     );
 }
 
-#[test]
-fn catalogue_plugin_requests_send_no_query_and_togethers_user_agent() {
-    let request = |provider: &str, key: Option<&str>| {
-        openai_compatible_catalog_request(provider, "https://fixture.example/v1/", key)
-            .build()
-            .expect("request")
-    };
-    for provider in ["coreweave", "together", "reka", "bf16"] {
-        assert_eq!(
-            request(provider, None).url().as_str(),
-            "https://fixture.example/v1/models",
-            "{provider}"
-        );
+#[tokio::test]
+async fn catalogue_plugin_requests_send_no_query_and_togethers_user_agent() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": "fixture"}])))
+        .expect(6)
+        .mount(&server)
+        .await;
+    for (provider, key) in [
+        ("coreweave", None),
+        ("together", None),
+        ("reka", Some(" rk-key ")),
+        ("reka", Some("  ")),
+        ("bf16", Some(" tok ")),
+        ("deepinfra", None),
+    ] {
+        fetch_openai_compatible_live_models(provider, &format!("{}/v1/", server.uri()), key).await;
     }
+    server.verify().await;
+    let requests = server.received_requests().await.unwrap();
+    for request in &requests[..5] {
+        assert!(request.url.query().is_none());
+    }
+    assert_eq!(requests[5].url.query(), Some("output_modalities=all"));
     assert_eq!(
-        request("deepinfra", None).url().as_str(),
-        "https://fixture.example/v1/models?output_modalities=all"
+        requests[1].headers["user-agent"],
+        "HermesAgent (hermes-together-provider)"
     );
-    let header = |provider: &str, key: Option<&str>, name: &str| {
-        request(provider, key)
-            .headers()
-            .get(name)
-            .map(|value| value.to_str().unwrap().to_string())
-    };
-    assert_eq!(
-        header("together", None, "User-Agent").as_deref(),
-        Some("HermesAgent (hermes-together-provider)")
-    );
-    assert_eq!(header("reka", None, "User-Agent"), None);
-    assert_eq!(header("bf16", None, "User-Agent"), None);
-    assert_eq!(
-        header("reka", Some(" rk-key "), "Authorization").as_deref(),
-        Some("Bearer rk-key")
-    );
-    assert_eq!(header("reka", Some("  "), "Authorization"), None);
+    assert_eq!(requests[2].headers["user-agent"], LIVE_CATALOG_USER_AGENT);
+    assert_eq!(requests[2].headers["authorization"], "Bearer rk-key");
+    assert!(requests[3].headers.get("authorization").is_none());
+    assert_eq!(requests[4].headers["user-agent"], LIVE_CATALOG_USER_AGENT);
+    assert_eq!(requests[4].headers["authorization"], "Bearer tok");
 }
 
 #[tokio::test]
@@ -394,14 +402,13 @@ async fn catalogue_plugin_listings_filter_rows_over_http() {
         ])))
         .mount(&server)
         .await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let url = format!("{}/models", server.uri());
+
     for (provider, expected) in [
         ("together", vec!["chat-model"]),
         ("reka", vec!["chat-model"]),
         ("", vec!["chat-model", "embedding-model"]),
     ] {
-        let ids = fetch_model_catalog_ids(provider, client.get(&url)).await;
+        let ids = fetch_openai_compatible_live_models(provider, &server.uri(), None).await;
         assert_eq!(ids, expected, "{provider:?}");
     }
 }
@@ -543,6 +550,15 @@ async fn catalog_cache_and_nous_fallback_cover_edge_branches() {
     }
 
     let sandbox = tempfile::tempdir().unwrap();
+    // Nous sign-in discovery reads all three.
+    let _sign_ins = crate::test_env_lock::EnvGuard::capture(&[
+        "HOME",
+        "HERMES_AUTH_FILE",
+        "HERMES_NOUS_OAUTH_FILE",
+    ]);
+    set_env("HOME", sandbox.path().to_str().unwrap());
+    remove_env("HERMES_AUTH_FILE");
+    remove_env("HERMES_NOUS_OAUTH_FILE");
     let prev_home = std::env::var("HERMES_HOME").ok();
     let prev_key = std::env::var("HERMES_PROVENANCE_SIGNING_KEY").ok();
     let prev_nous_key = std::env::var("NOUS_API_KEY").ok();

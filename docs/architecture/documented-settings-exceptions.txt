@@ -1,0 +1,192 @@
+# Names in the guides (website/docs) that are not settings in the code.
+#
+# crates/hermes-source-parity-tests/tests/documented_settings_contract.rs reads
+# this file. It fails when a guide names a setting that is neither in the code
+# nor here, and when a line here is no longer needed.
+#
+# Formats:
+# any|NAME|reason      valid on every page
+# wrong|page|NAME      a mistake in 1 guide
+#
+# Rules:
+# - Use `any` only for another program's setting, an example or placeholder, or
+#   a name the code builds and reads at run time. The reason must say which.
+#   crates/hermes-cli/src/config_env.rs also builds names from config.yaml. Those
+#   that no code reads count as mistakes: setting them does nothing. So do
+#   upstream's own constants, and names in a claim that isn't true of this code.
+# - `wrong` lists the mistakes the guides had when this check began. Correct the
+#   guide and delete its line. Don't add new ones.
+# - A name written as NAME_* stands for every name that starts with NAME_.
+
+# Other programs, examples and names built at run time.
+any|ACME_API_KEY|Example key of the made-up provider in the plugin guide.
+any|API_SERVER_KEY|Example name: config.yaml reads it only through ${API_SERVER_KEY}.
+any|AUXILIARY_WEB_EXTRACT_API_KEY|Built at run time in crates/hermes-intelligence/src/auxiliary/config.rs.
+any|AUXILIARY_WEB_EXTRACT_BASE_URL|Built at run time in crates/hermes-intelligence/src/auxiliary/config.rs.
+any|AUXILIARY_WEB_EXTRACT_MODEL|Built at run time in crates/hermes-intelligence/src/auxiliary/config.rs.
+any|AUXILIARY_WEB_EXTRACT_PROVIDER|Built at run time in crates/hermes-intelligence/src/auxiliary/config.rs.
+any|AWS_LC_SYS_PREBUILT_NASM|Build setting of the aws-lc-sys crate.
+any|CAMOFOX_PORT|Setting of the Camofox browser container.
+any|CHANNEL_ID|Placeholder for a Discord channel number.
+any|CHAT_ID|Placeholder for a Telegram chat number.
+any|CUSTOM_VISION_URL|Example of a ${NAME} reference in config.yaml.
+any|DELEGATION_KEY|Example of a ${NAME} reference in config.yaml.
+any|ENABLE_FOLLOW_UP_GENERATION|Setting of Open WebUI.
+any|ENABLE_OLLAMA_API|Setting of Open WebUI.
+any|ENABLE_TAGS_GENERATION|Setting of Open WebUI.
+any|ENABLE_TITLE_GENERATION|Setting of Open WebUI.
+any|ENABLE_VNC|Setting of the Camofox browser container.
+any|LIMIT_TRAIN|Value of the eval_handling option in Atropos.
+any|MAIL_PASSWORD|Example name for a variable the reader chooses.
+any|MAX_OLD_SPACE_SIZE|Setting of the Camofox browser container.
+any|MCP_REMOTE_API_KEY|Example of a ${NAME} reference in the Nix module.
+any|MY_BACKEND_API_KEY|Example key in the image plugin guide.
+any|MY_VAR|Example of a shell variable.
+any|NEWPLAT_*|The made-up platform in the platform adapter guide.
+any|NEWPLAT_ALLOWED_USERS|The made-up platform in the platform adapter guide.
+any|NEWPLAT_ALLOW_ALL_USERS|The made-up platform in the platform adapter guide.
+any|NEWPLAT_TOKEN|The made-up platform in the platform adapter guide.
+any|NPM_TOKEN|Credential that npm configurations use, shown as an example.
+any|OLLAMA_CONTEXT_LENGTH|Setting of the Ollama server.
+any|OLLAMA_HOST|Setting of the Ollama server.
+any|OLLAMA_KEEP_ALIVE|Setting of the Ollama server.
+any|OPENAI_API_BASE_URL|Setting of Open WebUI.
+any|OPENAI_API_CONFIGS|Setting of Open WebUI.
+any|RAM_PCT|Shell variable that the example script sets.
+any|SERPAPI_KEY|Example key in the profile distribution guide.
+any|SERP_API_KEY|Example key in the tools guide.
+any|SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN|Setting of the SGLang server.
+any|SKILLS_REPO|Example of a ${NAME} reference in config.yaml.
+any|STOP_TRAIN|Value of the eval_handling option in Atropos.
+any|TENOR_API_KEY|Key that the gif-search skill declares, used as an example.
+any|UNDEFINED_VAR|Example of a ${NAME} reference that is not set.
+any|USE_DB_AUTHENTICATION|Setting of a self-hosted Firecrawl server.
+any|VAR_NAME|Placeholder for any environment variable.
+any|VNC_BIND|Setting of the Camofox browser container.
+any|VNC_RESOLUTION|Setting of the Camofox browser container.
+any|VOLCENGINE_ACCESS_TOKEN|Setting of the doubao-speech command.
+any|VOLCENGINE_APP_ID|Setting of the doubao-speech command.
+any|WEATHER_API_KEY|Example key in the plugin guide.
+any|WECOM_DM_POLICY|Built at run time in crates/hermes-cli/src/main/gateway_access.rs.
+any|WSL_HOST|Shell variable that the example command sets.
+any|YOUR_APP_ID|Placeholder for the reader's own Discord application.
+any|YOUR_NUMBER|Placeholder for the reader's own phone number.
+any|YOUR_PUBLIC_IP|Placeholder for the reader's own server address.
+any|YOUR_VOICE_ID|Placeholder for the reader's own voice.
+
+# Mistakes still to correct.
+wrong|website/docs/developer-guide/gateway-internals.md|GATEWAY_KNOWN_COMMANDS
+wrong|website/docs/getting-started/nix-setup.md|HERMES_DEV
+wrong|website/docs/getting-started/nix-setup.md|HERMES_MANAGED
+wrong|website/docs/guides/local-ollama-setup.md|HERMES_API_TIMEOUT
+wrong|website/docs/guides/migrate-from-openclaw.md|BRAVE_API_KEY
+wrong|website/docs/guides/migrate-from-openclaw.md|HERMES_GATEWAY_TOKEN
+wrong|website/docs/guides/migrate-from-openclaw.md|MATTERMOST_BOT_TOKEN
+wrong|website/docs/reference/environment-variables.md|TWILIO_ACCOUNT_SID
+wrong|website/docs/reference/environment-variables.md|TWILIO_AUTH_TOKEN
+wrong|website/docs/reference/environment-variables.md|TWILIO_PHONE_NUMBER
+wrong|website/docs/reference/faq.md|HERMES_STREAM_READ_TIMEOUT
+wrong|website/docs/user-guide/configuration.md|DELEGATION_MAX_CONCURRENT_CHILDREN
+wrong|website/docs/user-guide/configuration.md|HERMES_API_CALL_STALE_TIMEOUT
+wrong|website/docs/user-guide/configuration.md|HERMES_API_TIMEOUT
+wrong|website/docs/user-guide/configuration.md|HERMES_DOCKER_BINARY
+wrong|website/docs/user-guide/configuration.md|HERMES_STREAM_READ_TIMEOUT
+wrong|website/docs/user-guide/configuration.md|HERMES_STREAM_STALE_TIMEOUT
+wrong|website/docs/user-guide/configuration.md|MESSAGING_CWD
+wrong|website/docs/user-guide/configuration.md|TERMINAL_LOCAL_PERSISTENT
+wrong|website/docs/user-guide/configuration.md|TERMINAL_SANDBOX_DIR
+wrong|website/docs/user-guide/configuration.md|TERMINAL_SCRATCH_DIR
+wrong|website/docs/user-guide/configuration.md|TERMINAL_SSH_KEY
+wrong|website/docs/user-guide/configuration.md|TERMINAL_SSH_PERSISTENT
+wrong|website/docs/user-guide/configuration.md|VERCEL_OIDC_TOKEN
+wrong|website/docs/user-guide/configuration.md|VERCEL_PROJECT_ID
+wrong|website/docs/user-guide/configuration.md|VERCEL_TEAM_ID
+wrong|website/docs/user-guide/configuration.md|VERCEL_TOKEN
+wrong|website/docs/user-guide/features/hooks.md|VALID_HOOKS
+wrong|website/docs/user-guide/features/tts.md|HERMES_LOCAL_STT_COMMAND
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_ALLOWED_USERS
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_ALLOW_ALL_USERS
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_PASSWORD
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_SERVER_URL
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_HOST
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_PATH
+wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_PORT
+wrong|website/docs/user-guide/messaging/email.md|EMAIL_IMAP_PORT
+wrong|website/docs/user-guide/messaging/email.md|EMAIL_POLL_INTERVAL
+wrong|website/docs/user-guide/messaging/email.md|EMAIL_SMTP_PORT
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_ALLOW_BOTS
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_APP_ID
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_APP_SECRET
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_BOT_NAME
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_BOT_OPEN_ID
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_BOT_USER_ID
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_CONNECTION_MODE
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_DOMAIN
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_ENCRYPT_KEY
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_GROUP_POLICY
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_REACTIONS
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_REQUIRE_MENTION
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_VERIFICATION_TOKEN
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_WEBHOOK_HOST
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_WEBHOOK_PATH
+wrong|website/docs/user-guide/messaging/feishu.md|FEISHU_WEBHOOK_PORT
+wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_DEDUP_CACHE_SIZE
+wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_MEDIA_BATCH_DELAY_SECONDS
+wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_DELAY_SECONDS
+wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_CHARS
+wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES
+wrong|website/docs/user-guide/messaging/index.md|HERMES_BACKGROUND_NOTIFICATIONS
+wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_FREE_RESPONSE_CHANNELS
+wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REPLY_MODE
+wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REQUIRE_MENTION
+wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_URL
+wrong|website/docs/user-guide/messaging/msgraph-webhook.md|MSGRAPH_WEBHOOK_ACCEPTED_RESOURCES
+wrong|website/docs/user-guide/messaging/msgraph-webhook.md|MSGRAPH_WEBHOOK_ALLOWED_SOURCE_CIDRS
+wrong|website/docs/user-guide/messaging/msgraph-webhook.md|MSGRAPH_WEBHOOK_PORT
+wrong|website/docs/user-guide/messaging/qqbot.md|QQBOT_HOME_CHANNEL
+wrong|website/docs/user-guide/messaging/qqbot.md|QQBOT_HOME_CHANNEL_NAME
+wrong|website/docs/user-guide/messaging/qqbot.md|QQ_STT_API_KEY
+wrong|website/docs/user-guide/messaging/qqbot.md|QQ_STT_BASE_URL
+wrong|website/docs/user-guide/messaging/qqbot.md|QQ_STT_MODEL
+wrong|website/docs/user-guide/messaging/slack.md|SLACK_FREE_RESPONSE_CHANNELS
+wrong|website/docs/user-guide/messaging/sms.md|SMS_HOME_CHANNEL_NAME
+wrong|website/docs/user-guide/messaging/sms.md|SMS_INSECURE_NO_SIGNATURE
+wrong|website/docs/user-guide/messaging/sms.md|SMS_WEBHOOK_HOST
+wrong|website/docs/user-guide/messaging/sms.md|SMS_WEBHOOK_PORT
+wrong|website/docs/user-guide/messaging/sms.md|SMS_WEBHOOK_URL
+wrong|website/docs/user-guide/messaging/sms.md|TWILIO_ACCOUNT_SID
+wrong|website/docs/user-guide/messaging/sms.md|TWILIO_AUTH_TOKEN
+wrong|website/docs/user-guide/messaging/sms.md|TWILIO_PHONE_NUMBER
+wrong|website/docs/user-guide/messaging/teams-meetings.md|MSGRAPH_WEBHOOK_ACCEPTED_RESOURCES
+wrong|website/docs/user-guide/messaging/teams-meetings.md|MSGRAPH_WEBHOOK_PORT
+wrong|website/docs/user-guide/messaging/telegram.md|TELEGRAM_PROXY
+wrong|website/docs/user-guide/messaging/telegram.md|TELEGRAM_WEBHOOK_PORT
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_AGENT_ID
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_ALLOWED_USERS
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_ALLOW_ALL_USERS
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_CORP_ID
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_CORP_SECRET
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_ENCODING_AES_KEY
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_HOST
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_PORT
+wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_TOKEN
+wrong|website/docs/user-guide/messaging/wecom.md|WECOM_BOT_ID
+wrong|website/docs/user-guide/messaging/wecom.md|WECOM_GROUP_POLICY
+wrong|website/docs/user-guide/messaging/wecom.md|WECOM_SECRET
+wrong|website/docs/user-guide/messaging/wecom.md|WECOM_WEBSOCKET_URL
+wrong|website/docs/user-guide/messaging/yuanbao.md|DM_POLICY
+wrong|website/docs/user-guide/messaging/yuanbao.md|GROUP_POLICY
+wrong|website/docs/user-guide/messaging/yuanbao.md|HERMES_LOG_LEVEL
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_ALLOWED_USERS
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_API_DOMAIN
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_APP_ID
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_APP_SECRET
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_BOT_ID
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_DM_ALLOW_FROM
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_DM_POLICY
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_GROUP_ALLOW_FROM
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_GROUP_POLICY
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_HOME_CHANNEL
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_HOME_CHANNEL_NAME
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_ROUTE_ENV
+wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_WS_URL

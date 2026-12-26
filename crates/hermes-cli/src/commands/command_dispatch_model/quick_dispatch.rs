@@ -180,10 +180,18 @@ pub async fn handle_slash_command(
     cmd: &str,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
+    if let Some(notice) = hermes_gateway::commands::retired_command_notice(cmd) {
+        emit_command_output(app, notice);
+        return Ok(CommandResult::Handled);
+    }
     if let Some(dispatch) = handle_quick_command(app, cmd, args).await? {
         match dispatch {
             QuickCommandDispatch::Handled => return Ok(CommandResult::Handled),
             QuickCommandDispatch::Alias { cmd, args } => {
+                if let Some(notice) = hermes_gateway::commands::retired_command_notice(&cmd) {
+                    emit_command_output(app, notice);
+                    return Ok(CommandResult::Handled);
+                }
                 let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 return dispatch_slash_command(app, &cmd, &arg_refs).await;
             }
@@ -310,9 +318,7 @@ async fn dispatch_slash_command(
         "/memory" => handle_memory_command(app, args),
         "/disk-cleanup" => handle_disk_cleanup_command(app, args),
         "/mcp" => handle_mcp_command(app),
-        "/reload" | "/reload-skills" | "/reload-mcp" => {
-            handle_reload_command(app, canonical_command(cmd))
-        }
+        "/reload" => handle_reload_command(app, args),
         "/cron" => handle_cron_command(app),
         "/blueprint" => handle_blueprint_command(app, args).await,
         "/suggestions" => handle_suggestions_command(app, args).await,
@@ -419,25 +425,107 @@ async fn dispatch_slash_command(
 
 const PROMPT_EDITOR_HEADER: &str = "#! Compose your prompt below. Lines starting with '#!' are ignored.\n#! Save and quit to send; leave empty to cancel.\n\n";
 
-fn prompt_editor_command() -> String {
-    std::env::var("VISUAL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var("EDITOR")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| {
-            #[cfg(windows)]
-            {
-                "notepad".to_string()
+fn prompt_editor_command() -> Result<Command, AgentError> {
+    for key in ["VISUAL", "EDITOR"] {
+        if let Ok(value) = std::env::var(key) {
+            if value.trim().is_empty() {
+                continue;
             }
-            #[cfg(not(windows))]
-            {
-                "nano".to_string()
+            let parts = shlex::split(&value).unwrap_or_else(|| vec![value]);
+            let Some((program, args)) = parts.split_first() else {
+                return Err(AgentError::Config("No editor command configured".into()));
+            };
+            let mut command = Command::new(program);
+            command.args(args);
+            return Ok(command);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if let Some(path) = std::env::var_os("PATH") {
+            for name in ["editor", "nano", "pico", "vi", "emacs"] {
+                for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
+                    if let Some(command) = implicit_prompt_editor(&dir, name) {
+                        return Ok(command);
+                    }
+                }
             }
-        })
+        }
+        // Resolve vi without replacing the PATH its plugins and shell commands inherit.
+        Ok(system_vi(std::path::Path::new("/usr/bin/vi")))
+    }
+    #[cfg(windows)]
+    {
+        Ok(Command::new("notepad.exe"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(Command::new("vi"))
+    }
+}
+
+#[cfg(unix)]
+fn system_vi(preferred: &std::path::Path) -> Command {
+    if executable_editor(preferred) {
+        Command::new(preferred)
+    } else {
+        Command::new("/bin/vi")
+    }
+}
+
+#[cfg(unix)]
+fn executable_editor(path: &std::path::Path) -> bool {
+    use rustix::fs::{access, Access};
+
+    path.is_file() && access(path, Access::EXEC_OK).is_ok()
+}
+
+#[cfg(unix)]
+fn implicit_prompt_editor(dir: &std::path::Path, name: &str) -> Option<Command> {
+    use std::os::unix::{fs::MetadataExt, process::CommandExt};
+
+    let candidate = dir.join(name);
+    let binary = candidate.canonicalize().ok()?;
+    let parent = dir.canonicalize().ok()?;
+    if !executable_editor(&binary) {
+        return None;
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    // Check both sides of a symlink. A sticky ancestor such as /tmp is fine
+    // above a private directory, never as the directory supplying the editor.
+    let trusted = |path: &std::path::Path, meta: std::fs::Metadata| {
+        let writable = meta.mode() & 0o022 != 0;
+        let sticky_parent = meta.is_dir()
+            && meta.mode() & 0o1000 != 0
+            && path != dir
+            && path != parent
+            && Some(path) != binary.parent();
+        (meta.uid() == uid || meta.uid() == 0) && (!writable || sticky_parent)
+    };
+    if !dir
+        .ancestors()
+        .chain(parent.ancestors())
+        .chain(binary.ancestors())
+        .all(|path| path.metadata().is_ok_and(|meta| trusted(path, meta)))
+    {
+        return None;
+    }
+    // A script gets its invocation name from the path passed to the interpreter.
+    // Keep a direct alias to the checked file, but do not follow a chain again.
+    if let Ok(target) = candidate.read_link() {
+        let direct = parent.join(target);
+        if direct.ancestors().all(|path| {
+            path.symlink_metadata()
+                .is_ok_and(|meta| !meta.is_symlink() && trusted(path, meta))
+        }) && direct.canonicalize().ok()? == binary
+        {
+            return Some(Command::new(parent.join(name)));
+        }
+    }
+    let mut command = Command::new(binary);
+    command.arg0(candidate);
+    Some(command)
 }
 
 fn strip_prompt_editor_header(raw: &str) -> String {
@@ -450,65 +538,36 @@ fn strip_prompt_editor_header(raw: &str) -> String {
 }
 
 fn compose_prompt_in_editor(initial_text: &str) -> Result<Option<String>, AgentError> {
-    let editor = prompt_editor_command();
-    let mut parts = shlex::split(&editor).unwrap_or_else(|| vec![editor.clone()]);
-    if parts.is_empty() {
-        return Err(AgentError::Config(
-            "No editor command configured".to_string(),
-        ));
-    }
+    use std::io::Write as _;
 
-    let path = std::env::temp_dir().join(format!(
-        "hermes_prompt_{}_{}.md",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let mut seed = PROMPT_EDITOR_HEADER.to_string();
-    if !initial_text.is_empty() {
-        seed.push_str(initial_text);
-    }
-    std::fs::write(&path, seed).map_err(|err| {
-        AgentError::Io(format!(
-            "Failed to create prompt draft {}: {}",
-            path.display(),
-            err
-        ))
-    })?;
+    let mut editor = prompt_editor_command()?;
+    let path = tempfile::Builder::new()
+        .prefix("hermes_prompt_")
+        .suffix(".md")
+        .tempfile()
+        .and_then(|mut file| {
+            write!(file, "{PROMPT_EDITOR_HEADER}{initial_text}")?;
+            Ok(file.into_temp_path())
+        })
+        .map_err(|err| AgentError::Io(format!("Failed to create prompt draft: {err}")))?;
 
-    let program = parts.remove(0);
-    let status = match Command::new(&program)
-        .args(parts)
-        .arg(&path)
-        .suppress_windows_console()
-        .status()
-    {
-        Ok(status) => status,
-        Err(err) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(AgentError::Io(format!(
-                "Could not launch editor `{program}`: {err}"
-            )));
-        }
-    };
+    let result = editor.arg(&path).suppress_windows_console().status();
+    let program = editor.get_program().to_string_lossy();
+    let status = result
+        .map_err(|err| AgentError::Io(format!("Could not launch editor `{program}`: {err}")))?;
     if !status.success() {
-        let _ = std::fs::remove_file(&path);
         return Err(AgentError::ToolExecution(format!(
             "Editor `{program}` exited with status {status}"
         )));
     }
 
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(err) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(AgentError::Io(format!(
-                "Failed to read prompt draft {}: {}",
-                path.display(),
-                err
-            )));
-        }
-    };
-    let _ = std::fs::remove_file(&path);
+    let raw = std::fs::read_to_string(&path).map_err(|err| {
+        AgentError::Io(format!(
+            "Failed to read prompt draft {}: {}",
+            path.display(),
+            err
+        ))
+    })?;
     let prompt = strip_prompt_editor_header(&raw);
     Ok((!prompt.is_empty()).then_some(prompt))
 }
@@ -672,7 +731,17 @@ mod quick_dispatch_extra_cov_tests {
         // Fallback editor when VISUAL and EDITOR are unset.
         std::env::remove_var("VISUAL");
         std::env::remove_var("EDITOR");
-        assert_eq!(prompt_editor_command(), "nano");
+        let orig_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", "");
+        let fallback = prompt_editor_command().unwrap();
+        assert!(matches!(
+            fallback.get_program().to_str(),
+            Some("/usr/bin/vi" | "/bin/vi")
+        ));
+        assert!(run_quick_exec("cov", "true", 1).await.is_err());
+        if let Some(p) = orig_path {
+            std::env::set_var("PATH", p);
+        }
 
         // Empty shlex parts when VISUAL is a shell comment.
         std::env::set_var("VISUAL", "#");
@@ -694,14 +763,6 @@ mod quick_dispatch_extra_cov_tests {
         std::env::set_var("TMPDIR", &missing_tmp);
         assert!(compose_prompt_in_editor("seed").is_err());
         std::env::set_var("TMPDIR", dir.path());
-
-        // run_quick_exec spawn failure when PATH is empty.
-        let orig_path = std::env::var_os("PATH");
-        std::env::set_var("PATH", "");
-        assert!(run_quick_exec("cov", "true", 1).await.is_err());
-        if let Some(p) = orig_path {
-            std::env::set_var("PATH", p);
-        }
 
         let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
         let mut app = App::new(cli).await.unwrap();

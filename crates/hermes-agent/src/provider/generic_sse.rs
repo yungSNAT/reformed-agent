@@ -11,9 +11,10 @@ use hermes_core::{
     UsageStats,
 };
 
+use super::think_scrubber::ThinkScrubber;
 use super::{
-    mark_if_rate_limited, resolve_openai_compatible_dynamic_wire_model, ChatRequestParams,
-    GenericProvider, SseEvents,
+    asks_for_rest, mark_if_rate_limited, resolve_openai_compatible_dynamic_wire_model,
+    ChatRequestParams, GenericProvider, SseEvents,
 };
 use crate::sse_buffer::extract_sse_data;
 
@@ -284,6 +285,29 @@ pub(super) struct StreamRequest {
     pub(super) extra_body: Option<Value>,
 }
 
+impl GenericProvider {
+    /// The model name to send. Each turn passes the saved name, so a name DeepSeek retired is
+    /// replaced here as well as when the provider is built.
+    pub(super) fn wire_model(&self, model: Option<&str>, api_key: &str) -> String {
+        let model = resolve_openai_compatible_dynamic_wire_model(
+            model.unwrap_or(&self.model),
+            api_key,
+            &self.base_url,
+        );
+        // Helper clients have no profile, so DeepSeek's own address counts too.
+        let is_deepseek = self.provider_profile.as_deref() == Some("deepseek")
+            || url::Url::parse(self.base_url.trim())
+                .is_ok_and(|url| url.host_str() == Some("api.deepseek.com"));
+        if is_deepseek {
+            let current = crate::model_normalize::normalize_for_deepseek(&model);
+            if current == "deepseek-flash" {
+                return current;
+            }
+        }
+        model
+    }
+}
+
 async fn open_stream_events(
     provider: &GenericProvider,
     request: &StreamRequest,
@@ -291,11 +315,7 @@ async fn open_stream_events(
     provider.check_rate_limit().await;
 
     let api_key = provider.effective_api_key();
-    let effective_model = resolve_openai_compatible_dynamic_wire_model(
-        request.model.as_deref().unwrap_or(&provider.model),
-        &api_key,
-        &provider.base_url,
-    );
+    let effective_model = provider.wire_model(request.model.as_deref(), &api_key);
     let mut body = provider.chat_request_body(ChatRequestParams {
         messages: &request.messages,
         tools: &request.tools,
@@ -325,7 +345,7 @@ async fn open_stream_events(
     );
     provider.capture_nous_credits_headers(resp.headers());
 
-    SseEvents::open(resp).await
+    SseEvents::open(resp, &api_key).await
 }
 
 /// Opens an OpenAI-compatible streaming request and yields typed `StreamChunk`s.
@@ -342,6 +362,7 @@ pub(super) fn stream_chat_completion(
             }
         };
 
+        let mut scrubber = ThinkScrubber::new(asks_for_rest(&request.messages));
         while let Some(event_block) = events.next().await {
             let event_block = match event_block {
                 Ok(block) => block,
@@ -352,15 +373,21 @@ pub(super) fn stream_chat_completion(
             };
             let parsed = parse_openai_sse_block(&event_block);
             for chunk in parsed.chunks {
-                yield Ok(chunk);
+                yield Ok(scrubber.scrub(chunk));
             }
             if parsed.done {
+                if let Some(chunk) = scrubber.tail_chunk() {
+                    yield Ok(chunk);
+                }
                 return;
             }
         }
 
         let parsed = parse_openai_sse_block(&events.rest());
         for chunk in parsed.chunks {
+            yield Ok(scrubber.scrub(chunk));
+        }
+        if let Some(chunk) = scrubber.tail_chunk() {
             yield Ok(chunk);
         }
     }

@@ -411,7 +411,12 @@ impl Gateway {
         browser: Option<&BrowserLease>,
         generation: Option<SessionGeneration>,
     ) -> Result<SlashCommandOutcome, GatewayError> {
-        if let Some(reply) = self.resolve_quick_command(command_text).await? {
+        // A retired name only answers its notice, even over a quick command.
+        let reply = match crate::commands::retired_command_notice(command_text) {
+            Some(notice) => Some(notice),
+            None => self.resolve_quick_command(command_text).await?,
+        };
+        if let Some(reply) = reply {
             self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                 .await?;
             return Ok(SlashCommandOutcome::Handled);
@@ -932,9 +937,9 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::StopAgent(mut reply) => {
-                for (task_id, status, _) in self.background_tasks.list_tasks() {
+                for (task_id, status, _) in self.background_tasks.list_tasks(session_key) {
                     if status == TaskStatus::Running {
-                        let _ = self.background_tasks.cancel(&task_id);
+                        let _ = self.background_tasks.cancel(session_key, &task_id);
                     }
                 }
                 {
@@ -1049,31 +1054,18 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::Mute(args) => {
-                let reply = crate::chat_mute::handle_mute(
-                    &hermes_config::hermes_home(),
-                    &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
-                    &args,
-                    crate::chat_mute::now(),
-                );
+                let reply = crate::chat_mute::run_mute(
+                    hermes_config::hermes_home(),
+                    crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                    args,
+                )
+                .await;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)
             }
             // Handled in `execute_slash_command`, which may forward a retry turn.
             GatewayCommandResult::ResolveCommandApproval { .. } => Ok(false),
-            GatewayCommandResult::SetHome { path, reply } => {
-                let target = std::path::Path::new(&path);
-                let response = if target.exists() && target.is_dir() {
-                    let mut states = self.runtime_state.write().await;
-                    states.entry(session_key.to_string()).or_default().home = Some(path);
-                    reply
-                } else {
-                    format!("❌ Path not found or not a directory: {}", path)
-                };
-                self.send_message(&incoming.platform, &incoming.chat_id, &response, None)
-                    .await?;
-                Ok(true)
-            }
             GatewayCommandResult::ShowTitle => {
                 let reply = match self.session_manager.get_title(session_key).await {
                     Some(title) => format!("🏷 Current session title: {}", title),
@@ -1149,7 +1141,11 @@ impl Gateway {
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
-                    &format!("🔄 MCP registry reloaded (generation {}).", current),
+                    &format!(
+                        "MCP reload requested (generation {current}). \
+                         Nothing was reconnected: chats do not connect to MCP servers. \
+                         Use the CLI for MCP tools."
+                    ),
                     None,
                 )
                 .await?;

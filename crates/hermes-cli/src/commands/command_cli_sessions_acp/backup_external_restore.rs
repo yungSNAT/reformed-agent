@@ -31,7 +31,8 @@ use confined_fs::{
 pub(super) struct RestoreReport {
     pub(super) restored: usize,
     pub(super) restored_external: usize,
-    pub(super) skipped_external: Vec<String>,
+    /// Undeclared `external/` files, and `hermes/` files left out because of a link.
+    pub(super) skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub(super) struct ExternalRestoreRoots {
     hermes: Option<PathBuf>,
     dir_roots: BTreeSet<PathBuf>,
     file_roots: BTreeSet<PathBuf>,
+    /// The next home's roots, for members that only that home already has.
+    next_home: Option<Box<ExternalRestoreRoots>>,
 }
 
 fn is_declared_single_file(resolved: &Path) -> bool {
@@ -61,6 +64,18 @@ fn is_declared_single_file(resolved: &Path) -> bool {
 }
 
 impl ExternalRestoreRoots {
+    /// The roots in each of `homes`, the selected home first.
+    pub(super) fn from_homes(
+        homes: &[PathBuf],
+        hermes_dir: &Path,
+        declared_paths: &[PathBuf],
+    ) -> Self {
+        homes.iter().rev().fold(Self::empty(), |next, home| Self {
+            next_home: Some(Box::new(next)),
+            ..Self::from_declared_paths(home, hermes_dir, declared_paths.iter().cloned())
+        })
+    }
+
     pub(super) fn from_declared_paths(
         home_dir: &Path,
         hermes_dir: &Path,
@@ -99,6 +114,7 @@ impl ExternalRestoreRoots {
             hermes: Some(hermes_resolved),
             dir_roots,
             file_roots,
+            next_home: None,
         }
     }
 
@@ -108,7 +124,14 @@ impl ExternalRestoreRoots {
             hermes: None,
             dir_roots: BTreeSet::new(),
             file_roots: BTreeSet::new(),
+            next_home: None,
         }
+    }
+
+    fn holds(&self, rel: &Path) -> bool {
+        self.home
+            .as_ref()
+            .is_some_and(|home| home.join(rel).exists())
     }
 
     fn resolve_plan(
@@ -116,6 +139,12 @@ impl ExternalRestoreRoots {
         rel: &Path,
         is_dir: bool,
     ) -> std::io::Result<Option<ResolvedRestorePlan>> {
+        // Update the copy the tool has instead of leaving another in the selected home.
+        if let Some(next) = self.next_home.as_deref() {
+            if !self.holds(rel) && next.holds(rel) {
+                return next.resolve_plan(rel, is_dir);
+            }
+        }
         let (Some(home), Some(hermes)) = (self.home.as_deref(), self.hermes.as_deref()) else {
             return Ok(None);
         };
@@ -316,24 +345,37 @@ pub(super) fn installed_memory_provider_backup_paths() -> Vec<PathBuf> {
 
 pub(super) fn collect_memory_provider_external_backup_files(
     hermes_dir: &Path,
-    home_dir: &Path,
+    homes: &[PathBuf],
 ) -> Vec<(PathBuf, PathBuf)> {
     let declared_paths: Vec<PathBuf> = hermes_agent::memory_plugins::discover_available_providers()
         .into_iter()
         .flat_map(|provider| provider.backup_paths())
         .collect();
-    #[cfg(all(test, windows))]
-    let declared_paths = rebase_on_account_home(declared_paths, home_dir);
-    collect_external_backup_files_from_paths(declared_paths, hermes_dir, home_dir)
+    collect_external_backup_files_from_homes(&declared_paths, hermes_dir, homes)
 }
 
-// Windows resolves the account's known folder independently of the
-// test's HOME. Rebase provider declarations before any file lookup.
-#[cfg(all(test, windows))]
-fn rebase_on_account_home(paths: Vec<PathBuf>, home_dir: &Path) -> Vec<PathBuf> {
-    paths
-        .into_iter()
-        .filter_map(|path| Some(home_dir.join(path.strip_prefix(dirs::home_dir()?).ok()?)))
+/// Collects from each home. A file in both is archived once, from the first: that is the copy in
+/// use, and an archive has one place for it.
+fn collect_external_backup_files_from_homes(
+    declared_paths: &[PathBuf],
+    hermes_dir: &Path,
+    homes: &[PathBuf],
+) -> Vec<(PathBuf, PathBuf)> {
+    let (mut files, mut members) = (HashSet::new(), HashSet::new());
+    homes
+        .iter()
+        .flat_map(|home| {
+            // A home inside this one collects its own files, or their archived path would name it.
+            let inner = homes
+                .iter()
+                .filter(|other| *other != home && other.starts_with(home));
+            let declared_paths = declared_paths
+                .iter()
+                .filter(move |path| !inner.clone().any(|other| path.starts_with(other)))
+                .cloned();
+            collect_external_backup_files_from_paths(declared_paths, hermes_dir, home)
+        })
+        .filter(|(file, member)| files.insert(file.clone()) && members.insert(member.clone()))
         .collect()
 }
 
@@ -456,18 +498,19 @@ fn archive_io_err(err: std::io::Error) -> hermes_core::AgentError {
     hermes_core::AgentError::Io(format!("Archive entry error: {err}"))
 }
 
-fn record_skipped_external(
+/// The admissions file is left out on purpose, so it is not reported.
+fn record_skipped(
     parsed: &ParsedArchiveMember,
     is_dir: bool,
     skipped_seen: &mut HashSet<PathBuf>,
     report: &mut RestoreReport,
 ) {
     if !is_dir
-        && parsed.scope == ArchiveScope::External
+        && (parsed.scope == ArchiveScope::External || !is_admissions_member(&parsed.rel))
         && skipped_seen.insert(parsed.normalized.clone())
     {
         report
-            .skipped_external
+            .skipped
             .push(format_archive_path_for_display(&parsed.normalized));
     }
 }

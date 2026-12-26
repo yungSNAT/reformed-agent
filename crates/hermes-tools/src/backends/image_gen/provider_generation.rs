@@ -2,11 +2,14 @@
 impl ImageGenBackend for FalImageGenBackend {
     async fn generate(&self, request: ImageGenerateRequest) -> Result<String, ToolError> {
         let prepared = self.prepare_request(&request)?;
+        if matches!(&self.transport, FalTransport::Direct { api_key } if api_key.trim().is_empty()) {
+            return Err(ToolError::ExecutionFailed(FAL_UNCONFIGURED.into()));
+        }
         let url = self.transport.submit_url(&prepared.endpoint);
         let (auth_name, auth_value) = self.transport.auth_header();
 
-        let resp = self
-            .http_client()
+        let client = client_for("Image creation", &url, &[], self.http_client(), None)?;
+        let resp = client
             .post(url)
             .header(auth_name, auth_value)
             .header("Content-Type", "application/json")
@@ -118,9 +121,11 @@ impl ImageGenBackend for OpenAICodexImageGenBackend {
             self.config.chat_model.as_str(),
             source_images.as_slice(),
         );
-        let mut req = self
-            .client
-            .post(self.responses_url())
+        let url = self.responses_url();
+        let models = [self.config.chat_model.as_str()];
+        let client = image_client(&url, &models, &self.client, OPENAI_IMAGE_TIMEOUT_SECS)?;
+        let mut req = client
+            .post(url)
             .header("Accept", "text/event-stream")
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
@@ -210,17 +215,23 @@ impl ImageGenBackend for OpenAiImageGenBackend {
         let source_images = request.source_image_urls();
         let is_edit = !source_images.is_empty();
 
+        let url = if is_edit {
+            self.edits_url()
+        } else {
+            self.generations_url()
+        };
+        let client = image_client(&url, &[], &self.client, OPENAI_IMAGE_TIMEOUT_SECS)?;
         let response = if is_edit {
             let form = openai_image_edit_form(
-                &self.client,
+                &client,
                 &source_images,
                 prompt,
                 size,
                 self.config.quality.as_str(),
             )
             .await?;
-            self.client
-                .post(self.edits_url())
+            client
+                .post(url)
                 .header("Authorization", format!("Bearer {token}"))
                 .multipart(form)
                 .send()
@@ -234,8 +245,8 @@ impl ImageGenBackend for OpenAiImageGenBackend {
                 })?
         } else {
             let body = openai_image_generation_payload(prompt, size, self.config.quality.as_str());
-            self.client
-                .post(self.generations_url())
+            client
+                .post(url)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
                 .json(&body)
@@ -269,7 +280,7 @@ impl ImageGenBackend for OpenAiImageGenBackend {
             .and_then(|items| items.first())
             .ok_or_else(|| ToolError::ExecutionFailed("OpenAI returned no image data".into()))?;
         let image_path =
-            save_provider_image_from_response(&self.client, first, &self.config.output_dir, "openai")
+            save_provider_image_from_response(&client, first, &self.config.output_dir, "openai")
                 .await?;
         let image = image_path.to_string_lossy().to_string();
         let aspect = openai_tool_aspect_from_size(size);
@@ -349,9 +360,11 @@ impl ImageGenBackend for OpenRouterCompatImageGenBackend {
             aspect,
             references.as_slice(),
         );
-        let resp = self
-            .client
-            .post(self.chat_completions_url())
+        let url = self.chat_completions_url();
+        let models = [self.config.model.as_str()];
+        let client = image_client(&url, &models, &self.client, OPENROUTER_COMPAT_TIMEOUT_SECS)?;
+        let resp = client
+            .post(url)
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .header("HTTP-Referer", OPENROUTER_COMPAT_HTTP_REFERER)
@@ -407,7 +420,7 @@ impl ImageGenBackend for OpenRouterCompatImageGenBackend {
             ))
         })?;
         let image_path = save_openrouter_compat_generated_image(
-            &self.client,
+            &client,
             first,
             &self.config.output_dir,
             self.config.provider.provider_id(),
@@ -497,6 +510,7 @@ impl ImageGenBackend for XaiImageGenBackend {
                 self.config.model.clone(),
             )
         };
+        let client = image_client(&url, &[&model], &self.client, XAI_IMAGE_TIMEOUT_SECS)?;
         let storage = self.config.storage.plan()?;
         if let Some(plan) = storage {
             body["storage_options"] = plan.request_options();
@@ -504,8 +518,7 @@ impl ImageGenBackend for XaiImageGenBackend {
             // the user what xAI was asked to keep.
             tracing::warn!("{}", plan.notice_text());
         }
-        let response = self
-            .client
+        let response = client
             .post(url)
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
@@ -549,7 +562,7 @@ impl ImageGenBackend for XaiImageGenBackend {
             .filter(|value| !value.is_empty())
         {
             Some(public_url) => public_url.to_string(),
-            None => save_provider_image_from_response(&self.client, first, &self.config.output_dir, "xai")
+            None => save_provider_image_from_response(&client, first, &self.config.output_dir, "xai")
                 .await?
                 .to_string_lossy()
                 .to_string(),
@@ -629,9 +642,10 @@ impl ImageGenBackend for KreaImageGenBackend {
             references.as_slice(),
         );
 
-        let mut submit = self
-            .client
-            .post(self.config.transport.submit_url(model))
+        let url = self.config.transport.submit_url(model);
+        let client = image_client(&url, &[], &self.client, KREA_SUBMIT_TIMEOUT_SECS)?;
+        let mut submit = client
+            .post(url)
             .header("Authorization", format!("Bearer {token}"))
             .header("Content-Type", "application/json")
             .header("User-Agent", "Hermes-Agent/1.0 (krea-image-gen)")
@@ -715,7 +729,7 @@ impl ImageGenBackend for KreaImageGenBackend {
             ToolError::ExecutionFailed("Krea result contained no image URL".into())
         })?;
         let image_ref = match save_openrouter_compat_generated_image(
-            &self.client,
+            &client,
             result_image_url.as_str(),
             &self.config.output_dir,
             "krea",
@@ -784,15 +798,16 @@ impl KreaImageGenBackend {
         let deadline = Instant::now() + self.config.poll_timeout;
         let mut interval = self.config.poll_initial_interval;
         let mut last_status: Option<String> = None;
+        let url = self.config.transport.job_url(job_id);
+        let client = image_client(&url, &[], &self.client, KREA_SUBMIT_TIMEOUT_SECS)?;
 
         loop {
             if !interval.is_zero() {
                 tokio::time::sleep(interval).await;
             }
             interval = scale_duration(interval, KREA_POLL_BACKOFF, self.config.poll_max_interval);
-            let response = self
-                .client
-                .get(self.config.transport.job_url(job_id))
+            let response = client
+                .get(&url)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("User-Agent", "Hermes-Agent/1.0 (krea-image-gen)")
                 .send()

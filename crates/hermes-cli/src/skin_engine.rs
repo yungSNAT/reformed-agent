@@ -3,46 +3,34 @@ use crate::theme::Theme;
 pub const DEFAULT_SKIN: &str = "reformation";
 
 pub const BUILTIN_SKINS: &[(&str, &str)] = &[
-    (DEFAULT_SKIN, "Reformation palette on pure black"),
-    (
-        "ultra-sunburst",
-        "Futuristic 8-bit yellow/red profile for Reformed Agent",
-    ),
-    (
-        "ultra-cyberpunk",
-        "Dead-black cyberpunk profile with toxic yellow, hot red, and cyan",
-    ),
+    (DEFAULT_SKIN, "Reformation on pure black"),
+    ("ultra-sunburst", "Gold accents and crimson replies"),
+    ("ultra-cyberpunk", "Purple status bar and crimson replies"),
     (
         "ultra-32bit",
-        "Crunchy 32-bit console profile with saturated indexed-color energy",
+        "Black with purple replies and plain tool labels",
     ),
+    ("ultra-64bit", "Neutral status bar and purple replies"),
     (
-        "ultra-64bit",
-        "Sharper 64-bit chrome profile with richer color depth and calmer contrast",
+        "ultra-neon",
+        "Black with a purple status bar and blue tool labels",
     ),
-    ("ultra-neon", "Ultra neon profile (magenta/cyan)"),
     (
         "neon-glow",
-        "Extra glow and contrast for low-light terminals",
+        "Neutral status bar with purple replies and blue tool labels",
     ),
     (
         "hyper-ultra-hyper-saturated",
-        "Maximum saturation profile for high-energy sessions",
+        "Purple status bar and reply labels",
     ),
-    (
-        "bleeding-edges",
-        "Acid-lime + hot-magenta bleeding-edge profile",
-    ),
-    (
-        "ultra-laserwave",
-        "Synthwave palette with laser blue accents",
-    ),
-    ("ultra-voltage", "Electric cyan with amber highlights"),
-    ("ultra-amber", "Warm amber neon profile"),
-    ("ultra-ice", "Cool ice neon profile"),
-    ("ultra-hc", "High-contrast accessibility profile"),
-    ("dark", "Default dark profile"),
-    ("light", "Light profile"),
+    ("bleeding-edges", "Crimson replies on black"),
+    ("ultra-laserwave", "Purple status bar and plain labels"),
+    ("ultra-voltage", "Neutral status bar and crimson replies"),
+    ("ultra-amber", "Black with gold accents and plain replies"),
+    ("ultra-ice", "Neutral status bar and blue tool labels"),
+    ("ultra-hc", "High contrast on black"),
+    ("dark", "Dark with a neutral status bar"),
+    ("light", "Light with a platinum canvas"),
 ];
 
 pub fn canonical_skin_name(name: &str) -> Option<&'static str> {

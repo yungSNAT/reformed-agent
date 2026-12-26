@@ -102,12 +102,17 @@ fn local_provider_api_key(provider: &str) -> Option<String> {
     }
 }
 
+// Choose the first non-empty override before decoding it. An invalid value
+// must not send a request to a fallback host.
+fn catalog_base_override(name: &str) -> Option<std::ffi::OsString> {
+    hermes_core::runtime_env::var_os(name).filter(|value| !value.is_empty())
+}
+
 fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
-    local_provider_base_url_env_var(provider)
-        .and_then(|name| hermes_core::runtime_env::var(name).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .or_else(|| local_provider_default_base_url(provider).map(ToString::to_string))
+    match local_provider_base_url_env_var(provider).and_then(catalog_base_override) {
+        Some(value) => value.into_string().ok(),
+        None => local_provider_default_base_url(provider).map(str::to_owned),
+    }
 }
 
 fn parse_boolish_env(name: &str) -> bool {
@@ -129,19 +134,18 @@ fn huggingface_catalog_limit() -> usize {
         .unwrap_or(120)
 }
 
-fn resolve_huggingface_catalog_endpoint_and_token() -> (String, Option<String>) {
-    let base_url = hermes_core::runtime_env::var("HF_BASE_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| hermes_core::runtime_env::var("HUGGINGFACE_BASE_URL").ok())
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| HUGGINGFACE_ROUTER_DEFAULT_BASE_URL.to_string());
+fn resolve_huggingface_catalog_endpoint_and_token() -> Option<(String, Option<String>)> {
+    let base_url = catalog_base_override("HF_BASE_URL")
+        .or_else(|| catalog_base_override("HUGGINGFACE_BASE_URL"))
+        .unwrap_or_else(|| HUGGINGFACE_ROUTER_DEFAULT_BASE_URL.into())
+        .into_string()
+        .ok()?;
     let token = hermes_core::runtime_env::var("HF_TOKEN")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| hermes_core::runtime_env::var("HUGGINGFACE_API_KEY").ok())
         .filter(|v| !v.trim().is_empty());
-    (base_url, token)
+    Some((base_url, token))
 }
 
 /// A direct provider's catalogue endpoint: its base URL variable, default base
@@ -206,79 +210,22 @@ fn openai_compatible_catalog_endpoint(provider: &str) -> Option<CatalogEndpoint>
     Some(endpoint)
 }
 
-const CATALOG_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const CATALOG_HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-const METADATA_IPV6: [std::net::Ipv6Addr; 3] = [
-    std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
-    std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0023),
-    std::net::Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
-];
-
-fn build_catalog_http_client(timeout: std::time::Duration) -> reqwest::Result<reqwest::Client> {
-    let builder = reqwest::Client::builder()
-        .connect_timeout(CATALOG_HTTP_CONNECT_TIMEOUT.min(timeout))
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none());
-    #[cfg(test)]
-    let builder = builder.no_proxy();
-    builder.build()
-}
-
-fn catalog_http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        build_catalog_http_client(CATALOG_HTTP_TIMEOUT).unwrap_or_else(|_| reqwest::Client::new())
-    })
-}
-
 fn is_safe_remote_catalog_base_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
+    crate::auth_http::validate_http_url(url, false).is_ok_and(|parsed| parsed.is_https())
         && hermes_tools::tools::url_safety::is_safe_url(url)
 }
 
-fn parse_http_catalog_host(url: &str) -> Option<String> {
-    reqwest::Url::parse(url)
+/// A custom provider's base URL when it names this machine, in any spelling.
+fn custom_loopback_endpoint(
+    catalog_provider: &str,
+    base_url: &str,
+) -> Option<crate::auth_http::ValidatedHttpEndpoint> {
+    let is_remote_builtin = curated_provider_slugs()
+        .iter()
+        .any(|slug| slug.eq_ignore_ascii_case(catalog_provider));
+    crate::auth_http::validate_local_override_url(base_url)
         .ok()
-        .filter(|parsed| matches!(parsed.scheme(), "http" | "https"))
-        .and_then(|parsed| parsed.host_str().map(str::to_string))
-}
-
-fn is_loopback_catalog_base_url(url: &str) -> bool {
-    let Some(host) = parse_http_catalog_host(url) else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
-        return true;
-    }
-    let bare_host = host
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(host.as_str());
-    match bare_host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
-        Ok(std::net::IpAddr::V6(ip)) => {
-            ip.is_loopback() || ip.to_ipv4().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
-}
-
-fn is_private_lan_catalog_base_url(url: &str) -> bool {
-    let Some(host) = parse_http_catalog_host(url) else {
-        return false;
-    };
-    let bare_host = host
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .unwrap_or(host.as_str());
-    match bare_host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_private(),
-        Ok(std::net::IpAddr::V6(ip)) => {
-            (ip.segments()[0] & 0xfe00) == 0xfc00 && !METADATA_IPV6.contains(&ip)
-        }
-        // An mDNS name (RFC 6762) resolves only on the local link.
-        Err(_) => host.trim_end_matches('.').ends_with(".local"),
-    }
+        .filter(|base| !is_remote_builtin && base.is_loopback())
 }
 
 fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -> bool {
@@ -286,13 +233,9 @@ fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -
         return true;
     }
     if is_local_openai_compatible_provider(catalog_provider) {
-        return is_loopback_catalog_base_url(base_url)
-            || is_private_lan_catalog_base_url(base_url);
+        return crate::auth_http::validate_local_catalog_url(base_url).is_ok();
     }
-    let is_remote_builtin = curated_provider_slugs()
-        .iter()
-        .any(|slug| slug.eq_ignore_ascii_case(catalog_provider));
-    !is_remote_builtin && is_loopback_catalog_base_url(base_url)
+    custom_loopback_endpoint(catalog_provider, base_url).is_some()
 }
 
 fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, String)> {
@@ -303,12 +246,9 @@ fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, Stri
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     })?;
-    let base_url = match base_env
-        .and_then(|name| hermes_core::runtime_env::var(name).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    {
-        Some(override_url) => {
+    let base_url = match base_env.and_then(catalog_base_override) {
+        Some(value) => {
+            let override_url = value.into_string().ok()?;
             if !is_safe_remote_catalog_base_url(&override_url) {
                 return None;
             }
@@ -326,68 +266,222 @@ fn is_catalogue_plugin_provider(provider: &str) -> bool {
     matches!(provider, "coreweave" | "together" | "reka" | "bf16")
 }
 
-fn openai_compatible_models_url(provider: &str, base_url: &str) -> String {
-    let base_url = base_url.trim_end_matches('/');
-    if is_catalogue_plugin_provider(provider) {
-        format!("{base_url}/models")
+const LIVE_CATALOG_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const LIVE_CATALOG_USER_AGENT: &str = concat!("hermes-agent/", env!("CARGO_PKG_VERSION"));
+
+fn live_catalog_http_policy() -> crate::auth_http::AuthHttpPolicy {
+    crate::auth_http::AuthHttpPolicy::new(
+        std::time::Duration::from_secs(3),
+        std::time::Duration::from_secs(8),
+        LIVE_CATALOG_MAX_BODY_BYTES,
+        LIVE_CATALOG_USER_AGENT,
+    )
+}
+
+fn validated_catalog_endpoint(
+    base_url: &str,
+    query: &[(&str, &str)],
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    let base = crate::auth_http::validate_http_url(base_url, false)?;
+    crate::auth_http::join_endpoint_path(&base, "/models", query)
+}
+
+fn openai_compatible_models_endpoint(
+    provider: &str,
+    base_url: &str,
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    let query: &[(&str, &str)] = if is_catalogue_plugin_provider(provider) {
+        &[]
     } else {
-        format!("{base_url}/models?output_modalities=all")
+        &[("output_modalities", "all")]
+    };
+    if is_local_openai_compatible_provider(provider) && !is_safe_remote_catalog_base_url(base_url) {
+        let base = crate::auth_http::validate_local_catalog_url(base_url)?;
+        return crate::auth_http::join_endpoint_path(&base, "/models", query);
     }
+    if let Some(base) = custom_loopback_endpoint(provider, base_url) {
+        return crate::auth_http::join_endpoint_path(&base, "/models", query);
+    }
+    validated_catalog_endpoint(base_url, query)
 }
 
-fn openai_compatible_catalog_request_with_client(
-    client: &reqwest::Client,
-    provider: &str,
+/// The listing of the server a local provider's own variable names: any host,
+/// over plain HTTP too, except cloud metadata and link-local addresses.
+async fn local_override_models_endpoint(
     base_url: &str,
-    api_key: Option<&str>,
-) -> reqwest::RequestBuilder {
-    let mut request = client.get(openai_compatible_models_url(provider, base_url));
-    if provider == "together" {
-        request = request.header(
-            "User-Agent",
-            hermes_agent::provider_profiles::TOGETHER_USER_AGENT,
-        );
-    }
-    if let Some(key) = api_key.map(str::trim).filter(|v| !v.is_empty()) {
-        request = request.bearer_auth(key);
-    }
-    request
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
+    local_override_models_endpoint_with(base_url, |host, port| async move {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(Iterator::collect)
+    })
+    .await
 }
 
-/// The `/models` request for `provider`'s catalogue.
-fn openai_compatible_catalog_request(
-    provider: &str,
+async fn local_override_models_endpoint_with<F, Fut>(
     base_url: &str,
-    api_key: Option<&str>,
-) -> reqwest::RequestBuilder {
-    openai_compatible_catalog_request_with_client(catalog_http_client(), provider, base_url, api_key)
+    lookup_host: F,
+) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
+    const BLOCKED_MSG: &str = "cloud metadata or link-local host, or its lookup timed out";
+    let base = crate::auth_http::validate_local_override_url(base_url)?;
+    let host = base.host_str().trim_matches(['[', ']']);
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "metadata.internal"
+    ) {
+        return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+    }
+    let pinned = if host.parse::<std::net::IpAddr>().is_ok()
+        || base.pinned_localhost_port().is_some()
+    {
+        if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        }
+        Vec::new()
+    } else {
+        let port = base.port_or_known_default();
+        let lookup = lookup_host(host.to_string(), port);
+        let addrs =
+            match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await {
+                Ok(Ok(addrs)) => addrs,
+                _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
+            };
+        if addrs.is_empty()
+            || addrs.iter().any(|addr| {
+                hermes_tools::tools::url_safety::is_always_blocked_url(&format!("http://{addr}"))
+            })
+        {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        }
+        addrs
+    };
+    let endpoint =
+        crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])?;
+    Ok(endpoint.with_pinned_addrs(pinned))
 }
 
-/// `provider` selects the rows its picker keeps (see [`catalog_model_ids`]).
+/// Why live discovery refused a local provider's base URL. Names the setting
+/// and never the URL, which may hold a password.
+pub(crate) async fn local_base_url_refusal(
+    provider: &str,
+    config: &GatewayConfig,
+) -> Option<String> {
+    let catalog_provider = canonical_provider_id(provider);
+    let variable = local_provider_base_url_env_var(&catalog_provider)?;
+    let configured = configured_llm_provider(config, provider)
+        .or_else(|| configured_llm_provider(config, &catalog_provider))
+        .and_then(|(_, cfg)| cfg.base_url.as_deref())
+        .filter(|url| !url.is_empty());
+    let (setting, err) = match configured {
+        Some(url) => (
+            "base_url",
+            openai_compatible_models_endpoint(&catalog_provider, url).err()?,
+        ),
+        None => {
+            let url = local_provider_resolved_base_url(&catalog_provider)?;
+            (variable, local_override_models_endpoint(&url).await.err()?)
+        }
+    };
+    Some(format!("Live model discovery refused {setting}: {err}."))
+}
+
+#[cfg(test)]
+fn openai_compatible_models_url(provider: &str, base_url: &str) -> String {
+    openai_compatible_models_endpoint(provider, base_url)
+        .map(|ep| ep.as_str().to_string())
+        .unwrap_or_default()
+}
+
+fn validated_bearer_token(api_key: Option<&str>) -> Result<Option<&str>, ()> {
+    let Some(raw) = api_key else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(());
+    }
+    Ok(Some(trimmed))
+}
+
 async fn fetch_openai_compatible_live_models(
     provider: &str,
     base_url: &str,
     api_key: Option<&str>,
 ) -> Vec<String> {
-    if cfg!(test) {
-        return Vec::new();
-    }
-    let request = openai_compatible_catalog_request(provider, base_url, api_key);
-    fetch_model_catalog_ids(provider, request).await
+    let endpoint = openai_compatible_models_endpoint(provider, base_url);
+    fetch_validated_live_models(provider, endpoint, api_key).await
 }
 
-async fn fetch_model_catalog_ids(provider: &str, request: reqwest::RequestBuilder) -> Vec<String> {
-    let response = match request.send().await {
-        Ok(resp) => resp,
-        Err(_) => return Vec::new(),
-    };
-    if !response.status().is_success() {
+async fn fetch_local_override_live_models(
+    provider: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Vec<String> {
+    let endpoint = local_override_models_endpoint(base_url).await;
+    fetch_validated_live_models(provider, endpoint, api_key).await
+}
+
+async fn fetch_validated_live_models(
+    provider: &str,
+    endpoint: Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>,
+    api_key: Option<&str>,
+) -> Vec<String> {
+    match endpoint {
+        Ok(endpoint) => {
+            let policy = live_catalog_http_policy();
+            fetch_model_catalog_ids_with_policy(provider, &endpoint, api_key, &policy).await
+        }
+        Err(err) => {
+            tracing::warn!("Live model discovery refused the base URL for {provider}: {err}");
+            Vec::new()
+        }
+    }
+}
+
+async fn fetch_model_catalog_ids_with_policy(
+    provider: &str,
+    endpoint: &crate::auth_http::ValidatedHttpEndpoint,
+    api_key: Option<&str>,
+    policy: &crate::auth_http::AuthHttpPolicy,
+) -> Vec<String> {
+    // Tests list every provider, so only a server on this machine may answer.
+    #[cfg(test)]
+    if !endpoint.is_loopback() {
         return Vec::new();
     }
-    let payload: Value = match response.json().await {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    let Ok(bearer) = validated_bearer_token(api_key) else {
+        return Vec::new();
     };
+    let Ok(deadline) = crate::auth_http::compute_deadline(policy.total_timeout) else {
+        return Vec::new();
+    };
+    let payload: Value =
+        match crate::auth_http::send_bounded_json(endpoint, policy, deadline, |client, url| {
+            let mut request = client.get(url);
+            if provider == "together" {
+                request = request.header(
+                    "User-Agent",
+                    hermes_agent::provider_profiles::TOGETHER_USER_AGENT,
+                );
+            }
+            if let Some(key) = bearer {
+                request = request.bearer_auth(key);
+            }
+            request
+        })
+        .await
+        {
+            Ok(v) => v,
+            Err(_) => return Vec::new(),
+        };
     catalog_model_ids(provider, &payload)
 }
 
@@ -540,14 +634,16 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
 }
 
 async fn fetch_nous_live_models() -> Vec<String> {
-    if cfg!(test) {
+    // Tests list every provider, so a developer's saved sign-in must stay unread.
+    #[cfg(test)]
+    if crate::account_home().is_none_or(|home| !home.starts_with(std::env::temp_dir())) {
         return Vec::new();
     }
     let Some((base_url, token)) = resolve_nous_catalog_endpoint_and_token().await else {
         return Vec::new();
     };
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    fetch_model_catalog_ids("nous", catalog_http_client().get(url).bearer_auth(token)).await
+    let endpoint = validated_catalog_endpoint(&base_url, &[]);
+    fetch_validated_live_models("nous", endpoint, Some(token.as_str())).await
 }
 
 #[cfg(test)]
@@ -557,3 +653,7 @@ mod live_catalog_tests;
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "live_catalog_coverage_gen.rs"]
 mod coverage_gen_model_switch_live_catalog;
+
+#[cfg(test)]
+#[path = "live_catalog_hardening_tests.rs"]
+mod live_catalog_hardening_tests;

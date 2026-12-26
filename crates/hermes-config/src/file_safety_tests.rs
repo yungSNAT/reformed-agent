@@ -181,6 +181,37 @@ fn a_different_active_profile_keeps_the_documented_sibling_store_private() {
 }
 
 #[test]
+fn config_only_earlier_installation_is_discovered_without_blocking_reads() {
+    let fx = fixture();
+    let earlier = fx.home.join(".hermes-agent-ultra");
+    let notes_only = fx.home.join(".hermes-notes");
+    touch(&earlier.join("config.yaml"));
+    touch(&notes_only.join("notes.txt"));
+    let cred_homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
+    assert!(!cred_homes.contains(&earlier), "{cred_homes:?}");
+    assert!(!cred_homes.contains(&notes_only), "{cred_homes:?}");
+    let cfg_homes = crate::paths::protected_agent_config_homes(&fx.home).unwrap();
+    assert!(cfg_homes.contains(&earlier), "{cfg_homes:?}");
+    assert!(!cfg_homes.contains(&notes_only), "{cfg_homes:?}");
+    let missing_home = fx.home.join("no-such-home");
+    assert_eq!(
+        crate::paths::protected_agent_config_homes(&missing_home).unwrap(),
+        [missing_home.join(".reformed-agent")]
+    );
+    let guard = ReadSafetyGuard::for_installations(
+        &fx.outside,
+        Ok(cred_homes),
+        cfg!(windows),
+        FOLD_CASE,
+        &mut DefaultInstallFs,
+    );
+    assert!(guard
+        .read_block_error(&earlier.join("config.yaml"))
+        .is_none());
+    assert!(guard.read_block_error(&earlier.join("notes.txt")).is_none());
+}
+
+#[test]
 fn an_earlier_installation_is_found_by_a_store_nested_in_a_folder() {
     let fx = fixture();
     let nested = fx.home.join(".hermes-previous");
@@ -316,6 +347,62 @@ fn deny_key_strips_windows_long_drive_prefix_and_folds_case_when_requested() {
         deny_key(Path::new("/tmp/Auth.json"), false, false),
         "/tmp/Auth.json"
     );
+}
+
+#[test]
+fn matches_any_base_handles_root_trailing_separator_exact_child_and_sibling() {
+    let win_root = vec![r"c:\".to_string()];
+    assert!(matches_any_base(r"c:\", &win_root, true), "windows root");
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh", &win_root, true),
+        "under windows root"
+    );
+    assert!(
+        !matches_any_base(r"d:\users\me\.ssh", &win_root, true),
+        "other drive"
+    );
+
+    let win_dir = vec![r"c:\users\me\.ssh".to_string()];
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh", &win_dir, true),
+        "exact win dir"
+    );
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh\id_rsa", &win_dir, true),
+        "child win dir"
+    );
+    assert!(
+        !matches_any_base(r"c:\users\me\.ssh_other\id_rsa", &win_dir, true),
+        "sibling win dir"
+    );
+    let win_dir_slash = vec![r"c:\users\me\.ssh\".to_string()];
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh", &win_dir_slash, true),
+        "trailing slash matches exact"
+    );
+    assert!(
+        matches_any_base(r"c:\users\me\.ssh\id_rsa", &win_dir_slash, true),
+        "trailing slash matches child"
+    );
+
+    let unix_root = vec!["/".to_string()];
+    assert!(matches_any_base("/", &unix_root, false), "unix root");
+    assert!(
+        matches_any_base("/etc/passwd", &unix_root, false),
+        "under unix root"
+    );
+    assert!(
+        !matches_any_base("etc/passwd", &unix_root, false),
+        "relative not under unix root"
+    );
+    let unix_dir = vec!["/home/me/.ssh".to_string()];
+    assert!(matches_any_base("/home/me/.ssh", &unix_dir, false));
+    assert!(matches_any_base("/home/me/.ssh/id_rsa", &unix_dir, false));
+    assert!(!matches_any_base(
+        "/home/me/.ssh_other/id_rsa",
+        &unix_dir,
+        false
+    ));
 }
 
 #[test]
@@ -485,4 +572,29 @@ fn a_crowded_home_folder_does_not_close_every_read() {
     std::fs::write(earlier.join("state.db"), "").unwrap();
     let homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
     assert!(homes.contains(&earlier), "{homes:?}");
+}
+
+#[test]
+fn matches_any_base_handles_unix_and_windows_roots() {
+    assert!(matches_any_base("/etc/passwd", &["/".into()], false));
+    assert!(!matches_any_base("", &["/".into()], false));
+    assert!(matches_any_base(r"c:\users\a", &[r"c:\".into()], true));
+    assert!(!matches_any_base("c:", &[r"c:\".into()], true));
+    assert!(!matches_any_base("abc", &["ab".into()], true));
+    assert!(!matches_any_base("abc", &["ab".into()], false));
+}
+
+#[cfg(unix)]
+#[test]
+fn protected_base_symlink_to_root_fails_closed() {
+    let fx = fixture();
+    std::os::unix::fs::symlink(Path::new("/"), fx.home.join(".env")).unwrap();
+    let guard = ReadSafetyGuard::for_home(&fx.home, false, false);
+    let err = guard
+        .read_block_error(&fx.outside.join("notes.md"))
+        .expect("root symlink must fail closed");
+    assert!(
+        err.contains("protected base resolved to a filesystem root"),
+        "unexpected error: {err}"
+    );
 }

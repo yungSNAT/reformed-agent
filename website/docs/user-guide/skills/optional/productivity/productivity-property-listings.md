@@ -2,6 +2,7 @@
 title: "Property Listings — Present property and rental listings as desktop cards"
 sidebar_label: "Property Listings"
 description: "Present property and rental listings as desktop cards"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Present property and rental listings as desktop cards.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/property-listings` |
 | Path | `optional-skills/productivity/property-listings` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Property Listings Skill
+## Property Listings Skill
 
 Present researched properties as browsable cards in the Hermes desktop transcript.
 This is a presentation recipe, not a listing search service or an investment valuation.

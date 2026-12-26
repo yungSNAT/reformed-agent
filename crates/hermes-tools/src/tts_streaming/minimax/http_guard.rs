@@ -13,7 +13,7 @@ use url::Host;
 use hermes_core::ToolError;
 
 const MINIMAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const MINIMAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const MINIMAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 pub(super) const MAX_SUCCESS_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
 const ERROR_DETAIL_CHARS: usize = 500;

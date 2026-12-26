@@ -502,12 +502,32 @@ async fn guard_provider_model_selection_for_config(
     }
 
     let catalog = provider_model_ids_for_config(&provider, config).await;
+    let mut requested = model_id.trim().to_string();
+    // The OpenCode catalogue can lag behind the models the service accepts, and a
+    // close match is a different model, so an unlisted name is kept as it was typed.
+    if matches!(provider.as_str(), "opencode-go" | "opencode-zen") && !requested.is_empty() {
+        let listed = |id: &str| catalog.iter().any(|m| m.trim().eq_ignore_ascii_case(id));
+        if !listed(&requested) {
+            requested =
+                hermes_agent::model_normalize::normalize_model_for_provider(&requested, &provider);
+        }
+        if !listed(&requested) {
+            return Ok((
+                provider_model.to_string(),
+                Some(format!(
+                    "Note: `{}` was not found in the {provider} catalog. It may still work if the provider serves it. Use `/model {provider}` to pick a listed model.",
+                    model_id.trim()
+                )),
+            ));
+        }
+    }
     if catalog.is_empty() {
         return Ok((provider_model.to_string(), None));
     }
-    let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) else {
+    let Some(candidate) = resolve_catalog_model_candidate(&requested, &catalog) else {
+        let refusal = refused_base_url_note(&provider, config).await;
         return Err(AgentError::Config(format!(
-            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
+            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.{refusal}",
             model_id.trim(),
             provider,
             provider,
@@ -517,13 +537,23 @@ async fn guard_provider_model_selection_for_config(
     if guarded.eq_ignore_ascii_case(provider_model) {
         return Ok((provider_model.to_string(), None));
     }
+    let refusal = refused_base_url_note(&provider, config).await;
     Ok((
         guarded.clone(),
         Some(format!(
-            "Model catalog guard remapped `{}` -> `{}` based on provider catalog.",
+            "Model catalog guard remapped `{}` -> `{}` based on provider catalog.{refusal}",
             provider_model, guarded
         )),
     ))
+}
+
+/// A refused local URL leaves only the bundled models in the catalogue, so the
+/// user needs the reason when their own model is missing from it.
+async fn refused_base_url_note(provider: &str, config: &GatewayConfig) -> String {
+    local_base_url_refusal(provider, config)
+        .await
+        .map(|reason| format!(" {reason}"))
+        .unwrap_or_default()
 }
 
 fn normalize_model_target_for_providers<S: AsRef<str>>(
@@ -681,6 +711,20 @@ async fn pick_model_for_provider(
     Ok(finalize_model_switch(app, &guarded, note, None, warning))
 }
 
+const HERMES_MODEL_WARNING: &str = "Nous Research Hermes 3 & 4 models are NOT agentic and are not designed for use with Reformed Agent. They lack the tool-calling capabilities required for agent workflows. Consider using an agentic model instead (Claude, GPT, Gemini, DeepSeek, etc.).";
+
+// Only the Nous Research chat families: a bare "hermes" also names local models
+// that can call tools, such as `hermes-brain:qwen3-14b-ctx16k`.
+static NOUS_HERMES_CHAT_MODEL: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[/:])hermes[-_ ]?[34](?:[-_.:]|$)").expect("valid Hermes model pattern")
+});
+
+fn hermes_model_warning(model_id: &str) -> Option<&'static str> {
+    NOUS_HERMES_CHAT_MODEL
+        .is_match(model_id)
+        .then_some(HERMES_MODEL_WARNING)
+}
+
 fn finalize_model_switch(
     app: &mut App,
     guarded: &str,
@@ -695,6 +739,10 @@ fn finalize_model_switch(
     if let Some(n) = note {
         msg.push('\n');
         msg.push_str(&n);
+    }
+    if let Some(warning) = hermes_model_warning(split_provider_model(guarded).1) {
+        msg.push('\n');
+        msg.push_str(warning);
     }
     if let Some(req) = requirements {
         msg.push('\n');
@@ -854,6 +902,36 @@ mod model_capabilities_extra_cov_tests {
                 Some(v) => std::env::set_var(self.key, v),
                 None => std::env::remove_var(self.key),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn guard_names_a_refused_local_base_url_without_its_password() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _guard = EnvGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let password = concat!("fixture", "-only");
+        let refused = format!("http://user:{password}@gpu-box:8000/v1");
+        let config = GatewayConfig::default();
+        let reason = " Live model discovery refused VLLM_BASE_URL: \
+                      invalid endpoint URL: forbidden character in authority.";
+        for (base_url, reason) in [(refused.as_str(), reason), ("http://127.0.0.1:9/v1", "")] {
+            let _url = EnvGuard::set("VLLM_BASE_URL", base_url);
+            let rejected = guard_provider_model_selection_for_config("vllm:zzzzz", &config)
+                .await
+                .unwrap_err()
+                .to_string();
+            let ending = format!("catalog entry.{reason}");
+            assert!(rejected.ends_with(&ending), "{rejected}");
+            let (_, note) =
+                guard_provider_model_selection_for_config("vllm:my-served-model", &config)
+                    .await
+                    .unwrap();
+            let remapped = note.unwrap();
+            let ending = format!("provider catalog.{reason}");
+            assert!(remapped.ends_with(&ending), "{remapped}");
+            assert!(!format!("{rejected}{remapped}").contains(password));
         }
     }
 

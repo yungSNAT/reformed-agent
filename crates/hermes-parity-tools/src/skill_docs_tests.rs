@@ -23,6 +23,17 @@ fn fenced_blocks_are_untouched_and_box_art_is_wrapped() {
 }
 
 #[test]
+fn already_wrapped_box_art_keeps_both_guard_pairs() {
+    let start = "<!-- ascii-guard-ignore -->";
+    let end = "<!-- ascii-guard-ignore-end -->";
+    let body = format!("{start}\n```\n│\n```\n{end}");
+    assert_eq!(
+        mdx_escape_body(&body, &tag()),
+        format!("{start}\n{body}\n{end}")
+    );
+}
+
+#[test]
 fn yaml_strings_are_escaped_and_whitespace_collapsed() {
     assert_eq!(
         sanitize_yaml_string(" a \"b\"\n\t\\c "),
@@ -83,7 +94,15 @@ fn relative_links_and_catalog_rows_match_source_layout() {
     );
     assert_eq!(
         text,
-        "H\n\n## dev\n\n| S | D | P |\n|---|---|---|\n| [`lint`](/user-guide/skills/bundled/dev/dev-lint) | a \\| b c | `dev/lint` |\n"
+        "H\n\n## Dev\n\n| S | D | P |\n|---|---|---|\n| [`lint`](/user-guide/skills/bundled/dev/dev-lint) | a \\| b c | `dev/lint` |\n"
+    );
+}
+
+#[test]
+fn body_h1_is_lowered_outside_code_blocks() {
+    assert_eq!(
+        mdx_escape_body("# A\n\n```sh\n# note\n```\n# B\n#C\n## D", &tag()),
+        "## A\n\n```sh\n# note\n```\n## B\n#C\n## D"
     );
 }
 

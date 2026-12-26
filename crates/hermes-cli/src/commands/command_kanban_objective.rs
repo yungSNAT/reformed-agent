@@ -602,13 +602,38 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
         "dispatch" => {
             let Some(task_ref) = args.get(1).copied() else {
                 return Ok(
-                    "Usage: kanban dispatch <task-id|title> [background-task-override]".to_string(),
+                    "Usage: kanban dispatch <task-id|title> [--force] [background-task-override]"
+                        .to_string(),
                 );
             };
-            let override_msg = args.get(2..).unwrap_or_default().join(" ");
+            // Only straight after the task: any later `--force` belongs to the
+            // worker's instruction.
+            let (force, override_words) = match args.get(2..).unwrap_or_default() {
+                ["--force", rest @ ..] => (true, rest),
+                rest => (false, rest),
+            };
+            let override_msg = override_words.join(" ");
             let dispatch_result = {
                 let board = ensure_board(&mut store, None);
                 let board_id = board.id.clone();
+                if let Some(task) = find_task_mut(board, task_ref).map(|task| task.clone()) {
+                    crate::kanban::check_cli_lifecycle(board, &task, "dispatch", false, force)
+                        .map_err(AgentError::Config)?;
+                    if !force && task.lane == KanbanLane::Done {
+                        return Err(AgentError::Config(format!(
+                            "Refusing `kanban dispatch` on {0}: it is already done. Run `kanban dispatch {0} --force` to run it again.",
+                            task.id
+                        )));
+                    }
+                    let open = crate::kanban::unsatisfied_parents(board, &task);
+                    if !force && !open.is_empty() {
+                        return Err(AgentError::Config(format!(
+                            "Refusing `kanban dispatch` on {}: unfinished parent(s) {}. Finish them first, or put --force straight after the task.",
+                            task.id,
+                            crate::kanban::unsatisfied_parents_text(&open)
+                        )));
+                    }
+                }
                 if let Some(task) = find_task_mut(board, task_ref) {
                     if task.lane == KanbanLane::Triage {
                         return Ok(
@@ -689,7 +714,7 @@ async fn handle_kanban_command(app: &mut App, args: &[&str]) -> Result<CommandRe
 }
 
 fn kanban_help_text() -> &'static str {
-    "Kanban commands:\n  reformed kanban status [board]\n  reformed kanban boards\n  reformed kanban init <name> [project-path]\n  reformed kanban use <name-or-id>\n  reformed kanban add <title> [--lane <triage|todo|doing|blocked|done>] [--priority <1..5>] [--assignee <name>] [--tenant <name>] [--depends K-0001,K-0002] [--desc <text>] [--goal] [--goal-max-turns N]\n  reformed kanban specify <task-id> | --all [--tenant <name>]\n    Sends triage titles and descriptions to the configured auxiliary provider.\n  reformed kanban attach <task-id|title> <file-path>\n  reformed kanban attachments <task-id|title>\n  reformed kanban detach <task-id|title> <attachment-id|filename>\n  reformed kanban move <task-id|title> <triage|todo|doing|blocked|done> [summary] [--force]\n  reformed kanban claim <task-id|title> [assignee]\n  reformed kanban block <task-id|title> <reason> [--force]\n  reformed kanban done <task-id|title> [summary] [--force]\n    move, block and done refuse a doing task whose dispatched worker is still running; --force acts anyway. done, and move to done, refuse a task with an unfinished dependency.\n    In a dispatched worker's process, or a process it started, they act only on that worker's own task, never while its run is live, and refuse --force; every other kanban write is refused there.\n    That guards against accidents between workers; it is not an access boundary: any process of the same OS user can act as an operator with --force.\n  reformed kanban archive-done\n  reformed kanban dispatch <task-id|title> [background-task-override]\n  reformed kanban sync\n\nInteractive alias: /kanban <command>"
+    "Kanban commands:\n  reformed kanban status [board]\n  reformed kanban boards\n  reformed kanban init <name> [project-path]\n  reformed kanban use <name-or-id>\n  reformed kanban add <title> [--lane <triage|todo|doing|blocked|done>] [--priority <1..5>] [--assignee <name>] [--tenant <name>] [--depends K-0001,K-0002] [--desc <text>] [--goal] [--goal-max-turns N]\n  reformed kanban specify <task-id> | --all [--tenant <name>]\n    Sends triage titles and descriptions to the configured auxiliary provider.\n  reformed kanban attach <task-id|title> <file-path>\n  reformed kanban attachments <task-id|title>\n  reformed kanban detach <task-id|title> <attachment-id|filename>\n  reformed kanban move <task-id|title> <triage|todo|doing|blocked|done> [summary] [--force]\n  reformed kanban claim <task-id|title> [assignee]\n  reformed kanban block <task-id|title> <reason> [--force]\n  reformed kanban done <task-id|title> [summary] [--force]\n    move, block, done and dispatch refuse a doing task whose dispatched worker is still running; --force acts anyway. done, and move to done, refuse a task with an unfinished dependency. dispatch refuses that and a finished task, unless --force comes straight after the task; a later --force is part of the worker's instruction.\n    In a dispatched worker's process, or a process it started, they act only on that worker's own task, never while its run is live, and refuse --force; every other kanban write is refused there.\n    That guards against accidents between workers; it is not an access boundary: any process of the same OS user can act as an operator with --force.\n  reformed kanban archive-done\n  reformed kanban dispatch <task-id|title> [--force] [background-task-override]\n  reformed kanban sync\n\nInteractive alias: /kanban <command>"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1337,6 +1362,7 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
     client_result: Result<reqwest::Client, E>,
 ) -> Vec<String> {
     let base_url = contextlattice_base_url_for_graph();
+    let base_url = base_url.trim_end_matches('/');
     let mut lines = Vec::new();
     let client = match client_result {
         Ok(client) => client,
@@ -1346,24 +1372,22 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
         }
     };
 
-    let mut health_req = client.get(format!("{}/health", base_url.trim_end_matches('/')));
+    let mut health_req = client.get(format!("{base_url}/health"));
     if let Some(key) = contextlattice_api_key_for_graph() {
         health_req = health_req.header("x-api-key", key);
     }
-    match health_req.send().await {
+    match health_req.send().await.map_err(reqwest::Error::without_url) {
         Ok(resp) => {
             let code = resp.status().as_u16();
             lines.push(format!("health_status: {}", code));
         }
         Err(err) => {
-            lines.push(format!("health_status: unreachable ({})", err));
+            let shown = hermes_core::redact_base_url(base_url);
+            lines.push(format!("health_status: unreachable ({shown}: {err})"));
         }
     }
 
-    let mut emb_req = client.get(format!(
-        "{}/telemetry/embeddings",
-        base_url.trim_end_matches('/')
-    ));
+    let mut emb_req = client.get(format!("{base_url}/telemetry/embeddings"));
     if let Some(key) = contextlattice_api_key_for_graph() {
         emb_req = emb_req.header("x-api-key", key);
     }
@@ -1374,7 +1398,8 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
                 match resp.json::<serde_json::Value>().await {
                     Ok(payload) => lines.push(extract_embedding_diag_line(&payload)),
                     Err(err) => {
-                        lines.push(format!("embedding_diagnostics: invalid_json ({})", err))
+                        let err = err.without_url();
+                        lines.push(format!("embedding_diagnostics: invalid_json ({err})"))
                     }
                 }
             } else {
@@ -1388,20 +1413,17 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
         Err(err) => {
             lines.push(format!(
                 "embedding_diagnostics: unavailable (unreachable: {})",
-                err
+                err.without_url()
             ));
             lines.push("embedding_diagnostics: fallback=recall_telemetry".to_string());
         }
     }
 
-    let mut recall_req = client.get(format!(
-        "{}/telemetry/recall",
-        base_url.trim_end_matches('/')
-    ));
+    let mut recall_req = client.get(format!("{base_url}/telemetry/recall"));
     if let Some(key) = contextlattice_api_key_for_graph() {
         recall_req = recall_req.header("x-api-key", key);
     }
-    match recall_req.send().await {
+    match recall_req.send().await.map_err(reqwest::Error::without_url) {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(payload) => {
                 let qps = payload
@@ -1421,7 +1443,10 @@ async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Dis
                     qps, hit_rate
                 ));
             }
-            Err(err) => lines.push(format!("recall_telemetry: invalid_json ({})", err)),
+            Err(err) => lines.push(format!(
+                "recall_telemetry: invalid_json ({})",
+                err.without_url()
+            )),
         },
         Ok(resp) => lines.push(format!(
             "recall_telemetry: endpoint_status={}",

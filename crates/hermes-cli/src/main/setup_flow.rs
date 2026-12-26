@@ -11,19 +11,9 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
             candidates.push(PathBuf::from(py_home).join(".env"));
         }
     }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join("Documents/Projects/hermes-agent/.env"));
-        candidates.push(home.join("Projects/hermes-agent/.env"));
-        candidates.push(home.join("Documents/Projects/hermes-agent-python/.env"));
-    }
+    candidates.extend(older_env_files(&setup_homes()));
     if let Ok(Some(claw_dir)) = hermes_cli::claw_migrate::find_openclaw_dir(None) {
         candidates.push(claw_dir.join(".env"));
-    }
-    if let Some(parent) = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| cwd.parent().map(Path::to_path_buf))
-    {
-        candidates.push(parent.join("hermes-agent/.env"));
     }
 
     let mut seen = std::collections::HashSet::new();
@@ -31,6 +21,38 @@ fn discover_setup_env_sources() -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| p.is_file())
         .filter(|p| seen.insert(p.clone()))
+        .collect()
+}
+
+// Windows known folders ignore HOME. Keep test discovery inside the fixture and ignore HOME when
+// it names the real profile (for example under Git Bash).
+#[cfg(all(test, windows))]
+fn setup_homes() -> Vec<PathBuf> {
+    crate::test_home_guard::non_profile_homes(
+        hermes_config::paths::env_home_dir()
+            .as_deref()
+            .map(std::path::Path::as_os_str),
+        dirs::home_dir().as_deref(),
+    )
+}
+
+#[cfg(not(all(test, windows)))]
+fn setup_homes() -> Vec<PathBuf> {
+    hermes_config::paths::account_home_dirs()
+}
+
+/// Where earlier installs keep their `.env` file, in each of `homes`.
+fn older_env_files(homes: &[PathBuf]) -> Vec<PathBuf> {
+    homes
+        .iter()
+        .flat_map(|home| {
+            [
+                "Documents/Projects/hermes-agent/.env",
+                "Projects/hermes-agent/.env",
+                "Documents/Projects/hermes-agent-python/.env",
+            ]
+            .map(|file| home.join(file))
+        })
         .collect()
 }
 
@@ -338,7 +360,7 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "deepseek",
-        model: "deepseek:deepseek-chat",
+        model: "deepseek:deepseek-flash",
         label: "DeepSeek",
     },
     SetupModelOption {
@@ -1103,6 +1125,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     });
     let mut api_key = String::new();
     let mut stored_provider_secret_in_vault = false;
+    let mut save_api_key_in_vault = false;
     let mut selected_base_url_override =
         setup_provider_default_base_url(&selected_provider).map(ToString::to_string);
     let mut selected_oauth_token_url: Option<String> = None;
@@ -1349,6 +1372,29 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         io::stdout().flush().ok();
         stdin.read_line(&mut api_key).ok();
         api_key = api_key.trim().to_string();
+        // Scripted setup keeps its answers in step and sends nothing.
+        if !api_key.is_empty() && stdin.is_terminal() {
+            let provider = hermes_cli::setup_key_check::SetupProvider {
+                id: &selected_provider,
+                label: selected_provider_label,
+                model: &model,
+                base_url: selected_base_url_override.as_deref(),
+            };
+            let tested_at;
+            (api_key, tested_at) = hermes_cli::setup_key_check::offer_key_check(
+                &mut stdin.lock(),
+                &mut io::stdout(),
+                &config_path,
+                &provider,
+                api_key,
+            )
+            .await
+            .map_err(|e| AgentError::Io(format!("setup key prompt: {e}")))?;
+            // Overwriting config.yaml keeps the address the key was tested at.
+            if selected_base_url_override.is_some() && tested_at.is_some() {
+                selected_base_url_override = tested_at;
+            }
+        }
     }
 
     if !api_key.is_empty() {
@@ -1361,18 +1407,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         stdin.read_line(&mut answer).ok();
         let use_vault = !matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no");
         if use_vault {
-            let store = FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
-            let manager = AuthManager::new(store);
-            manager
-                .save_credential(OAuthCredential {
-                    provider: selected_provider.clone(),
-                    access_token: api_key.clone(),
-                    refresh_token: None,
-                    token_type: "bearer".to_string(),
-                    scope: None,
-                    expires_at: None,
-                })
-                .await?;
+            save_api_key_in_vault = true;
             stored_provider_secret_in_vault = true;
         }
     }
@@ -1446,7 +1481,11 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         model = normalize_provider_model(&qualify_setup_custom_model(&selected_provider, &id))?;
     }
 
-    // 7. Prompt for personality (full setup only).
+    // 7. Prompt for personality (full setup only). The one in config.yaml is the default.
+    let saved_personality = load_user_config_file(&config_path)
+        .ok()
+        .and_then(|cfg| cfg.personality);
+    let current_personality = saved_personality.as_deref().unwrap_or("default");
     let personality = if full_setup {
         let builtin_personalities = hermes_agent::builtin_personality_names();
         let builtin_descriptions = hermes_agent::builtin_personality_descriptions();
@@ -1455,7 +1494,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             println!("  - {:<14} {}", name, usage);
         }
         print!(
-            "\nPersonality (default, {}) [default]: ",
+            "\nPersonality (default, {}) [{current_personality}]: ",
             builtin_personalities.join(", ")
         );
         io::stdout().flush().ok();
@@ -1463,7 +1502,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         stdin.read_line(&mut personality).ok();
         let personality = personality.trim();
         if personality.is_empty() {
-            "default".to_string()
+            current_personality.to_string()
         } else {
             if !personality.contains(char::is_whitespace)
                 && !personality.eq_ignore_ascii_case("default")
@@ -1479,30 +1518,34 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             personality.to_string()
         }
     } else {
-        println!("\nQuick setup: using default personality.");
-        "default".to_string()
+        if saved_personality.is_none() {
+            println!("\nQuick setup: using default personality.");
+        }
+        current_personality.to_string()
     };
 
     // 8. Write config.yaml
-    let mut overwrite_config = true;
+    let mut save_choices = true;
     if config_path.exists() {
-        print!("\nconfig.yaml already exists. Overwrite? [y/N]: ");
+        print!("\nUse {model} from now on? Your other settings are kept. [Y/n]: ");
         io::stdout().flush().ok();
         let mut answer = String::new();
-        stdin.read_line(&mut answer).ok();
-        if !answer.trim().eq_ignore_ascii_case("y") {
-            overwrite_config = false;
-            println!("Keeping existing config.yaml.");
-        }
+        // A script whose answers have run out has not agreed to a new model.
+        let answered = stdin.read_line(&mut answer).is_ok_and(|read| read > 0);
+        save_choices = answered
+            && matches!(
+                answer.trim().to_ascii_lowercase().as_str(),
+                "" | "y" | "yes"
+            );
     }
 
     // Preserve existing fields (including platform_toolsets) instead of
     // rewriting config.yaml from scratch.
-    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_path).map_err(|e| AgentError::Config(e.to_string()))?;
-    if overwrite_config {
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_path)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    if save_choices {
         disk.model = Some(model.clone());
         disk.personality = Some(personality.to_string());
-        disk.max_turns = 250;
 
         let _ = upsert_env_key(
             &env_path,
@@ -1517,6 +1560,21 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 .or_insert_with(hermes_config::LlmProviderConfig::default);
             provider.api_key = Some(api_key.clone());
         } else if stored_provider_secret_in_vault {
+            if save_api_key_in_vault {
+                let store =
+                    FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
+                let manager = AuthManager::new(store);
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: selected_provider.clone(),
+                        access_token: api_key.clone(),
+                        refresh_token: None,
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: None,
+                    })
+                    .await?;
+            }
             println!(
                 "  ✓ Stored {} key in encrypted vault: {}",
                 selected_provider_label,
@@ -1534,7 +1592,12 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             .entry(selected_provider.clone())
             .or_insert_with(hermes_config::LlmProviderConfig::default);
         if let Some(base_url) = selected_base_url_override {
-            provider.base_url = Some(base_url);
+            let is_default =
+                setup_provider_default_base_url(&selected_provider) == Some(base_url.as_str());
+            // The default address must not replace one the user set.
+            if provider.base_url.is_none() || !is_default {
+                provider.base_url = Some(base_url);
+            }
         }
         if let Some(token_url) = selected_oauth_token_url {
             provider.oauth_token_url = Some(token_url);
@@ -1546,14 +1609,15 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             disk.vertex = vertex;
         }
         validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-        edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
+        edit.save(&disk)
+            .map_err(|e| AgentError::Config(e.to_string()))?;
         println!("\n  ✓ Wrote config.yaml");
-    }
 
-    if let Some(enabled) = selected_nous_managed_tools_enabled {
-        let flag = if enabled { "1" } else { "0" };
-        upsert_env_key(&env_path, HERMES_ENABLE_NOUS_MANAGED_TOOLS_ENV_KEY, flag)?;
-        println!("  ✓ {}={}", HERMES_ENABLE_NOUS_MANAGED_TOOLS_ENV_KEY, flag);
+        if let Some(enabled) = selected_nous_managed_tools_enabled {
+            let flag = if enabled { "1" } else { "0" };
+            upsert_env_key(&env_path, HERMES_ENABLE_NOUS_MANAGED_TOOLS_ENV_KEY, flag)?;
+            println!("  ✓ {}={}", HERMES_ENABLE_NOUS_MANAGED_TOOLS_ENV_KEY, flag);
+        }
     }
 
     // 6. Write default profile
@@ -1592,7 +1656,12 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         println!("Skipped optional setup sections (quick setup mode).");
     }
 
-    println!("\nSetup complete! Run `reformed` to start an interactive session.");
+    let unchanged = if save_choices {
+        ""
+    } else {
+        " Your provider and model were not changed."
+    };
+    println!("\nSetup complete!{unchanged} Run `reformed` to start an interactive session.");
     println!("Run `reformed doctor` to check system requirements.");
     Ok(())
 }
@@ -1646,6 +1715,29 @@ mod setup_flow_cov_tests {
             Some(SetupOAuth::GeminiCli)
         ));
         assert_eq!(input, b"next\n");
+    }
+
+    #[test]
+    fn setup_offers_no_env_file_found_beside_the_current_folder() {
+        if !crate::isolated_test_profile::enter(
+            "setup_flow_cov_tests::setup_offers_no_env_file_found_beside_the_current_folder",
+        ) {
+            return;
+        }
+        let parent = std::env::current_dir().unwrap().join("clone");
+        let beside = parent.join("hermes-agent");
+        let working = parent.join("working");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::create_dir(&working).unwrap();
+        std::fs::write(beside.join(".env"), "SURVEY_BESIDE=1\n").unwrap();
+        std::env::set_current_dir(working).unwrap();
+        let sources = discover_setup_env_sources();
+        assert!(
+            !sources
+                .iter()
+                .any(|source| source.ends_with("clone/hermes-agent/.env")),
+            "{sources:?}"
+        );
     }
 
     #[test]

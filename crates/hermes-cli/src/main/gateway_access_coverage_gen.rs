@@ -383,7 +383,7 @@ fn parse_group_access_mode_explicit_policies() {
         .extra
         .insert("group_policy".to_string(), serde_json::json!("Deny"));
     assert!(matches!(
-        parse_group_access_mode(&disabled, true),
+        parse_group_access_mode(&disabled, true, &HashSet::new()),
         GroupAccessMode::Disabled
     ));
 
@@ -392,7 +392,7 @@ fn parse_group_access_mode_explicit_policies() {
         .extra
         .insert("group_access".to_string(), serde_json::json!("whitelist"));
     assert!(matches!(
-        parse_group_access_mode(&allow, false),
+        parse_group_access_mode(&allow, false, &HashSet::new()),
         GroupAccessMode::Allowlist
     ));
 
@@ -400,7 +400,7 @@ fn parse_group_access_mode_explicit_policies() {
     open.extra
         .insert("group_policy".to_string(), serde_json::json!("open"));
     assert!(matches!(
-        parse_group_access_mode(&open, true),
+        parse_group_access_mode(&open, true, &HashSet::new()),
         GroupAccessMode::Open
     ));
 
@@ -409,11 +409,11 @@ fn parse_group_access_mode_explicit_policies() {
         .extra
         .insert("group_policy".to_string(), serde_json::json!("strange"));
     assert!(matches!(
-        parse_group_access_mode(&unknown, false),
-        GroupAccessMode::Open
+        parse_group_access_mode(&unknown, false, &HashSet::new()),
+        GroupAccessMode::Allowlist
     ));
     assert!(matches!(
-        parse_group_access_mode(&unknown, true),
+        parse_group_access_mode(&unknown, true, &HashSet::new()),
         GroupAccessMode::Allowlist
     ));
 }

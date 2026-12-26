@@ -5,6 +5,9 @@
 //! fresh one-use ticket for every attempt, and refuses a non-loopback address fail-closed.
 //! Stopping it ends only this loop: the shared gateway keeps running.
 
+use std::net::SocketAddr;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -12,46 +15,160 @@ use std::time::Duration;
 use super::Shared;
 use super::Supervisor;
 use super::stopped;
+use crate::attach::OTHER_VERSION;
 use crate::attach::PERMANENT;
 use crate::engine::Attached;
 use crate::engine::Clock;
+use crate::engine::Config;
 use crate::engine::Decision;
 use crate::engine::EngineState;
 use crate::engine::Event;
 use crate::engine::Policy;
 use crate::engine::Resolve;
+use crate::engine::ensure;
+use crate::engine::launch::check_admissions_lock;
+use crate::engine::launch::resolve_config_home;
+use crate::rpc::GatewayToken;
 
-const DETACHED: &str = "Detached from the shared gateway.";
-const LOST: &str = "Connection to the shared gateway ended";
-const NON_LOOPBACK: &str = "Refused non-loopback shared gateway address.";
+const DETACHED: &str = "Disconnected from the shared gateway.";
+const LOST: &str = "The connection to the shared gateway ended";
+const NON_LOOPBACK: &str =
+    "The shared gateway is not on this computer, so the app did not connect.";
 
 enum Attempt {
     Stop(String),
+    /// Trying again cannot help, and the reason does not say what can.
+    Refused(String),
     Retry(String, Duration),
 }
 
 impl Supervisor {
-    /// Attaches to the shared gateway that `resolve` finds, reconnecting with the restart
-    /// backoff. `on_change` runs on the attach OS thread.
+    /// Attaches to the shared gateway that `resolve` finds for the profile in `home`,
+    /// reconnecting with the restart backoff. `on_change` runs on the attach OS thread.
     #[must_use]
     pub fn attach(
+        home: Option<PathBuf>,
         resolve: Resolve,
         clock: Arc<dyn Clock>,
         on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
     ) -> Self {
         Self::spawn(on_change, move |inbox, _, shared| {
-            attach_loop(&resolve, &*clock, inbox, shared);
+            attach_loop(home.as_deref(), &resolve, &*clock, inbox, shared, None);
+        })
+    }
+
+    /// Only the initial supervisor can run ensure. Reconnects use attach alone.
+    pub(crate) fn background(
+        config: Config,
+        resolve: Resolve,
+        clock: Arc<dyn Clock>,
+        on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
+        fallback: Box<dyn FnOnce(&str) + Send>,
+    ) -> Self {
+        Self::spawn(on_change, move |inbox, events, shared| {
+            let initial = ensure::ensure(&config, inbox).and_then(|()| {
+                find(&resolve).ok_or(ensure::Failure::Fallback(
+                    "The app could not check the shared gateway for this profile.",
+                ))
+            });
+            // Stop can arrive during the version probe or the verified control exchange.
+            if matches!(inbox.try_recv(), Ok(Event::Stop)) {
+                return;
+            }
+            match initial {
+                Ok(first) => {
+                    let home = Some(config.home.as_path());
+                    attach_loop(home, &resolve, &*clock, inbox, shared, Some(first));
+                }
+                Err(ensure::Failure::Stop) => {}
+                // A private gateway cannot start beside one that holds the lock, so keep trying.
+                Err(ensure::Failure::Fallback(_))
+                    if check_admissions_lock(&resolve_config_home(&config.home)).is_err() =>
+                {
+                    let home = Some(config.home.as_path());
+                    attach_loop(home, &resolve, &*clock, inbox, shared, None);
+                }
+                Err(ensure::Failure::Fallback(reason)) => {
+                    fallback(reason);
+                    super::supervise(&config, &*clock, inbox, events, shared);
+                }
+            }
         })
     }
 }
 
-fn attach_loop(resolve: &Resolve, clock: &dyn Clock, inbox: &Receiver<Event>, shared: &Shared) {
+impl Supervisor {
+    /// Starts a private gateway. When another gateway already holds the lock that a private one
+    /// needs and `resolve` can verify it, this window joins that gateway instead and calls
+    /// `joined` first. It refuses to join a gateway of another version, and says so.
+    pub(crate) fn private_or_join(
+        config: Config,
+        resolve: Resolve,
+        clock: Arc<dyn Clock>,
+        on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
+        joined: Box<dyn FnOnce() + Send>,
+    ) -> Self {
+        Self::spawn(on_change, move |inbox, events, shared| {
+            let held = check_admissions_lock(&resolve_config_home(&config.home)).is_err();
+            let running = if held { find(&resolve) } else { None };
+            let Some(first) = running else {
+                super::supervise(&config, &*clock, inbox, events, shared);
+                return;
+            };
+            // Stop can arrive whilst the running gateway is being verified.
+            if matches!(inbox.try_recv(), Ok(Event::Stop)) {
+                return;
+            }
+            if first.is_ok() {
+                joined();
+            }
+            let home = Some(config.home.as_path());
+            attach_loop(home, &resolve, &*clock, inbox, shared, Some(first));
+        })
+    }
+}
+
+type Peer = (SocketAddr, GatewayToken);
+
+/// The gateway that `resolve` finds, or the refusal of one of another version, which the person
+/// has to see. `None` for any other failure, after which a private gateway is tried.
+fn find(resolve: &Resolve) -> Option<Result<Peer, String>> {
+    let found = resolve();
+    match &found {
+        Err(reason) if !reason.starts_with(OTHER_VERSION) => None,
+        _ => Some(found),
+    }
+}
+
+/// What to do once the loop has stopped. A gateway that still holds the profile keeps the app
+/// from starting its own, so it has to stop first.
+fn way_out(home: Option<&Path>) -> &'static str {
+    if home.is_some_and(|home| check_admissions_lock(&resolve_config_home(home)).is_err()) {
+        "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."
+    } else {
+        "Close and reopen the app to try again."
+    }
+}
+
+fn attach_loop(
+    home: Option<&Path>,
+    resolve: &Resolve,
+    clock: &dyn Clock,
+    inbox: &Receiver<Event>,
+    shared: &Shared,
+    mut first: Option<Result<Peer, String>>,
+) {
     let mut policy = Policy::default();
     for run in 1_u64.. {
         shared.set(EngineState::Starting);
-        let (reason, uptime) = match attempt(resolve, run, inbox, shared, clock) {
+        let peer = first.take().unwrap_or_else(|| resolve());
+        let (reason, uptime) = match attempt(peer, run, inbox, shared, clock) {
             Attempt::Stop(reason) => {
                 shared.set(stopped(&reason));
+                return;
+            }
+            Attempt::Refused(reason) => {
+                shared.set(stopped(&format!("{reason}. {}", way_out(home))));
                 return;
             }
             Attempt::Retry(reason, uptime) => (reason, uptime),
@@ -59,7 +176,8 @@ fn attach_loop(resolve: &Resolve, clock: &dyn Clock, inbox: &Receiver<Event>, sh
         match policy.after_exit(uptime) {
             Decision::GiveUp { failures } => {
                 shared.set(stopped(&format!(
-                    "Could not reconnect to the shared gateway after {failures} attempts. Last: {reason}."
+                    "Could not connect to the shared gateway after {failures} attempts. Last problem: {reason}. {}",
+                    way_out(home)
                 )));
                 return;
             }
@@ -75,20 +193,21 @@ fn attach_loop(resolve: &Resolve, clock: &dyn Clock, inbox: &Receiver<Event>, sh
 }
 
 fn attempt(
-    resolve: &Resolve,
+    peer: Result<Peer, String>,
     run: u64,
     inbox: &Receiver<Event>,
     shared: &Shared,
     clock: &dyn Clock,
 ) -> Attempt {
-    match resolve() {
+    match peer {
         Ok((addr, _)) if !addr.ip().is_loopback() => Attempt::Stop(NON_LOOPBACK.to_owned()),
         Ok((addr, ticket)) => {
             shared.set(EngineState::Attached(Attached { addr, ticket, run }));
             wait_until_lost(inbox, run, clock)
         }
         Err(err) => match err.strip_prefix(PERMANENT) {
-            Some(permanent) => Attempt::Stop(permanent.to_owned()),
+            Some(advised) if err.starts_with(OTHER_VERSION) => Attempt::Stop(advised.to_owned()),
+            Some(permanent) => Attempt::Refused(permanent.to_owned()),
             None => Attempt::Retry(err, Duration::ZERO),
         },
     }

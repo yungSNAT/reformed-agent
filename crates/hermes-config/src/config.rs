@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::de::{Error as DeError, Visitor};
+use serde::de::{Error as DeError, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use hermes_core::BudgetConfig;
 
 use crate::platform::PlatformConfig;
+use crate::safety::SafetyConfig;
 use crate::session::SessionConfig;
 use crate::streaming::StreamingConfig;
 
@@ -152,6 +153,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "is_json_null")]
     pub tts: serde_json::Value,
 
+    /// What the profile forbids, such as calls to cloud models.
+    #[serde(default, skip_serializing_if = "SafetyConfig::is_absent")]
+    pub safety: SafetyConfig,
+
     /// Optional HTTP/SOCKS proxy settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyConfig>,
@@ -239,6 +244,7 @@ impl Default for GatewayConfig {
             quick_commands: BTreeMap::new(),
             kanban: KanbanConfig::default(),
             tts: serde_json::Value::Null,
+            safety: SafetyConfig::default(),
             proxy: None,
             approval: ApprovalConfig::default(),
             security: SecurityConfig::default(),
@@ -661,9 +667,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(String::new()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"string or null",
+        )),
     }
 }
 
@@ -674,9 +681,10 @@ where
     match Option::<serde_json::Value>::deserialize(deserializer)? {
         None | Some(serde_json::Value::Null) => Ok(default_auxiliary_provider()),
         Some(serde_json::Value::String(value)) => Ok(value),
-        Some(value) => Err(D::Error::custom(format!(
-            "expected provider string or null, got {value}"
-        ))),
+        Some(_) => Err(D::Error::invalid_type(
+            Unexpected::Other("another type"),
+            &"provider string or null",
+        )),
     }
 }
 
@@ -881,8 +889,8 @@ fn default_sessions_min_interval_hours() -> u32 {
 /// Default platform-to-toolset mapping, aligned with Python gateway defaults.
 pub fn default_platform_toolsets() -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
-    map.insert("cli".to_string(), vec!["hermes-cli".to_string()]);
-    map.insert("tui".to_string(), vec!["hermes-cli".to_string()]);
+    map.insert("cli".to_string(), vec!["core".to_string()]);
+    map.insert("tui".to_string(), vec!["core".to_string()]);
     map.insert("desktop".to_string(), vec!["hermes-cli".to_string()]);
     map.insert("acp".to_string(), vec!["hermes-acp".to_string()]);
     map.insert("telegram".to_string(), vec!["hermes-telegram".to_string()]);

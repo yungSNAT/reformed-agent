@@ -16,7 +16,9 @@ mod tests {
         // No entry is set; each platform falls back to its default.
         assert!(cfg.platform_toolsets.is_empty());
         let defaults = default_platform_toolsets();
-        assert_eq!(defaults["cli"], ["hermes-cli"]);
+        assert_eq!(defaults["cli"], ["core"]);
+        assert_eq!(defaults["tui"], ["core"]);
+        assert_eq!(defaults["desktop"], ["hermes-cli"]);
         assert_eq!(defaults["telegram"], ["hermes-telegram"]);
         assert_eq!(defaults["cron"], ["hermes-cron"]);
     }
@@ -474,7 +476,9 @@ display:
 
         let invalid = serde_yaml::from_str::<DisplayConfig>("tool_progress_command: maybe")
             .unwrap_err();
-        assert!(invalid.to_string().contains("invalid bool-like value"));
+        assert!(invalid.to_string().contains(
+            "invalid value: another value, expected a bool or a bool-like string"
+        ));
         for input in ["tool_progress_command: [true]", "busy_ack_enabled: [true]"] {
             let wrong_type = serde_yaml::from_str::<DisplayConfig>(input).unwrap_err();
             assert!(wrong_type.to_string().contains("a bool or a bool-like string"));
@@ -664,9 +668,10 @@ terminal:
     }
 
     #[test]
-    fn prompt_caching_reads_the_documented_keys_and_defaults_to_spending_nothing() {
+    fn prompt_caching_reads_documented_keys_and_defaults_to_auto() {
         let cfg = GatewayConfig::default();
-        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::FiveMinutes);
+        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
         assert_eq!(cfg.prompt_caching.keep_alive.pings(), 0);
         assert!(!cfg.prompt_caching.compact_when_cold);
 
@@ -687,11 +692,6 @@ prompt_caching:
         assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 240 * 60);
         assert!(cfg.prompt_caching.compact_when_cold);
 
-        let cfg: GatewayConfig =
-            serde_yaml::from_str("prompt_caching:\n  cache_ttl: \"5m\"\n").expect("5m");
-        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
-        assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 60 * 60);
-        assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: 2h\n").is_err());
         let saved = |cfg: &GatewayConfig| serde_yaml::to_string(cfg).expect("serialize");
         assert!(!saved(&GatewayConfig::default()).contains("prompt_caching"));
         let hour = GatewayConfig {
@@ -705,14 +705,36 @@ prompt_caching:
     }
 
     #[test]
-    fn prompt_caching_offers_the_auto_tier_as_an_opt_in() {
-        let cfg: GatewayConfig =
-            serde_yaml::from_str("prompt_caching:\n  cache_ttl: auto\n").expect("auto");
-        assert_eq!(cfg.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
-        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
-        // 5m stays the default, so a saved config keeps an explicit auto.
-        assert!(serde_yaml::to_string(&cfg).expect("serialize").contains("cache_ttl: auto"));
-        assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: Auto\n").is_err());
+    fn prompt_caching_parses_migrated_values_and_preserves_explicit_pins() {
+        for (raw, expected) in [
+            ("auto", PromptCacheTtl::Auto),
+            ("\"Auto\"", PromptCacheTtl::Auto),
+            ("\" AUTO \"", PromptCacheTtl::Auto),
+            ("\"5m\"", PromptCacheTtl::FiveMinutes),
+            ("\" 5M \"", PromptCacheTtl::FiveMinutes),
+            ("\"1h\"", PromptCacheTtl::OneHour),
+            ("\" 1H \"", PromptCacheTtl::OneHour),
+        ] {
+            let yaml = format!("prompt_caching:\n  cache_ttl: {raw}\n  route_ttl_ceilings: {{}}\n");
+            let cfg: GatewayConfig = serde_yaml::from_str(&yaml).expect(raw);
+            assert_eq!(cfg.prompt_caching.cache_ttl, expected, "{raw}");
+        }
+        // Omitted cache_ttl inside an existing prompt_caching block inherits auto.
+        let omitted: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  compact_when_cold: true\n").expect("omitted");
+        assert_eq!(omitted.prompt_caching.cache_ttl, PromptCacheTtl::Auto);
+        assert!(serde_yaml::to_string(&omitted).expect("serialize").contains("cache_ttl: auto"));
+        // Explicit 5m pin differs from the auto default and is preserved when saved.
+        let five_min: GatewayConfig =
+            serde_yaml::from_str("prompt_caching:\n  cache_ttl: \"5m\"\n").expect("5m");
+        assert_eq!(five_min.prompt_caching.cache_ttl.seconds(), 300);
+        assert_eq!(five_min.prompt_caching.keep_alive.max_idle_seconds(), 60 * 60);
+        assert!(serde_yaml::to_string(&five_min).expect("serialize").contains("cache_ttl: 5m"));
+        // Invalid values still fail closed.
+        for bad in ["2h", "\"\"", "\"  \"", "123", "null", "[1]"] {
+            let yaml = format!("prompt_caching:\n  cache_ttl: {bad}\n");
+            assert!(serde_yaml::from_str::<GatewayConfig>(&yaml).is_err(), "{bad}");
+        }
     }
 
     #[test]

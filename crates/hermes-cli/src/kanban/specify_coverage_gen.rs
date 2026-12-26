@@ -135,6 +135,31 @@ async fn specify_kanban_rejects_insecure_endpoint() {
 }
 
 #[tokio::test]
+async fn specify_kanban_checks_its_own_endpoint_against_the_cloud_rule() {
+    let too_long = "a".repeat(5000);
+    for (endpoint, expected) in [
+        ("https://api.example.com/v1", "api.example.com"),
+        // An endpoint on this computer gets past the rule, to the check of its key.
+        ("http://127.0.0.1:9/v1", "Invalid Kanban specifier API key."),
+    ] {
+        let rule = serde_json::json!({ "cloud_escalation": "never" });
+        let mut config = GatewayConfig {
+            safety: serde_json::from_value(rule).unwrap(),
+            ..GatewayConfig::default()
+        };
+        config
+            .auxiliary
+            .insert(TASK.to_string(), settings(endpoint, &too_long));
+        match specify_kanban(&["task-1"], &config).await {
+            Err(AgentError::Config(message)) => {
+                assert!(message.contains(expected), "{endpoint}: {message}");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn specify_board_reports_no_matching_tasks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("kanban.json");
@@ -221,9 +246,14 @@ async fn specify_kanban_and_promote_cover_remaining_branches() {
     .unwrap());
 
     // 3. specify_board handles auxiliary request failure against a closed local port.
-    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_port = closed_listener.local_addr().unwrap().port();
-    drop(closed_listener);
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let fail_client = specifier_client(&settings(
         &format!("http://127.0.0.1:{closed_port}/v1"),
         "sk-test",

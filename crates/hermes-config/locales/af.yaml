@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "Wys gebruiksinsigte en analise"
   reload_mcp:
-    description: "Herlaai MCP-bedieners vanaf konfigurasie"
+    description: "/reload mcp"
   resume:
     description: "Hervat 'n voorheen benoemde sessie"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "Multiprofiel-samewerkingsbord (take, skakels, kommentaar)"
   reload:
-    description: "Herlaai .env, MCP-bedieners (mcp) of vaardighede (skills)"
+    description: "Herlaai .env, MCP-gereedskap (mcp) of vaardighede (skills)"
   browser:
     description: "Koppel blaaiergereedskap via CDP aan jou lewendige Chromium-familie-blaaier"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "/browser connect koppel blaaiergereedskap via CDP aan jou lopende Chromium-familie-blaaier."
   t023: "/plugins lys geïnstalleerde plugins en hul status."
   t024: "/cron bestuur geskeduleerde take — stel herhalende prompte op met aflewering na enige platform."
-  t025: "/reload mcp herlaai die MCP-bedienerkonfigurasie sonder om te herbegin."
+  t025: "Die CLI verfris die lys gereedskap met /reload mcp. Herbegin die CLI om weer aan bedieners te koppel."
   t026: "/usage wys tokengebruik, kosteverdeling en sessieduur."
   t027: "/insights wys gebruiksanalise vir die laaste 30 dae."
   t028: "/paste kyk of daar 'n beeld op jou knipbord is en heg dit aan jou volgende boodskap."
@@ -3662,7 +3662,6 @@ tips:
   t064: "hermes sessions browse maak 'n interaktiewe sessiekieser met soekfunksie oop."
   t065: "hermes sessions stats wys sessietellings per platform en die databasisgrootte."
   t066: "hermes sessions prune --older-than 30 ruim ou sessies op."
-  t067: "hermes skills search react --source skills-sh deursoek die openbare skills.sh-gids."
   t068: "hermes skills check kyk of geïnstalleerde hub-vaardighede stroomop-opdaterings het."
   t069: "hermes skills tap add myorg/skills-repo voeg 'n eie GitHub-vaardigheidsbron by."
   t070: "hermes skills snapshot export setup.json voer jou vaardigheidskonfigurasie uit vir rugsteun of deel."
@@ -4019,4 +4018,4 @@ commands:
   retired: "`/{old}` is nou `/{new}`."
   platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
   backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
-  reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+  reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp: Teken 'n versoek aan sonder om weer te koppel\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"

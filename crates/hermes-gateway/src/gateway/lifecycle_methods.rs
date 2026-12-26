@@ -1,5 +1,9 @@
 use super::*;
 
+/// How long an adapter has to stop. A supervised gateway is killed 10 seconds after it is
+/// told to stop, so this leaves time for the rest of its shutdown.
+const ADAPTER_STOP_LIMIT: Duration = Duration::from_secs(5);
+
 impl Gateway {
     /// Create a new `Gateway` with the given session manager and config.
     pub fn new(
@@ -124,11 +128,26 @@ impl Gateway {
         self.effective_session_model(&key).await
     }
 
+    /// Home folder of the profile that `/profile` moved a composed platform/chat/user session to.
+    pub async fn home_for_session(
+        &self,
+        platform: &str,
+        chat_id: &str,
+        user_id: &str,
+    ) -> Option<String> {
+        let key = self
+            .session_manager
+            .compose_session_key(platform, chat_id, user_id);
+        let states = self.runtime_state.read().await;
+        states.get(&key).and_then(|state| state.home.clone())
+    }
+
     pub(super) fn reaction_lifecycle_plan(
         incoming: &IncomingMessage,
+        is_slash_command: bool,
         access_policy: Option<&PlatformAccessPolicy>,
     ) -> Option<ReactionLifecyclePlan> {
-        if incoming.text.trim_start().starts_with('/') {
+        if is_slash_command {
             return None;
         }
         incoming
@@ -430,6 +449,9 @@ impl Gateway {
                 .metadata
                 .insert("sender_is_bot".to_string(), serde_json::Value::Bool(true));
         }
+        if sender.is_forwarded {
+            event.mark_forwarded();
+        }
         event
     }
 
@@ -441,6 +463,7 @@ impl Gateway {
             .get("sender_is_bot")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let is_forwarded = event.is_forwarded();
         let incoming = IncomingMessage {
             platform: event.source.platform,
             chat_id: event.source.chat_id,
@@ -453,7 +476,13 @@ impl Gateway {
             thread_id: event.source.thread_id,
             is_dm: event.source.chat_type.eq_ignore_ascii_case("dm"),
         };
-        (incoming, IncomingSender { is_bot })
+        (
+            incoming,
+            IncomingSender {
+                is_bot,
+                is_forwarded,
+            },
+        )
     }
 
     /// Register a platform adapter under the given name.
@@ -473,20 +502,68 @@ impl Gateway {
     }
 
     /// Start all registered and enabled platform adapters.
+    ///
+    /// An adapter that fails is logged by name and does not stop the others.
+    /// `platform_reconnect_watcher` tries it again whilst it is not running.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last adapter's error when adapters are registered and none starts.
     pub async fn start_all(&self) -> Result<(), GatewayError> {
         let adapters = self.adapters.read().await;
+        let mut started = 0_usize;
+        let mut last_error = None;
         for (name, adapter) in adapters.iter() {
             info!("Starting platform adapter: {}", name);
-            if let Err(e) = adapter.start().await {
-                error!("Failed to start adapter '{}': {}", name, e);
-                return Err(e);
+            match adapter.start().await {
+                Ok(()) => started += 1,
+                Err(e) => {
+                    error!("Failed to start adapter '{}': {}", name, e);
+                    last_error = Some(e);
+                }
             }
         }
-        info!("All platform adapters started successfully");
-        Ok(())
+        info!("Started {started} of {} platform adapters", adapters.len());
+        match last_error {
+            Some(e) if started == 0 => Err(e),
+            _ => Ok(()),
+        }
     }
 
-    /// Stop all platform adapters gracefully.
+    /// Monitors adapter health and attempts reconnect through stop/start.
+    pub async fn platform_reconnect_watcher(&self, interval_secs: u64) {
+        let mut ticker =
+            tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(20)));
+        loop {
+            ticker.tick().await;
+            let snapshot = self.adapters.read().await.clone();
+            for (name, adapter) in snapshot {
+                if !adapter.is_running() {
+                    tracing::warn!(platform = %name, "Adapter appears offline, reconnecting");
+                    if let Err(e) = adapter.start().await {
+                        warn!("Failed to reconnect adapter '{}': {}", name, e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stop one adapter, and log its name if it fails or runs out of time.
+    async fn stop_adapter(name: &str, adapter: &dyn PlatformAdapter) {
+        info!("Stopping platform adapter: {}", name);
+        let stopped = tokio::time::timeout(ADAPTER_STOP_LIMIT, adapter.stop())
+            .await
+            .unwrap_or_else(|_| {
+                let reason = format!("gave no answer within {ADAPTER_STOP_LIMIT:?}");
+                Err(GatewayError::Platform(reason))
+            });
+        if let Err(e) = stopped {
+            warn!("Error stopping adapter '{}': {}", name, e);
+        }
+    }
+
+    /// Stop all platform adapters gracefully. They stop at the same time, so 1 time limit
+    /// covers them all, however many hang.
     pub async fn stop_all(&self) -> Result<(), GatewayError> {
         let finalized = self.finalize_active_sessions("shutdown").await;
         if finalized > 0 {
@@ -495,14 +572,13 @@ impl Gateway {
                 "Finalized active gateway sessions before shutdown"
             );
         }
+        self.background_tasks.cleanup(jiff::SignedDuration::ZERO);
         let adapters = self.adapters.read().await;
-        for (name, adapter) in adapters.iter() {
-            info!("Stopping platform adapter: {}", name);
-            if let Err(e) = adapter.stop().await {
-                warn!("Error stopping adapter '{}': {}", name, e);
-            }
-        }
-        info!("All platform adapters stopped");
+        let stops = adapters
+            .iter()
+            .map(|(name, adapter)| Self::stop_adapter(name, adapter.as_ref()));
+        futures::future::join_all(stops).await;
+        info!("Finished stopping platform adapters");
         Ok(())
     }
 

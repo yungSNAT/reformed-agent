@@ -336,43 +336,26 @@ impl ContextLatticeMemoryPlugin {
             .map_err(|e| format!("ContextLattice HTTP client build failed: {e}"))
     }
 
+    /// The address to call, and the form of it for messages.
+    fn request_url(config: &ContextLatticeConfig, path: &str) -> (String, String) {
+        let base = config.orchestrator_url.trim_end_matches('/');
+        let path = path.trim_start_matches('/');
+        let shown = hermes_core::redact_base_url(base);
+        (format!("{base}/{path}"), format!("{shown}/{path}"))
+    }
+
     fn send_json(
         config: &ContextLatticeConfig,
         method: Method,
         path: &str,
         payload: &Value,
     ) -> Result<Value, String> {
-        let client = Self::client(config)?;
-        let url = format!(
-            "{}/{}",
-            config.orchestrator_url.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        );
-        let mut req = client
-            .request(method.clone(), &url)
+        let (url, shown) = Self::request_url(config, path);
+        let req = Self::client(config)?
+            .request(method.clone(), url)
             .header("Content-Type", "application/json")
             .json(payload);
-        if let Some(api_key) = &config.api_key {
-            req = req
-                .header("Authorization", format!("Bearer {api_key}"))
-                .header("X-API-Key", api_key);
-        }
-        let resp = req
-            .send()
-            .map_err(|e| format!("ContextLattice request {} {} failed: {e}", method, url))?;
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "ContextLattice request {} {} returned {}: {}",
-                method, url, status, body
-            ));
-        }
-        if body.trim().is_empty() {
-            return Ok(json!({}));
-        }
-        serde_json::from_str(&body)
-            .map_err(|e| format!("ContextLattice response parse error: {e}; body={body}"))
+        Self::send(config, req, &format!("{method} {shown}"))
     }
 
     fn send_no_body(
@@ -380,13 +363,16 @@ impl ContextLatticeMemoryPlugin {
         method: Method,
         path: &str,
     ) -> Result<Value, String> {
-        let client = Self::client(config)?;
-        let url = format!(
-            "{}/{}",
-            config.orchestrator_url.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        );
-        let mut req = client.request(method.clone(), &url);
+        let (url, shown) = Self::request_url(config, path);
+        let req = Self::client(config)?.request(method.clone(), url);
+        Self::send(config, req, &format!("{method} {shown}"))
+    }
+
+    fn send(
+        config: &ContextLatticeConfig,
+        mut req: reqwest::blocking::RequestBuilder,
+        target: &str,
+    ) -> Result<Value, String> {
         if let Some(api_key) = &config.api_key {
             req = req
                 .header("Authorization", format!("Bearer {api_key}"))
@@ -394,13 +380,13 @@ impl ContextLatticeMemoryPlugin {
         }
         let resp = req
             .send()
-            .map_err(|e| format!("ContextLattice request {} {} failed: {e}", method, url))?;
+            .map_err(reqwest::Error::without_url)
+            .map_err(|e| format!("ContextLattice request {target} failed: {e}"))?;
         let status = resp.status();
         let body = resp.text().unwrap_or_default();
         if !status.is_success() {
             return Err(format!(
-                "ContextLattice request {} {} returned {}: {}",
-                method, url, status, body
+                "ContextLattice request {target} returned {status}: {body}"
             ));
         }
         if body.trim().is_empty() {
@@ -970,11 +956,12 @@ mod tests {
         });
 
         let mut cfg = ContextLatticeConfig::load(dir.path().to_str().unwrap());
-        cfg.orchestrator_url = format!("http://{addr}");
+        cfg.orchestrator_url = format!("http://{addr}/secret-token");
         cfg.pressure_aware = true;
         cfg.pressure_pending_threshold = 50;
         cfg.pressure_cooldown_threshold = 1;
-        assert!(ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/a").is_err());
+        let err = ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/a").unwrap_err();
+        assert!(err.contains(&format!("GET http://{addr}/<redacted>/a returned 500")));
         assert_eq!(
             ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/b").unwrap(),
             json!({})
@@ -1001,6 +988,13 @@ mod tests {
         );
         assert!(write_out.contains("true"), "{write_out}");
         srv.join().unwrap();
+
+        // Reqwest rejects the scheme before any I/O, and its error names the address.
+        cfg.orchestrator_url = "file:///secret-path".into();
+        assert_eq!(
+            ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/a").unwrap_err(),
+            "ContextLattice request GET <invalid-url>/a failed: builder error"
+        );
     }
 }
 

@@ -44,7 +44,7 @@ The CLI auto-detects multi-line pastes. Just paste a code block or error traceba
 
 ### Interrupt and Redirect
 
-Press **Ctrl+C** once to interrupt the agent mid-response. You can then type a new message to redirect it. Double-press Ctrl+C within 2 seconds to force exit. This is invaluable when the agent starts going down the wrong path.
+Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. Wait 1 second after a stop, then press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
 
 ### Resume Sessions with `-c`
 
@@ -139,7 +139,7 @@ Long sessions accumulate tokens. When you notice responses slowing down or getti
 
 Need to research three topics at once? Ask the agent to use `delegate_task` with parallel subtasks. Each subagent runs independently with its own context, and only the final summaries come back — massively reducing your main conversation's token usage.
 
-### Use execute_code for Batch Operations
+### Use a Script for Batch Operations
 
 Instead of running terminal commands one at a time, ask the agent to write a script that does everything at once. "Write a Python script to rename all `.jpeg` files to `.jpg` and run it" is cheaper and faster than renaming files individually.
 

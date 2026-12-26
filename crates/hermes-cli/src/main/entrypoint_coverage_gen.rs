@@ -92,13 +92,7 @@ fn entrypoint_cli_probe() {
     let code = std::thread::Builder::new()
         .name("hermes-main-probe".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("Failed building the Runtime")
-                .block_on(run_main_with_cli(cli))
-        })
+        .spawn(move || run_cli_on_runtime(cli))
         .expect("spawn main probe thread")
         .join()
         .expect("join main probe thread");
@@ -519,25 +513,4 @@ fn an_unknown_gateway_action_names_migrate() {
             && stdout.contains("'migrate-legacy' or 'migrate --multiplex'"),
         "{stdout}"
     );
-}
-
-#[test]
-fn fast_version_output_matches_clap_and_skips_other_invocations() {
-    let expected = Cli::command().render_version();
-    for flag in ["--version", "-V"] {
-        let args = vec![std::ffi::OsString::from("reformed"), flag.into()];
-        assert_eq!(fast_version_output(&args).as_deref(), Some(expected.as_str()));
-    }
-    assert!(fast_version_output(&[std::ffi::OsString::from("reformed")]).is_none());
-    assert!(fast_version_output(&[
-        std::ffi::OsString::from("reformed"),
-        "--help".into()
-    ])
-    .is_none());
-    assert!(fast_version_output(&[
-        std::ffi::OsString::from("reformed"),
-        "chat".into(),
-        "--version".into()
-    ])
-    .is_none());
 }

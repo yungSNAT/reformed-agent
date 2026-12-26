@@ -422,12 +422,13 @@ impl Chat {
     }
 
     /// A session's snapshot, as upstream's `session.create` and `session.resume` answer: its saved
-    /// user and assistant `rows`, or only their count when `omit` is set.
+    /// user and assistant `rows`, oversized inline images replaced, or only their count when
+    /// `omit` is set.
     fn snapshot(
         &self,
         id: &str,
         session: &LiveSession,
-        rows: Vec<Value>,
+        mut rows: Vec<Value>,
         omit: bool,
         input_id: Option<&str>,
     ) -> Value {
@@ -438,6 +439,8 @@ impl Chat {
         info["desktop_protocol"] = CANONICAL_PROTOCOL.into();
         info["profile_name"] = PROFILE.into();
         let count = rows.len();
+        rows.iter_mut()
+            .for_each(super::history::bound_inline_images);
         let mut snapshot = json!({
             "session_id": id,
             "stored_session_id": id,

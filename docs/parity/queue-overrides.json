@@ -9478,7 +9478,7 @@
     },
     "ec62180acdb5ecff143682e5d36d9a882dad588f": {
       "disposition": "superseded",
-      "notes": "Rust never synthesises reasoning_effort none for custom: apply_custom_profile (provider_profiles.rs) sets only num_ctx and /reasoning none clears the effort (reasoning_controls.rs parse_reasoning_effort).",
+      "notes": "Rust never synthesises reasoning_effort none for custom: apply_custom_profile (provider_profiles.rs) sets only num_ctx and /reasoning none changes nothing for custom, saying reasoning cannot be turned off there (provider_profiles.rs can_turn_reasoning_off).",
       "owner": "rust-runtime"
     },
     "ec806dd7f54c25749e6151a2be848ee6d9ef832f": {

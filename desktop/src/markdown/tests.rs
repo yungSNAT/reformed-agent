@@ -120,6 +120,48 @@ fn renders_fenced_code_blocks_lists_and_gfm_tables() {
 }
 
 #[test]
+fn an_ordered_list_keeps_its_first_number() {
+    let steps = "1. Install\n\n2. Configure\n   - Set the port\n3. Start\n   1. Wait\n   2. Check\n4. Use\n5. Stop";
+    let doc = render_markdown(steps);
+    assert_eq!(
+        doc.html,
+        concat!(
+            "<ol><li>Install</li></ol>\n",
+            "<ol start=\"2\"><li>Configure</li></ol>\n",
+            "<ul><li>Set the port</li></ul>\n",
+            "<ol start=\"3\"><li>Start</li></ol>\n",
+            "<ol><li>Wait</li><li>Check</li></ol>\n",
+            "<ol start=\"4\"><li>Use</li><li>Stop</li></ol>"
+        )
+    );
+    assert!(matches!(
+        doc.blocks[1],
+        MarkdownBlock::List {
+            ordered: true,
+            start: 2,
+            ..
+        }
+    ));
+
+    for (source, html) in [
+        ("0. Zero", "<ol start=\"0\"><li>Zero</li></ol>"),
+        (
+            "2147483647. Last",
+            "<ol start=\"2147483647\"><li>Last</li></ol>",
+        ),
+        ("2147483648. Too large", "<p>2147483648. Too large</p>"),
+        (". No number", "<p>. No number</p>"),
+        (
+            "9. Nine\n10. Ten",
+            "<ol start=\"9\"><li>Nine</li><li>Ten</li></ol>",
+        ),
+        ("- a\n  - b", "<ul><li>a</li><li>b</li></ul>"),
+    ] {
+        assert_eq!(render_markdown(source).html, html);
+    }
+}
+
+#[test]
 fn neutralises_xss_raw_html_and_unsafe_markdown_links() {
     let payload = concat!(
         "<script>alert(1)</script> ",
@@ -138,6 +180,50 @@ fn neutralises_xss_raw_html_and_unsafe_markdown_links() {
             "<a href=\"https://example.test/a&quot;b\" rel=\"noopener noreferrer\">ok</a>"
         )
     );
+    assert_eq!(
+        render_markdown("[bad](vbscript:msgbox(1))").html,
+        "<p>bad</p>"
+    );
+}
+
+#[test]
+fn asterisks_beside_a_space_stay_as_text() {
+    for literal in [
+        "2 * 3 * 4 = 24",
+        "2 * 3* 4",
+        "Delete *.log and *.tmp",
+        "x ** 2 + y ** 2",
+        "call(*args, **kwargs)",
+        "call(**first, **second)",
+        "a **** b",
+    ] {
+        assert_eq!(render_markdown(literal).html, format!("<p>{literal}</p>"));
+    }
+}
+
+#[test]
+fn emphasis_ends_at_its_own_marker() {
+    for (source, html) in [
+        (
+            "**bold** and *italic*",
+            "<strong>bold</strong> and <em>italic</em>",
+        ),
+        ("*a **b** c*", "<em>a <strong>b</strong> c</em>"),
+        ("*a **b***", "<em>a <strong>b</strong></em>"),
+        ("**a *b* c**", "<strong>a <em>b</em> c</strong>"),
+        ("*a * b*", "<em>a * b</em>"),
+        ("**a ** b**", "<strong>a ** b</strong>"),
+        (
+            "Keep *.log and *.tmp, but *not* **.bak",
+            "Keep *.log and *.tmp, but <em>not</em> **.bak",
+        ),
+        (
+            "Pass **a or **b, **not** both",
+            "Pass **a or **b, <strong>not</strong> both",
+        ),
+    ] {
+        assert_eq!(render_markdown(source).html, format!("<p>{html}</p>"));
+    }
 }
 
 #[test]

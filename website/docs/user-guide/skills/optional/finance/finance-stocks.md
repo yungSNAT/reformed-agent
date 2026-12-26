@@ -2,6 +2,7 @@
 title: "Stocks — Stock quotes, history, search, compare, crypto via Yahoo"
 sidebar_label: "Stocks"
 description: "Stock quotes, history, search, compare, crypto via Yahoo"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Stock quotes, history, search, compare, crypto via Yahoo.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/stocks` |
 | Path | `optional-skills/finance/stocks` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Stocks Skill
+## Stocks Skill
 
 Read-only market data via Yahoo Finance. Five commands: `quote`, `search`,
 `history`, `compare`, `crypto`. Python stdlib only — no API key, no pip

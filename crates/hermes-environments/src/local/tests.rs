@@ -5,7 +5,7 @@ use tempfile::tempdir;
 
 static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     ENV_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -877,6 +877,32 @@ async fn unpaged_local_read_preserves_mixed_line_endings_and_final_newline() {
 }
 
 #[tokio::test]
+async fn paged_reads_preserve_blank_lines_and_accept_extreme_bounds() {
+    let directory = tempdir().unwrap();
+    let target = directory.path().join("page.txt");
+    tokio::fs::write(&target, "α\r\n\r\nβ\nγ\r\n")
+        .await
+        .unwrap();
+    let path = target.to_str().unwrap();
+    let backend = LocalBackend::default();
+    for (offset, limit, expected) in [
+        (None, Some(0), ""),
+        (None, Some(2), "α\n"),
+        (Some(1), Some(2), "\nβ"),
+        (Some(2), Some(u64::MAX), "β\nγ"),
+        (Some(u64::MAX), None, ""),
+    ] {
+        assert_eq!(
+            backend.read_file(path, offset, limit).await.unwrap(),
+            expected
+        );
+    }
+
+    tokio::fs::write(&target, b"valid\n\xff").await.unwrap();
+    assert!(backend.read_file(path, None, Some(1)).await.is_err());
+}
+
+#[tokio::test]
 async fn local_read_error_identifies_the_missing_fixture() {
     let directory = tempdir().unwrap();
     let missing = directory.path().join("missing-notes.txt");
@@ -954,13 +980,36 @@ fn test_resolve_path_expands_tilde_username_with_suffix() {
     let Some(user) = current_username() else {
         return;
     };
-    let Some(home) = home_dir() else {
+    let Some(home) = env_home_dir() else {
         return;
     };
 
     let resolved = resolve_path(&format!("~{user}/workspace/file.txt")).unwrap();
     assert!(resolved.starts_with(&home));
     assert!(resolved.ends_with("workspace/file.txt"));
+}
+
+#[test]
+fn tilde_paths_and_the_real_home_skip_an_empty_home() {
+    let _lock = lock_env();
+    let td = tempdir().unwrap();
+    let _home = EnvGuard::set("HOME", "");
+    let _profile = EnvGuard::set("USERPROFILE", td.path().to_str().unwrap());
+    let _real_home = EnvGuard::remove("HERMES_REAL_HOME");
+    // No account has this name, so `/etc/passwd` names no home for it.
+    let _user = EnvGuard::set("USER", "wattle-fixture");
+
+    let notes = td.path().join("notes.txt");
+    assert_eq!(resolve_path("~").unwrap(), td.path());
+    assert_eq!(resolve_path("~/notes.txt").unwrap(), notes);
+    assert_eq!(resolve_path("~wattle-fixture/notes.txt").unwrap(), notes);
+    assert_eq!(real_home_dir().as_deref(), Some(td.path()));
+    #[cfg(unix)]
+    assert_eq!(shell_home_dir(None).as_deref(), Some(td.path()));
+
+    std::env::remove_var("USERPROFILE");
+    assert!(resolve_path("~").is_err());
+    assert!(resolve_path("~/notes.txt").is_err());
 }
 
 #[test]
@@ -1153,6 +1202,125 @@ fn test_execute_command_cleans_profile_reintroduced_blocked_vars() {
 
     assert_eq!(output.exit_code, 0);
     assert_eq!(output.stdout, "|ok");
+}
+
+/// Runs `command` in each login shell (a missing one falls back to the other) after an init file
+/// that exports `exports`, and returns the standard output of each.
+#[cfg(unix)]
+fn outputs_after_init_file(exports: &str, passthrough: &[&str], command: &str) -> [String; 2] {
+    let td = tempdir().unwrap();
+    let profile = td.path().join(".profile");
+    std::fs::write(&profile, format!("export {exports}\n")).unwrap();
+    ["bash", "zsh"].map(|shell| {
+        let _shell = EnvGuard::set("SHELL", shell);
+        let backend = LocalBackend::new_with_shell_init(
+            10,
+            1_048_576,
+            vec![profile.to_string_lossy().to_string()],
+            false,
+            passthrough.iter().map(|name| name.to_string()).collect(),
+        );
+        let output = block_on(backend.execute_command(command, None, None, false, false)).unwrap();
+        assert_eq!(output.exit_code, 0, "{shell}: {}", output.stderr);
+        output.stdout
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_strips_pattern_names_an_init_file_exports() {
+    let _lock = lock_env();
+    let exports = "HF_TOKEN=profile SSH_AUTH_SOCK=sock AWS_SESSION_TOKEN=aws";
+    let command = "printf '%s|%s|%s' \"${HF_TOKEN:-}\" \"$SSH_AUTH_SOCK\" \"$AWS_SESSION_TOKEN\"";
+    for stdout in outputs_after_init_file(exports, &[], command) {
+        assert_eq!(stdout, "|sock|aws");
+    }
+    for stdout in outputs_after_init_file(exports, &["HF_TOKEN"], command) {
+        assert_eq!(stdout, "profile|sock|aws");
+    }
+    let _forced = EnvGuard::set("_HERMES_FORCE_HF_TOKEN", "forced");
+    for stdout in outputs_after_init_file(exports, &[], command) {
+        assert_eq!(stdout, "profile|sock|aws");
+    }
+}
+
+/// The in-shell clean-up and `should_strip_subprocess_env` agree on each name.
+#[cfg(unix)]
+#[test]
+fn shell_pattern_agrees_with_the_rust_pattern() {
+    let _lock = lock_env();
+    let names = [
+        "PROBE_API_KEY",
+        "PROBE_APIKEY",
+        "PROBE_KEY_B64",
+        "PROBE_KEYS",
+        "PROBE_TOKEN",
+        "PROBE_TOKENS",
+        "PROBE_TOKEN_",
+        "PROBE_CLIENT_SECRET",
+        "PROBEPASSWORD",
+        "PROBE_PASSWD",
+        "PROBE_PASSPHRASE",
+        "PROBE_CREDENTIAL",
+        "PROBE_CREDENTIALS_JSON",
+        "PROBE_PAT",
+        "PROBE_PATTERN",
+        "PROBE_PASS",
+        "PROBE_PASS_COUNT",
+        "PROBE_AUTH",
+        "PROBE_AUTH_SOCK",
+        "PROBE_AUTHORIZATION",
+        "PROBE_COOKIE",
+        "PROBE_PWD",
+        "PROBE_TOKEN_PATH",
+        "PROBE_KEY_FILE",
+        "PROBE_KEY_DIR",
+        "PROBE_TOKEN_ENV",
+        "PROBE_TOKEN_URL",
+        "PROBE_KEY_ID",
+        "PROBE_TOKEN_ENDPOINT",
+        "PROBE_TOKEN_TYPE",
+        "PROBE_TOKEN_SECONDS",
+        "PROBE_TOKEN_STDOUT",
+        "PROBE_TOKEN_EXPIRES_AT",
+        "PROBE_TOKEN_EXPIRES_IN",
+        "Probe_Token",
+        "GIT_CONFIG_KEY_7",
+        "GIT_CONFIG_KEY_",
+        "HERMES_SESSION_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SECURITY_TOKEN",
+        "HERMES_CUSTOM_TTS_AUTH_HEADER",
+        "HERMES_TOKEN_STORE_CREDENTIAL_STORE",
+    ];
+    let exports = names.map(|name| format!("{name}=x")).join(" ");
+    for stdout in outputs_after_init_file(&exports, &[], "env") {
+        for name in names {
+            let seen = stdout.lines().any(|line| line == format!("{name}=x"));
+            assert_eq!(seen, !should_strip_subprocess_env(name), "{name}");
+        }
+    }
+}
+
+/// Windows ignores the case of a name, so a mixed-case credential is withheld too, and passes
+/// when the list has it in the same case.
+#[cfg(windows)]
+#[test]
+fn a_mixed_case_credential_name_is_withheld_on_windows() {
+    let _lock = lock_env();
+    let _token = EnvGuard::set("Mixed_Case_Probe_Token", "fixture");
+    for (passthrough, withheld) in [
+        (Vec::new(), true),
+        (vec!["Mixed_Case_Probe_Token".to_owned()], false),
+    ] {
+        let mut cmd = TokioCommand::new("true");
+        scrub_subprocess_env(&mut cmd, &passthrough);
+        let removed = cmd
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "Mixed_Case_Probe_Token" && value.is_none());
+        assert_eq!(removed, withheld, "{passthrough:?}");
+    }
 }
 
 // PATH normalisation runs only on Unix; Windows keeps the inherited PATH.
@@ -1362,9 +1530,15 @@ async fn process_readers_keep_output_and_report_a_read_error() {
 #[tokio::test]
 async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
     let output = Arc::new(Mutex::new(String::new()));
-    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), output.clone(), 4).await;
-
+    // "dropé 留" is 10 bytes (drop=4, é=2, ' '=1, 留=3); keep=5 cuts inside é at byte 5,
+    // rounds forward to byte 6 (' '), and keeps the whole word "留".
+    LocalBackend::read_stream_to_buffer("dropé 留".as_bytes(), output.clone(), 5).await;
     assert_eq!(*output.lock().unwrap(), "留");
+
+    // Without a safe boundary after a mid-UTF-8 cut, the cut word is dropped without panicking.
+    let cut = Arc::new(Mutex::new(String::new()));
+    LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), cut.clone(), 4).await;
+    assert_eq!(*cut.lock().unwrap(), "");
 }
 
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
@@ -1419,6 +1593,49 @@ fn passes_in_child(test: &str, envs: &[(std::ffi::OsString, std::ffi::OsString)]
     child_passed(child_test_command(test, envs))
 }
 
+/// Collects the message of every event.
+struct Messages(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::field::Visit for Messages {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for Messages {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Messages(self.0.clone()));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_name_withheld_from_the_terminal_by_pattern_is_logged() {
+    let _lock = lock_env();
+    let _probe = EnvGuard::set("SCRUB_PROBE_TOKEN", "fixture");
+    let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(Messages(messages.clone()), || {
+        scrub_subprocess_env(&mut TokioCommand::new("true"), &[]);
+    });
+    let messages = messages.lock().unwrap();
+    let about = messages
+        .iter()
+        .filter(|line| line.contains("SCRUB_PROBE_TOKEN is not passed"))
+        .count();
+    assert_eq!(about, 1, "{messages:?}");
+}
+
 #[test]
 fn scrubbing_survives_a_variable_that_is_not_utf8() {
     if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
@@ -1444,6 +1661,49 @@ fn scrubbing_survives_a_variable_that_is_not_utf8() {
             (not_utf8("REFORMED_TEST_BAD_NAME"), "x".into()),
         ],
     ));
+}
+
+#[tokio::test]
+async fn piped_child_returns_each_pipe_once_and_reports_the_exit_code() {
+    let (shell, script) = if cfg!(windows) {
+        ("cmd", ["/C", "echo out&echo err>&2&exit 7"])
+    } else {
+        ("/bin/sh", ["-c", "echo out; echo err >&2; exit 7"])
+    };
+    let mut command = TokioCommand::new(shell);
+    command.args(script);
+    let mut child = piped::PipedChild::spawn(&mut command).unwrap();
+    let (stdout, stderr) = child.take_pipes();
+    assert!(matches!(child.take_pipes(), (None, None)));
+    let mut out = String::new();
+    let mut err = String::new();
+    stdout.unwrap().read_to_string(&mut out).await.unwrap();
+    stderr.unwrap().read_to_string(&mut err).await.unwrap();
+    assert_eq!((out.trim(), err.trim()), ("out", "err"));
+    assert_eq!(child.wait().await.unwrap().code(), Some(7));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_a_piped_child_closes_the_descendants_output() {
+    let mut command = TokioCommand::new("/bin/sh");
+    command.args(["-c", "sleep 10 & printf r; wait"]);
+    let mut child = piped::PipedChild::spawn(&mut command).unwrap();
+    let mut stdout = child.take_pipes().0.unwrap();
+    let limit = std::time::Duration::from_secs(3);
+    assert_eq!(
+        tokio::time::timeout(limit, stdout.read_u8())
+            .await
+            .unwrap()
+            .unwrap(),
+        b'r'
+    );
+    drop(child);
+    let bytes = tokio::time::timeout(limit, stdout.read(&mut [0]))
+        .await
+        .expect("a descendant kept stdout open")
+        .unwrap();
+    assert_eq!(bytes, 0);
 }
 
 /// A command whose inner shell, a grandchild of the backend's shell,
@@ -2978,4 +3238,58 @@ async fn unix_env_shell_and_reap_fallback_edge_cases() {
         PathBuf::from("~/.bashrc")
     );
     assert!(auto_shell_init_candidates_with_home("bash", None).is_empty());
+}
+
+#[test]
+fn a_process_output_tail_starts_at_a_whole_line() {
+    let tail = LocalBackend::slice_to_tail_chars;
+    assert_eq!(tail("KEY=secret\nnext\n", 100), "KEY=secret\nnext\n");
+    // Cut inside the first line, which goes whole.
+    assert_eq!(tail("KEY=secret\nnext\n", 8), "next\n");
+    // Cut at the start of a line, which stays.
+    assert_eq!(tail("KEY=secret\nnext\n", 5), "next\n");
+    // Nothing follows the cut line, so only the cut word goes.
+    assert_eq!(tail("KEY=secret next word", 13), "next word");
+    // Nothing follows the cut word either, so drop it instead of leaking a cut secret tail.
+    assert_eq!(tail("KEY=secret", 6), "");
+    assert_eq!(tail("KEY=secret\n", 7), "");
+    // Tab counts as a word boundary.
+    assert_eq!(tail("KEY=secret\tvisible", 12), "visible");
+    // Multi-byte UTF-8 boundary is rounded forward safely.
+    assert_eq!(tail("éé ok", 6), "ok");
+}
+
+/// The tool redacts output before it cuts it, so a report must hold every byte kept.
+#[tokio::test]
+async fn process_reports_hold_the_output_uncut() {
+    let backend = LocalBackend::new(10, 1_048_576);
+    let session_id = started_session_id(
+        &backend
+            .execute_command("cat", None, None, true, false)
+            .await
+            .unwrap(),
+    );
+    let line = "x".repeat(5_000);
+    backend
+        .submit_process_stdin(&session_id, &line)
+        .await
+        .unwrap();
+    let preview = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let poll = backend.poll_process(&session_id).await.unwrap();
+            let preview = poll["output_preview"].as_str().unwrap().to_string();
+            if preview.ends_with('\n') {
+                break preview;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background process did not echo its input");
+    assert_eq!(preview.trim_end(), line);
+    let running = backend.wait_process(&session_id, Some(0)).await.unwrap();
+    assert_eq!(running["output"], json!(preview));
+    backend.close_process_stdin(&session_id).await.unwrap();
+    let exited = backend.wait_process(&session_id, Some(10)).await.unwrap();
+    assert_eq!(exited["output"], json!(preview));
 }

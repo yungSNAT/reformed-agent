@@ -135,9 +135,7 @@ Then message the bot from Feishu/Lark to confirm that the connection is live.
 
 ## Home Chat
 
-Use `/set-home` in a Feishu/Lark chat to mark it as the home channel for cron job results and cross-platform notifications.
-
-You can also preconfigure it:
+The home channel receives cron job results and cross-platform notifications. Set it with the chat's ID:
 
 ```bash
 FEISHU_HOME_CHANNEL=oc_xxx

@@ -14,9 +14,12 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask, AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse,
+    Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema,
+    UsageStats,
 };
+
+use crate::sse_buffer::{read_bounded_error_body, MAX_ERROR_BODY_BYTES};
 
 mod tool_id_repair;
 use tool_id_repair::BedrockStreamState;
@@ -192,10 +195,7 @@ impl BedrockProvider {
         })?;
         let status = response.status();
         if !status.is_success() {
-            let payload = response
-                .text()
-                .await
-                .unwrap_or_else(|err| format!("<body read failed: {err}>"));
+            let payload = read_bounded_error_body(response, MAX_ERROR_BODY_BYTES).await;
             return Err(map_bedrock_error(status.as_u16(), &payload));
         }
         Ok(response)
@@ -253,7 +253,8 @@ impl LlmProvider for BedrockProvider {
             .map_err(|err| AgentError::LlmApi(format!("Bedrock response read failed: {err}")))?;
         let json: Value = serde_json::from_str(&payload).map_err(|err| {
             AgentError::LlmApi(format!(
-                "Bedrock response JSON parse failed: {err}; body={payload}"
+                "Bedrock response JSON parse failed: {err}; body={}",
+                mask(&payload)
             ))
         })?;
         let mut parsed = parse_bedrock_response(&json, effective_model)?;
@@ -1076,11 +1077,15 @@ mod coverage_extra {
         assert!(matches!(no_auth_err, AgentError::AuthFailed(_)));
 
         apply_env("AWS_BEARER_TOKEN_BEDROCK", Some("test-token"));
-        // Bind and drop a listener to get a guaranteed refused port
-        let dead_port = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A bound socket that never listens: its port refuses connections and stays taken
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let dead_port = reserved.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let send_err = BedrockProvider::new()
             .with_region("us-east-1")
             .with_base_url(format!("http://127.0.0.1:{dead_port}"))

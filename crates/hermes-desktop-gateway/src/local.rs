@@ -386,11 +386,7 @@ fn claim_lock_with(
         if identity(&path).ok() != Some((meta.dev(), meta.ino())) {
             continue;
         }
-        let record =
-            json!({"pid": std::process::id(), "kind": "hermes-gateway", "hermes_home": home});
-        file.set_len(0)
-            .and_then(|()| file.write_all(record.to_string().as_bytes()))
-            .and_then(|()| file.sync_all())
+        write_lock_record(&mut file, home)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         return Ok(Some(file));
     }
@@ -398,6 +394,15 @@ fn claim_lock_with(
         "cannot claim {}: it was replaced while claiming",
         path.display()
     ))
+}
+
+/// Writes the owner's JSON record to `gateway.lock` without `fsync`: the advisory `flock` is
+/// released on exit or crash, so page-cache visibility suffices for live sibling reads.
+#[cfg(unix)]
+fn write_lock_record(file: &mut std::fs::File, home: &Path) -> std::io::Result<()> {
+    let record = json!({"pid": std::process::id(), "kind": "hermes-gateway", "hermes_home": home});
+    file.set_len(0)
+        .and_then(|()| file.write_all(record.to_string().as_bytes()))
 }
 
 /// Whether `home`'s control socket path fits a Unix socket address (see [`MAX_SOCKET_PATH`]).
@@ -988,6 +993,7 @@ const DAEMON_STRIPPED_ENV: &[&str] = &[
     "HERMES_PREFILL_MESSAGES_FILE",
     "HERMES_INFERENCE_PROVIDER",
     "HERMES_ENABLE_PROJECT_PLUGINS",
+    "HERMES_ENABLE_PROJECT_ENV",
     "HERMES_TUI_CLIENT_ENV",
     // Supervisor markers.
     "INVOCATION_ID",
@@ -1641,6 +1647,10 @@ mod tests {
         let duplicate = runtime.lock.try_clone().unwrap();
 
         runtime.stop_serving();
+        assert_eq!(
+            super::lock_holder(home.path()),
+            Ok(super::LockHolder::Held(Some(std::process::id())))
+        );
         assert!(lock_held(home.path()));
 
         drop(runtime);

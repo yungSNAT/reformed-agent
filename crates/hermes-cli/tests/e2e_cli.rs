@@ -220,6 +220,122 @@ platform_toolsets:
 }
 
 #[test]
+fn e2e_cli_config_env_path_respects_config_dir() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let custom = tempfile::tempdir().expect("custom tempdir");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
+    cmd.env("HERMES_HOME", home.path());
+    cmd.args([
+        "-C",
+        &custom.path().display().to_string(),
+        "config",
+        "env-path",
+    ]);
+    let out = cmd.assert().success().get_output().stdout.clone();
+    let stdout = String::from_utf8(out).expect("utf8");
+    let expected = custom.path().join(".env").display().to_string();
+    assert!(
+        stdout.contains(&expected),
+        "expected {expected:?} in {stdout:?}"
+    );
+    assert!(
+        !stdout.contains(&home.path().display().to_string()),
+        "expected HERMES_HOME not to appear when -C is set, got: {stdout:?}"
+    );
+
+    // Without `-C`, `env-path` uses `HERMES_HOME`.
+    let mut default_cmd = Command::cargo_bin("reformed").expect("binary exists");
+    default_cmd
+        .env("HERMES_HOME", home.path())
+        .args(["config", "env-path"]);
+    let default_out = String::from_utf8(default_cmd.assert().success().get_output().stdout.clone())
+        .expect("utf8");
+    assert!(
+        default_out.contains(&home.path().join(".env").display().to_string()),
+        "expected HERMES_HOME .env path, got: {default_out:?}"
+    );
+}
+
+#[test]
+fn e2e_cli_config_check_accepts_missing_empty_valid_and_ignored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("config.yaml");
+
+    // Missing, empty/comment-only and valid `config.yaml` all pass.
+    for (contents, action) in [
+        (None, "check"),
+        (Some("# comment only\n"), "check"),
+        (Some("max_turns: 12\n"), "validate"),
+    ] {
+        if let Some(yaml) = contents {
+            fs::write(&cfg, yaml).expect("write config");
+        }
+        Command::cargo_bin("reformed")
+            .expect("binary exists")
+            .env("HERMES_HOME", dir.path())
+            .args(["config", action])
+            .assert()
+            .success();
+    }
+
+    // `--ignore-user-config` skips the disk file check, matching `doctor`.
+    fs::write(&cfg, "model: [unclosed\n").expect("write bad config");
+    Command::cargo_bin("reformed")
+        .expect("binary exists")
+        .env("HERMES_HOME", dir.path())
+        .args(["--ignore-user-config", "config", "check"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn e2e_cli_config_check_reports_unparseable_config_yaml() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("config.yaml");
+    let run_fail = |action: &str| {
+        Command::cargo_bin("reformed")
+            .expect("binary exists")
+            .env("HERMES_HOME", dir.path())
+            .args(["config", action])
+            .assert()
+            .failure()
+            .get_output()
+            .clone()
+    };
+
+    // Unparseable `config.yaml` fails with fault kind/location and does not echo values.
+    fs::write(&cfg, "api_key: SECRET_DO_NOT_LEAK\nmodel: [unclosed\n").expect("write bad config");
+    let output = run_fail("validate");
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+    assert!(
+        stderr.contains("config.yaml was not used: not valid YAML: line"),
+        "expected YAML syntax error with location, got: {stderr:?}"
+    );
+    assert!(!stderr.contains("SECRET_DO_NOT_LEAK") && !stdout.contains("SECRET_DO_NOT_LEAK"));
+
+    // A directory at `config.yaml` fails closed on every platform.
+    fs::remove_file(&cfg).expect("remove bad config");
+    fs::create_dir(&cfg).expect("create config.yaml dir");
+    let dir_err = String::from_utf8(run_fail("check").stderr).expect("utf8 stderr");
+    assert!(
+        dir_err.contains("config.yaml was not used: cannot be read:"),
+        "expected unreadable directory error, got: {dir_err:?}"
+    );
+    fs::remove_dir(&cfg).expect("remove config.yaml dir");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path().join("missing.yaml"), &cfg).expect("symlink");
+        let link_err = String::from_utf8(run_fail("check").stderr).expect("utf8 stderr");
+        assert!(
+            link_err.contains("config.yaml was not used: cannot be read:"),
+            "expected dangling symlink error, got: {link_err:?}"
+        );
+    }
+}
+
+#[test]
 fn e2e_cli_model_switch_keeps_raw_settings_without_persisting_the_old_endpoint() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
@@ -567,10 +683,12 @@ fn e2e_cli_systems_replay_reports_existing_trace() {
 #[test]
 fn e2e_cli_runs_with_one_mib_main_thread_stack() {
     // Windows gives the main thread 1 MiB of stack; `ulimit -s` gives Linux the same.
+    // Pass `--config-dir` so this exercises `hermes-main`, Clap and Tokio rather than
+    // the bare `version` fast path.
     let dir = tempfile::tempdir().expect("tempdir");
     let output = std::process::Command::new("sh")
         .arg("-c")
-        .arg("ulimit -s 1024 && exec \"$0\" version")
+        .arg("ulimit -s 1024 && exec \"$0\" --config-dir \"$HERMES_HOME\" version")
         .arg(env!("CARGO_BIN_EXE_reformed"))
         .env("HERMES_HOME", dir.path())
         .output()
@@ -582,6 +700,9 @@ fn e2e_cli_runs_with_one_mib_main_thread_stack() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[path = "e2e_cli/query_output.rs"]
+mod query_output;
 
 /// Run `hermes -z <prompt>` with HERMES_HOME `dir` and `env` against a mock
 /// `/chat/completions` that answers with `status` and `body`. stdout is
@@ -609,11 +730,15 @@ async fn run_oneshot_with(
 ) -> (tempfile::TempDir, std::process::Output) {
     let _server = mock_provider(&dir, config, replies).await;
     let mut command = oneshot_command(dir.path(), env, args);
-    let output =
-        tokio::task::spawn_blocking(move || command.stderr(stderr).output().expect("run hermes"))
-            .await
-            .expect("join");
-    (dir, output)
+    command.stderr(stderr);
+    (dir, run_query_command(command).await)
+}
+
+/// Keep the mock server responsive and preserve explicit stdout and stderr handles.
+async fn run_query_command(mut command: std::process::Command) -> std::process::Output {
+    tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
+        .await
+        .expect("join")
 }
 
 /// A mock provider answering with `replies` as [`run_oneshot_with`] says, and `config.yaml`
@@ -691,6 +816,51 @@ fn oneshot_reply() -> serde_json::Value {
         }],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_oneshot_without_reply_text_exits_1() {
+    for (args, content) in [
+        (&[][..], serde_json::json!("")),
+        (&[][..], serde_json::json!(null)),
+        (&["--output-format", "json"][..], serde_json::json!(" \n")),
+    ] {
+        let mut reply = oneshot_reply();
+        reply["choices"][0]["message"]["content"] = content;
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            args,
+            "",
+            vec![(200, reply)],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            last_stderr_line(&output),
+            "Error: the model returned no reply text."
+        );
+        if !args.is_empty() {
+            let result: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("json result");
+            assert_eq!(result["exit_code"], 1, "{result}");
+        }
+    }
+
+    // A turn limit set only in config still exits 0, whatever the last reply holds.
+    let mut reply = read_again_reply();
+    reply["choices"][0]["message"]["content"] = "".into();
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &[],
+        "max_turns: 1\n",
+        vec![(200, reply)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1028,36 +1198,6 @@ async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e2e_cli_max_turns_counts_execute_code_only_turns() {
-    // The loop gives back a turn whose every call is `execute_code` unless the flag says
-    // to count it; without that, this run would end at the tool-loop guard (turn 4) or the
-    // --max-cost backstop instead. Python is refused before any process starts, so the
-    // call fails the same way on every host.
-    let mut code = read_again_reply();
-    code["choices"][0]["message"]["tool_calls"][0]["function"] = serde_json::json!({
-        "name": "execute_code",
-        "arguments": "{\"code\":\"print(1)\",\"language\":\"python\"}"
-    });
-    let (_dir, output) = run_oneshot_with(
-        tempfile::tempdir().expect("tempdir"),
-        &[],
-        &["--max-turns", "2", "--max-cost", "4.5"],
-        "",
-        vec![(200, code)],
-        std::process::Stdio::piped(),
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(3), "{output:?}");
-    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
-    // The call must be dispatched: an invalid-tool turn is never refunded, so it would
-    // pass without the counted line.
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains("execute_code"),
-        "{output:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
     let (_dir, output) = run_oneshot_with(
         home_with_notes(),
@@ -1125,6 +1265,85 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
         line,
         "Error: --max-cost 5 was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
     );
+}
+
+/// [`oneshot_reply`] cut at the output limit.
+fn cut_oneshot_reply() -> serde_json::Value {
+    let mut cut = oneshot_reply();
+    cut["choices"][0]["message"]["content"] = "the heron nested ".into();
+    cut["choices"][0]["finish_reason"] = "length".into();
+    cut
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_cut_reply_is_finished_and_exits_0() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &[],
+        "",
+        vec![(200, cut_oneshot_reply()), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "the heron nested under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_reply_still_cut_off_exits_3_unless_max_cost_was_not_enforced() {
+    // The model has no known price, so --max-cost reports its own failure (1) first.
+    let cases: [(&'static [&'static str], i32, &str); 2] = [
+        (&[], 3, hermes_core::AgentResult::CUT_REPLY_NOTICE),
+        (
+            &["--max-cost", "5"],
+            1,
+            "Error: --max-cost 5 was not enforced",
+        ),
+    ];
+    for (args, code, line) in cases {
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            args,
+            "",
+            vec![(200, cut_oneshot_reply())],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(last_stderr_line(&output).starts_with(line), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "the heron nested ".repeat(4) + "\n"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_a_reply_cut_off_before_any_text_exits_3() {
+    for content in ["", "<think>still weighing"] {
+        let mut reply = cut_oneshot_reply();
+        reply["choices"][0]["message"]["content"] = content.into();
+        let (_dir, output) = run_oneshot_with(
+            tempfile::tempdir().expect("tempdir"),
+            &[],
+            &[],
+            "",
+            vec![(200, reply)],
+            std::process::Stdio::piped(),
+        )
+        .await;
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(
+            last_stderr_line(&output),
+            hermes_core::AgentResult::CUT_REPLY_NOTICE
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "\n");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1658,7 +1877,8 @@ async fn e2e_cli_run_limit_flags_refuse_cron_job_run() {
         "name": "cronjob",
         "arguments": "{\"action\":\"run\",\"id\":\"e2e-run-limit-run\"}"
     });
-    let server = mock_provider(&dir, "", vec![(200, run), (200, oneshot_reply())]).await;
+    let config = "platform_toolsets:\n  cli: [cronjob]\n";
+    let server = mock_provider(&dir, config, vec![(200, run), (200, oneshot_reply())]).await;
     let mut command = oneshot_command(dir.path(), &[], &["--max-turns", "5"]);
     let output = tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
         .await

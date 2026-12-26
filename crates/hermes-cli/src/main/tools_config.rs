@@ -52,11 +52,16 @@ async fn run_tools(
             }
 
             println!("Registered tools ({}):", tools.len());
+            let offered = hermes_tool_planning::resolve_platform_tool_names(
+                &runtime_config,
+                platform.as_deref().unwrap_or("cli"),
+                &registry,
+            );
             for tool in &tools {
-                let state = if disabled.iter().any(|t| t == &tool.name) {
-                    "disabled"
-                } else {
+                let state = if offered.contains(&tool.name) {
                     "enabled"
+                } else {
+                    "disabled"
                 };
                 println!("  • {} [{}] — {}", tool.name, state, tool.description);
             }
@@ -116,7 +121,8 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
 
     let cfg_path = hermes_state_root(cli).join("config.yaml");
     let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
-    let explicit_enabled = !disk.tools_config.enabled.is_empty();
+    let offered =
+        hermes_tool_planning::resolve_platform_tool_names(&runtime_config, "cli", &registry);
 
     let mut pre_selected: HashSet<usize> = HashSet::new();
     let mut rows: Vec<String> = Vec::with_capacity(tools.len());
@@ -143,18 +149,7 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         }
     };
     for (idx, tool) in tools.iter().enumerate() {
-        let currently_enabled = if explicit_enabled {
-            disk.tools_config
-                .enabled
-                .iter()
-                .any(|name| name == &tool.name)
-        } else {
-            !disk
-                .tools_config
-                .disabled
-                .iter()
-                .any(|name| name == &tool.name)
-        };
+        let currently_enabled = offered.contains(&tool.name);
         if currently_enabled {
             pre_selected.insert(idx);
         }
@@ -181,47 +176,30 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    let mut enabled_known: Vec<String> = result
-        .selected
-        .iter()
-        .copied()
-        .filter_map(|idx| tools.get(idx).map(|t| t.name.clone()))
-        .collect();
-    enabled_known.sort();
-    enabled_known.dedup();
-    let enabled_known_set: HashSet<String> = enabled_known.iter().cloned().collect();
-
-    let mut known_tool_names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
-    known_tool_names.sort();
-    known_tool_names.dedup();
-    let known_tool_set: HashSet<String> = known_tool_names.iter().cloned().collect();
-
-    let mut disabled_known: Vec<String> = known_tool_names
-        .into_iter()
-        .filter(|name| !enabled_known_set.contains(name))
-        .collect();
-    disabled_known.sort();
-    disabled_known.dedup();
-
-    // Preserve unknown/custom tool keys while replacing known-tool state.
-    disk.tools_config
-        .enabled
-        .retain(|name| !known_tool_set.contains(name));
-    disk.tools_config
-        .disabled
-        .retain(|name| !known_tool_set.contains(name));
-    disk.tools_config.enabled.extend(enabled_known.clone());
-    disk.tools_config.disabled.extend(disabled_known.clone());
-    disk.tools_config.enabled.sort();
-    disk.tools_config.enabled.dedup();
-    disk.tools_config.disabled.sort();
-    disk.tools_config.disabled.dedup();
+    // Save only what the user changed. These lists apply to every platform, so
+    // recording the rest would take tools away from chat platforms.
+    let tools_config = &mut disk.tools_config;
+    for (idx, tool) in tools.iter().enumerate() {
+        let selected = result.selected.contains(&idx);
+        if selected == pre_selected.contains(&idx) {
+            continue;
+        }
+        let (add, remove) = if selected {
+            (&mut tools_config.enabled, &mut tools_config.disabled)
+        } else {
+            (&mut tools_config.disabled, &mut tools_config.enabled)
+        };
+        remove.retain(|name| name != &tool.name);
+        if !add.contains(&tool.name) {
+            add.push(tool.name.clone());
+        }
+    }
 
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     println!(
         "Updated tools setup: {} enabled, {} disabled (config: {}).",
-        enabled_known.len(),
-        disabled_known.len(),
+        result.selected.len(),
+        tools.len() - result.selected.len(),
         cfg_path.display()
     );
     Ok(())
@@ -289,6 +267,23 @@ fn stale_platform_toolset_diagnostics(
     diagnostics
 }
 
+/// Prints the settings as JSON. The note about masked values goes to stderr, so stdout parses.
+fn print_config(config: &GatewayConfig) -> Result<(), AgentError> {
+    let (json, masked) = if secret_stdout_allowed() {
+        serde_json::to_string_pretty(config).map(|json| (json, false))
+    } else {
+        hermes_cli::config_view::masked_json(config)
+    }
+    .map_err(|e| AgentError::Config(e.to_string()))?;
+    if masked {
+        eprintln!(
+            "Secret values, and values that Reformed does not recognise, show as ***. To see them, set HERMES_ALLOW_SECRET_STDOUT=1 and run this again. Do not share that output."
+        );
+    }
+    println!("{json}");
+    Ok(())
+}
+
 /// Handle `reformed config [action] [key] [value]`.
 fn run_config(
     cli: Cli,
@@ -300,12 +295,7 @@ fn run_config(
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
 
     match action.as_deref() {
-        None => {
-            // Show full config as JSON
-            let json = serde_json::to_string_pretty(&config)
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-            println!("{}", json);
-        }
+        None | Some("show") => print_config(&config)?,
         Some("get") => {
             let key = key.ok_or_else(|| {
                 AgentError::Config("Missing key. Usage: reformed config get <key>".into())
@@ -350,11 +340,6 @@ fn run_config(
                 println!("Saved {} -> {}", env_key, env_path.display());
             }
         }
-        Some("show") => {
-            let json = serde_json::to_string_pretty(&config)
-                .map_err(|e| AgentError::Config(e.to_string()))?;
-            println!("{}", json);
-        }
         Some("path") => {
             let base: PathBuf = cli
                 .config_dir
@@ -365,7 +350,11 @@ fn run_config(
             println!("{}", cfg_path.display());
         }
         Some("env-path") => {
-            let env_path = hermes_home().join(".env");
+            let base = cli
+                .config_dir
+                .as_deref()
+                .map_or_else(hermes_home, PathBuf::from);
+            let env_path = base.join(".env");
             println!("{}", env_path.display());
             if env_path.exists() {
                 println!("(exists)");
@@ -375,12 +364,25 @@ fn run_config(
         }
         Some("check") | Some("validate") => {
             println!("Validating configuration...");
-            println!("Configuration is valid. ✓");
-            let base: PathBuf = cli
+            let base = cli
                 .config_dir
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_else(hermes_home);
+                .as_deref()
+                .map_or_else(hermes_home, PathBuf::from);
+            if !hermes_config::loader::user_config_ignored() {
+                let cfg_path = base.join("config.yaml");
+                let present = !matches!(
+                    cfg_path.symlink_metadata(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                );
+                if present {
+                    if let Some(problem) = config_yaml_problem(&cfg_path) {
+                        return Err(AgentError::Config(format!(
+                            "config.yaml was not used: {problem}"
+                        )));
+                    }
+                }
+            }
+            println!("Configuration is valid. ✓");
             let stale = stale_platform_toolset_diagnostics(&config, &base);
             if !stale.is_empty() {
                 println!("Platform toolset warnings:");

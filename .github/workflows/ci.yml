@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
+      classified: ${{ steps.classify.outcome }}
+      fast_pass: ${{ steps.docs.outcome }}
       ci_script_changed: ${{ steps.classify.outputs.ci_script_changed }}
       ui_tui: ${{ steps.classify.outputs.ui_tui }}
     steps:
@@ -78,6 +80,10 @@ jobs:
                 ui_tui=true
                 rust_changed=true
                 ;;
+              # test_gitnexus_proxy.py extracts and tests the proxy block in this guide.
+              optional-skills/research/gitnexus-explorer/SKILL.md)
+                ci_script_changed=true
+                ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
               *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
@@ -107,61 +113,81 @@ jobs:
             echo "ci_script_changed=$ci_script_changed"
             echo "ui_tui=$ui_tui"
           } >> "$GITHUB_OUTPUT"
+      # The desktop app refuses an engine of another version, and desktop/ is a
+      # separate workspace that does not inherit the workspace version.
+      - name: Check desktop version for docs
+        if: &docs_only steps.classify.outputs.rust_changed == 'false' && steps.classify.outputs.ci_script_changed == 'false'
+        run: &desktop_version |
+          ws=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          app=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml)
+          lock=$(grep -A1 '^name = "reformed-desktop-tauri"$' desktop/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "workspace ${ws:-missing}, desktop/Cargo.toml ${app:-missing}, desktop/Cargo.lock ${lock:-missing}"
+          if [ -z "$ws" ] || [ "$app" != "$ws" ] || [ "$lock" != "$ws" ]; then
+            echo "::error file=desktop/Cargo.toml::Set the desktop app version to $ws in desktop/Cargo.toml and desktop/Cargo.lock."
+            exit 1
+          fi
+      - name: Docs/metadata fast-pass check
+        id: docs
+        if: *docs_only
+        run: |
+          python3 -m py_compile scripts/upstream_webhook_sync.py scripts/publish_automation_summary.py
+          echo "No Rust or script changes; fast-passed required test check." >> "$GITHUB_STEP_SUMMARY"
+      - name: Test CI routing
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml scripts/test-ci-routing.sh; then
+            bash scripts/test-ci-routing.sh
+          fi
 
-  test:
+  test-core:
     needs: [changes]
-    if: "!cancelled()"
+    # A failed docs check fails the required job without starting unrelated builds.
+    if: &full_tests >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || needs.changes.outputs.classified != 'success' ||
+       needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
-      RUN_FULL: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false' }}
+      RUN_PYTHON_SKILLS: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.ci_script_changed != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Docs/metadata fast-pass check
-        if: env.RUN_FULL != 'true'
-        run: |
-          python3 -m py_compile scripts/upstream_webhook_sync.py scripts/publish_automation_summary.py
-          echo "No Rust or script changes; fast-passed required test check." >> "$GITHUB_STEP_SUMMARY"
+      - name: Desktop app version matches the workspace
+        run: *desktop_version
       # The gates compare against the pinned upstream revision, so a result depends
       # on the change under test. The scheduled parity audit reports live drift.
       - name: Fetch upstream parity reference
-        if: env.RUN_FULL == 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install mold linker
-        if: env.RUN_FULL == 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends mold clang
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install the pinned Rust toolchain
-        if: env.RUN_FULL == 'true'
         run: rustup toolchain install
       - name: Cache cargo
-        if: env.RUN_FULL == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        if: env.RUN_FULL == 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
       - name: Build hermes-parity-tools once
-        if: env.RUN_FULL == 'true'
         run: cargo build --locked -p hermes-parity-tools
       - name: Generate parity governance artifacts
-        if: env.RUN_FULL == 'true'
         run: |
           pt=./target/debug/hermes-parity-tools
           "$pt" generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
@@ -178,7 +204,6 @@ jobs:
       # from the default branch, so an entry and the file it allows cannot land together and
       # a pull request cannot choose its own list by choosing its base.
       - name: Rust-only gate
-        if: env.RUN_FULL == 'true'
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
@@ -192,7 +217,6 @@ jobs:
       # The file is read from the tree, so a change to it can carry the edge it permits. Make that
       # change loud on every run except one on the default branch.
       - name: Crate layers
-        if: env.RUN_FULL == 'true'
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
@@ -201,93 +225,172 @@ jobs:
             echo "::warning file=.github/crate-layers::This change edits the crate layers: check each moved crate and exception."
           fi
       - name: Format check
-        if: env.RUN_FULL == 'true'
         run: cargo fmt --all --check
-      - name: Clippy Warning Gate
-        if: env.RUN_FULL == 'true'
-        run: bash scripts/clippy-warning-gate.sh --check
       - name: Rust module size policy
-        if: env.RUN_FULL == 'true'
         run: cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture
       - name: Placeholder gate
-        if: env.RUN_FULL == 'true'
         run: bash scripts/check-runtime-placeholders.sh
       - name: Build workspace tests
         id: workspace_tests
-        if: env.RUN_FULL == 'true'
         run: |
           metadata="$RUNNER_TEMP/fork-carry"
           mkdir -p "$metadata"
           cargo metadata --locked --format-version 1 > "$metadata/cargo.json"
           cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json"
+      # Fork carry needs the full metadata. The legacy-cli job runs the library tests.
       - name: Tests
-        if: env.RUN_FULL == 'true'
         run: |
-          cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast
-          cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
+          cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast -E 'not kind(lib)'
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
-        if: ${{ !cancelled() && env.RUN_FULL == 'true' && steps.workspace_tests.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.workspace_tests.outcome == 'success' }}
         run: ./target/debug/hermes-parity-tools check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry"
       - name: Verify the SQLite webhook queue contract
-        if: env.RUN_FULL == 'true'
         run: |
           set -o pipefail
           test_name=queue::tests::sqlite_persists_delivery_and_stops_after_retry_limit
           cargo test --locked -p hermes-upstream-sync --bin hermes-upstream-sync "$test_name" -- --exact --format pretty |
             grep -Fx "test $test_name ... ok"
       - name: Upstream slash-command parity gate
-        if: env.RUN_FULL == 'true'
         run: ./target/debug/hermes-parity-tools run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
       - name: Upstream surface coverage gate
-        if: env.RUN_FULL == 'true'
         run: ./target/debug/hermes-parity-tools run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
       - name: Global parity governance contract
-        if: env.RUN_FULL == 'true'
         run: cargo test -p hermes-source-parity-tests --test global_parity_governance
       - name: Upstream webhook sync script lint
-        if: env.RUN_FULL == 'true'
         run: |
           python3 -m py_compile scripts/upstream_webhook_sync.py
           python3 -m py_compile scripts/publish_automation_summary.py
       - name: Python parity governance tests
-        if: env.RUN_FULL == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP:?}/parity-governance"
-          "${RUNNER_TEMP}/parity-governance/bin/python" -m pip install --quiet --disable-pip-version-check pytest==9.2.0
-          PARITY_PYTHON="${RUNNER_TEMP}/parity-governance/bin/python" bash scripts/run-python-parity-governance-tests.sh
+          python3 -m venv "${RUNNER_TEMP:?}/ci-pytest"
+          "${RUNNER_TEMP}/ci-pytest/bin/python" -m pip install --quiet --disable-pip-version-check pytest==9.2.0
+          PARITY_PYTHON="${RUNNER_TEMP}/ci-pytest/bin/python" bash scripts/run-python-parity-governance-tests.sh
       - name: Skill scripts never start programs from the working folder
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/skills/test_skill_program_lookup.py
       - name: GitNexus proxy listens on loopback and serves only its dist folder
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/skills/test_gitnexus_proxy.py
       - name: Skill and plugin script hardening
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/test_shipped_script_hardening.py
       - name: Google Workspace credentials are written owner-only and the Google helpers find the home
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP:?}/gws"
-          "${RUNNER_TEMP}/gws/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0
-          "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
+          "${RUNNER_TEMP:?}/ci-pytest/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
       - name: Skill setup scripts install pinned, hash-checked packages
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: python3 -m unittest tests/skills/test_pinned_skill_installs.py
       # The cloud tests skip without COMFY_CLOUD_API_KEY.
       - name: ComfyUI skill tests
-        if: env.RUN_FULL == 'true'
+        if: env.RUN_PYTHON_SKILLS == 'true'
         run: |
-          python3 -m venv "${RUNNER_TEMP:?}/comfyui"
-          "${RUNNER_TEMP}/comfyui/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0 requests==2.34.2
+          "${RUNNER_TEMP:?}/ci-pytest/bin/python" -m pip install --quiet --disable-pip-version-check requests==2.34.2
           cd skills/creative/comfyui
-          "${RUNNER_TEMP}/comfyui/bin/python" -m pytest tests -c tests/pytest.ini -q
+          "${RUNNER_TEMP}/ci-pytest/bin/python" -m pytest tests -c tests/pytest.ini -q
+
+  # Runs in parallel with test-core, reusing the warm cache key saved by main.
+  clippy:
+    needs: [changes]
+    if: *full_tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mold linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: "false"
+      - name: Clippy Warning Gate
+        run: bash scripts/clippy-warning-gate.sh --check
+
+  # Use the same runner for the default library tests and the legacy-cli
+  # integration tests. Each Cargo command selects its own feature set.
+  legacy-cli:
+    needs: [changes]
+    if: *full_tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mold linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: "false"
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.150
+          fallback: none
+      - name: Library tests
+        run: cargo nextest run --locked --workspace --lib --no-fail-fast
+      - name: Legacy CLI integration tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
+
+  # Keeps the required `test` status check name stable whilst running test-core,
+  # clippy and legacy-cli in parallel.
+  test:
+    needs: [changes, test-core, clippy, legacy-cli]
+    if: always() && needs.changes.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check required test jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          FAST_PASS: ${{ needs.changes.result == 'success' && needs.changes.outputs.fast_pass == 'success' }}
+          TEST_CORE: ${{ needs.test-core.result }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          case " ${RESULTS} " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac
+          if [[ $TEST_CORE == skipped && $FAST_PASS == true ]]; then
+            exit 0
+          fi
+          if [ "${TEST_CORE}" != "success" ]; then
+            echo "::error::test-core did not succeed (${TEST_CORE})."
+            exit 1
+          fi
 
   ui-tui:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.ui_tui == 'true')
+      (github.event_name != 'pull_request' || needs.changes.outputs.classified != 'success' || needs.changes.outputs.ui_tui != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

@@ -27,13 +27,13 @@ pub enum RpcError {
 impl fmt::Display for RpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidEndpoint(msg) => write!(f, "Invalid gateway endpoint: {msg}"),
-            Self::InvalidToken(msg) => write!(f, "Invalid gateway credential: {msg}"),
-            Self::Connect(msg) => write!(f, "Could not connect to gateway: {msg}"),
-            Self::Protocol(msg) => write!(f, "Gateway protocol error: {msg}"),
-            Self::Closed => f.write_str("Gateway connection closed"),
-            Self::Timeout => f.write_str("Gateway request timed out"),
-            Self::Rpc { code, message } => write!(f, "Gateway RPC error ({code}): {message}"),
+            Self::InvalidEndpoint(msg) => write!(f, "{msg}"),
+            Self::InvalidToken(msg) => write!(f, "The app cannot use its gateway token: {msg}."),
+            Self::Connect(msg) => write!(f, "Could not connect to the gateway: {msg}."),
+            Self::Protocol(msg) => write!(f, "The app could not use the gateway's answer: {msg}."),
+            Self::Closed => f.write_str("The connection to the gateway closed."),
+            Self::Timeout => f.write_str("The gateway did not answer in time."),
+            Self::Rpc { message, .. } => write!(f, "The gateway reported a problem: {message}"),
         }
     }
 }
@@ -47,30 +47,27 @@ mod tests {
     #[test]
     fn display_formats_all_variants_without_empty_strings() {
         let cases = [
-            (
-                RpcError::InvalidEndpoint("bad host".to_owned()),
-                "Invalid gateway endpoint: bad host",
-            ),
+            (RpcError::InvalidEndpoint("bad host".to_owned()), "bad host"),
             (
                 RpcError::InvalidToken("too short".to_owned()),
-                "Invalid gateway credential: too short",
+                "The app cannot use its gateway token: too short.",
             ),
             (
                 RpcError::Connect("HTTP 401".to_owned()),
-                "Could not connect to gateway: HTTP 401",
+                "Could not connect to the gateway: HTTP 401.",
             ),
             (
                 RpcError::Protocol("malformed frame"),
-                "Gateway protocol error: malformed frame",
+                "The app could not use the gateway's answer: malformed frame.",
             ),
-            (RpcError::Closed, "Gateway connection closed"),
-            (RpcError::Timeout, "Gateway request timed out"),
+            (RpcError::Closed, "The connection to the gateway closed."),
+            (RpcError::Timeout, "The gateway did not answer in time."),
             (
                 RpcError::Rpc {
                     code: -32601,
                     message: "method not found".to_owned(),
                 },
-                "Gateway RPC error (-32601): method not found",
+                "The gateway reported a problem: method not found",
             ),
         ];
         for (err, expected) in cases {

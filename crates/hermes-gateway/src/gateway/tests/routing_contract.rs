@@ -145,9 +145,16 @@ async fn gateway_reports_background_cancellation_and_its_status() {
             }),
         )
         .await;
+    let session = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     gateway
         .background_tasks
-        .submit_with_id("bg-workshop".into(), "Prepare the timetable".into())
+        .submit_with_id(
+            "bg-workshop".into(),
+            &session,
+            "Prepare the timetable".into(),
+        )
         .unwrap();
 
     for command in [
@@ -162,7 +169,7 @@ async fn gateway_reports_background_cancellation_and_its_status() {
     }
 
     assert_eq!(
-        gateway.background_tasks.get_status("bg-workshop"),
+        gateway.background_tasks.get_status(&session, "bg-workshop"),
         Some(TaskStatus::Cancelled)
     );
     let messages = messages.lock().unwrap();
@@ -280,6 +287,67 @@ async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
         assert_eq!(messages[index].0, incoming.chat_id, "{command}");
         assert_eq!(messages[index].1, expected, "{command}");
     }
+}
+
+#[tokio::test]
+async fn retired_names_answer_their_notice_over_quick_commands_and_hooks() {
+    let cases = [
+        ("reload_mcp", "`/reload-mcp` is now `/reload mcp`."),
+        ("mcp_reload", "`/mcp-reload` is now `/reload mcp`."),
+        ("reload_skills", "`/reload-skills` is now `/reload skills`."),
+    ];
+    let mut config = GatewayConfig::default();
+    let mut hooks = HookRegistry::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    for (name, _) in cases {
+        // One name has only a hook, which a quick command would hide.
+        if name != "reload_skills" {
+            config.quick_commands.insert(
+                name.to_owned(),
+                QuickCommandConfig {
+                    kind: "alias".to_owned(),
+                    target: Some("/usage".to_owned()),
+                    ..Default::default()
+                },
+            );
+        }
+        for event in [name.to_owned(), name.replace('_', "-")] {
+            hooks.register_in_process(
+                format!("command:{event}"),
+                Arc::new(RecordingHook { seen: seen.clone() }),
+            );
+        }
+    }
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let gateway = Gateway::new(sessions, dm, config);
+    gateway.set_hook_registry(Arc::new(hooks)).await;
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+
+    for (name, notice) in cases {
+        for typed in [
+            format!("/{name}"),
+            format!("/{} now", name.replace('_', "-")),
+        ] {
+            gateway.route_message(&test_incoming(&typed)).await.unwrap();
+            let replies = std::mem::take(&mut *messages.lock().unwrap());
+            assert_eq!(
+                replies,
+                [("chat1".to_owned(), notice.to_owned())],
+                "{typed}"
+            );
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty());
 }
 
 #[cfg(unix)]
@@ -527,8 +595,16 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
     assert!(
         matches!(error, GatewayError::Platform(message) if message == "No message handler configured")
     );
-    assert!(gateway.background_tasks.list_tasks().is_empty());
-    assert!(messages.lock().unwrap().is_empty());
+    let session = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
+    assert!(gateway.background_tasks.list_tasks(&session).is_empty());
+    let notice = "Sorry, something went wrong and I could not finish handling your message. \
+                  Send it again. If this keeps happening, check the gateway log on the host.";
+    assert_eq!(
+        std::mem::take(&mut *messages.lock().unwrap()),
+        [("chat1".to_owned(), notice.to_owned())]
+    );
 
     gateway
         .set_message_handler(Arc::new(|_| {
@@ -546,11 +622,20 @@ async fn background_start_does_not_leave_a_running_task_on_error() {
         .await;
     let error = gateway.route_message(&input).await.unwrap_err();
     assert!(error.to_string().contains("fixture acknowledgement failed"));
-    let tasks = gateway.background_tasks.list_tasks();
+    let tasks = gateway.background_tasks.list_tasks(&session);
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].1, TaskStatus::Cancelled);
     assert_eq!(tasks[0].2, "prepare timetable");
-    assert!(!messages.lock().unwrap().is_empty());
+    for _ in 0..8 {
+        let place = gateway.background_tasks.submit("other", "fixture".into());
+        place.expect("the task that never ran holds no place");
+    }
+    let messages = messages.lock().unwrap();
+    assert!(!messages.is_empty());
+    assert!(
+        messages.iter().all(|(_, text)| text != notice),
+        "a failed send was followed by another"
+    );
 }
 
 #[tokio::test]

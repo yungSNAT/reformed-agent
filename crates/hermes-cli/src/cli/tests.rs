@@ -579,6 +579,18 @@ fn cli_parse_systems_mcp_conformance() {
 }
 
 #[test]
+fn systems_help_says_that_old_a2a_tasks_are_dropped() {
+    let help = Cli::try_parse_from(["hermes", "systems", "--help"])
+        .unwrap_err()
+        .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("older tasks are dropped when the store is full"),
+        "{help}"
+    );
+}
+
+#[test]
 fn test_parse_policy_subcommands() {
     let cli = Cli::try_parse_from([
         "hermes",
@@ -845,6 +857,56 @@ fn cli_parse_skills_blank_slate_flags() {
             assert!(sync);
         }
         _ => panic!("Expected Skills opt-in command"),
+    }
+}
+
+#[test]
+fn skills_yes_never_forces_and_the_update_flags_stay_with_update() {
+    #[derive(Parser)]
+    struct Skills {
+        #[command(flatten)]
+        args: SkillsArgs,
+    }
+    let parse = |args: &[&str]| {
+        Skills::try_parse_from([&["skills"][..], args].concat())
+            .unwrap()
+            .args
+    };
+    let args = parse(&["install", "official/email/agentmail", "--yes"]);
+    assert!(args.yes);
+    assert!(!args.force);
+    assert!(args.extra_with_update_flags().unwrap().is_none());
+    let args = parse(&["config", "notes", "--extra", "region"]);
+    assert!(!args.yes);
+    assert_eq!(
+        args.extra_with_update_flags().unwrap().as_deref(),
+        Some("region")
+    );
+
+    for (flags, expected) in [
+        (&["--apply"][..], "--apply"),
+        (&["--force"][..], "--force"),
+        (&["--force", "--extra=--apply"][..], "--force --apply"),
+        (&["--force", "--apply"][..], "--apply --force"),
+    ] {
+        let args = parse(&[&["update", "notes"][..], flags].concat());
+        assert_eq!(args.name.as_deref(), Some("notes"));
+        assert!(!args.yes);
+        assert_eq!(
+            args.extra_with_update_flags().unwrap().as_deref(),
+            Some(expected)
+        );
+    }
+    for args in [
+        &["install", "notes", "--force"][..],
+        &["uninstall", "notes", "--apply"][..],
+        &["--force"][..],
+    ] {
+        let error = parse(args).extra_with_update_flags().unwrap_err();
+        assert!(
+            error.to_string().contains("only work with `skills update`"),
+            "{error}"
+        );
     }
 }
 

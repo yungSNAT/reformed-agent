@@ -39,8 +39,8 @@ mod attach_loop;
 /// Interval for checking whether a child exited even if its stdout pipe stayed open.
 const POLL: Duration = Duration::from_millis(250);
 
-const STOPPED_CLOSING: &str = "The engine was stopped because the app is closing.";
-const STOPPED_VOLATILE: &str = "The private engine could not claim durable prompt storage and was stopped to avoid dropping queued prompts. Close any other gateway or connect to it directly in Gateway settings.";
+const STOPPED_CLOSING: &str = "The gateway stopped because the app is closing.";
+const STOPPED_VOLATILE: &str = "The private gateway could not get safe storage for your messages, so the app stopped it to avoid losing any. Stop any other gateway for this profile with `reformed gateway stop`, then reopen the app.";
 
 /// Signals delivered to the supervisor thread by the app, output pumps, and readiness probes.
 #[derive(Debug)]
@@ -215,7 +215,7 @@ fn handle_outcome(
     match policy.after_exit(ran_for) {
         Decision::GiveUp { failures } => {
             let msg = format!(
-                "The engine stopped {failures} times in a row and is not being restarted. Close and reopen the app to try again. Last: {reason}."
+                "The gateway stopped {failures} times in a row, so the app did not start it again. Last problem: {reason}."
             );
             shared.set(stopped(&msg));
             NextStep::Stop
@@ -232,7 +232,7 @@ fn handle_outcome(
 }
 
 fn fatal_start(err: io::Error) -> Outcome {
-    Outcome::Fatal(format!("The engine could not be started: {err}"))
+    Outcome::Fatal(format!("The gateway could not be started: {err}"))
 }
 
 fn stopped(reason: &str) -> EngineState {
@@ -249,7 +249,8 @@ fn attempt(
     shared: &Shared,
     run: u64,
 ) -> Result<(Outcome, Duration), Outcome> {
-    match probe_version(config).map_err(fatal_start)? {
+    match probe_version(config, inbox).map_err(fatal_start)? {
+        Probe::Stop => return Err(Outcome::Stop),
         Probe::Match => {}
         Probe::Refused(reason) => return Err(Outcome::Fatal(reason)),
         Probe::NoAnswer(reason) => return Ok((Outcome::Exited(reason), Duration::ZERO)),
@@ -370,12 +371,12 @@ fn ready_timeout(
 ) -> Outcome {
     let _ = running.reap();
     let stage = if announced_port.is_some() {
-        "initialize its prompt store"
+        "set up storage for your messages"
     } else {
         "report its address"
     };
     Outcome::Exited(format!(
-        "The engine did not {stage} within {}",
+        "The gateway did not {stage} within {}",
         span(ready_deadline)
     ))
 }
@@ -448,7 +449,7 @@ fn drain_queued_failures(
 
 fn stopped_before_ready(running: &mut dyn ManagedChild) -> Outcome {
     let how = running.reap();
-    Outcome::Exited(format!("The engine stopped before it was ready ({how})"))
+    Outcome::Exited(format!("The gateway stopped before it was ready ({how})"))
 }
 
 pub(super) fn watch_running(
@@ -499,7 +500,7 @@ fn step_running_event(
         Event::Lost(from) if from == run => {
             running.stop(grace);
             WatchStep::Done(Outcome::Exited(
-                "The connection to the engine was lost".to_owned(),
+                "The connection to the gateway was lost".to_owned(),
             ))
         }
         Event::Stop => {
@@ -517,7 +518,7 @@ fn step_running_event(
 
 fn unexpected(running: &mut dyn ManagedChild) -> Outcome {
     Outcome::Exited(format!(
-        "The engine stopped unexpectedly ({})",
+        "The gateway stopped unexpectedly ({})",
         running.reap()
     ))
 }

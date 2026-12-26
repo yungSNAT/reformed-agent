@@ -29,13 +29,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The audit reads Cargo.lock alone, so a manifest change without its
+      # The audit reads the lockfiles alone, so a manifest change without its
       # lockfile update would go unaudited. The runner's stable cargo does this
-      # check without installing the pinned toolchain.
-      - name: Cargo.lock matches the manifests
-        run: RUSTUP_TOOLCHAIN=stable cargo metadata --locked --format-version 1 > /dev/null
+      # check without installing the pinned toolchain. desktop/ is the shipped
+      # desktop app, a separate workspace with its own lockfile.
+      - name: Cargo.lock files match the manifests
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null
       - name: Install cargo-audit
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-audit@0.23.0
           fallback: none
@@ -43,80 +48,108 @@ jobs:
       # make rustup install a toolchain this job never uses.
       - name: cargo audit (push and PR)
         if: github.event_name != 'schedule'
-        run: cargo-audit audit --deny unsound --deny yanked
+        run: |
+          cargo-audit audit --deny unsound --deny yanked
+          cargo-audit audit --file desktop/Cargo.lock --deny unsound --deny yanked
       - name: cargo audit (scheduled)
         if: github.event_name == 'schedule'
-        run: cargo-audit audit --deny warnings
-      - name: Keep the 3 unmaintained D-Bus crates inside desktop accessibility
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          RUSTUP_TOOLCHAIN: stable
         run: |
-          # cargo-audit ignores IDs across the lockfile. Check both boundaries.
-          check_tree() {
-            cargo tree --locked --workspace --all-features --target all --color never --prefix none "$@" |
-              awk '$1 ~ /^(zbus_names|zvariant|zvariant_derive)$/ {
-                print "::error::Unexpected dependency on " $1 ". Check .cargo/audit.toml."
-                failed = 1
-              } END { exit failed }'
-          }
-          check_tree --exclude reformed-desktop
-          check_tree --prune accesskit_unix
+          cargo-audit audit --deny warnings
+          cargo-audit audit --file desktop/Cargo.lock --deny warnings
 
-  # Licence, source and yanked-crate policy from deny.toml. The runner's stable
-  # cargo reads the tree, so rust-toolchain.toml installs nothing here.
-  deny:
+  # Bundles the non-required checks onto one runner to cut 4 VM startups per
+  # push and pull request whilst keeping cargo, npm (ui-tui) and npm (website)
+  # as separate required check names.
+  checks:
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-deny@0.22.3
-          fallback: none
-      - name: cargo deny check
-        env:
-          RUSTUP_TOOLCHAIN: stable
-        run: cargo-deny --locked check
-
-  # Fails a pull request that adds a dependency with a moderate or worse
-  # advisory, using GitHub's dependency graph for all ecosystems in the repository.
-  dependency-review:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Dependency review
+        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
-
-  # The pinned installer verifies the release checksum before running zizmor.
-  workflows:
-    runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install cargo-deny and zizmor
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          persist-credentials: false
-      - name: Install zizmor
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: zizmor@1.33.1
+          tool: cargo-deny@0.22.3,zizmor@1.33.1
           fallback: none
+      # Licence, source and yanked-crate policy from deny.toml and desktop/deny.toml.
+      # The runner's stable cargo reads the trees, so rust-toolchain.toml installs
+      # nothing here.
+      - name: cargo deny check
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo-deny --locked check
+          cargo-deny --manifest-path desktop/Cargo.toml --locked check
+      # The pinned installer verifies the release checksum before running zizmor.
       - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --no-progress --min-severity low .github/workflows
+        run: zizmor --no-progress --min-severity low .github/workflows tests/desktop-ui/action.yml
+      - name: Set up Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: npm lockfile and audit (tests/desktop-ui)
+        working-directory: tests/desktop-ui
+        env:
+          ALLOWED: ""
+        run: |
+          npm ci --dry-run --ignore-scripts --no-audit
+          npm audit --package-lock-only --json > "$RUNNER_TEMP/npm-audit-desktop-ui.json" || true
+          # shellcheck disable=SC2016
+          node -e '
+            const report = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            if (report.error || !report.vulnerabilities) {
+              console.error(JSON.stringify(report.error ?? report));
+              process.exit(1);
+            }
+            const allowed = process.env.ALLOWED.split(/\s+/).filter(Boolean);
+            const found = Object.values(report.vulnerabilities).flatMap((v) =>
+              v.via.filter((via) => typeof via === "object").map((via) => `${v.name}: ${via.url}`));
+            const blocking = found.filter((line) => !allowed.some((id) => line.endsWith(`/${id}`)));
+            console.log(found.join("\n") || "no advisories");
+            if (blocking.length) {
+              console.error(`advisories not allowed:\n${blocking.join("\n")}`);
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/npm-audit-desktop-ui.json"
+      - name: Set up Node.js 20.19.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20.19.0'
+      - name: npm lockfile, audit and metadata test (plugins/platforms/photon/sidecar)
+        working-directory: plugins/platforms/photon/sidecar
+        env:
+          ALLOWED: ""
+        run: |
+          npm ci --dry-run --ignore-scripts --no-audit
+          npm audit --package-lock-only --json > "$RUNNER_TEMP/npm-audit-photon.json" || true
+          # shellcheck disable=SC2016
+          node -e '
+            const report = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            if (report.error || !report.vulnerabilities) {
+              console.error(JSON.stringify(report.error ?? report));
+              process.exit(1);
+            }
+            const allowed = process.env.ALLOWED.split(/\s+/).filter(Boolean);
+            const found = Object.values(report.vulnerabilities).flatMap((v) =>
+              v.via.filter((via) => typeof via === "object").map((via) => `${v.name}: ${via.url}`));
+            const blocking = found.filter((line) => !allowed.some((id) => line.endsWith(`/${id}`)));
+            console.log(found.join("\n") || "no advisories");
+            if (blocking.length) {
+              console.error(`advisories not allowed:\n${blocking.join("\n")}`);
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/npm-audit-photon.json"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test metadata.test.mjs
 
   npm:
     runs-on: ubuntu-latest
@@ -133,7 +166,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
+          node-version: '26'
       # npm ci refuses a package-lock.json out of step with package.json; the
       # dry run installs nothing.
       - name: package-lock.json matches package.json

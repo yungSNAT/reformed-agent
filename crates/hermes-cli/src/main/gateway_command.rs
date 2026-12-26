@@ -44,7 +44,7 @@ fn build_gateway_cron_scheduler(
     let default_model = config
         .model
         .clone()
-        .unwrap_or_else(|| "gpt-5.5".to_string());
+        .unwrap_or_else(|| hermes_provider_runtime::DEFAULT_GATEWAY_MODEL.to_string());
     let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
     let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
     let cron_llm = build_provider(config, &default_model);
@@ -195,12 +195,9 @@ async fn run_gateway_with_config(
                     "Note: no chat platforms enabled in config.yaml — gateway still runs cron + HTTP webhooks."
                 );
             } else if gateway_allowlist_startup_would_warn(&config) {
-                tracing::warn!(
-                    "No gateway user allowlist or allow-all override configured; set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
-                );
-                println!(
-                    "Warning: no gateway user allowlist configured. Set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
-                );
+                let notice = gateway_allowlist_startup_notice(&config);
+                tracing::warn!("{notice}");
+                println!("Warning: {notice}");
             }
             let requirement_issues = gateway_requirement_issues(&config);
             if !requirement_issues.is_empty() {
@@ -652,7 +649,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
 /// know the fallback command.
 async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
     println!("Reformed Agent up");
+    #[cfg(not(target_os = "macos"))]
+    let _ = force;
     if dry_run {
+        #[cfg(target_os = "macos")]
         install_gateway_service(force, true)?;
         #[cfg(target_os = "macos")]
         if let Some(service_state) = gateway_service_status()? {
@@ -670,9 +670,9 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    install_gateway_service(force, false)?;
     #[cfg(target_os = "macos")]
     {
+        install_gateway_service(force, false)?;
         if try_start_gateway_service()? {
             println!("Gateway service started.");
         } else {
@@ -730,18 +730,45 @@ fn set_extra_string_if_nonempty(platform: &mut PlatformConfig, key: &str, value:
     }
 }
 
+/// Offers to test a typed bot token. Only a terminal is asked, so scripted answers stay in step.
+async fn offer_bot_token_check(
+    platform: hermes_cli::bot_token_check::BotPlatform,
+    token: String,
+) -> Result<String, AgentError> {
+    let stdin = std::io::stdin();
+    if token.is_empty() || !stdin.is_terminal() {
+        return Ok(token);
+    }
+    hermes_cli::bot_token_check::offer_token_check(
+        &mut stdin.lock(),
+        &mut std::io::stdout(),
+        platform,
+        token,
+    )
+    .await
+    .map_err(|e| AgentError::Io(format!("bot token prompt: {e}")))
+}
+
 async fn configure_platform_basic_prompts(
     disk: &mut hermes_config::GatewayConfig,
     key: &str,
 ) -> Result<(), AgentError> {
+    use hermes_cli::bot_token_check::BotPlatform;
+
     let p = disk.platforms.entry(key.to_string()).or_default();
     p.enabled = true;
 
     match key {
         "discord" => {
             let token = prompt_line("Discord bot token: ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            // A token for another address is not sent to Discord.
+            let token = if p.extra.contains_key("api_base_url") {
+                token
+            } else {
+                offer_bot_token_check(BotPlatform::Discord, token).await?
+            };
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_id = prompt_line("Discord application_id (optional): ").await?;
             set_extra_string_if_nonempty(p, "application_id", &app_id);
@@ -757,8 +784,9 @@ async fn configure_platform_basic_prompts(
         }
         "slack" => {
             let token = prompt_line("Slack bot token (xoxb-...): ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            let token = offer_bot_token_check(BotPlatform::Slack, token).await?;
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_token = prompt_line("Slack app token (xapp-..., optional): ").await?;
             set_extra_string_if_nonempty(p, "app_token", &app_token);
@@ -1032,7 +1060,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         .collect();
     selected.sort();
     selected.dedup();
-    if selected.is_empty() {
+    let turned_off: Vec<_> = platform_catalog
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| pre_selected.contains(idx) && !selected_result.selected.contains(idx))
+        .map(|(_, platform)| platform)
+        .collect();
+    if selected.is_empty() && turned_off.is_empty() {
         println!("No valid platforms selected.");
         return Ok(());
     }
@@ -1159,10 +1193,18 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         }
     }
 
+    for (key, _) in &turned_off {
+        if let Some(platform) = disk.platforms.get_mut(*key) {
+            platform.enabled = false;
+        }
+    }
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
+    for (_, label) in &turned_off {
+        println!("Turned off {label}. Its settings are kept.");
+    }
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
     println!("Next step: `reformed gateway start`");
@@ -1353,8 +1395,13 @@ async fn prepare_gateway_agent_turn(
         &tool_schemas,
         gateway_turn_tool_overrides(terminal_backend, gateway, ctx),
     ));
-    let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
+    let effective_model = resolve_model_for_gateway(
+        config
+            .model
+            .as_deref()
+            .unwrap_or(hermes_provider_runtime::DEFAULT_GATEWAY_MODEL),
+        ctx,
+    );
     let tool_defs = tool_definition_summary(&tool_schemas);
     gateway
         .emit_hook_event(
@@ -1474,9 +1521,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,
@@ -1517,9 +1566,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,
@@ -1550,7 +1601,7 @@ mod gateway_command_cov_tests {
         #[cfg(not(target_os = "macos"))]
         {
             for action in ["install", "uninstall", "migrate-legacy"] {
-                run_gateway(
+                let result = run_gateway(
                     cli_with_dir(tmp.path()),
                     Some(action.to_string()),
                     None,
@@ -1563,8 +1614,8 @@ mod gateway_command_cov_tests {
                     false,
                     false,
                 )
-                .await
-                .unwrap();
+                .await;
+                assert_eq!(result.is_err(), action == "install", "{action}");
             }
             run_up(false, true).await.unwrap();
             run_up(false, false).await.unwrap();

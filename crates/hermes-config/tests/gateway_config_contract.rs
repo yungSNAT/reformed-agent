@@ -20,9 +20,13 @@ fn auxiliary_task_rejects_non_string_fields() {
         (
             "provider",
             json!(2),
-            "expected provider string or null, got 2",
+            "invalid type: another type, expected provider string or null",
         ),
-        ("model", json!(false), "expected string or null, got false"),
+        (
+            "model",
+            json!(false),
+            "invalid type: another type, expected string or null",
+        ),
     ] {
         let error =
             serde_json::from_value::<AuxiliaryTaskConfig>(json!({ (field): value })).unwrap_err();

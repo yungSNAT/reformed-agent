@@ -2,6 +2,7 @@
 title: "Hermes Agent — Configure, extend, or contribute to Hermes Agent"
 sidebar_label: "Hermes Agent"
 description: "Configure, extend, or contribute to Hermes Agent"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Configure, extend, or contribute to Hermes Agent.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/autonomous-ai-agents/hermes-agent` |
@@ -120,7 +121,7 @@ reformed chat [flags]
 ```
 reformed setup [section]      Interactive wizard (model|terminal|gateway|tools|agent)
 reformed model                Interactive model/provider picker
-reformed config               View current config
+reformed config               View current config (secret values show as ***)
 reformed config edit          Open config.yaml in $EDITOR
 reformed config set KEY VAL   Set a config value
 reformed config path          Print config.yaml path
@@ -147,8 +148,8 @@ reformed skills install ID    Install a skill (ID can be a hub identifier OR a d
 reformed skills inspect ID    Preview without installing
 reformed skills config        Enable/disable skills per platform
 reformed skills check         Check for updates
-reformed skills update        Update outdated skills
-reformed skills uninstall N   Remove a hub skill
+reformed skills update [NAME] --apply  Install available updates (--apply or --force installs; without either, only lists them)
+reformed skills uninstall N   Remove a hub skill. Asks first; without a terminal it needs --yes, to be added only after the user agrees to the removal
 reformed skills publish PATH  Publish to registry
 reformed skills browse        Browse all available skills
 reformed skills tap add REPO  Add a GitHub repo as skill source
@@ -306,9 +307,10 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /toolsets            List toolsets (CLI)
 /skills              Search/install skills (CLI)
 /skill <name>        Load a skill into session
-/reload-skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
-/reload              Reload .env variables into the running session (CLI)
-/reload-mcp          Reload MCP servers
+/reload skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
+/reload              Reload the environment (CLI) or list subcommands (messaging)
+/reload mcp          Refresh registered tools (CLI) or record a request (messaging)
+                     Restart the CLI to reconnect MCP servers. Chats do not connect to them.
 /cron                Manage cron jobs (CLI)
 /curator [sub]       Background skill maintenance (status, run, pin, archive, …)
 /kanban [sub]        Multi-profile collaboration board (tasks, links, comments)
@@ -320,7 +322,6 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /approve             Approve a pending command (gateway)
 /deny                Deny a pending command (gateway)
 /restart             Restart gateway (gateway)
-/sethome             Set current chat as home channel (gateway)
 /update              Update Hermes to latest (gateway)
 /topic [sub]         Enable or inspect Telegram DM topic sessions (gateway)
 /platforms (/gateway) Show platform connection status (gateway)
@@ -347,7 +348,7 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /gquota              Show Google Gemini Code Assist quota usage (CLI)
 /status              Session info (gateway)
 /profile             Active profile info
-/debug               Upload debug report (system info + logs) and get shareable links
+/debug               Save a snapshot of this session on this computer (CLI)
 ```
 
 ### Exit
@@ -433,7 +434,7 @@ Enable/disable via `reformed tools` (interactive) or `reformed tools enable/disa
 | `browser` | Browser automation (Browserbase, Camofox, or local Chromium) |
 | `terminal` | Shell commands and process management |
 | `file` | File read/write/search/patch |
-| `code_execution` | Sandboxed Python execution |
+| `code_execution` | Nothing in this release: its only tool, `execute_code`, is withheld |
 | `vision` | Image analysis |
 | `image_gen` | AI image generation |
 | `video` | Video analysis and generation |
@@ -809,19 +810,6 @@ Ctrl+Enter?" This is how the Ctrl+Enter = c-j fact was established.
 with a UTF-8 BOM (common when Windows apps write it). Re-save as UTF-8
 without BOM. `reformed config edit` writes without BOM; manual edits in
 Notepad are the usual culprit.
-
-### `execute_code` / Sandbox
-
-**WinError 10106** ("The requested service provider could not be loaded
-or initialized") from the sandbox child process — it can't create an
-`AF_INET` socket, so the loopback-TCP RPC fallback fails before
-`connect()`. Root cause is usually **not** a broken Winsock LSP; it's
-Hermes's own env scrubber dropping `SYSTEMROOT` / `WINDIR` / `COMSPEC`
-from the child env. Python's `socket` module needs `SYSTEMROOT` to locate
-`mswsock.dll`. Fixed via the `_WINDOWS_ESSENTIAL_ENV_VARS` allowlist in
-`tools/code_execution_tool.py`. If you still hit it, echo `os.environ`
-inside an `execute_code` block to confirm `SYSTEMROOT` is set. Full
-diagnostic recipe in `references/execute-code-sandbox-env-windows.md`.
 
 ### Testing / Contributing
 

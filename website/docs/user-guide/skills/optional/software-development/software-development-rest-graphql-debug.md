@@ -1,18 +1,19 @@
 ---
-title: "Rest Graphql Debug — Debug REST/GraphQL APIs: status codes, auth, schemas, repro"
-sidebar_label: "Rest Graphql Debug"
+title: "REST GraphQL Debug — Debug REST/GraphQL APIs: status codes, auth, schemas, repro"
+sidebar_label: "REST GraphQL Debug"
 description: "Debug REST/GraphQL APIs: status codes, auth, schemas, repro"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Rest Graphql Debug
+# REST GraphQL Debug
 
 Debug REST/GraphQL APIs: status codes, auth, schemas, repro.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/software-development/rest-graphql-debug` |
 | Path | `optional-skills/software-development/rest-graphql-debug` |
@@ -30,9 +31,9 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# API Testing & Debugging
+## API Testing & Debugging
 
-Drive REST and GraphQL diagnosis through Hermes tools — `terminal` for `curl`, `execute_code` for Python `requests`, `web_extract` for vendor docs. Isolate the failing layer before guessing at the fix.
+Drive REST and GraphQL diagnosis through Hermes tools — `terminal` for `curl`, `python3` scripts run there for `requests`, `web_extract` for vendor docs. Isolate the failing layer before guessing at the fix.
 
 ## When to Use
 
@@ -92,7 +93,6 @@ terminal("""curl -X POST https://api.example.com/graphql \\
 **GraphQL gotcha:** servers often return HTTP 200 even when the query failed. Always inspect the `errors` field regardless of status code:
 
 ```python
-execute_code('''
 import os, requests
 resp = requests.post(
     "https://api.example.com/graphql",
@@ -105,13 +105,13 @@ if data.get("errors"):
     for err in data["errors"]:
         print(f"GraphQL error: {err['message']} (path: {err.get('path')})")
 print(data.get("data"))
-''')
 ```
 
-### Python (requests) via execute_code
+### Python (requests)
+
+Save each Python block that is not a tool call as a script and run it with `python3` through the `terminal` tool.
 
 ```python
-execute_code('''
 import requests
 resp = requests.get(
     "https://api.example.com/users/1",
@@ -120,7 +120,6 @@ resp = requests.get(
 )
 print(resp.status_code, dict(resp.headers))
 print(resp.text[:500])
-''')
 ```
 
 ## Layered Debug Flow
@@ -146,7 +145,6 @@ terminal('''curl -w "dns:%{time_namelookup}s connect:%{time_connect}s tls:%{time
 In Python, always pass a tuple timeout — `requests` has no default and will hang forever:
 
 ```python
-execute_code('''
 import requests
 from requests.exceptions import ConnectTimeout, ReadTimeout
 try:
@@ -155,7 +153,6 @@ except ConnectTimeout:
     print("Cannot reach host — DNS, firewall, VPN")
 except ReadTimeout:
     print("Connected but server is slow")
-''')
 ```
 
 Diagnosis: high `time_connect` is network/firewall; high `time_starttransfer` with low `time_connect` is a slow server.
@@ -174,14 +171,12 @@ Failures: expired cert, self-signed, hostname mismatch, missing CA bundle. Use `
 # Token validity check
 terminal('curl -s -o /dev/null -w "%{http_code}\\n" -H "Authorization: Bearer $TOKEN" https://api.example.com/me')
 
-# Decode JWT exp claim — handles base64url padding correctly
-execute_code('''
+# In a Python script: decode JWT exp claim — handles base64url padding correctly
 import json, base64, os
 tok = os.environ["TOKEN"]
 payload = tok.split(".")[1]
 payload += "=" * (-len(payload) % 4)
 print(json.dumps(json.loads(base64.urlsafe_b64decode(payload)), indent=2))
-''')
 ```
 
 Checklist:
@@ -221,7 +216,6 @@ Common: form-encoded vs JSON, missing required fields, wrong HTTP method, unenco
 Always inspect content-type before calling `.json()`:
 
 ```python
-execute_code('''
 import requests
 resp = requests.post(url, json=payload, timeout=10)
 print(f"status={resp.status_code}")
@@ -231,7 +225,6 @@ if "application/json" in ct:
     print(resp.json())
 else:
     print(f"unexpected content-type {ct!r}, body={resp.text[:500]!r}")
-''')
 ```
 
 Failures: HTML error page where JSON expected, empty body, wrong charset.
@@ -286,7 +279,6 @@ The error body usually names the bad fields. Check:
 Check `Retry-After` and `X-RateLimit-*` headers. Exponential backoff:
 
 ```python
-execute_code('''
 import time, requests
 
 def with_backoff(method, url, **kwargs):
@@ -297,7 +289,6 @@ def with_backoff(method, url, **kwargs):
         wait = int(resp.headers.get("Retry-After", 2 ** attempt))
         time.sleep(wait)
     return resp
-''')
 ```
 
 ### 5xx — server-side, usually not your fault
@@ -322,7 +313,6 @@ For all 5xx: backoff with jitter, alert on persistence.
 Catch schema drift before it hits production:
 
 ```python
-execute_code('''
 import requests
 
 def validate_user(data: dict) -> list[str]:
@@ -339,7 +329,6 @@ resp = requests.get(f"{BASE}/users/1", headers=HEADERS, timeout=10)
 issues = validate_user(resp.json())
 if issues:
     print(f"contract violations: {issues}")
-''')
 ```
 
 Run after API upgrades, when integrating new third parties, or in CI smoke tests.
@@ -349,7 +338,6 @@ Run after API upgrades, when integrating new third parties, or in CI smoke tests
 Always capture the provider's request ID — fastest path to vendor support:
 
 ```python
-execute_code('''
 import requests
 resp = requests.post(url, json=payload, headers=headers, timeout=10)
 request_id = (
@@ -359,7 +347,6 @@ request_id = (
 )
 if resp.status_code >= 400:
     print(f"failed status={resp.status_code} req_id={request_id} ts={resp.headers.get('Date')}")
-''')
 ```
 
 **Vendor bug-report template:**
@@ -445,12 +432,11 @@ terminal('curl -sI https://api.example.com')
 terminal('openssl s_client -connect api.example.com:443 -servername api.example.com </dev/null 2>/dev/null | openssl x509 -noout -dates')
 ```
 
-### execute_code — for multi-step Python flows
+### Python scripts — for multi-step flows
 
-When debugging spans auth → fetch → paginate → validate, use `execute_code`. Variables persist for the script, results print to stdout, no risk of token spam in your context:
+When debugging spans auth → fetch → paginate → validate, write one Python script and run it through `terminal`. Variables persist for the script and only what it prints enters your context:
 
 ```python
-execute_code('''
 import os, requests
 
 token = os.environ["API_TOKEN"]
@@ -472,7 +458,6 @@ while True:
     if not cursor:
         break
 print(f"users={len(all_users)}")
-''')
 ```
 
 ### web_extract — for vendor API docs

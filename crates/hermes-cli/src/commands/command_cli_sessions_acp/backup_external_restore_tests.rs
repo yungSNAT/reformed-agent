@@ -48,7 +48,7 @@ fn an_obstructed_undeclared_member_does_not_stop_the_import() {
     );
     let result = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
     assert_eq!(
-        result.skipped_external,
+        result.skipped,
         ["external/notes/item", "external/notes/sub/item"]
     );
     assert_eq!((result.restored, result.restored_external), (1, 0));
@@ -117,7 +117,7 @@ fn a_file_at_a_declared_directory_is_skipped_before_restoring_its_child() {
     );
     let report = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         ["external/provider", "external/provider/nested"]
     );
     assert_eq!((report.restored, report.restored_external), (1, 1));
@@ -162,7 +162,7 @@ fn undeclared_external_members_are_refused_and_reported() {
     assert_eq!(report.restored, 2);
     assert_eq!(report.restored_external, 1);
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         vec![
             "external/.ssh/authorized_keys".to_string(),
             "external/.bashrc".to_string(),
@@ -258,7 +258,7 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
 
     assert_eq!(report.restored, 2);
     assert_eq!(report.restored_external, 1);
-    assert!(report.skipped_external.is_empty());
+    assert!(report.skipped.is_empty());
     assert_eq!(
         std::fs::read_to_string(hermes.join("config.yaml")).unwrap(),
         "v2"
@@ -271,14 +271,106 @@ fn duplicate_archive_entries_restore_last_copy_and_count_once() {
 
 #[test]
 fn installed_providers_declare_expected_external_backup_roots() {
+    let _lock = crate::test_env_lock::lock();
+    let _restore = crate::test_env_lock::EnvGuard::capture(&["HOME"]);
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    std::env::set_var("HOME", home);
     let paths = installed_memory_provider_backup_paths();
-    let home = dirs::home_dir().expect("home_dir");
     for expected in [".openviking", ".honcho", ".hindsight"] {
         assert!(
             paths.iter().any(|p| p == &home.join(expected)),
             "missing expected provider backup root {expected} in {paths:?}"
         );
     }
+}
+
+/// The selected home, the profile folder and the paths declared in both.
+fn two_homes(root: &Path) -> ([PathBuf; 2], Vec<PathBuf>) {
+    let homes = ["selected", "profile"].map(|name| root.join(name));
+    let declared: Vec<_> = homes.iter().map(|home| home.join(".honcho")).collect();
+    for folder in &declared {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    (homes, declared)
+}
+
+#[test]
+fn backup_takes_files_from_both_homes_and_the_selected_copy_of_a_shared_one() {
+    let tmp = tempdir().unwrap();
+    let (homes, declared) = two_homes(tmp.path());
+    std::fs::write(declared[0].join("config.json"), "selected").unwrap();
+    std::fs::write(declared[1].join("config.json"), "profile").unwrap();
+    std::fs::write(declared[1].join("peers.json"), "profile").unwrap();
+
+    let hermes = homes[0].join(".hermes");
+    let collected: Vec<_> = collect_external_backup_files_from_homes(&declared, &hermes, &homes)
+        .into_iter()
+        .map(|(file, member)| (member, std::fs::read_to_string(file).unwrap()))
+        .collect();
+    assert_eq!(
+        collected,
+        [
+            ("external/.honcho/config.json", "selected"),
+            ("external/.honcho/peers.json", "profile"),
+        ]
+        .map(|(member, contents)| (PathBuf::from(member), contents.to_string()))
+    );
+}
+
+#[test]
+fn backup_of_a_home_inside_the_selected_one_leaves_its_name_out_of_the_archive() {
+    let tmp = tempdir().unwrap();
+    let homes = [tmp.path().to_path_buf(), tmp.path().join("profile")];
+    let declared: Vec<_> = homes.iter().map(|home| home.join(".honcho")).collect();
+    std::fs::create_dir_all(&declared[1]).unwrap();
+    std::fs::write(declared[1].join("config.json"), "profile").unwrap();
+
+    let hermes = homes[0].join(".hermes");
+    let members: Vec<_> = collect_external_backup_files_from_homes(&declared, &hermes, &homes)
+        .into_iter()
+        .map(|(_, member)| member)
+        .collect();
+    assert_eq!(members, [PathBuf::from("external/.honcho/config.json")]);
+}
+
+#[test]
+fn restore_updates_a_file_that_only_the_profile_folder_has() {
+    let tmp = tempdir().unwrap();
+    let (homes, declared) = two_homes(tmp.path());
+    let [selected, profile] = [&declared[0], &declared[1]];
+    std::fs::write(profile.join("config.json"), "old").unwrap();
+    std::fs::write(profile.join("peers.json"), "old").unwrap();
+    std::fs::write(selected.join("peers.json"), "old").unwrap();
+    std::fs::write(homes[1].join(".bashrc"), "old").unwrap();
+    let archive = tmp.path().join("backup.tar.gz");
+    let members = [
+        "external/.honcho/config.json",
+        "external/.honcho/peers.json",
+        "external/.honcho/new.json",
+        "external/.bashrc",
+    ];
+    write_tar_gz(
+        &archive,
+        &members.map(|name| (name, tar::EntryType::Regular, b"new".as_slice())),
+    );
+
+    let hermes = homes[0].join(".hermes");
+    let roots = ExternalRestoreRoots::from_homes(&homes, &hermes, &declared);
+    let report = restore_backup_archive_with_roots(open_tar_gz(&archive), &hermes, &roots).unwrap();
+
+    assert_eq!(report.restored_external, 3);
+    assert_eq!(report.skipped, ["external/.bashrc"]);
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok();
+    for (file, in_selected, in_profile) in [
+        ("config.json", None, Some("new")),
+        ("peers.json", Some("new"), Some("old")),
+        ("new.json", Some("new"), None),
+    ] {
+        assert_eq!(read(selected.join(file)).as_deref(), in_selected, "{file}");
+        assert_eq!(read(profile.join(file)).as_deref(), in_profile, "{file}");
+    }
+    assert_eq!(read(homes[1].join(".bashrc")).as_deref(), Some("old"));
 }
 
 #[test]
@@ -371,13 +463,15 @@ fn declared_symlink_root_restores_while_escaping_dangling_and_leaf_links_fail_cl
 
     let archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
+    assert_eq!((report.restored, report.restored_external), (1, 1));
     assert_eq!(
-        (
-            report.restored,
-            report.restored_external,
-            report.skipped_external.len()
-        ),
-        (1, 1, 3)
+        report.skipped,
+        [
+            "external/.openviking/escape_ssh/authorized_keys",
+            "external/.openviking/dangling/file.txt",
+            "external/.openviking/leaf_link.json",
+            "hermes/escape_out/pwned.txt",
+        ]
     );
     assert_eq!(
         std::fs::read_to_string(real_ov.join("auth.json")).unwrap(),
@@ -421,7 +515,7 @@ fn declared_single_file_allows_exact_match_only_even_when_absent() {
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!((report.restored, report.restored_external), (1, 1));
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         vec!["external/.honcho.json/subdir/payload"]
     );
     assert_eq!(

@@ -202,7 +202,7 @@
             cfg.webhook_url.as_deref(),
             Some("https://hooks.example.com/tg")
         );
-        assert_eq!(cfg.webhook_secret.as_deref(), Some("env-secret"));
+        assert!(cfg.webhook_secret.as_deref() == Some("env-secret"));
         assert_eq!(cfg.reply_to_mode, "all");
         assert!(cfg.reactions);
         assert!(cfg.disable_link_previews);
@@ -602,6 +602,195 @@
         let telegram = policies.get("telegram").expect("telegram policy");
         assert!(!telegram.is_user_allowed("homeassistant"));
         assert!(telegram.is_user_allowed("42"));
+    }
+
+    fn load_gateway_yaml(yaml: &str) -> GatewayConfig {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("config.yaml");
+        std::fs::write(&path, yaml).expect("write config");
+        load_user_config_file(&path).expect("load config")
+    }
+
+    fn group_mode_from_yaml(platform: &str, yaml: &str) -> GroupAccessMode {
+        build_gateway_platform_access_policies_with_lookup(&load_gateway_yaml(yaml), |_| None)
+            .get(platform)
+            .expect("platform policy")
+            .group_mode
+    }
+
+    /// Adapters that leave the group default to the gateway.
+    const GROUP_DEFAULT_PLATFORMS: [&str; 7] = [
+        "telegram",
+        "dingtalk",
+        "wecom_callback",
+        "irc",
+        "google_chat",
+        "whatsapp_cloud",
+        "line",
+    ];
+
+    #[test]
+    fn group_messages_are_denied_until_someone_is_allowed() {
+        for platform in GROUP_DEFAULT_PLATFORMS {
+            for (settings, expected) in [
+                ("", GroupAccessMode::Allowlist),
+                (", group_policy: strange", GroupAccessMode::Allowlist),
+                (", ignored_threads: [31]", GroupAccessMode::Allowlist),
+                (", group_policy: open", GroupAccessMode::Open),
+                (", allowed_channels: ['-100']", GroupAccessMode::Open),
+                (
+                    ", allowed_users: [' '], allowed_channels: ['-100']",
+                    GroupAccessMode::Allowlist,
+                ),
+            ] {
+                let yaml = format!("platforms: {{{platform}: {{enabled: true{settings}}}}}");
+                assert_eq!(group_mode_from_yaml(platform, &yaml), expected, "{yaml}");
+            }
+        }
+        for platform in ["telegram", "dingtalk"] {
+            let yaml =
+                format!("platforms: {{{platform}: {{enabled: true, allowed_chats: [-100]}}}}");
+            assert_eq!(
+                group_mode_from_yaml(platform, &yaml),
+                GroupAccessMode::Open,
+                "{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn group_policy_is_read_from_the_block_that_holds_the_platform_settings() {
+        for prefix in ["platforms: {telegram: ", "{telegram: "] {
+            let block = |settings: &str| {
+                format!("{prefix}{{enabled: true, require_mention: true{settings}}}}}")
+            };
+            assert_eq!(
+                group_mode_from_yaml("telegram", &block("")),
+                GroupAccessMode::Allowlist
+            );
+            let open = block(", group_policy: open");
+            assert_eq!(
+                group_mode_from_yaml("telegram", &open),
+                GroupAccessMode::Open
+            );
+            assert_eq!(
+                load_gateway_yaml(&open).platforms["telegram"].require_mention,
+                Some(true)
+            );
+        }
+
+        // A `platforms` entry replaces a root-level block of the same name.
+        let mixed = "telegram: {require_mention: true}\n\
+                     platforms: {telegram: {enabled: true, group_policy: open}}";
+        assert_eq!(
+            group_mode_from_yaml("telegram", mixed),
+            GroupAccessMode::Open
+        );
+        assert_eq!(
+            load_gateway_yaml(mixed).platforms["telegram"].require_mention,
+            None
+        );
+
+        // Settings under a nested `extra` or under `gateway.platforms` are not read.
+        for nested in [
+            "platforms: {telegram: {enabled: true, extra: {group_policy: open}}}",
+            "platforms: {telegram: {enabled: true}}\n\
+             gateway: {platforms: {telegram: {extra: {group_policy: open}}}}",
+        ] {
+            assert_eq!(
+                group_mode_from_yaml("telegram", nested),
+                GroupAccessMode::Allowlist,
+                "{nested}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn group_strangers_are_ignored_until_the_config_admits_them() {
+        for platform in GROUP_DEFAULT_PLATFORMS {
+            for (settings, listed_answered, stranger_answered) in [
+                ("", false, false),
+                (", allow_from: [123456789]", true, false),
+                (", group_policy: open", true, true),
+            ] {
+                let yaml = format!("platforms: {{{platform}: {{enabled: true{settings}}}}}");
+                let config = load_gateway_yaml(&yaml);
+                let gateway = Gateway::new(
+                    Arc::new(SessionManager::new(SessionConfig::default())),
+                    build_gateway_dm_manager_with_lookup(&config, |_| None),
+                    RuntimeGatewayConfig::default(),
+                );
+                gateway
+                    .set_platform_access_policies(
+                        build_gateway_platform_access_policies_with_lookup(&config, |_| None),
+                    )
+                    .await;
+
+                for (user, answered) in [
+                    ("123456789", listed_answered),
+                    ("987654321", stranger_answered),
+                ] {
+                    let chat = format!("group-of-{user}");
+                    for text in ["hello group", "/approve"] {
+                        // With no handler or adapter, starting a turn or replying is an error.
+                        let result = gateway
+                            .route_message(&hermes_gateway::gateway::IncomingMessage {
+                                platform: platform.to_string(),
+                                chat_id: chat.clone(),
+                                user_id: user.to_string(),
+                                text: text.to_string(),
+                                message_id: None,
+                                thread_id: None,
+                                is_dm: false,
+                            })
+                            .await;
+                        assert_eq!(result.is_err(), answered, "{yaml} {user} {text}");
+                    }
+                    assert_eq!(
+                        gateway.session_transcript_len(platform, &chat, user).await,
+                        usize::from(answered),
+                        "{yaml} {user}"
+                    );
+                }
+                // `allow_from` also admits the listed user to direct messages.
+                assert_eq!(
+                    gateway.is_user_authorized("123456789", platform).await,
+                    settings.contains("allow_from"),
+                    "{yaml}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_discord_user_list_replaces_the_one_of_a_lower_file() {
+        for (above, allowed) in [
+            ("allowed_users: [high]", "high"),
+            ("allow_from: [high]", "high"),
+            ("allowed_users: []", "low"),
+            ("allow_from: []", "low"),
+        ] {
+            for below in ["allow_from: [low]", "allowed_users: [low]"] {
+                let home = tempfile::tempdir().unwrap();
+                for (name, users) in [("config.yaml", below), ("cli-config.yaml", above)] {
+                    let text = format!("platforms: {{discord: {{enabled: true, {users}}}}}");
+                    std::fs::write(home.path().join(name), text).unwrap();
+                }
+                let config =
+                    hermes_config::loader::load_config_files(home.path(), |_, err| Err(err))
+                        .unwrap();
+                let policies = build_gateway_platform_access_policies_with_lookup(&config, |_| None);
+                let discord = &policies["discord"];
+                assert_eq!(discord.group_mode, GroupAccessMode::Allowlist);
+                for user in ["low", "high"] {
+                    assert_eq!(
+                        discord.is_user_allowed(user),
+                        user == allowed,
+                        "{user}: {below}, then {above}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1520,12 +1709,7 @@
         let repaired = read_provider_auth_state("nous")
             .expect("read repaired state")
             .expect("repaired state");
-        assert_eq!(
-            repaired
-                .get("agent_key")
-                .and_then(serde_json::Value::as_str),
-            Some(oauth_token.as_str())
-        );
+        assert!(repaired.get("agent_key").and_then(serde_json::Value::as_str) == Some(oauth_token.as_str()));
 
         match previous_auth_file {
             Some(value) => std::env::set_var("HERMES_AUTH_FILE", value),
@@ -1686,6 +1870,83 @@
     }
 
     #[tokio::test]
+    async fn minimax_sign_in_never_takes_the_other_services_key() {
+        let _guard = env_lock_async().await;
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+                }
+            }
+        }
+        let _restore = EnvRestore(
+            [
+                "HERMES_HOME",
+                "HERMES_IGNORE_USER_CONFIG",
+                "MINIMAX_API_KEY",
+                "MINIMAX_CN_API_KEY",
+            ]
+            .into_iter()
+            .map(|k| (k, std::env::var_os(k)))
+            .collect(),
+        );
+        std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+
+        let global = ("minimax", "MINIMAX_API_KEY", "mini-max");
+        let china = ("minimax-cn", "MINIMAX_CN_API_KEY", "minimax-china");
+        for ((provider, own_var, spelling), (other, other_var, _)) in
+            [(china, global), (global, china)]
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            std::env::set_var("HERMES_HOME", tmp.path());
+            std::env::remove_var(own_var);
+            std::env::set_var(other_var, "other-variable-key");
+            let cli = cli_for_temp_state_root(tmp.path());
+            let sign_in = || async {
+                resolve_llm_login_token_with_prompt(&cli, provider, |_| async {
+                    Ok("pasted-key".to_string())
+                })
+                .await
+                .expect("sign-in key")
+            };
+            let save_entry = |key: &str| {
+                let yaml = format!(
+                    "llm_providers:\n  {other}:\n    api_key: other-saved-key\n  {spelling}:\n    api_key: {key}\n"
+                );
+                std::fs::write(tmp.path().join("config.yaml"), yaml).expect("write config");
+            };
+
+            assert_eq!(sign_in().await, "pasted-key", "{provider}");
+            save_entry(&format!("${{{own_var}}}"));
+            assert_eq!(sign_in().await, "pasted-key", "{provider}");
+            save_entry("own-saved-key");
+            assert_eq!(sign_in().await, "own-saved-key", "{provider}");
+
+            let store = FileTokenStore::new(secret_vault_path_for_cli(&cli))
+                .await
+                .expect("vault store");
+            for (name, key) in [(other, "other-vault-key"), (provider, "own-vault-key")] {
+                AuthManager::new(store.clone())
+                    .save_credential(OAuthCredential {
+                        provider: name.to_string(),
+                        access_token: key.to_string(),
+                        refresh_token: None,
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: None,
+                    })
+                    .await
+                    .expect("save vault credential");
+            }
+            assert!(sign_in().await == "own-vault-key", "{provider}");
+
+            std::env::set_var(own_var, "own-variable-key");
+            assert!(sign_in().await == "own-variable-key", "{provider}");
+        }
+    }
+
+    #[tokio::test]
     async fn auth_verify_nous_clears_temp_state_when_vault_token_is_unusable() {
         let _guard = env_lock_async().await;
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1800,5 +2061,43 @@
             .await
             .expect("fresh nous login");
         assert_eq!(saved_path, auth_path);
-        assert_eq!(resolved.refresh_token.as_deref(), Some("rt-fresh"));
+        assert!(resolved.refresh_token.as_deref() == Some("rt-fresh"));
+    }
+
+    #[test]
+    fn whatsapp_platform_token_accepts_legacy_access_token_without_changing_shared_helper() {
+        let mut cfg = PlatformConfig::default();
+        assert_eq!(platform_token_or_extra(&cfg), None);
+        assert_eq!(whatsapp_platform_token(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!("  "));
+        assert_eq!(whatsapp_platform_token(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!(42));
+        assert_eq!(whatsapp_platform_token(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!(" legacy-tok "));
+        assert!(platform_token_or_extra(&cfg).is_none());
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("legacy-tok"));
+
+        cfg.extra
+            .insert("token".into(), serde_json::json!("  "));
+        assert!(platform_token_or_extra(&cfg).is_none());
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("legacy-tok"));
+
+        cfg.extra
+            .insert("token".into(), serde_json::json!(" extra-tok "));
+        assert!(platform_token_or_extra(&cfg).as_deref() == Some("extra-tok"));
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("extra-tok"));
+
+        cfg.token = Some("  ".into());
+        assert!(platform_token_or_extra(&cfg).as_deref() == Some("extra-tok"));
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("extra-tok"));
+
+        cfg.token = Some(" top-tok ".into());
+        assert!(platform_token_or_extra(&cfg).as_deref() == Some("top-tok"));
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("top-tok"));
     }

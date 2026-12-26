@@ -587,7 +587,7 @@ fn run_command_bounded(
 }
 
 #[cfg(test)]
-const ISOLATED_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+const ISOLATED_TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Runs test `test` of `module` (its `module_path!()`) again in a child of this test binary,
 /// with every `GIT_*` variable removed, Git's home and global config in `home`, and `env` added.

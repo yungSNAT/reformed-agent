@@ -97,15 +97,35 @@ const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     ("google", "gemini-2.5-pro", 1.25, 10.0, None, None),
     ("google", "gemini-2.5-flash", 0.15, 0.60, None, None),
     ("google", "gemini-2.0-flash", 0.10, 0.40, None, None),
-    // DeepSeek (pinned historical entries)
-    ("deepseek", "deepseek-chat", 0.14, 0.28, None, None),
-    ("deepseek", "deepseek-reasoner", 0.55, 2.19, None, None),
+    // DeepSeek peak rates (23 December 2026), so spend limits never see too little. Off-peak
+    // hours cost half as much.
+    ("deepseek", "deepseek-flash", 0.30, 1.20, Some(0.006), None),
+    ("deepseek", "deepseek-v4-pro", 1.32, 3.96, Some(0.044), None),
+    // Other names for `deepseek-flash`, billed the same: the version it serves, 1 older name that
+    // still works, and 2 retired ones. A row also covers longer names that contain it.
     (
         "deepseek",
-        "deepseek-v4-pro",
-        1.74,
-        3.48,
-        Some(0.0145),
+        "deepseek-v4-flash",
+        0.30,
+        1.20,
+        Some(0.006),
+        None,
+    ),
+    (
+        "deepseek",
+        "deepseek-v4.1-flash",
+        0.30,
+        1.20,
+        Some(0.006),
+        None,
+    ),
+    ("deepseek", "deepseek-chat", 0.30, 1.20, Some(0.006), None),
+    (
+        "deepseek",
+        "deepseek-reasoner",
+        0.30,
+        1.20,
+        Some(0.006),
         None,
     ),
 ];
@@ -153,7 +173,7 @@ pub(crate) fn lookup_official_pricing(provider: &str, model: &str) -> Option<Pri
 }
 
 // Anthropic pricing in USD per 1M tokens. Source and access date:
-// https://platform.claude.com/docs/en/about-claude/pricing (20 November 2026).
+// https://platform.claude.com/docs/en/about-claude/pricing (21 December 2026).
 // The four columns are base input, output, cache reads and 5-minute writes.
 const ANTHROPIC_PRICES: &[(&str, [f64; 4])] = &[
     ("claude-fable-5-2", [8.0, 40.0, 0.20, 10.0]),
@@ -162,6 +182,7 @@ const ANTHROPIC_PRICES: &[(&str, [f64; 4])] = &[
     ("claude-mythos-5-1", [10.0, 50.0, 0.25, 12.50]),
     ("claude-fable-5", [10.0, 50.0, 1.00, 12.50]),
     ("claude-mythos-5", [10.0, 50.0, 1.00, 12.50]),
+    ("claude-opus-5-6", [4.0, 20.0, 0.20, 5.0]),
     ("claude-opus-5-5", [4.0, 20.0, 0.20, 5.0]),
     ("claude-opus-5", [5.0, 25.0, 0.50, 6.25]),
     ("claude-opus-4-8", [5.0, 25.0, 0.50, 6.25]),
@@ -170,6 +191,7 @@ const ANTHROPIC_PRICES: &[(&str, [f64; 4])] = &[
     ("claude-opus-4-5", [5.0, 25.0, 0.50, 6.25]),
     ("claude-opus-4-1", [15.0, 75.0, 1.50, 18.75]),
     ("claude-opus-4", [15.0, 75.0, 1.50, 18.75]),
+    ("claude-sonnet-5-6", [2.0, 10.0, 0.10, 2.50]),
     ("claude-sonnet-5-5", [2.0, 10.0, 0.10, 2.50]),
     ("claude-sonnet-5", [2.0, 10.0, 0.20, 2.50]),
     ("claude-sonnet-4-6", [3.0, 15.0, 0.30, 3.75]),

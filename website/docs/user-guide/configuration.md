@@ -26,7 +26,7 @@ All settings are stored in the `~/.hermes/` directory for easy access.
 ## Managing Configuration
 
 ```bash
-hermes config              # View current configuration
+hermes config              # View current configuration (secret values show as ***)
 hermes config edit         # Open config.yaml in your editor
 hermes config set KEY VAL  # Set a specific value
 hermes config check        # Check for missing options (after updates)
@@ -50,6 +50,8 @@ Settings are resolved in this order (highest priority first):
 2. **`~/.hermes/config.yaml`** — the primary config file for all non-secret settings
 3. **`~/.hermes/.env`** — fallback for env vars; **required** for secrets (API keys, tokens, passwords)
 4. **Built-in defaults** — hardcoded safe defaults when nothing else is set
+
+A `.env` file in the folder you start Hermes from is ignored, unless you set [`HERMES_ENABLE_PROJECT_ENV`](/reference/environment-variables#agent-behavior) in the environment for that run.
 
 :::info Rule of Thumb
 Secrets (API keys, bot tokens, passwords) go in `.env`. Everything else (model, terminal backend, compression settings, memory limits, toolsets) goes in `config.yaml`. When both are set, `config.yaml` wins for non-secret settings.
@@ -95,8 +97,7 @@ terminal:
   cwd: "."          # Gateway/cron working directory (CLI always uses launch dir)
   timeout: 180      # Per-command timeout in seconds
   home_mode: auto   # auto | real | profile for local host subprocess HOME policy
-  env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
-  singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"  # Container image for Singularity backend
+  env_passthrough: []  # Env var names to pass to terminal commands, gateway hooks and quick commands
   modal_image: "nikolaik/python-nodejs:python3.11-nodejs20"                 # Container image for Modal backend
   daytona_image: "nikolaik/python-nodejs:python3.11-nodejs20"               # Container image for Daytona backend
 ```
@@ -108,7 +109,7 @@ For cloud sandboxes such as Modal, Daytona, and Vercel Sandbox, `container_persi
 | Backend | Where commands run | Isolation | Best for |
 |---------|-------------------|-----------|----------|
 | **local** | Your machine directly | None | Development, personal use |
-| **docker** | Single persistent Docker container (shared across session, `/new`, subagents) | Full (namespaces, cap-drop) | Safe sandboxing, CI/CD |
+| **docker** | Single persistent Docker container (shared across session, `/new`, subagents) | Docker's default isolation | Safe sandboxing, CI/CD |
 | **ssh** | Remote server via SSH | Network boundary | Remote dev, powerful hardware |
 | **modal** | Modal cloud sandbox | Full (cloud VM) | Ephemeral cloud compute, evals |
 | **daytona** | Daytona workspace | Full (cloud container) | Managed cloud dev environments |
@@ -141,12 +142,12 @@ terminal:
 ```
 
 - `auto` is the default. Local host subprocesses use the real OS-user `HOME`; container or hosted backends may use backend-owned profile storage when they manage a persistent filesystem.
-- `real` forces local terminal and `execute_code` subprocesses to the real OS-user `HOME`.
-- `profile` forces local terminal and `execute_code` subprocesses to `$HERMES_HOME/home`, creating it when needed, while keeping `HERMES_REAL_HOME` available for tools that need to find the host user's original home directory.
+- `real` forces local terminal subprocesses to the real OS-user `HOME`.
+- `profile` forces local terminal subprocesses to `$HERMES_HOME/home`, creating it when needed, while keeping `HERMES_REAL_HOME` available for tools that need to find the host user's original home directory.
 
 ### Docker Backend
 
-Runs commands inside a Docker container with security hardening (all capabilities dropped, no privilege escalation, PID limits).
+Runs commands inside a Docker container with Docker's default security settings.
 
 **Single persistent container, not per-command.** Hermes starts ONE long-lived container on first use and routes every terminal and file read and write call through `docker exec` into that same container — across sessions, `/new`, `/reset`, and `delegate_task` subagents — for the lifetime of the Hermes process. Working-directory changes, installed packages, and files in `/workspace` carry over from one tool call to the next, just like a local shell. The container is stopped and removed on shutdown. See **Container lifecycle** below for details.
 
@@ -175,11 +176,7 @@ terminal:
 
 Parallel subagents spawned via `delegate_task(tasks=[...])` share this one container — concurrent `cd`, env mutations, and writes to the same path will collide. If a subagent needs an isolated sandbox, it must register a per-task image override via `register_task_env_overrides()`, which RL and benchmark environments (TerminalBench2, HermesSweEnv, etc.) do automatically for their per-task Docker images.
 
-**Security hardening:**
-- `--cap-drop ALL` with only `DAC_OVERRIDE`, `CHOWN`, `FOWNER` added back
-- `--security-opt no-new-privileges`
-- `--pids-limit 256`
-- Size-limited tmpfs for `/tmp` (512MB), `/var/tmp` (256MB), `/run` (64MB)
+**Security settings:** Docker's defaults apply. Reformed Agent does not drop Linux capabilities, block privilege escalation or limit the number of processes.
 
 **Credential forwarding:** Env vars listed in `docker_forward_env` are resolved from your shell environment first, then `~/.hermes/.env`. Skills can also declare `required_environment_variables` which are merged automatically.
 
@@ -298,10 +295,15 @@ Runs commands in a [Singularity/Apptainer](https://apptainer.org) container. Des
 ```yaml
 terminal:
   backend: singularity
-  singularity_image: "docker://nikolaik/python-nodejs:python3.11-nodejs20"
   container_cpu: 1                 # CPU cores
   container_memory: 5120           # MB
   container_persistent: true       # Writable overlay persists across sessions
+```
+
+Set the image path in `~/.reformed-agent/.env` (`terminal.singularity_image` is not read from `config.yaml`):
+
+```bash
+SINGULARITY_IMAGE=docker://nikolaik/python-nodejs:python3.11-nodejs20
 ```
 
 **Requirements:** `apptainer` or `singularity` binary in `$PATH`.
@@ -491,7 +493,6 @@ skills:
 **How skill settings work:**
 
 - `hermes config migrate` scans all enabled skills, finds unconfigured settings, and offers to prompt you
-- `hermes config show` displays all skill settings under "Skill Settings" with the skill they belong to
 - When a skill loads, its resolved config values are injected into the skill context automatically
 
 **Setting values manually:**
@@ -688,18 +689,18 @@ The summary model **must** have a context window at least as large as your main 
 
 ## Prompt Caching
 
-Claude requests carry cache markers, so a turn that follows within the cache lifetime reads the conversation prefix from the provider's cache instead of paying to write it again. Three settings control that lifetime. None of them spends anything unless you change it.
+Claude requests carry cache markers, so a turn that follows within the cache lifetime reads the conversation prefix from the provider's cache instead of paying to write it again. Three settings control that lifetime.
 
 ```yaml
 prompt_caching:
-  cache_ttl: "5m"           # "5m" (default), "1h" or "auto"
+  cache_ttl: "auto"         # "auto" (default), "5m" or "1h"
   keep_alive:
     max_pings: 0            # keep-alive requests per idle stretch; 0 = off (default), at most 12
     max_idle_minutes: 60    # no keep-alive once the session has been idle this long; at most 240
   compact_when_cold: false  # compact a large history when you return after the cache expired
 ```
 
-- **`cache_ttl`.** `"1h"` puts `ttl: "1h"` on every cache marker. The provider charges 2 times the base input price to write a 1-hour entry, against 1.25 times for the 5-minute default; reads cost the same (about 0.1 times base input). It pays when you often pause for more than 5 minutes between turns. It applies on the Anthropic provider only (an `anthropic:` model or `provider: anthropic`); on Bedrock, OpenRouter and other routes the 5-minute lifetime holds and the setting is ignored. A turn that smart routing or a fallback sends to another provider is still timed on the 1-hour clock, so its first keep-alive misses (one billed prefix write) and warming stops. `"auto"` starts every session on the 5-minute tier. A chat you type into (the CLI, the TUI or a messaging platform) moves to the 1-hour tier at its first turn after its 5-minute entry expired, that is after you paused for more than 5 minutes, and stays on it whilst the process runs (it may drop back to 5 minutes once 1,000 later sessions have moved). Sub-agents, cron jobs and the HTTP API server stay on 5 minutes. **It can cost more than `"5m"`:** from that turn on, every cache write on the Anthropic provider is billed at the 1-hour price, so it saves money only if you keep pausing for between 5 and 60 minutes.
+- **`cache_ttl`.** Defaults to `"auto"`, matching upstream v1.0. `"auto"` starts every session on the 5-minute tier; a chat you type into (the CLI, the TUI or a messaging platform) moves to the 1-hour tier at its first turn after its 5-minute entry expired, that is after you paused for more than 5 minutes, and stays on it whilst the process runs (it may drop back to 5 minutes once 1,000 later sessions have moved). Sub-agents, cron jobs and the HTTP API server stay on 5 minutes. Set `"5m"` to pin the 5-minute tier everywhere, or `"1h"` to put `ttl: "1h"` on every cache marker from the first turn. The provider charges 2 times the base input price to write a 1-hour entry, against 1.25 times for 5 minutes; reads cost the same (about 0.1 times base input). The 1-hour tier applies on the Anthropic provider only (an `anthropic:` model or `provider: anthropic`); on Bedrock, OpenRouter and other routes the 5-minute lifetime holds and the setting is ignored. A turn that smart routing or a fallback sends to another provider is still timed on the 1-hour clock, so its first keep-alive misses (one billed prefix write) and warming stops. **The 1-hour tier can cost more than `"5m"`:** once active, every cache write on the Anthropic provider is billed at the 1-hour price, so it saves money only if you keep pausing for between 5 and 60 minutes.
 - **`keep_alive`.** After a turn, the agent re-sends that turn's last request with a 1-token output cap 5/6 of the cache lifetime after that request was sent (about every 4 minutes 10 seconds on `5m`, every 50 minutes on `1h`), so the prefix stays cached while you are away. **Each keep-alive is a billed request.** It costs about the cached prefix times the cache-read price plus 1 output token: a 100,000-token prefix on a model priced at $5 per million input tokens costs about $0.05 a ping. The most one idle stretch can cost is `max_pings` pings. Warming stops at the first of: `max_pings` sent; the next ping would land after `max_idle_minutes`; a ping that came back uncached; a ping whose worst case (the whole prefix written again) would take this idle stretch past `max_cost_usd`, when that is set; an unknown model price. That cap counts each idle stretch's pings on their own, not the session's turns, so a session can spend up to `max_cost_usd` on pings in every idle stretch. Nothing is sent for a request with a thinking budget, a model without cache markers, a prefix under 1,024 tokens, a background review or a delegated sub-agent. A new turn cancels any pending keep-alive. Each ping is logged at INFO with its cache counts and estimated cost. Whilst keep-alive is on, the process holds each session's last request (messages and tool schemas) in memory, for at most 64 sessions, until the session is deleted or pruned; on a long-lived server that memory stays in use.
 - **`compact_when_cold`.** When a session's cache has expired, its next request rewrites the whole prefix anyway. With this on, a history that is at least half the compression threshold is compacted before that request, so the rewrite is smaller. Compaction is lossy (the replaced turns stay in the session store), so it is off by default.
 
@@ -772,7 +773,7 @@ agent:
 
 A value that is not a finite positive number is ignored. Each request's cost comes from the usage the provider reports, priced by model. Once the session's spend passes 80% of the cap, a run adds a warning to the conversation after its next request and, for the rest of that run, switches to a cheaper model when one is available (`retry.fallback_model`, or a built-in cheaper model on OpenAI); otherwise it only warns. Each run starts on your configured model, so its first request is at full price. Once the cap is reached the run stops and shows a `Cost guard tripped` note.
 
-In the interactive CLI and TUI the cap covers the agent runs of the whole session, including objective continuations and quorum voters: a message sent once the session is at its cap makes no request, and `/new` or `/reset` starts the count again. Background memory and skill review and `/btw` side questions are not counted. Priced provider responses are recorded in the session database. Resuming the same session after restarting the CLI or TUI keeps its accumulated spend. Sessions created before this change begin counting from their next priced response. A capped session permits one active run. Each model call, including a retry or fallback, reserves the session budget before dispatch. An explicit authentication, rate-limit or context-length rejection clears that reservation and preserves earlier spend. If a request ends with uncertain usage or a charge cannot be saved, the next request stops. Check the provider’s usage before using `/reset` to start a new budget. In the messaging gateway and the HTTP server it covers a conversation's messages: a message sent once the conversation is at its cap makes no request and gets the `Cost guard tripped` note as its reply, and `/new`, the session reset policy or switching sessions starts the count again, as does restarting the gateway. There, background memory and skill review are not counted, and neither is a message whose run fails with an error. Everywhere else (the desktop gateway, ACP and benchmarks) the cap applies to each run on its own. Delegated sub-agents share what is left of their parent's cap.
+In the interactive CLI and TUI the cap covers the agent runs of the whole session, including objective continuations and quorum voters: a message sent once the session is at its cap makes no request, and `/new` or `/reset` starts the count again. Background memory and skill review and `/btw` side questions are not counted. Priced provider responses are recorded in the session database. Resuming the same session after restarting the CLI or TUI keeps its accumulated spend. Sessions created before this change begin counting from their next priced response. A capped session permits one active run. Each model call, including a retry or fallback, reserves the session budget before dispatch. An explicit authentication, rate-limit, context-length or other HTTP 4xx rejection (excluding 408 and 499) clears that reservation and preserves earlier spend. If a request is stopped or fails with uncertain usage, an estimated charge is recorded and counts towards the cap so the session can continue below the limit. If that charge cannot be saved, the next request stops; check the provider's usage before using `/reset` to start a new budget. In the messaging gateway and the HTTP server it covers a conversation's messages: a message sent once the conversation is at its cap makes no request and gets the `Cost guard tripped` note as its reply, and `/new`, the session reset policy or switching sessions starts the count again, as does restarting the gateway. There, background memory and skill review are not counted, and neither is a message whose run fails with an error. Everywhere else (the desktop gateway, ACP and benchmarks) the cap applies to each run on its own. Delegated sub-agents share what is left of their parent's cap.
 
 ## Context Pressure Warnings
 
@@ -949,7 +950,7 @@ Each auxiliary task has a configurable `timeout` (in seconds). Defaults: vision 
 :::
 
 :::info
-Context compression has its own `compression:` block for thresholds and an `auxiliary.compression:` block for model/provider settings — see [Context Compression](#context-compression) above. The fallback model uses a `fallback_model:` block — see [Fallback Model](/integrations/providers#fallback-model). All three follow the same provider/model/base_url pattern.
+Context compression has its own `compression:` block for thresholds and an `auxiliary.compression:` block for model/provider settings — see [Context Compression](#context-compression) above. The fallback model uses a `fallback_model:` block — see [Fallback Model](/integrations/providers#fallback-providers). All three follow the same provider/model/base_url pattern.
 :::
 
 ### Session Search Tuning
@@ -1133,24 +1134,37 @@ Run `hermes config` to see your current auxiliary model settings. Overrides only
 
 ## Reasoning Effort
 
-Control how much "thinking" the model does before responding:
+Control how much 'thinking' the model does before responding. Higher effort gives better results on complex tasks but uses more tokens and takes longer. The setting belongs to 1 provider. If you don't set it, most models use their provider's default.
 
-```yaml
-agent:
-  reasoning_effort: ""   # empty = medium (default). Options: none, minimal, low, medium, high, xhigh (max)
-```
-
-When unset (default), reasoning effort defaults to "medium" — a balanced level that works well for most tasks. Setting a value overrides it — higher reasoning effort gives better results on complex tasks at the cost of more tokens and latency.
-
-You can also change the reasoning effort at runtime with the `/reasoning` command:
+In the terminal, the `/reasoning` command changes the active provider's effort until you quit:
 
 ```
-/reasoning           # Show current effort level and display state
-/reasoning high      # Set reasoning effort to high
-/reasoning none      # Disable reasoning
+/reasoning           # Show or hide model thinking
+/reasoning status    # Show the current effort and display state
+/reasoning high      # Set the effort: minimal, low, medium, high or xhigh
+/reasoning none      # Turn reasoning off
+/reasoning auto      # Go back to the default
 /reasoning show      # Show model thinking above each response
 /reasoning hide      # Hide model thinking
 ```
+
+`/reasoning off` hides the thinking, as `/reasoning hide` does. It doesn't turn reasoning off.
+
+`/reasoning none` works with DeepSeek, DeepInfra, Fireworks, Reka, Upstage and OpenRouter, with Kimi K2 models before K2.7 on Kimi, with MiniMax M3 at MiniMax's default address or `https://api.minimax.io/v1`, and with DeepSeek and those Kimi models on OpenCode Go. Some models always reason, whichever provider serves them. Where reasoning can't be turned off, the command says so and changes nothing. OpenRouter refuses requests that turn reasoning off for a model that always reasons. If that happens, run `/reasoning auto`.
+
+To keep a setting for a provider that accepts it, put it in that provider's `extra_body`:
+
+```yaml
+providers:
+  deepseek:
+    extra_body:
+      reasoning:
+        effort: high       # or, to turn reasoning off, `enabled: false` instead
+```
+
+An effort chosen for a desktop session replaces the level or off setting kept there.
+
+`agent.reasoning_effort` doesn't change any request. The desktop reads it only to report a level.
 
 ## Tool-Use Enforcement
 
@@ -1241,7 +1255,7 @@ display:
   platforms: {}           # Per-platform display overrides (see below)
   tool_progress_overrides: {}  # DEPRECATED — use display.platforms instead
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
-  skin: default           # Built-in or custom CLI skin (see user-guide/features/skins)
+  skin: default           # Not read by the terminal: use /skin or HERMES_THEME (see user-guide/features/skins)
   personality: "kawaii"  # Legacy cosmetic field still surfaced in some summaries
   compact: false          # Compact output mode (less whitespace)
   resume_display: full    # full (show previous messages on resume) | minimal (one-liner only)
@@ -1503,6 +1517,10 @@ human_delay:
 
 ## Code Execution
 
+:::warning Withheld in this release
+The `execute_code` tool is not offered to the model and refuses every call, so these settings have no effect. The agent uses the `terminal` tool instead.
+:::
+
 Configure the `execute_code` tool:
 
 ```yaml
@@ -1556,28 +1574,10 @@ Configure browser automation behavior:
 
 ```yaml
 browser:
-  inactivity_timeout: 120        # Seconds before auto-closing idle sessions
-  command_timeout: 30             # Timeout in seconds for browser commands (screenshot, navigate, etc.)
-  record_sessions: false         # Auto-record browser sessions as WebM videos to ~/.hermes/browser_recordings/
-  # Optional CDP override — when set, Hermes attaches directly to your own
-  # Chrome (via /browser connect) rather than starting a headless browser.
-  cdp_url: ""
-  # Dialog supervisor — controls how native JS dialogs (alert / confirm / prompt)
-  # are handled when a CDP backend is attached (Browserbase, local Chrome via
-  # /browser connect). Ignored on Camofox and default local agent-browser mode.
-  dialog_policy: must_respond    # must_respond | auto_dismiss | auto_accept
-  dialog_timeout_s: 300          # Safety auto-dismiss under must_respond (seconds)
-  camofox:
-    managed_persistence: false   # When true, Camofox sessions persist cookies/logins across restarts
+  cloud_provider: browserbase    # browserbase, browser-use, firecrawl, camofox or local
 ```
 
-**Dialog policies:**
-
-- `must_respond` (default) — capture the dialog, surface it in `browser_snapshot.pending_dialogs`, and wait for the agent to call `browser_dialog(action=...)`. After `dialog_timeout_s` seconds with no response, the dialog is auto-dismissed to prevent the page's JS thread from stalling forever.
-- `auto_dismiss` — capture, dismiss immediately. The agent still sees the dialog record in `browser_snapshot.recent_dialogs` with `closed_by="auto_policy"` after the fact.
-- `auto_accept` — capture, accept immediately. Useful for pages with aggressive `beforeunload` prompts.
-
-See the [browser feature page](./features/browser.md#browser_dialog) for the full dialog workflow.
+The `HERMES_BROWSER_COMMAND_TIMEOUT_SECONDS` environment variable sets how long a browser command may take, in seconds (default: `30`).
 
 The browser toolset supports multiple providers. See the [Browser feature page](/user-guide/features/browser) for details on Browserbase, Browser Use, and local Chrome CDP setup.
 
@@ -1698,7 +1698,7 @@ delegation:
   # provider: "openrouter"                  # Override provider (empty = inherit parent)
   # base_url: "http://localhost:1234/v1"    # Direct OpenAI-compatible endpoint (takes precedence over provider)
   # api_key: "local-key"                    # API key for base_url (falls back to OPENAI_API_KEY)
-  # max_iterations: 50                      # Counted turns per child. Turns using only execute_code are exempt by default.
+  # max_iterations: 50                      # Turns per child.
                                             # 0, a negative number, null or "unlimited" removes the cap. There is no default cost cap.
   max_concurrent_children: 3                # Parallel children per batch (floor 1, no ceiling). Also via DELEGATION_MAX_CONCURRENT_CHILDREN env var.
   max_spawn_depth: 1                        # Delegation tree depth cap (1-3, clamped). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.

@@ -28,9 +28,9 @@ async fn make_app() -> App {
 }
 
 #[tokio::test]
-async fn pending_agent_interrupt_preserves_the_prompt_and_notifies_the_tui() {
+async fn an_agent_interrupt_preserves_the_prompt_and_notifies_the_tui() {
     if !crate::isolated_test_profile::enter(
-        "app::coverage_gen_app_app_impl_interaction::pending_agent_interrupt_preserves_the_prompt_and_notifies_the_tui",
+        "app::coverage_gen_app_app_impl_interaction::an_agent_interrupt_preserves_the_prompt_and_notifies_the_tui",
     ) {
         return;
     }
@@ -50,16 +50,16 @@ streaming:
     let mut app = make_app().await;
     let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
     app.set_stream_handle(Some(StreamHandle::from(events_tx)));
-    app.agent.interrupt.interrupt(None);
+    let stop = app.interrupt_controller.clone();
 
     let prompt = "Summarise the field notes.";
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        app.submit_user_message(prompt),
-    )
+    // The turn is polled first, so the interrupt lands after it starts.
+    let (turn, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(biased; app.submit_user_message(prompt), async { stop.interrupt(None) })
+    })
     .await
-    .expect("the interrupted turn must finish")
-    .unwrap();
+    .expect("the interrupted turn must finish");
+    turn.unwrap();
     assert!(std::iter::from_fn(|| events.try_recv().ok())
         .any(|event| matches!(event, crate::tui::Event::AgentDone)));
     let notice = "[Agent execution interrupted]";
@@ -274,8 +274,13 @@ async fn app_construction_raw_mode_run_loop_pending_notes_and_process_poll() {
     let _home = HermesHomeGuard::set(dir.path());
     std::env::set_var("HERMES_RTK_RAW", "1");
 
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+    closed
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
     let closed_port = closed.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
     drop(closed);
     std::fs::write(
         dir.path().join("config.yaml"),

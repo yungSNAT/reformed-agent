@@ -1,9 +1,30 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-AU"
 reviews:
   review_status: false
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  poem: false
   auto_review:
     enabled: true
     drafts: false
     auto_incremental_review: false
     ignore_usernames:
       - "dependabot[bot]"
+  path_filters:
+    - "!**/Cargo.lock"
+    - "!**/package-lock.json"
+    - "!**/pnpm-lock.yaml"
+    - "!**/bun.lock"
+    - "!third_party/**"
+    - "!**/*.snap"
+  path_instructions:
+    - path: "crates/**"
+      instructions: |
+        Review concisely for real bugs, regressions, security issues and dead or redundant code without suggesting speculative abstractions. Flag unwrap/expect in library code, overly broad visibility in publish=false crates and swallowed errors.
+    - path: "tests/**"
+      instructions: |
+        Flag tautological tests that cannot fail and duplicated test helpers.
+    - path: "**/*.md"
+      instructions: |
+        Use Australian English: single quotation marks in prose, no serial comma unless needed for clarity, numerals from 2 and no em dashes.

@@ -15,6 +15,7 @@ use tokio::net::UnixStream;
 
 use crate::attach::CONTROL_TIMEOUT;
 use crate::attach::PERMANENT;
+use crate::attach::health;
 use crate::attach::resolve_local;
 use crate::rpc::GatewayToken;
 
@@ -28,18 +29,21 @@ pub fn resolve(home: &Path) -> Result<(SocketAddr, GatewayToken), String> {
         .enable_time()
         .build()
         .ok()
-        .ok_or("cannot start gateway discovery")?;
+        .ok_or("The app could not look for the shared gateway")?;
     let _entered = runtime.enter();
     let uid = current_uid()
         .ok()
-        .ok_or("cannot read the current user ID")?;
+        .ok_or("The app could not check which user is signed in")?;
     let (home, socket) = checked_socket(home, uid)?;
-    resolve_local(&home, |payload| {
+    let control = |payload: &Value| {
         runtime
             .block_on(async {
                 tokio::time::timeout(CONTROL_TIMEOUT, query(&socket, uid, payload)).await
             })
-            .map_err(|_| "the local gateway did not answer: timed out")?
+            .map_err(|_| "The shared gateway did not answer: timed out")?
+    };
+    resolve_local(&home, control, |addr| {
+        health::require_same_version(addr, CONTROL_TIMEOUT)
     })
 }
 
@@ -48,15 +52,15 @@ fn checked_socket(home: &Path, uid: u32) -> Result<(PathBuf, PathBuf), String> {
     let home = owned_home(home, uid)?;
     let socket = home.join("gateway.sock");
     let meta = std::fs::symlink_metadata(&socket)
-        .map_err(|_| "no running local gateway control socket found".to_owned())?;
+        .map_err(|_| "No shared gateway was found for this profile".to_owned())?;
     if !meta.file_type().is_socket() {
         return Err(format!(
-            "{PERMANENT}gateway.sock is not a local Unix socket"
+            "{PERMANENT}The file gateway.sock in the profile folder is not a gateway connection"
         ));
     }
     if !owned_by(&meta, uid, 0o077) {
         return Err(format!(
-            "{PERMANENT}refusing shared gateway socket not owned exclusively by current user"
+            "{PERMANENT}The file gateway.sock in the profile folder does not belong only to you, so the app did not connect"
         ));
     }
     Ok((home, socket))
@@ -66,16 +70,21 @@ fn checked_socket(home: &Path, uid: u32) -> Result<(PathBuf, PathBuf), String> {
 fn owned_home(home: &Path, uid: u32) -> Result<PathBuf, String> {
     let (canonical, meta) = std::fs::canonicalize(home)
         .and_then(|home| std::fs::metadata(&home).map(|meta| (home, meta)))
-        .map_err(|err| format!("cannot resolve home {}: {err}", home.display()))?;
+        .map_err(|err| {
+            format!(
+                "The app could not open the profile folder {}: {err}",
+                home.display()
+            )
+        })?;
     if !meta.is_dir() {
         return Err(format!(
-            "{PERMANENT}home {} is not a directory",
+            "{PERMANENT}The profile folder {} is not a folder",
             canonical.display()
         ));
     }
     if !owned_by(&meta, uid, 0o022) {
         return Err(format!(
-            "{PERMANENT}refusing shared gateway in a home writable by other users"
+            "{PERMANENT}Other users can change the profile folder, so the app did not connect"
         ));
     }
     Ok(canonical)
@@ -93,30 +102,45 @@ fn current_uid() -> std::io::Result<u32> {
     Ok(ours.peer_cred()?.uid())
 }
 
-/// One newline-framed request to a socket served by `uid`, and its reply, read up to
-/// `MAX_LINE` bytes. The path is checked before connecting, so the peer is checked after.
-async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket)
+/// The path is checked before connecting, so check the peer after connecting.
+async fn verified_connection(socket: &Path, uid: u32) -> Result<UnixStream, String> {
+    let stream = UnixStream::connect(socket)
         .await
-        .map_err(|err| format!("cannot connect to gateway.sock: {err}"))?;
+        .map_err(|err| format!("The app could not connect to the shared gateway: {err}"))?;
     let peer = stream
         .peer_cred()
         .ok()
-        .ok_or("cannot verify gateway.sock")?;
+        .ok_or("The app could not check who runs the shared gateway")?;
     if peer.uid() != uid {
-        return Err(format!("{PERMANENT}gateway.sock is served by another user"));
+        return Err(format!(
+            "{PERMANENT}Another user runs the shared gateway, so the app did not connect"
+        ));
     }
-    let no_reply = |err| format!("the local gateway did not answer: {err}");
+    Ok(stream)
+}
+
+fn no_reply(err: std::io::Error) -> String {
+    format!("The shared gateway did not answer: {err}")
+}
+
+async fn write_request(stream: &mut UnixStream, payload: &Value) -> Result<(), String> {
     stream
         .write_all(format!("{payload}\n").as_bytes())
         .await
-        .map_err(no_reply)?;
+        .map_err(no_reply)
+}
+
+/// Send one newline-framed request and read at most `MAX_LINE` bytes.
+async fn query(socket: &Path, uid: u32, payload: &Value) -> Result<Value, String> {
+    let mut stream = verified_connection(socket, uid).await?;
+    write_request(&mut stream, payload).await?;
     let mut raw = Vec::new();
     BufReader::new(stream.take(MAX_LINE))
         .read_until(b'\n', &mut raw)
         .await
         .map_err(no_reply)?;
-    serde_json::from_slice(&raw).map_err(|_| "malformed control socket reply".to_owned())
+    serde_json::from_slice(&raw)
+        .map_err(|_| "The shared gateway sent an answer that this app cannot read".to_owned())
 }
 
 #[cfg(test)]

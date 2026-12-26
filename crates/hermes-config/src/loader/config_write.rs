@@ -94,9 +94,13 @@ pub fn set_user_config_value(
         }
         // A profile that does not validate yet has no routes to compare.
         let before = validate_user_config_value(&root).ok();
-        let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
-        if let (Some(before), true) = (before, changed) {
-            let after = validate_user_config_value(&root)?;
+        let (changed, after) = config_update::apply_and_validate_config_value(
+            &mut root,
+            key,
+            value,
+            before.is_some(),
+        )?;
+        if let (Some(before), Some(after), true) = (before, after, changed) {
             config_update::check_provider_routes(&before, &after).map_err(|_| {
                 ConfigError::ValidationError(format!(
                     "{key} would send a saved provider credential to another destination; \
@@ -105,7 +109,7 @@ pub fn set_user_config_value(
                 ))
             })?;
         }
-        update.save(&root, changed)?;
+        update.save_yaml(&root, changed)?;
         // The change may be `display.language`.
         crate::i18n::reset_language_cache(home_dir);
         result.config_path = Some(config_path);
@@ -243,22 +247,6 @@ fn config_env_bridge_key(key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
-    if value.is_empty() {
-        return serde_yaml::Value::String(String::new());
-    }
-    let trimmed = value.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" => return serde_yaml::Value::Bool(true),
-        "false" | "no" | "off" => return serde_yaml::Value::Bool(false),
-        _ => {}
-    }
-    if let Ok(n) = trimmed.parse::<i64>() {
-        return serde_yaml::Value::Number(n.into());
-    }
-    serde_yaml::Value::String(value.to_string())
-}
-
 /// Always check the file being edited. An ignored layer or recovered settings
 /// cannot establish that it is safe to replace the on-disk document.
 fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
@@ -307,7 +295,7 @@ fn env_text_with(
     key: &str,
     value: Option<&str>,
 ) -> Result<(String, bool), ConfigError> {
-    let original = match std::fs::read_to_string(path) {
+    let original = match read_env_text(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_to_config_error(e)),
@@ -518,43 +506,34 @@ pub fn set_env_file_value(
 
 /// The values [`load_dotenv`] sets for `home`, worked out without changing the process
 /// environment, in its order: the home `.env` over the environment, the project `.env` only
-/// where neither sets one (over the environment when there is no home `.env`), and the
+/// where neither sets one and [`ENABLE_PROJECT_ENV`] is on ([`project_env_values`]), and the
 /// administrator-pinned managed `.env` over everything, never a [`STARTUP_ONLY_ENV`] key. The
-/// home and project files are sanitised first, as at start-up.
+/// home file is sanitised first, as at start-up; the project file is never rewritten.
 pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, String> {
-    fn read(path: &Path, values: &mut std::collections::BTreeMap<String, String>, fill_only: bool) {
-        let Ok(contents) = std::fs::read_to_string(path) else {
+    fn read(path: &Path, values: &mut std::collections::BTreeMap<String, String>) {
+        let Ok(contents) = read_env_text(path) else {
             return;
         };
         for (key, value) in dotenv_assignments(&contents) {
-            if fill_only
-                && (values.contains_key(key) || hermes_core::runtime_env::var_os(key).is_some())
-            {
-                continue;
-            }
             values.insert(key.to_string(), strip_quotes(value.trim()).to_string());
         }
     }
     let mut values = std::collections::BTreeMap::new();
     let env_file = home.join(".env");
-    let has_home_env = env_file.exists();
-    if has_home_env {
+    if env_file.exists() {
         sanitize_env_file_if_needed(&env_file);
-        read(&env_file, &mut values, false);
+        read(&env_file, &mut values);
     }
-    if let Some(project_env) = std::env::current_dir()
-        .ok()
-        .map(|p| p.join(".env"))
-        .filter(|p| p.exists())
-    {
-        sanitize_env_file_if_needed(&project_env);
-        read(&project_env, &mut values, has_home_env);
+    for (key, value) in project_env_values(home).unwrap_or_default() {
+        if !values.contains_key(&key) && std::env::var_os(&key).is_none() {
+            values.insert(key, value);
+        }
     }
     if let Some(managed_env) = managed_scope_dir()
         .map(|dir| dir.join(".env"))
         .filter(|path| path.exists())
     {
-        read(&managed_env, &mut values, false);
+        read(&managed_env, &mut values);
     }
     values
 }

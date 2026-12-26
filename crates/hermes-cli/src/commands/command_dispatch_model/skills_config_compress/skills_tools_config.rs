@@ -32,12 +32,24 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
             name: build_joined(rest),
             extra: None,
         },
-        "search" | "install" | "inspect" | "uninstall" | "remove" | "publish" | "subscribe"
-        | "reset" => SkillsSlashInvocation {
-            action: Some(action),
-            name: build_joined(rest),
-            extra: None,
-        },
+        "search" | "install" | "inspect" | "remove" | "publish" | "subscribe" => {
+            SkillsSlashInvocation {
+                action: Some(action),
+                name: build_joined(rest),
+                extra: None,
+            }
+        }
+        "uninstall" | "reset" => {
+            let (yes, name): (Vec<&str>, Vec<&str>) = rest
+                .iter()
+                .copied()
+                .partition(|value| matches!(value.to_ascii_lowercase().as_str(), "--yes" | "-y"));
+            SkillsSlashInvocation {
+                action: Some(action),
+                name: build_joined(&name),
+                extra: (!yes.is_empty()).then(|| "--yes".to_string()),
+            }
+        }
         "sync" => SkillsSlashInvocation {
             action: Some(action),
             name: None,
@@ -54,17 +66,20 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
             extra: None,
         },
         "update" => {
-            let apply = rest
-                .iter()
-                .any(|v| matches!(v.to_ascii_lowercase().as_str(), "--apply" | "-a"));
+            let mut name = None;
+            let mut flags = Vec::new();
+            for value in rest {
+                match value.to_ascii_lowercase().as_str() {
+                    "--apply" | "-a" => flags.push("--apply"),
+                    "--force" => flags.push("--force"),
+                    flag if flag.starts_with('-') => {}
+                    _ => name = name.or(Some(value.to_string())),
+                }
+            }
             SkillsSlashInvocation {
                 action: Some(action),
-                name: None,
-                extra: if apply {
-                    Some("--apply".to_string())
-                } else {
-                    None
-                },
+                name,
+                extra: build_joined(&flags),
             }
         }
         "snapshot" => SkillsSlashInvocation {
@@ -93,11 +108,9 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
     Ok(parsed)
 }
 
-async fn run_skills_subcommand_via_cli(
-    invocation: &SkillsSlashInvocation,
-) -> Result<String, AgentError> {
-    let exe = std::env::current_exe()
-        .map_err(|e| AgentError::Io(format!("Could not determine current executable: {}", e)))?;
+/// The CLI call for a `/skills` command. The call has no terminal to ask on, so `uninstall` and
+/// `reset` are refused unless the user typed `--yes`.
+fn skills_cli_command(exe: &Path, invocation: &SkillsSlashInvocation) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("skills");
     if let Some(action) = invocation.action.as_deref() {
@@ -107,7 +120,10 @@ async fn run_skills_subcommand_via_cli(
         cmd.arg(name);
     }
     if let Some(extra) = invocation.extra.as_deref() {
-        if matches!(invocation.action.as_deref(), Some("opt-out" | "opt-in")) {
+        if matches!(
+            invocation.action.as_deref(),
+            Some("opt-out" | "opt-in" | "update" | "uninstall" | "reset")
+        ) {
             for arg in extra.split_whitespace() {
                 cmd.arg(arg);
             }
@@ -115,6 +131,15 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
+    cmd
+}
+
+async fn run_skills_subcommand_via_cli(
+    invocation: &SkillsSlashInvocation,
+) -> Result<String, AgentError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| AgentError::Io(format!("Could not determine current executable: {}", e)))?;
+    let cmd = skills_cli_command(&exe, invocation);
     skills_cli_runner::run_skills_cli(cmd, invocation.action.as_deref()).await
 }
 
@@ -271,19 +296,13 @@ fn handle_tools_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     if tools.is_empty() {
         emit_command_output(app, "No tools registered.");
     } else {
-        let disabled: HashSet<&str> = app
-            .config
-            .tools_config
-            .disabled
-            .iter()
-            .map(String::as_str)
-            .collect();
         let mut out = format!("Registered tools ({}):\n", tools.len());
         for tool in &tools {
-            let state = if disabled.contains(tool.name.as_str()) {
-                "disabled"
-            } else {
+            let offered = app.tool_schemas.iter().any(|schema| schema.name == tool.name);
+            let state = if offered {
                 "enabled"
+            } else {
+                "disabled"
             };
             out.push_str(&format!(
                 "- `{}` [{}] — {}\n",

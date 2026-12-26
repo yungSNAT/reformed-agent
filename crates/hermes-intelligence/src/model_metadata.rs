@@ -99,6 +99,7 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("gemma-3", 131_072),
     ("gemma", 8_192),
     // DeepSeek
+    ("deepseek-flash", 1_000_000),
     ("deepseek", 128_000),
     // Meta
     ("llama", 131_072),
@@ -256,7 +257,7 @@ pub fn known_models() -> Vec<ModelInfo> {
             provider: "openai".into(),
             context_window: 200_000,
             max_output_tokens: Some(100_000),
-            supports_vision: false,
+            supports_vision: true,
             supports_tools: true,
             supports_streaming: true,
             supports_reasoning: true,
@@ -418,6 +419,19 @@ pub fn known_models() -> Vec<ModelInfo> {
             supports_reasoning: true,
             input_cost_per_million: Some(0.55),
             output_cost_per_million: Some(2.19),
+        },
+        // Listed so that it does not match the `o3` row.
+        ModelInfo {
+            name: "solar-pro3".into(),
+            provider: "upstage".into(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            supports_vision: false,
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            input_cost_per_million: None,
+            output_cost_per_million: None,
         },
     ];
     models.extend(
@@ -741,26 +755,19 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
 
     if host_lower == "localhost"
         || host_lower == "0.0.0.0"
-        || host_lower == "::1"
         || host_lower.ends_with(".docker.internal")
         || host_lower.ends_with(".containers.internal")
+        || host_lower.ends_with(".lima.internal")
     {
         return true;
     }
 
-    if !host_lower.is_empty() && !host_lower.contains('.') {
-        return true;
+    if let Some(local) = is_local_ip_literal(&host_lower) {
+        return local;
     }
 
-    if let Ok(addr) = host.parse::<IpAddr>() {
-        return match addr {
-            IpAddr::V4(v4) => {
-                v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale_cgnat(v4)
-            }
-            IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-            }
-        };
+    if !host_lower.is_empty() && !host_lower.contains('.') && !host_lower.contains(':') {
+        return true;
     }
 
     // Fallback for dotted IPv4-like strings that fail Url/IP parsing.
@@ -775,6 +782,20 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
     }
 
     false
+}
+
+fn is_local_ip_literal(host: &str) -> Option<bool> {
+    let addr = if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        IpAddr::V6(v6.parse().ok()?)
+    } else {
+        host.parse().ok()?
+    };
+    Some(match addr {
+        IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_tailscale_cgnat(v4)
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    })
 }
 
 fn is_tailscale_cgnat(ip: Ipv4Addr) -> bool {
@@ -862,6 +883,12 @@ mod tests {
             get_model_context_length("unknown-model"),
             CONTEXT_PROBE_TIERS[0]
         );
+    }
+
+    #[test]
+    fn deepseek_flash_takes_its_own_context_length() {
+        assert_eq!(get_model_context_length("deepseek-flash"), 1_000_000);
+        assert_eq!(get_model_context_length("deepseek-v3.2"), 128_000);
     }
 
     #[test]
@@ -1120,6 +1147,9 @@ mod tests {
         assert!(supports_vision("xiaomi/mimo-v2.5-pro"));
         assert!(supports_vision("mimo-v2.5"));
         assert!(!supports_vision("deepseek-chat"));
+        assert!(supports_vision("o3"));
+        assert!(!supports_vision("o3-mini"));
+        assert!(!supports_vision("solar-pro3"));
     }
 
     #[test]

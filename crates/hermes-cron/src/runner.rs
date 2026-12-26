@@ -9,21 +9,25 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::future::Future;
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration as StdDuration;
 
 use futures::FutureExt;
 use hermes_agent::agent_loop::ToolRegistry;
+use hermes_agent::local_policy::CloudEscalationPolicy;
 use hermes_agent::skill_orchestrator::parse_frontmatter;
 use hermes_agent::{AgentConfig, AgentLoop};
 use hermes_config::{load_config, load_prefill_messages, GatewayConfig};
 use hermes_core::{
-    subprocess::CommandNoWindowExt, AgentResult, LlmProvider, Message, Skill, ToolSchema,
+    subprocess::CommandNoWindowExt, AgentError, AgentResult, LlmProvider, Message, Skill,
+    ToolSchema,
 };
-use hermes_skills::SkillGuard;
+use hermes_skills::{RevokedInstalls, SkillGuard};
 use hermes_tools::{SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager};
 use regex::Regex;
 use tokio::process::Command;
@@ -69,6 +73,15 @@ const DEFAULT_SCRIPT_SHELL: &str = "/bin/bash";
 #[cfg(windows)]
 const DEFAULT_SCRIPT_SHELL: &str = "sh";
 const MAX_SCRIPT_OUTPUT_CHARS: usize = 64_000;
+/// A program that runs Python and the arguments that go before the script.
+type Python = (&'static str, &'static [&'static str]);
+/// The default Python for `.py` scripts.
+#[cfg(not(windows))]
+const PYTHONS: &[Python] = &[("python3", &[])];
+/// A python.org install has no `python3` (Windows then starts a Microsoft
+/// Store notice) and by default puts only its `py` launcher on PATH.
+#[cfg(windows)]
+const PYTHONS: &[Python] = &[("python3", &[]), ("python", &[]), ("py", &["-3"])];
 const CRON_PLATFORM: &str = "cron";
 const CRON_DEFAULT_TOOLSET: &str = "hermes-cron";
 pub const CRON_HARD_DISABLED_TOOLS: &[&str] = &["cronjob", "send_message", "clarify"];
@@ -154,16 +167,59 @@ fn script_timeout_secs(job: &CronJob) -> u64 {
     DEFAULT_SCRIPT_TIMEOUT_SECS
 }
 
-fn python_for_scripts() -> String {
-    std::env::var("HERMES_CRON_PYTHON")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            std::env::var("PYTHON")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .unwrap_or_else(|| "python3".to_string())
+async fn python_for_scripts() -> Result<(String, &'static [&'static str]), CronError> {
+    let configured = ["HERMES_CRON_PYTHON", "PYTHON"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty());
+    if let Some(program) = configured {
+        return Ok((program, &[]));
+    }
+    find_python(PYTHONS, runs_python3)
+        .await
+        .map(|(program, args)| (program.to_string(), args))
+}
+
+/// The first of `pythons` that `runs`. An only name is not tried first: if it
+/// is missing, starting the script says so.
+async fn find_python<F: Future<Output = bool> + Send>(
+    pythons: &[Python],
+    runs: impl Fn(Python) -> F,
+) -> Result<Python, CronError> {
+    for &python in pythons {
+        if pythons.len() == 1 || runs(python).await {
+            return Ok(python);
+        }
+    }
+    Err(CronError::Scheduler(
+        "script execution failed: no Python 3 found. Install it from \
+         https://www.python.org/downloads/, or set HERMES_CRON_PYTHON to its path"
+            .into(),
+    ))
+}
+
+async fn runs_python3((program, args): Python) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .args(["-c", "import sys; sys.exit(sys.version_info[0] < 3)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .suppress_windows_console()
+        .kill_on_drop(true)
+        .spawn()
+    else {
+        return false;
+    };
+    // A stalled launcher must leave time for the next name. The job timeout
+    // also covers this wait and cancels the probe if it expires first.
+    match timeout(StdDuration::from_secs(3), child.wait()).await {
+        Ok(status) => status.is_ok_and(|status| status.success()),
+        Err(_) => {
+            let _ = child.kill().await;
+            false
+        }
+    }
 }
 
 fn shell_for_inline_script(job: &CronJob) -> String {
@@ -292,7 +348,7 @@ fn without_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
-fn command_for_script_path(script_path: &Path) -> Command {
+async fn command_for_script_path(script_path: &Path) -> Result<Command, CronError> {
     let ext = script_path
         .extension()
         .and_then(|v| v.to_str())
@@ -302,12 +358,14 @@ fn command_for_script_path(script_path: &Path) -> Command {
         let mut command = Command::new(DEFAULT_SCRIPT_SHELL);
         command.arg(script_path);
         command.suppress_windows_console();
-        command
+        Ok(command)
     } else {
-        let mut command = Command::new(python_for_scripts());
+        let (python, args) = python_for_scripts().await?;
+        let mut command = Command::new(python);
+        command.args(args);
         command.arg(script_path);
         command.suppress_windows_console();
-        command
+        Ok(command)
     }
 }
 
@@ -430,6 +488,10 @@ fn build_cron_skill_prompt(identifiers: &[String]) -> Result<Option<String>, Cro
             parts.push(format!("[Skill '{}' could not be found.]", trimmed));
             continue;
         };
+        let revoked = RevokedInstalls::read(&[&skills_dir]);
+        if let Some(refusal) = path.parent().and_then(|dir| revoked.refusal(dir)) {
+            return Err(CronError::InvalidJob(refusal.to_string()));
+        }
         let content = fs::read_to_string(&path).map_err(|e| {
             CronError::InvalidJob(format!("failed to load cron skill {}: {e}", path.display()))
         })?;
@@ -479,6 +541,8 @@ type InboxAckHook = dyn Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + 
 pub struct CronRunner {
     /// LLM provider for agent completions.
     llm_provider: Arc<dyn LlmProvider>,
+    /// The cloud rule that `llm_provider` was built under.
+    provider_rule: CloudEscalationPolicy,
     /// Tool registry providing available tools.
     tool_registry: Arc<ToolRegistry>,
     /// When set, each run uses these tools in place of `tool_registry`'s.
@@ -494,11 +558,45 @@ impl CronRunner {
     pub fn new(llm_provider: Arc<dyn LlmProvider>, tool_registry: Arc<ToolRegistry>) -> Self {
         Self {
             llm_provider,
+            provider_rule: CloudEscalationPolicy::Allow,
             tool_registry,
             run_tools: None,
             inbox_config: None,
             inbox_ack: None,
         }
+    }
+
+    /// Records the cloud rule that the provider was built under. Without this, a job that finds the
+    /// cloud forbidden is refused, as the provider may be a cloud one.
+    pub fn with_provider_rule(mut self, rule: CloudEscalationPolicy) -> Self {
+        self.provider_rule = rule;
+        self
+    }
+
+    /// The settings and the cloud rule in force for a run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the settings cannot be read, or forbid the cloud to a provider that was built
+    /// whilst it was allowed.
+    fn run_settings(&self) -> Result<(GatewayConfig, CloudEscalationPolicy), CronError> {
+        let refuse = |why: String| {
+            let text = format!("{why}. The job sent nothing to a model.");
+            CronError::Agent(AgentError::Config(text))
+        };
+        let settings = load_config(None)
+            .map_err(|err| refuse(format!("the settings could not be loaded: {err}")))?;
+        let rule = CloudEscalationPolicy::from_config(&settings).map_err(refuse)?;
+        let rule = CloudEscalationPolicy::effective(rule);
+        if rule.is_never() && !self.provider_rule.is_never() {
+            return Err(refuse(
+                "cloud escalation blocked by policy (cloud_escalation=never): the rule was added \
+                 after this program started. Restart it so that scheduled jobs use a model on this \
+                 computer"
+                    .to_string(),
+            ));
+        }
+        Ok((settings, rule))
     }
 
     /// Configure durable profile Inbox storage and limits for [`DeliverTarget::Inbox`].
@@ -647,17 +745,10 @@ impl CronRunner {
             .map(|workdir| EnvVarGuard::set("TERMINAL_CWD", workdir));
 
         // Build agent config from job settings
-        let mut config = AgentConfig::default();
-        let runtime_config = match load_config(None) {
-            Ok(config) => config,
-            Err(err) => {
-                tracing::warn!(
-                    "Cron runtime config load failed for job '{}'; prefill disabled: {}",
-                    job.id,
-                    err
-                );
-                GatewayConfig::default()
-            }
+        let (runtime_config, cloud_escalation) = self.run_settings()?;
+        let mut config = AgentConfig {
+            cloud_escalation,
+            ..AgentConfig::default()
         };
         config.prefill_messages = load_prefill_messages(&runtime_config);
         // Scheduled/background runs should avoid user/workspace context injection
@@ -774,32 +865,34 @@ impl CronRunner {
         hermes_config::tool_guard::check_command(script, workdir.unwrap_or(Path::new(".")))
             .await
             .map_err(CronError::Scheduler)?;
-        let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
-            command_for_script_path(&script_path)
-        } else {
-            let shell = shell_for_inline_script(job);
-            let mut command = Command::new(shell);
-            command.arg("-lc").arg(script);
-            command.suppress_windows_console();
-            command
-        };
-
-        if let Some(workdir) = workdir {
-            command.current_dir(workdir);
-            command.env("TERMINAL_CWD", workdir);
-        }
-
-        command.kill_on_drop(true);
         let timeout_secs = script_timeout_secs(job);
-        let output = timeout(StdDuration::from_secs(timeout_secs), command.output())
+        let run = async {
+            let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
+                command_for_script_path(&script_path).await?
+            } else {
+                let mut command = Command::new(shell_for_inline_script(job));
+                command.arg("-lc").arg(script);
+                command.suppress_windows_console();
+                command
+            };
+            if let Some(workdir) = workdir {
+                command.current_dir(workdir);
+                command.env("TERMINAL_CWD", workdir);
+            }
+            command
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))
+        };
+        let output = timeout(StdDuration::from_secs(timeout_secs), run)
             .await
             .map_err(|_| {
                 CronError::Scheduler(format!(
                     "script timed out after {}s (job={})",
                     timeout_secs, job.id
                 ))
-            })?
-            .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))?;
+            })??;
 
         Ok(ScriptRun {
             success: output.status.success(),
@@ -931,6 +1024,10 @@ impl CronRunner {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
             return Ok(());
         }
+        let text = match result.cut_reply_notice() {
+            Some(notice) => format!("{text}\n\n[{notice}]"),
+            None => text,
+        };
 
         match deliver.target {
             DeliverTarget::Origin => {
@@ -950,30 +1047,14 @@ impl CronRunner {
                 );
                 self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
-            DeliverTarget::Telegram
-            | DeliverTarget::Discord
-            | DeliverTarget::Slack
-            | DeliverTarget::Email
-            | DeliverTarget::WhatsApp
-            | DeliverTarget::Signal
-            | DeliverTarget::Matrix
-            | DeliverTarget::Mattermost
-            | DeliverTarget::DingTalk
-            | DeliverTarget::Feishu
-            | DeliverTarget::WeCom
-            | DeliverTarget::Weixin
-            | DeliverTarget::BlueBubbles
-            | DeliverTarget::Sms
-            | DeliverTarget::HomeAssistant
-            | DeliverTarget::Ntfy => {
+            _ => {
                 // Platform delivery requires a platform adapter, which is not
                 // directly available in the runner. This would be wired up
                 // through the gateway crate. For now, log the intended delivery.
+                let (characters, target) = (text.chars().count(), deliver.target.name());
                 tracing::info!(
-                    "Cron job result delivery to {:?} (platform: {:?}):\n{}",
-                    deliver.target,
-                    deliver.platform,
-                    text
+                    "Cron job {} has a result of {characters} characters for {target}",
+                    job.id
                 );
             }
         }
@@ -1010,28 +1091,9 @@ impl CronRunner {
                 );
                 self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
-            DeliverTarget::Telegram
-            | DeliverTarget::Discord
-            | DeliverTarget::Slack
-            | DeliverTarget::Email
-            | DeliverTarget::WhatsApp
-            | DeliverTarget::Signal
-            | DeliverTarget::Matrix
-            | DeliverTarget::Mattermost
-            | DeliverTarget::DingTalk
-            | DeliverTarget::Feishu
-            | DeliverTarget::WeCom
-            | DeliverTarget::Weixin
-            | DeliverTarget::BlueBubbles
-            | DeliverTarget::Sms
-            | DeliverTarget::HomeAssistant
-            | DeliverTarget::Ntfy => {
-                tracing::warn!(
-                    "Cron job error delivery to {:?} (platform: {:?}):\n{}",
-                    deliver.target,
-                    deliver.platform,
-                    text
-                );
+            _ => {
+                let target = deliver.target.name();
+                tracing::warn!("Cron job {} has an error for {target}:\n{text}", job.id);
             }
         }
         Ok(())
@@ -1154,7 +1216,7 @@ pub(crate) mod tests {
     use std::ffi::OsString;
     use std::sync::Mutex;
 
-    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1553,6 +1615,80 @@ tools_config:
     }
 
     #[test]
+    fn test_no_agent_python_script_runs_with_the_installed_python() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let scripts = home.path().join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(
+            scripts.join("report.py"),
+            "import sys\nprint('python', sys.version_info[0])\n",
+        )
+        .unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let _cron_python = EnvGuard::remove("HERMES_CRON_PYTHON");
+        let _python = EnvGuard::remove("PYTHON");
+
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
+        job.no_agent = true;
+        job.script = Some("report.py".to_string());
+
+        let result = block_on(runner.run_job(&job)).expect("script-only result");
+        assert_eq!(result.messages[0].content.as_deref(), Some("python 3"));
+    }
+
+    #[tokio::test]
+    async fn test_python_is_the_first_name_that_runs() {
+        let names: &[Python] = &[("python3", &[]), ("python", &[]), ("py", &["-3"])];
+        assert_eq!(find_python(names, async |_| true).await.unwrap(), names[0]);
+        assert_eq!(
+            find_python(names, async |(name, _)| name == "py")
+                .await
+                .unwrap(),
+            names[2]
+        );
+        let err = find_python(names, async |_| false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("HERMES_CRON_PYTHON"), "{err}");
+
+        let only = &names[..1];
+        assert_eq!(
+            find_python(only, async |_| panic!("the only name was tried"))
+                .await
+                .unwrap(),
+            names[0]
+        );
+    }
+
+    /// `sh` stands in for Python and exits as told, whatever follows.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_a_python_that_fails_does_not_count() {
+        assert!(runs_python3(("sh", &["-c", "exit 0"])).await);
+        assert!(!runs_python3(("sh", &["-c", "exit 1"])).await);
+        assert!(!runs_python3(("hermes-no-such-python", &[])).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stalled_python_probe_leaves_time_for_the_next_candidate() {
+        let names: &[Python] = &[("sh", &["-c", "exec sleep 30"]), ("sh", &["-c", "exit 0"])];
+        let selected = timeout(StdDuration::from_secs(10), find_python(names, runs_python3))
+            .await
+            .expect("the first probe blocked the next one")
+            .unwrap();
+        assert_eq!(selected, names[1]);
+    }
+
+    #[test]
     fn test_no_agent_script_path_blocks_traversal() {
         let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
@@ -1640,6 +1776,26 @@ tools_config:
             .find_map(|m| m.content.clone())
             .unwrap_or_default();
         assert!(reply.contains("done"));
+    }
+
+    #[test]
+    fn a_job_that_uses_a_revoked_skill_fails_with_the_reason() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let skills = home.path().join("skills");
+        for name in ["kit", "notes"] {
+            std::fs::create_dir_all(skills.join(name)).unwrap();
+            std::fs::write(skills.join(name).join("SKILL.md"), "Survey the nests.").unwrap();
+        }
+        std::fs::create_dir(skills.join(".hub")).unwrap();
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(skills.join(".hub/lock.json"), record).unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+
+        let err = build_cron_skill_prompt(&["kit".to_string()]).expect_err("revoked");
+        assert!(err.to_string().contains("Skill 'kit' is revoked"), "{err}");
+        let prompt = build_cron_skill_prompt(&["notes".to_string()]).unwrap();
+        assert!(prompt.unwrap().contains("Survey the nests."));
     }
 
     #[test]

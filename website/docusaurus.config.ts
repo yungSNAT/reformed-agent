@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {themes as prismThemes} from 'prism-react-renderer';
+import type {PrismTheme} from 'prism-react-renderer';
 import type {Options as DocsOptions} from '@docusaurus/plugin-content-docs';
 import type {UserThemeConfig} from '@docusaurus/theme-common';
 import type {Options as ThemeOptions} from '@docusaurus/theme-classic';
@@ -7,6 +7,29 @@ import type {Config, ThemeConfig} from '@docusaurus/types';
 import {excludedDocs} from './excludedDocs';
 
 const isProd = process.env.NODE_ENV === 'production';
+
+function codeTheme(dark: boolean): PrismTheme {
+  return {
+    plain: {
+      color: dark ? '#e5e4e2' : '#000000',
+      backgroundColor: dark ? '#000000' : '#e5e4e2',
+    },
+    styles: [
+      {
+        types: ['comment', 'prolog', 'doctype', 'cdata'],
+        style: {color: dark ? '#a8a8b4' : '#5b5b63', fontStyle: 'italic'},
+      },
+      {
+        types: ['keyword', 'tag', 'selector', 'function', 'property'],
+        style: {color: dark ? '#e5e4e2' : '#66023c', fontWeight: 'bold'},
+      },
+      {
+        types: ['operator', 'punctuation'],
+        style: {color: dark ? '#ffd32a' : '#5b5b63'},
+      },
+    ],
+  };
+}
 
 // The commit the site is built from; the install page links it, as the
 // installers under /install/ are copied from that checkout.
@@ -43,13 +66,23 @@ const softwareApplicationJsonLd = {
     'In-process document extraction for PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB and Jupyter notebooks',
     'Dangerous command approval gates, fail-closed external tool guard and runtime tool policy engine',
     'Automatic credential redaction, AES-256-GCM sealed local token storage and offline SHA-256 decision ledger verification',
-    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and state snapshots',
+    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 21 built-in chat platforms, scheduled cron jobs and state snapshots',
   ],
 };
+
+// A folder of skill pages is named like `autonomous-ai-agents`; readers see 'Autonomous AI Agents'.
+// The catalogue headings use the same names: see display_name in hermes-parity-tools.
+const properWords: Record<string, string> = {ai: 'AI', devops: 'DevOps', github: 'GitHub', mcp: 'MCP', mlops: 'MLOps'};
+const folderLabel = (folder: string) =>
+  folder
+    .split('-')
+    .map((word) => properWords[word] ?? word[0].toUpperCase() + word.slice(1))
+    .join(' ');
 
 const config: Config = {
   title: 'Reformed Agent',
   tagline: 'A Rust port of Hermes Agent that runs without Python or Node.js',
+  favicon: 'img/icon.svg',
 
   url: 'https://yungsnat.github.io',
   baseUrl: '/reformed-agent/',
@@ -61,6 +94,8 @@ const config: Config = {
   onBrokenAnchors: 'throw',
 
   customFields: {commit: builtCommit()},
+
+  clientModules: ['./src/clientModules/keyboard.ts'],
 
   headTags: [
     {
@@ -96,12 +131,24 @@ const config: Config = {
         routeBasePath: '/',  // Docs at the root of baseUrl
         sidebarPath: './sidebars.ts',
         editUrl: 'https://github.com/yungSNAT/reformed-agent/edit/main/website/',
+        // Folders such as mlops exist under both bundled and optional. With an
+        // i18n/en folder, Docusaurus asks for a key of its own for each.
+        async sidebarItemsGenerator({defaultSidebarItemsGenerator, ...args}) {
+          const items = await defaultSidebarItemsGenerator(args);
+          return items.map((item) =>
+            item.type === 'category'
+              ? {...item, key: `${args.item.dirName}/${item.label}`, label: folderLabel(item.label)}
+              : item,
+          );
+        },
         exclude: [
           // Docusaurus's default exclusions.
           '**/_*.{js,jsx,ts,tsx,md,mdx}',
           '**/_*/**',
           '**/*.test.{js,jsx,ts,tsx}',
           '**/__tests__/**',
+          // A local filter check must never publish the excluded story gallery.
+          ...(isProd ? ['guides/story-filters.{md,mdx}'] : []),
           // Pages left out of the build; see excludedDocs.ts.
           ...excludedDocs.map((id) => `${id}.{md,mdx}`),
         ],
@@ -150,7 +197,14 @@ const config: Config = {
   ],
 
   themeConfig: {
+    // The picture for shared links: the README banner on a 1200 x 630 black page.
+    image: 'img/social.png',
     metadata: [
+      {
+        property: 'og:image:alt',
+        content:
+          'Reformed Agent. A Rust port of Hermes Agent that runs without Python or Node.js. Pixel art of a hammer striking an anvil beside the Reformed Agent wordmark.',
+      },
       {
         name: 'description',
         content:
@@ -176,7 +230,7 @@ const config: Config = {
       },
       {
         name: 'twitter:card',
-        content: 'summary',
+        content: 'summary_large_image',
       },
     ],
     colorMode: {
@@ -215,6 +269,7 @@ const config: Config = {
             { label: 'Installation', to: '/getting-started/installation' },
             { label: 'Verify downloads', to: '/getting-started/install-scripts' },
             { label: 'Reference', to: '/reference/cli-commands' },
+            { label: 'Search', to: '/search' },
           ],
         },
         {
@@ -242,12 +297,27 @@ const config: Config = {
       ].join('<br />'),
     },
     prism: {
-      theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
+      theme: codeTheme(false),
+      darkTheme: codeTheme(true),
       additionalLanguages: ['bash', 'yaml', 'json', 'python', 'toml'],
     },
     mermaid: {
-      theme: {light: 'neutral', dark: 'dark'},
+      theme: {light: 'base', dark: 'base'},
+      options: {
+        themeVariables: {
+          primaryColor: '#66023c',
+          primaryBorderColor: '#e5e4e2',
+          primaryTextColor: '#e5e4e2',
+          secondaryColor: '#005eb8',
+          secondaryTextColor: '#e5e4e2',
+          tertiaryColor: '#000000',
+          tertiaryTextColor: '#e5e4e2',
+          lineColor: '#9b7735',
+          actorBkg: '#66023c',
+          actorBorder: '#e5e4e2',
+          actorTextColor: '#e5e4e2',
+        },
+      },
     },
   } satisfies ThemeConfig & UserThemeConfig,
 };

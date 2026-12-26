@@ -41,8 +41,8 @@ async fn gemini_oauth_add_and_login_save_pool_vault_and_auth_state() {
         let credential = vault_credential(&home, PROVIDER)
             .await
             .expect("vault credential");
-        assert_eq!(credential.access_token, access);
-        assert_eq!(credential.refresh_token.as_deref(), Some(refresh.as_str()));
+        assert!(credential.access_token == access);
+        assert!(credential.refresh_token.as_deref() == Some(refresh.as_str()));
         assert_eq!(credential.token_type, "bearer");
         assert_eq!(
             credential.expires_at,
@@ -52,8 +52,8 @@ async fn gemini_oauth_add_and_login_save_pool_vault_and_auth_state() {
         let state = read_provider_auth_state(PROVIDER)
             .expect("read auth store")
             .expect("gemini auth state");
-        assert_eq!(state["access_token"], access.as_str());
-        assert_eq!(state["refresh_token"], refresh.as_str());
+        assert!(state["access_token"] == access.as_str());
+        assert!(state["refresh_token"] == refresh.as_str());
         assert_eq!(state["expires_at_ms"], expires_at);
         assert_eq!(state["source"], "google-oauth");
         assert_eq!(state["project_id"], "fixture-project");
@@ -65,10 +65,7 @@ async fn gemini_oauth_add_and_login_save_pool_vault_and_auth_state() {
         assert_eq!(entries[0].label, "google-gemini-cli-1");
         assert_eq!(entries[0].auth_type, "oauth");
         assert_eq!(entries[0].source, "google-oauth");
-        assert_eq!(
-            entries[0].access_token,
-            format!("fixture-add-{}", std::process::id())
-        );
+        assert!(entries[0].access_token == format!("fixture-add-{}", std::process::id()));
         assert_eq!(entries[0].id.len(), 6);
     }
 }

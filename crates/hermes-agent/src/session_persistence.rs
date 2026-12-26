@@ -48,13 +48,16 @@ pub fn leading_system_prompt_for_persist(messages: &[Message]) -> Option<String>
     }
 }
 
-/// Save a gateway or HTTP API run as session `session_key` under `home` with
-/// [`SessionPersistence::persist_agent_result`]. A blank `home` or
-/// `session_key` saves nothing. A failed save is logged as a warning and the
-/// reply still goes out.
+/// Save a gateway or HTTP API run as session `session_key` under `home`.
+/// `conversation` is the ID the turns of one conversation share. When the
+/// stored session belongs to another conversation, that one is first moved to
+/// a session of its own. A caller that passes `None` replaces nothing, so each
+/// of its runs is kept. A blank `home` or `session_key` saves nothing. A failed
+/// save is logged as a warning and the reply still goes out.
 pub fn persist_gateway_result(
     home: Option<&str>,
     session_key: &str,
+    conversation: Option<&str>,
     result: &AgentResult,
     model: &str,
     platform: &str,
@@ -65,11 +68,13 @@ pub fn persist_gateway_result(
     if session_key.trim().is_empty() {
         return;
     }
-    if let Err(err) = SessionPersistence::new(home).persist_agent_result(
+    let unnamed = uuid::Uuid::new_v4().to_string();
+    if let Err(err) = SessionPersistence::new(home).persist_conversation_result(
         session_key,
+        conversation.unwrap_or(&unnamed),
         result,
-        Some(model),
-        Some(platform),
+        model,
+        platform,
     ) {
         // The session key can carry a chat or user id, so it stays out of the log.
         tracing::warn!("failed to save a {} session: {}", platform, err);
@@ -447,59 +452,72 @@ impl SessionPersistence {
     }
 
     fn ensure_fts_schema(conn: &rusqlite::Connection, db_path: &Path) -> Result<bool, AgentError> {
-        // Inspect sqlite_master only so healthy warm opens avoid opening the FTS5 virtual table.
-        if Self::fts_schema_current(conn).map_err(|e| {
+        let inspect_failed = |e: rusqlite::Error| {
             AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
-        })? {
+        };
+        // Inspect sqlite_master only so healthy warm opens avoid opening the FTS5 virtual table.
+        if Self::fts_schema_current(conn).map_err(inspect_failed)? {
             return Ok(true);
         }
         // Preparing a query on messages_fts opens its virtual table. Avoid that read
         // during a concurrent save unless the insert trigger needs repair.
-        let insert_trigger_missing = conn
-            .query_row(
-                "SELECT COUNT(*) = 0 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai'",
-                [],
+        let in_schema = |kind: &str, name: &str| {
+            conn.query_row(
+                "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = ?1 AND name = ?2",
+                [kind, name],
                 |row| row.get::<_, bool>(0),
             )
-            .map_err(|e| {
-                AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
-            })?;
-        if insert_trigger_missing && Self::fts_table_exists(conn)? {
-            // Rebuild from messages to include rows saved whilst the trigger was missing.
+            .map_err(inspect_failed)
+        };
+        if !in_schema("trigger", "messages_ai")? {
             // A rebuild that failed for a reason other than another connection's lock is not
-            // retried in this process, so it does not fail every open; until a later process
-            // repairs it, the store runs without indexing.
-            if Self::repair_failed_before(&FTS_INDEX_REBUILD_FAILURES, db_path) {
+            // retried in this process, so it does not fail every open or wait for a lock; until
+            // a later process repairs it, the store runs without indexing.
+            if Self::repair_failed_before(&FTS_INDEX_REBUILD_FAILURES, db_path)
+                && in_schema("table", "messages_fts")?
+            {
                 return Ok(false);
             }
-            // One transaction: if the rebuild fails, the trigger stays missing.
-            let restored = rusqlite::Transaction::new_unchecked(
+            // Another connection may be making the index now. Opening the index whilst the
+            // schema changes fails with SQLITE_SCHEMA, which the busy timeout does not cover,
+            // so look again, and open it, under the write lock.
+            let tx = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
             )
-            .and_then(|tx| {
-                tx.execute_batch(Self::FTS_INSERT_TRIGGER_SQL)?;
-                tx.execute(
-                    "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
-                    [],
-                )?;
-                tx.commit()
-            });
-            restored.map_err(|e| {
-                if !matches!(
-                    e.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) {
-                    Self::claim_repair_attempt(&FTS_INDEX_REBUILD_FAILURES, db_path);
-                }
+            .map_err(|e| {
                 AgentError::Io(format!(
-                    "Failed to restore the sessions FTS insert trigger and rebuild the index: {e}"
+                    "Failed to restore the sessions FTS insert trigger: {e}"
                 ))
             })?;
-            let db_display = db_path.display();
-            tracing::info!(
-                "rebuilt the sessions FTS index after restoring its insert trigger ({db_display})"
-            );
+            if !in_schema("trigger", "messages_ai")? && Self::fts_table_exists(conn)? {
+                // Rebuild from messages to include rows saved whilst the trigger was missing.
+                // One transaction: if the rebuild fails, the trigger stays missing.
+                let restored = tx
+                    .execute_batch(Self::FTS_INSERT_TRIGGER_SQL)
+                    .and_then(|()| {
+                        tx.execute(
+                            "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
+                            [],
+                        )
+                    })
+                    .and_then(|_| tx.commit());
+                restored.map_err(|e| {
+                    if !matches!(
+                        e.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                    ) {
+                        Self::claim_repair_attempt(&FTS_INDEX_REBUILD_FAILURES, db_path);
+                    }
+                    AgentError::Io(format!(
+                        "Failed to restore the sessions FTS insert trigger and rebuild the index: {e}"
+                    ))
+                })?;
+                let db_display = db_path.display();
+                tracing::info!(
+                    "rebuilt the sessions FTS index after restoring its insert trigger ({db_display})"
+                );
+            }
         }
         Self::ensure_fts_tables_and_triggers(conn, db_path)
     }
@@ -1303,6 +1321,10 @@ impl SessionPersistence {
         self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
+        Self::truncate_wal_on(&conn)
+    }
+
+    fn truncate_wal_on(conn: &rusqlite::Connection) -> Result<(), AgentError> {
         let (busy, log_frames, checkpointed_frames): (i64, i64, i64) = conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -1501,13 +1523,66 @@ impl SessionPersistence {
         Ok(ids)
     }
 
-    /// Delete a session from the store: its row, messages and search entries
-    /// in one transaction, then its `.jsonl` transcript. As in Hermes Agent, a
+    /// Whether the store holds session `session_id`. Creates no database.
+    pub fn has_session(&self, session_id: &str) -> Result<bool, AgentError> {
+        if !self.db_path.exists() {
+            return Ok(false);
+        }
+        self.ensure_db()?;
+        let failed = |e: rusqlite::Error| AgentError::Io(format!("Failed to look up session: {e}"));
+        let conn = Self::connect(&self.db_path).map_err(failed)?;
+        Self::holds_session(&conn, session_id).map_err(failed)
+    }
+
+    fn holds_session(conn: &rusqlite::Connection, session_id: &str) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            [session_id],
+            |row| row.get(0),
+        )
+    }
+
+    /// `session_id`, then the rows compaction stored its earlier transcripts in, newest first.
+    /// Leaves out a transcript that another session also continues from, and those before it.
+    fn with_compacted_transcripts(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+    ) -> rusqlite::Result<Vec<String>> {
+        use rusqlite::OptionalExtension;
+        const COMPACTED_PARENT_SQL: &str = "\
+            SELECT p.id, c.model_config FROM sessions c \
+            JOIN sessions p ON p.id = c.parent_session_id \
+            WHERE c.id = ?1 AND p.end_reason = 'compression' AND NOT EXISTS ( \
+                SELECT 1 FROM sessions o WHERE o.parent_session_id = p.id AND o.id <> c.id \
+            )";
+        let mut parent_of = conn.prepare(COMPACTED_PARENT_SQL)?;
+        let mut ids = Vec::new();
+        let mut next = Some(session_id.to_string());
+        // A corrupt parent cycle ends at the first id it repeats.
+        while let Some(id) = next.filter(|id| !ids.contains(id)) {
+            next = parent_of
+                .query_row([&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+                // The conversation a branch or sub-agent started from is not its own transcript.
+                .filter(|(_, config): &(String, Option<String>)| {
+                    !Self::is_explicit_non_compression_child(config.as_deref(), None)
+                })
+                .map(|(parent, _)| parent);
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    /// Delete a session from the store: its row, messages and search entries,
+    /// and the earlier transcripts compaction stored for it, in one
+    /// transaction, then its `.jsonl` transcript. As in Hermes Agent, a
     /// session that names it as parent is kept and loses the link. Returns
     /// whether the store held the session.
     pub fn delete_session(&self, session_id: &str) -> Result<bool, AgentError> {
-        // The id names a file below, so it must be a plain file name.
-        if Path::new(session_id).file_name() != Some(std::ffi::OsStr::new(session_id)) {
+        // The id names a file below, so only a plain file name reaches that step. A chat's id
+        // can hold a `/`, and is accepted when the store holds it.
+        let plain = Path::new(session_id).file_name() == Some(std::ffi::OsStr::new(session_id));
+        if !plain && !self.has_session(session_id)? {
             return Err(AgentError::Config(format!(
                 "Invalid session id '{session_id}'"
             )));
@@ -1529,15 +1604,17 @@ impl SessionPersistence {
                 .map_err(|e| AgentError::Io(format!("Failed to look up session: {e}")))?;
             // As upstream, a session the store does not hold changes nothing there.
             if deleted {
-                for sql in [
-                    "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1",
-                    "DELETE FROM messages WHERE session_id = ?1",
-                    "DELETE FROM sessions WHERE id = ?1",
-                ] {
-                    tx.execute(sql, rusqlite::params![session_id])
-                        .map_err(|e| {
-                            AgentError::Io(format!("Failed to delete session data: {e}"))
-                        })?;
+                let failed = |e: rusqlite::Error| {
+                    AgentError::Io(format!("Failed to delete session data: {e}"))
+                };
+                for id in Self::with_compacted_transcripts(&tx, session_id).map_err(failed)? {
+                    for sql in [
+                        "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1",
+                        "DELETE FROM messages WHERE session_id = ?1",
+                        "DELETE FROM sessions WHERE id = ?1",
+                    ] {
+                        tx.execute(sql, [&id]).map_err(failed)?;
+                    }
                 }
                 tx.commit()
                     .map_err(|e| AgentError::Io(format!("Failed to commit session delete: {e}")))?;
@@ -1549,12 +1626,23 @@ impl SessionPersistence {
             let archives = home.join(crate::context::tool_result_prune::PRUNED_SUBDIR);
             crate::context::tool_result_prune::remove_session_archives(&archives, session_id);
         }
+        if !plain {
+            return Ok(deleted);
+        }
         let transcript = self.sessions_dir.join(format!("{session_id}.jsonl"));
         match std::fs::remove_file(&transcript) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AgentError::Io(format!(
-                "Failed to remove session transcript {}: {e}",
-                transcript.display()
-            ))),
+            // No file has a name the system refuses, as Windows does `slack:C1:U1.jsonl`.
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidFilename
+                ) =>
+            {
+                Err(AgentError::Io(format!(
+                    "Failed to remove session transcript {}: {e}",
+                    transcript.display()
+                )))
+            }
             _ => Ok(deleted),
         }
     }
@@ -1707,6 +1795,10 @@ mod budget_lock_tests;
 mod fts_open_tests;
 
 #[cfg(test)]
+#[path = "session_persistence/incremental_flush_tests.rs"]
+mod incremental_flush_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -1715,7 +1807,7 @@ mod coverage_extra {
 
     #[test]
     fn session_persistence_misc_and_maintenance_paths() {
-        persist_gateway_result(None, "s1", &AgentResult::default(), "m", "cli");
+        persist_gateway_result(None, "s1", None, &AgentResult::default(), "m", "cli");
         let _ = SessionPersistence::default_home();
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1764,9 +1856,18 @@ mod coverage_extra {
             [],
         )
         .unwrap();
-        sp.truncate_wal_checkpoint().unwrap();
+        // The reader cannot commit until this call returns. Exercise the busy
+        // checkpoint on a real connection without waiting out the production timeout.
+        let checkpoint = SessionPersistence::connect(&sp.db_path).unwrap();
+        checkpoint.busy_timeout(Duration::ZERO).unwrap();
+        SessionPersistence::truncate_wal_on(&checkpoint).unwrap();
+        let wal = sp.db_path.with_extension("db-wal");
+        assert!(wal.metadata().unwrap().len() > 0);
         reader.execute_batch("COMMIT;").unwrap();
         drop(reader);
+        drop(checkpoint);
+        sp.truncate_wal_checkpoint().unwrap();
+        assert_eq!(wal.metadata().unwrap().len(), 0);
 
         // Concurrent install_fts_delete_triggers race: triggers installed before second tx acquires lock
         conn.execute_batch(

@@ -6,6 +6,23 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
             && matches!(key.code, crossterm::event::KeyCode::Char('c' | 'C')))
 }
 
+/// The character a key types, or `None` for a shortcut. Windows reports AltGr,
+/// which types `@`, `{` or `ę` on many keyboards, as Ctrl+Alt. AltGr types no
+/// plain letter or digit, so Ctrl+Alt with one is still a shortcut.
+fn typed_char(key: &KeyEvent) -> Option<char> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let KeyCode::Char(ch) = key.code else {
+        return None;
+    };
+    if ch.is_control() {
+        return None;
+    }
+    let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let held = key.modifiers & !KeyModifiers::SHIFT;
+    let typed = held.is_empty() || (held == alt_gr && !ch.is_ascii_alphanumeric());
+    typed.then_some(ch)
+}
+
 fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
     let mods = key.modifiers;
@@ -516,6 +533,11 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
     Ok(())
 }
 
+/// The line the conversation shows for a stopped turn, as `App::run_agent` words it.
+const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
+/// What the activity list says of a stopped turn, before its duration.
+const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
+
 fn handle_agent_run_complete(
     app: &mut App,
     state: &mut TuiState,
@@ -527,22 +549,27 @@ fn handle_agent_run_complete(
             let total_turns = agent_result.total_turns;
             let interrupted = agent_result.interrupted;
             let finished_naturally = agent_result.finished_naturally;
+            let cut_notice = agent_result.cut_reply_notice();
             app.count_run_cost(&agent_result);
             if let Err(err) = app.apply_agent_result_and_persist(agent_result) {
                 tracing::warn!("session autosave skipped: {}", err);
                 state.push_activity(format!("⚠ autosave skipped: {}", err));
             }
-            state.finish_processing_cycle("✔ completed in");
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!(
                 "run finished in {:.2}s (total_turns={})",
                 elapsed_secs, total_turns
             ));
             if interrupted {
-                app.push_ui_assistant("[Agent execution interrupted]");
+                app.push_ui_assistant(INTERRUPTED_NOTICE);
             } else if !finished_naturally {
                 state.push_activity("run stopped before natural finish".to_string());
-                if let Some(note) = app.cost_guard_note().map(str::to_string) {
+                if let Some(note) = app.cost_guard_note().or(cut_notice).map(str::to_string) {
                     app.push_ui_assistant(format!("[{note}]"));
                 }
             }
@@ -570,7 +597,12 @@ fn handle_managed_app_run_complete(
     match result {
         Ok(completed_app) => {
             *app = *completed_app;
-            state.finish_processing_cycle("✔ completed in");
+            let interrupted = app.last_run_interrupted;
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!("managed run finished in {:.2}s", elapsed_secs));
         }

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use super::tests::{register_test_tool, EnvGuard, MockLlmProvider};
+use super::tests::{block_on, register_test_tool, EnvGuard, MockLlmProvider};
 use super::*;
 
 fn runner_with(registry: ToolRegistry) -> CronRunner {
@@ -131,17 +131,24 @@ fn python_for_scripts_uses_env_overrides_then_default() {
     {
         let _a = EnvGuard::set("HERMES_CRON_PYTHON", "/opt/cov/python-cov");
         let _b = EnvGuard::set("PYTHON", "python-other");
-        assert_eq!(python_for_scripts(), "/opt/cov/python-cov");
+        assert_eq!(
+            block_on(python_for_scripts()).unwrap(),
+            ("/opt/cov/python-cov".to_string(), &[][..])
+        );
     }
     {
         let _a = EnvGuard::set("HERMES_CRON_PYTHON", "   ");
         let _b = EnvGuard::set("PYTHON", "python-alt");
-        assert_eq!(python_for_scripts(), "python-alt");
+        assert_eq!(
+            block_on(python_for_scripts()).unwrap(),
+            ("python-alt".to_string(), &[][..])
+        );
     }
     {
         let _a = EnvGuard::remove("HERMES_CRON_PYTHON");
         let _b = EnvGuard::remove("PYTHON");
-        assert_eq!(python_for_scripts(), "python3");
+        let (program, args) = block_on(python_for_scripts()).unwrap();
+        assert!(PYTHONS.contains(&(program.as_str(), args)), "{program}");
     }
 }
 
@@ -154,7 +161,7 @@ fn command_for_python_script_uses_python_interpreter() {
     let _lock = crate::test_env_lock();
     let _a = EnvGuard::set("HERMES_CRON_PYTHON", "python-cov-gen");
     let script = Path::new("job.py");
-    let command = command_for_script_path(script);
+    let command = block_on(command_for_script_path(script)).unwrap();
     assert_eq!(
         command.as_std().get_program(),
         std::ffi::OsStr::new("python-cov-gen")
@@ -162,7 +169,7 @@ fn command_for_python_script_uses_python_interpreter() {
     let args: Vec<_> = command.as_std().get_args().collect();
     assert_eq!(args, vec![std::ffi::OsStr::new("job.py")]);
 
-    let command = command_for_script_path(Path::new("job.SH"));
+    let command = block_on(command_for_script_path(Path::new("job.SH"))).unwrap();
     assert_eq!(
         command.as_std().get_program(),
         std::ffi::OsStr::new(DEFAULT_SCRIPT_SHELL)

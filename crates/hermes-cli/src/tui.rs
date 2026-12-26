@@ -3,7 +3,7 @@
 //! Implements the interactive terminal interface with:
 //! - Message history rendering (9.1, 9.4)
 //! - Input area with slash command auto-completion (9.2)
-//! - Ctrl+C immediate exit back to parent terminal (with interrupt signal) (9.3)
+//! - Ctrl+C stops the running turn, or exits to the parent terminal when none runs (9.3)
 //! - Streaming output display (9.5)
 //! - Status bar with model/session info (9.6)
 //! - Theme/skin engine support (9.8)
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CrosstermEvent, KeyEvent, KeyEventKind, MouseEvent,
+    Event as CrosstermEvent, KeyCode, KeyEvent, KeyEventKind, MouseEvent,
 };
 use crossterm::style::ResetColor;
 use crossterm::terminal::{
@@ -24,7 +24,9 @@ use crossterm::terminal::{
 use crossterm::ExecutableCommand;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+#[cfg(test)]
+use ratatui::style::Color;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
     Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap,
@@ -34,6 +36,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use hermes_agent::InterruptController;
 use hermes_auth::FileTokenStore;
 use hermes_core::{AgentError, AgentResult, Message, StreamChunk};
 
@@ -48,6 +51,7 @@ use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
 include!("tui/core.rs");
 include!("tui/state.rs");
 mod backtrack;
+mod tab_status;
 use backtrack::BacktrackEdit;
 include!("tui/rendering.rs");
 include!("tui/run_loop.rs");

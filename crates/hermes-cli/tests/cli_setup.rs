@@ -5,14 +5,14 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::process::ChildStdout;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 async fn select(
     menu: &mut Lines<BufReader<ChildStdout>>,
-    input: &mut ChildStdin,
+    input: &mut (impl AsyncWrite + Unpin),
     label_prefix: &str,
 ) -> String {
     let mut observed = String::new();
@@ -48,7 +48,7 @@ async fn run_setup(
     mode: &str,
     model_choice: &str,
     answers: &str,
-    tool_to_enable: Option<&str>,
+    tools_to_toggle: &[&str],
 ) -> String {
     tokio::time::timeout(Duration::from_secs(30), async {
         let mut child = isolated_hermes::isolated_hermes(home)
@@ -71,8 +71,10 @@ async fn run_setup(
             .write_all(answers.as_bytes())
             .await
             .expect("finish setup");
-        if let Some(tool) = tool_to_enable {
+        for tool in tools_to_toggle {
             select(&mut menu, &mut input, tool).await;
+        }
+        if !tools_to_toggle.is_empty() {
             input.write_all(b"\n").await.expect("confirm tools setup");
         }
         drop(input);
@@ -391,15 +393,15 @@ async fn quick_setup_saves_the_gemini_provider_and_keeps_the_key_out_of_config()
     assert!(!stdout.contains(access));
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
-    assert_eq!(state["access"], access);
+    assert!(state["access"] == access);
     assert_eq!(state["project_id"], "fixture-project");
     let home = sandbox.path().join("hermes");
     let store = hermes_auth::FileTokenStore::new(home.join("auth/tokens.json"))
         .await
         .unwrap();
     let credential = store.get("google-gemini-cli").await.unwrap();
-    assert_eq!(credential.access_token, access);
-    assert_eq!(credential.refresh_token.as_deref(), Some(refresh));
+    assert!(credential.access_token == access);
+    assert!(credential.refresh_token.as_deref() == Some(refresh));
     let config_path = home.join("config.yaml");
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
     assert!(config.model.unwrap().starts_with("google-gemini-cli:"));
@@ -518,7 +520,7 @@ async fn quick_setup_refreshes_imported_nous_credentials_and_saves_managed_tools
         assert_eq!(form.len(), 3);
         assert_eq!(form["grant_type"], "refresh_token");
         assert_eq!(form["client_id"], "setup-fixture-client");
-        assert_eq!(form["refresh_token"], initial_refresh);
+        assert!(form["refresh_token"] == initial_refresh);
         assert_eq!(
             requests
                 .iter()
@@ -660,6 +662,203 @@ async fn run_authenticated_setup(
     .expect("authenticated setup timed out")
 }
 
+/// Opens a terminal for a child's input and returns the end the test types into.
+#[cfg(unix)]
+fn terminal_input() -> (std::fs::File, Stdio) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::ptr::null_mut;
+
+    let (mut typing, mut terminal) = (-1, -1);
+    // SAFETY: both descriptors are valid for writes, and null asks for the defaults.
+    let opened = unsafe {
+        libc::openpty(
+            &mut typing,
+            &mut terminal,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: openpty succeeded, so both descriptors are open and owned only here.
+    let (typing, terminal) =
+        unsafe { (OwnedFd::from_raw_fd(typing), OwnedFd::from_raw_fd(terminal)) };
+    (typing.into(), terminal.into())
+}
+
+/// Runs quick setup with a terminal for input. Nothing can reach a real provider.
+#[cfg(unix)]
+async fn setup_at_a_terminal(
+    home: &std::path::Path,
+    provider: &str,
+    before_model: &[u8],
+    after_model: &[u8],
+) -> String {
+    let proxy = MockServer::start().await;
+    let (typing, terminal) = terminal_input();
+    let mut typing = tokio::fs::File::from_std(typing);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut child = isolated_hermes::isolated_hermes(home)
+            .env("HTTP_PROXY", proxy.uri())
+            .env("HTTPS_PROXY", proxy.uri())
+            .env("NO_PROXY", "127.0.0.1")
+            // Refuses every address that is not on this computer.
+            .env("HERMES_CLOUD_ESCALATION", "never")
+            .arg("setup")
+            .stdin(terminal)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+        select(&mut menu, &mut typing, "Quick setup").await;
+        select(&mut menu, &mut typing, provider).await;
+        typing.write_all(before_model).await.unwrap();
+        let mut stdout = select(&mut menu, &mut typing, "Custom model ID").await;
+        typing.write_all(after_model).await.unwrap();
+        menu.into_inner().read_to_string(&mut stdout).await.unwrap();
+        assert!(child.wait().await.unwrap().success(), "{stdout}");
+        stdout
+    })
+    .await
+    .expect("setup timed out")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
+    let gateway = MockServer::start().await;
+    let reply = serde_json::json!({
+        "id": "1",
+        "object": "chat.completion",
+        "model": "fixture-model",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": "ok"},
+            "finish_reason": "stop"
+        }]
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    let saved = format!("{}/v1", gateway.uri());
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let config = format!("llm_providers:\n  deepseek:\n    base_url: {saved}\n");
+    std::fs::write(&config_path, config).unwrap();
+
+    // Test the key, no vault, then overwrite config.yaml.
+    let answers = b"fixture-key\ny\nn\n";
+    let stdout =
+        setup_at_a_terminal(sandbox.path(), "DeepSeek", answers, b"fixture-model\ny\n").await;
+
+    assert!(
+        stdout.contains("DeepSeek at 127.0.0.1 accepted the key."),
+        "{stdout}"
+    );
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    let deepseek = &config.llm_providers["deepseek"];
+    assert!(deepseek.api_key.as_deref() == Some("fixture-key"));
+    assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
+}
+
+/// Runs `auth login` with a terminal for input and returns what it printed.
+#[cfg(unix)]
+async fn sign_in_at_a_terminal(home: &Path, platform: &str, answers: &[u8]) -> String {
+    // Refuses every tunnel, so no platform is reached.
+    let proxy = MockServer::start().await;
+    let (typing, terminal) = terminal_input();
+    let mut typing = tokio::fs::File::from_std(typing);
+    typing.write_all(answers).await.unwrap();
+    let run = isolated_hermes::isolated_hermes(home)
+        .env("HTTPS_PROXY", proxy.uri())
+        .args(["auth", "login", platform])
+        .stdin(terminal)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("sign-in timed out")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{stdout}");
+    stdout
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bot_token_typed_at_a_terminal_can_be_tested_before_it_is_saved() {
+    for (platform, label) in [
+        ("telegram", "Telegram"),
+        ("discord", "Discord"),
+        ("slack", "Slack"),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        // Test the first token, type a second and keep it, then skip the other questions.
+        let answers = b"fixture-first-token\ny\nfixture-second-token\n\n\n\n\n";
+        let stdout = sign_in_at_a_terminal(sandbox.path(), platform, answers).await;
+        let question = format!("Test this token with {label} now?");
+        assert!(stdout.contains(&question), "{stdout}");
+        let failed = format!("Could not confirm the token. {label} could not be reached.");
+        assert_eq!(stdout.matches(&failed).count(), 2, "{stdout}");
+        assert!(!stdout.contains("fixture-"), "{stdout}");
+        let config =
+            hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
+                .unwrap();
+        assert!(config.platforms[platform].token.as_deref() == Some("fixture-second-token"));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_for_another_discord_address_is_saved_without_a_test() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    let config = "platforms:\n  discord:\n    api_base_url: https://relay.example/api\n";
+    std::fs::write(&config_path, config).unwrap();
+
+    // Skips the 3 other questions. The spare lines let a wrongly offered test finish too.
+    let answers = b"fixture-token\n\n\n\n\n\n";
+    let stdout = sign_in_at_a_terminal(sandbox.path(), "discord", answers).await;
+
+    assert!(!stdout.contains("Test this token"), "{stdout}");
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    assert!(config.platforms["discord"].token.as_deref() == Some("fixture-token"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_at_a_terminal_offers_to_test_the_key_before_saving_it() {
+    let sandbox = tempfile::tempdir().unwrap();
+    // No sign-in, first key, test it, second key, keep it, no vault.
+    let answers = b"n\nfixture-first-key\ny\nfixture-second-key\n\nn\n";
+    let stdout = setup_at_a_terminal(
+        sandbox.path(),
+        "OpenAI (OAuth/API key)",
+        answers,
+        b"fixture-model\n",
+    )
+    .await;
+
+    assert!(
+        stdout.contains("Test this key with OpenAI now?"),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("Could not confirm the key.").count(),
+        2,
+        "{stdout}"
+    );
+    assert!(stdout.contains("cloud_escalation=never"), "{stdout}");
+    assert!(!stdout.contains("fixture-first-key"), "{stdout}");
+    let config =
+        hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml")).unwrap();
+    assert!(config.llm_providers["openai"].api_key.as_deref() == Some("fixture-second-key"));
+}
+
 #[tokio::test]
 async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
     let service = MockServer::start().await;
@@ -687,7 +886,7 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
         "Full setup",
         "ollama-local:fixture-catalog-model",
         "Fixture persona\nn\n",
-        None,
+        &[],
     )
     .await;
     assert!(full.contains("Wrote config.yaml"), "{full}");
@@ -701,6 +900,10 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
         Some("ollama-local:fixture-catalog-model")
     );
     assert_eq!(config.personality.as_deref(), Some("Fixture persona"));
+    assert_eq!(
+        config.llm_providers["ollama-local"].base_url.as_deref(),
+        Some("http://127.0.0.1:11434/v1")
+    );
     let profile_path = home.join("profiles/default.yaml");
     let profile = std::fs::read_to_string(&profile_path).expect("generated profile");
     assert!(profile.contains("model: ollama-local:fixture-catalog-model"));
@@ -709,20 +912,27 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
     let original = std::fs::read(&config_path).expect("original configuration");
     let soul_path = home.join("SOUL.md");
     std::fs::write(&soul_path, "# Fixture prompt\n").expect("personalised prompt");
-    let quick = run_setup(
-        sandbox.path(),
-        &catalogue_url,
-        "Quick setup",
-        "ollama-local:fixture-catalog-model",
-        "n\n",
-        None,
-    )
-    .await;
-    assert!(quick.contains("Keeping existing config.yaml"), "{quick}");
-    assert_eq!(
-        std::fs::read(&config_path).expect("preserved configuration"),
-        original
-    );
+    // The last one is a script that stops before the final question.
+    for answer in ["n\n", " NO \n", "maybe\n", ""] {
+        let quick = run_setup(
+            sandbox.path(),
+            &catalogue_url,
+            "Quick setup",
+            "Custom model ID",
+            &format!("fixture-other-model\n{answer}"),
+            &[],
+        )
+        .await;
+        assert!(
+            quick.contains("Your provider and model were not changed."),
+            "{quick}"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).expect("preserved configuration"),
+            original,
+            "{answer:?}"
+        );
+    }
     assert_eq!(
         std::fs::read_to_string(profile_path).expect("preserved profile"),
         profile
@@ -730,6 +940,87 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
     assert_eq!(
         std::fs::read_to_string(soul_path).expect("preserved prompt"),
         "# Fixture prompt\n"
+    );
+}
+
+#[tokio::test]
+async fn setup_rerun_saves_the_new_model_and_keeps_the_other_settings() {
+    // Enter and YES accept the saved personality and the new model in quick/full reruns.
+    for (mode, answers) in [
+        ("Quick setup", "fixture-new-model\n\n"),
+        ("Quick setup", "fixture-new-model\nYES\n"),
+        ("Full setup", "fixture-new-model\n\n\nn\n"),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let config_path = sandbox.path().join("hermes/config.yaml");
+        std::fs::create_dir(config_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config_path,
+            "model: ollama-local:fixture-old-model\npersonality: Fixture persona\nmax_turns: 40\n\
+             llm_providers:\n  ollama-local:\n    base_url: http://127.0.0.1:9/v1\n",
+        )
+        .unwrap();
+
+        let stdout = run_setup(
+            sandbox.path(),
+            "fixture-invalid-url",
+            mode,
+            "Custom model ID",
+            answers,
+            &[],
+        )
+        .await;
+
+        assert!(!stdout.contains("were not changed"), "{stdout}");
+        assert!(
+            !stdout.contains("Quick setup: using default personality."),
+            "{stdout}"
+        );
+        let config = hermes_config::load_user_config_file(&config_path).unwrap();
+        assert_eq!(
+            config.model.as_deref(),
+            Some("ollama-local:fixture-new-model"),
+            "{mode}"
+        );
+        assert_eq!(config.personality.as_deref(), Some("Fixture persona"));
+        assert_eq!(config.max_turns, 40);
+        assert_eq!(
+            config.llm_providers["ollama-local"].base_url.as_deref(),
+            Some("http://127.0.0.1:9/v1")
+        );
+    }
+}
+
+#[tokio::test]
+async fn signing_in_again_replaces_an_address_the_sign_in_cannot_use() {
+    let proxy = MockServer::start().await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let fixture = sandbox.path().join("fixture-import.json");
+    std::fs::write(&fixture, r#"{"tokens": {"access_token": "fixture"}}"#).unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    std::fs::create_dir(config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_path,
+        "llm_providers:\n  openai:\n    base_url: https://old.example/v1\n",
+    )
+    .unwrap();
+    let mut command = isolated_hermes::isolated_hermes(sandbox.path());
+    command.env("HERMES_CODEX_AUTH_FILE", &fixture);
+
+    run_authenticated_setup(
+        command,
+        &proxy.uri(),
+        "OpenAI (OAuth/API key)",
+        "y\n",
+        Some("fixture-model\n"),
+    )
+    .await;
+
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    assert_eq!(config.model.as_deref(), Some("openai:fixture-model"));
+    assert_eq!(
+        config.llm_providers["openai"].base_url.as_deref(),
+        Some(hermes_cli::auth::DEFAULT_CODEX_BASE_URL)
     );
 }
 
@@ -774,10 +1065,7 @@ async fn setup_preserves_the_local_key_source_and_accepts_a_qualified_model() {
             hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
                 .expect("generated configuration");
         assert_eq!(config.model.as_deref(), Some(model));
-        assert_eq!(
-            config.llm_providers["ollama-local"].api_key.as_deref(),
-            expected_key
-        );
+        assert!(config.llm_providers["ollama-local"].api_key.as_deref() == expected_key);
     }
 }
 
@@ -798,7 +1086,7 @@ async fn setup_saves_a_custom_model_when_the_local_catalogue_is_unavailable() {
         "Full setup",
         "Custom model ID",
         "  fixture-model  \nfixture-personality\nn\n",
-        None,
+        &[],
     )
     .await;
     assert!(
@@ -890,7 +1178,7 @@ async fn vertex_setup_saves_custom_models_and_uses_or_replaces_project_defaults(
         assert_eq!(config.vertex.region.as_deref(), Some(region));
         assert_eq!(config.model.as_deref(), Some(expected_model.as_str()));
         assert_eq!(config.personality.as_deref(), Some("default"));
-        assert_eq!(config.max_turns, 250);
+        assert_eq!(config.max_turns, 12);
     }
 }
 
@@ -931,7 +1219,7 @@ mcp_servers:
         "Full setup",
         "ollama-local:fixture-catalog-model",
         "\nn\n\n1\n2\n3\n4\n\n",
-        None,
+        &[],
     )
     .await;
 
@@ -978,7 +1266,7 @@ async fn full_setup_keeps_disabled_tools_and_initialises_selected_backends() {
         "Full setup",
         "Custom model ID",
         "ollama-local:fixture-model\n\nn\n\n3\n4\n\n\n",
-        None,
+        &[],
     )
     .await;
     for message in [
@@ -989,23 +1277,12 @@ async fn full_setup_keeps_disabled_tools_and_initialises_selected_backends() {
         assert!(output.contains(message), "{output}");
     }
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
-    assert!(config
-        .tools_config
-        .enabled
-        .iter()
-        .any(|name| name == "terminal"));
-    assert!(!config
-        .tools_config
-        .enabled
-        .iter()
-        .any(|name| name == "todo"));
-    for name in ["fixture_custom_disabled", "todo"] {
-        assert!(config
-            .tools_config
-            .disabled
-            .iter()
-            .any(|disabled| disabled == name));
-    }
+    // Confirming without a change saves none: `disabled` would reach chat platforms.
+    assert_eq!(config.tools_config.enabled, Vec::<String>::new());
+    assert_eq!(
+        config.tools_config.disabled,
+        ["fixture_custom_disabled", "todo"]
+    );
     assert_eq!(
         std::fs::read_to_string(memories.join("MEMORY.md")).unwrap(),
         "Keep these notes.\n"
@@ -1047,7 +1324,7 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
     let config_path = home.join("config.yaml");
     std::fs::write(
         &config_path,
-        "tools_config:\n  enabled: [fixture_custom_enabled]\n  disabled: [fixture_custom_disabled, todo]\n",
+        "tools_config:\n  enabled: [fixture_custom_enabled, read_file]\n  disabled: [fixture_custom_disabled, todo]\n",
     )
     .unwrap();
 
@@ -1057,31 +1334,70 @@ async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
         "Full setup",
         "ollama-local:fixture-catalog-model",
         "\nn\n\n\n",
-        Some("todo disabled "),
+        &["read_file enabled ", "todo disabled "],
     )
     .await;
-    assert!(
-        result.contains("Updated tools setup: 1 enabled,"),
-        "{result}"
-    );
+    assert!(result.contains("Updated tools setup:"), "{result}");
     let config = hermes_config::load_user_config_file(&config_path).unwrap();
     assert_eq!(
         config.tools_config.enabled,
         ["fixture_custom_enabled", "todo"]
     );
-    assert!(config
-        .tools_config
-        .disabled
-        .iter()
-        .any(|tool| tool == "fixture_custom_disabled"));
-    assert!(config
-        .tools_config
-        .disabled
-        .iter()
-        .any(|tool| tool == "terminal"));
-    assert!(config
-        .tools_config
-        .disabled
-        .iter()
-        .all(|tool| tool != "todo"));
+    assert_eq!(
+        config.tools_config.disabled,
+        ["fixture_custom_disabled", "read_file"]
+    );
+}
+
+#[tokio::test]
+async fn gateway_setup_turns_off_unticked_platforms_and_keeps_their_settings() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    std::fs::create_dir(config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_path,
+        r"platforms:
+  discord: {enabled: true, token: fixture-discord, home_channel: fixture-room}
+  slack: {enabled: true, token: fixture-slack}
+  telegram: {enabled: false, token: fixture-telegram}
+",
+    )
+    .unwrap();
+
+    // Slack stays ticked in the first run and asks its questions. Nothing is ticked in the second.
+    for (platform, slack_enabled) in [("Discord", true), ("Slack", false)] {
+        let stdout = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut child = isolated_hermes::isolated_hermes(sandbox.path())
+                .args(["gateway", "setup"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+            let mut input = child.stdin.take().unwrap();
+            select(&mut menu, &mut input, platform).await;
+            input.write_all(b"\n\n\n\n").await.unwrap();
+            drop(input);
+            let mut stdout = String::new();
+            menu.into_inner().read_to_string(&mut stdout).await.unwrap();
+            assert!(child.wait().await.unwrap().success(), "{stdout}");
+            stdout
+        })
+        .await
+        .expect("gateway setup timed out");
+
+        assert_eq!(stdout.matches("Turned off ").count(), 1, "{stdout}");
+        let notice = format!("Turned off {platform}.");
+        assert!(stdout.contains(&notice), "{stdout}");
+        let platforms = hermes_config::load_user_config_file(&config_path)
+            .unwrap()
+            .platforms;
+        let discord = &platforms["discord"];
+        assert!(!discord.enabled);
+        assert_eq!(discord.token.as_deref(), Some("fixture-discord"));
+        assert_eq!(discord.home_channel.as_deref(), Some("fixture-room"));
+        let slack = &platforms["slack"];
+        assert_eq!(slack.enabled, slack_enabled);
+        assert_eq!(slack.token.as_deref(), Some("fixture-slack"));
+    }
 }

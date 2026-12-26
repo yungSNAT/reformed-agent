@@ -6,6 +6,8 @@ use jiff_cron::{Schedule, TimeUnitSpec};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub use crate::deliver_target::DeliverTarget;
+
 // ---------------------------------------------------------------------------
 // JobStatus
 // ---------------------------------------------------------------------------
@@ -51,52 +53,8 @@ pub struct ModelConfig {
 }
 
 // ---------------------------------------------------------------------------
-// DeliverTarget / DeliverConfig
+// DeliverConfig
 // ---------------------------------------------------------------------------
-
-/// Target platform for delivering cron job results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliverTarget {
-    /// Return results to the origin (caller).
-    Origin,
-    /// Deliver locally (e.g. write to file, log).
-    Local,
-    /// Deliver into the durable owner-scoped profile Inbox.
-    Inbox,
-    /// Deliver via Telegram.
-    Telegram,
-    /// Deliver via Discord.
-    Discord,
-    /// Deliver via Slack.
-    Slack,
-    /// Deliver via Email.
-    Email,
-    /// Deliver via WhatsApp.
-    WhatsApp,
-    /// Deliver via Signal.
-    Signal,
-    /// Deliver via Matrix.
-    Matrix,
-    /// Deliver via Mattermost.
-    Mattermost,
-    /// Deliver via DingTalk.
-    DingTalk,
-    /// Deliver via Feishu.
-    Feishu,
-    /// Deliver via WeCom.
-    WeCom,
-    /// Deliver via WeChat.
-    Weixin,
-    /// Deliver via BlueBubbles (iMessage).
-    BlueBubbles,
-    /// Deliver via SMS.
-    Sms,
-    /// Deliver via Home Assistant.
-    HomeAssistant,
-    /// Deliver via ntfy push notifications.
-    Ntfy,
-}
 
 /// Delivery configuration for a cron job's results.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -503,26 +461,15 @@ pub fn normalize_workdir(raw: Option<&str>) -> Result<Option<String>, String> {
 
 fn expand_tilde(raw: &str) -> Result<PathBuf, String> {
     if raw == "~" {
-        return Ok(user_home_dir());
+        return Ok(hermes_config::paths::user_home_dir());
     }
     if let Some(rest) = raw.strip_prefix("~/") {
-        return Ok(user_home_dir().join(rest));
+        return Ok(hermes_config::paths::user_home_dir().join(rest));
     }
     if raw.starts_with('~') {
         return Err("workdir must use an absolute path; ~user expansion is not supported".into());
     }
     Ok(Path::new(raw).to_path_buf())
-}
-
-fn user_home_dir() -> PathBuf {
-    user_home_dir_from(|k| std::env::var_os(k))
-}
-
-fn user_home_dir_from(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
-    lookup("HOME")
-        .or_else(|| lookup("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(test)]
@@ -778,17 +725,28 @@ mod tests {
     fn test_dow_reversed_range_and_tilde_home_expansion() {
         let _lock = crate::test_env_lock();
         assert_eq!(standard_weekdays("5-1"), None);
-        assert_eq!(expand_tilde("~").unwrap(), user_home_dir());
-        assert_eq!(expand_tilde("~/sub").unwrap(), user_home_dir().join("sub"));
-        assert_eq!(
-            user_home_dir_from(|k| (k == "HOME").then(|| std::ffi::OsString::from("/home/u"))),
-            PathBuf::from("/home/u")
-        );
-        assert_eq!(
-            user_home_dir_from(|k| (k == "USERPROFILE").then(|| std::ffi::OsString::from("C:\\u"))),
-            PathBuf::from("C:\\u")
-        );
-        assert_eq!(user_home_dir_from(|_| None), PathBuf::from("."));
+        let home = hermes_config::paths::user_home_dir();
+        assert_eq!(expand_tilde("~").unwrap(), home);
+        assert_eq!(expand_tilde("~/sub").unwrap(), home.join("sub"));
+    }
+
+    #[test]
+    fn tilde_workdir_skips_an_empty_home_and_follows_userprofile() {
+        let _lock = crate::test_env_lock();
+        let sandbox = tempfile::tempdir().unwrap();
+        let saved = ["HOME", "USERPROFILE"].map(|key| (key, std::env::var_os(key)));
+        std::env::set_var("HOME", "");
+        std::env::set_var("USERPROFILE", sandbox.path());
+        let bare = expand_tilde("~");
+        let nested = expand_tilde("~/sub");
+        for (key, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        assert_eq!(bare.unwrap(), sandbox.path());
+        assert_eq!(nested.unwrap(), sandbox.path().join("sub"));
     }
 
     #[test]

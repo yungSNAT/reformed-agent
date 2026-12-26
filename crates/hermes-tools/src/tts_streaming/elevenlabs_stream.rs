@@ -20,6 +20,7 @@ use futures::{Stream, StreamExt};
 use reqwest::Client;
 use serde_json::json;
 
+use crate::cloud_guard::client_for;
 use hermes_core::ToolError;
 
 use super::http_guard::{
@@ -189,8 +190,14 @@ impl StreamingTtsBackend for ElevenLabsStreamingClient {
 
         let endpoint = validate_endpoint_url(&config.base_url, "ElevenLabs base")?;
         let url = build_stream_url(&endpoint, &config.voice_id)?;
-        let client = self.resolve_http_client(&endpoint)?;
 
+        let client = client_for(
+            "Speech",
+            &url,
+            &[&config.model_id],
+            self.resolve_http_client(&endpoint)?,
+            Some(DEFAULT_REQUEST_TIMEOUT),
+        )?;
         let mut req = client
             .post(url)
             .header("xi-api-key", api_key)
@@ -346,8 +353,12 @@ pub(crate) mod tests {
         let _ = ElevenLabsStreamingClient::default();
 
         // Connection refused -> request error (line 163).
-        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = tokio::net::TcpSocket::new_v4().expect("socket");
+        dead.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let dead_addr = dead.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(dead);
         let http = Client::builder().timeout(TEST_TIMEOUT).build().unwrap();
         let client = ElevenLabsStreamingClient::with_client(http, "test-key");

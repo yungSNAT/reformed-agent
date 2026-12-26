@@ -1,0 +1,398 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { history, message, openDesktop, outcome, session, settle } from "./shell.mjs";
+
+const stream = "desktop://chat-stream";
+const attached = "desktop://gateway-connected";
+const list = () => ({ sessions: [session("current")], next_offset: null });
+const ack = { session_id: "current", submission_id: "sub", admission_id: "reply", status: "ok" };
+const event = (kind, data = {}) => ({
+  kind, session_id: "current", message_id: "reply", seq: null, ...data,
+});
+const completed = (data) => event("message_complete", {
+  content: "Done", blocks: [], status: "complete", reply_saved: true,
+  error: null, warning: null, ...data,
+});
+
+function attach(emit, messages = []) {
+  emit(attached, outcome({ ...list(), active_session: history("current", messages) }));
+}
+
+test("a background completion refreshes recovery and the list without changing a new chat", async (t) => {
+  let finished = false;
+  const { calls, emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    recovery_notice: () => ({ lines: [finished ? "Finished" : "Waiting"], dismissible: finished }),
+  });
+  attach(emit);
+  await settle();
+  const notice = get("recovery-notice").querySelector("p");
+  assert.equal(notice.textContent, "Waiting");
+  get("new-chat-btn").click();
+  get("chat-input").value = "new draft";
+  finished = true;
+  emit(stream, event("message_delta", { delta: "Do" }));
+  assert.equal(calls("list_sessions").length, 0);
+  emit(stream, completed());
+  await settle();
+  assert.equal(notice.textContent, "Finished");
+  assert.equal(calls("list_sessions").length, 1);
+  assert.equal(get("recovery-dismiss-btn").hidden, false);
+  assert.equal(get("chat-transcript").hidden, true);
+  assert.equal(get("chat-input").value, "new draft");
+});
+
+test("a late recovery read cannot restore a dismissed notice", async (t) => {
+  const delayed = Promise.withResolvers();
+  let stale = false;
+  const { calls, emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    recovery_notice: () => stale ? delayed.promise : { lines: ["Done"], dismissible: true },
+    dismiss_recovery: () => ({ lines: [], dismissible: false }),
+  });
+  attach(emit);
+  await settle();
+  assert.equal(get("recovery-notice").hidden, false);
+  const reads = calls("recovery_notice").length;
+  stale = true;
+  emit(stream, completed());
+  assert.equal(calls("recovery_notice").length, reads + 1);
+  get("recovery-dismiss-btn").click();
+  await settle();
+  assert.equal(calls("dismiss_recovery").length, 1);
+  assert.equal(get("recovery-notice").hidden, true);
+  delayed.resolve({ lines: ["Done"], dismissible: true });
+  await settle();
+  assert.equal(get("recovery-notice").hidden, true);
+});
+
+test("Enter sends and repeated submissions wait for admission", async (t) => {
+  const pending = Promise.withResolvers();
+  const { emit, get, key, calls } = await openDesktop(t, {
+    send_message: () => pending.promise,
+    list_sessions: list,
+  });
+  emit(attached, outcome());
+  const input = get("chat-input");
+  input.value = " ";
+  get("chat-form").requestSubmit();
+  assert.equal(get("chat-error").hidden, false);
+  assert.match(get("chat-error").textContent, /Enter a message/);
+  input.value = "  send me  ";
+  // A new line, a word being picked in an input method, and any other key.
+  for (const options of [
+    { shiftKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 },
+  ]) {
+    assert.equal(key("Enter", options, input), true, JSON.stringify(options));
+  }
+  assert.equal(key("a", { ctrlKey: true }, input), true);
+  // A key held down since the last message.
+  assert.equal(key("Enter", { repeat: true }, input), false);
+  assert.equal(calls("send_message").length, 0);
+  assert.equal(key("Enter", {}, input), false);
+  assert.equal(get("chat-error").hidden, true);
+  assert.equal(get("chat-send-btn").disabled, true);
+  assert.equal(input.value, "");
+  assert.equal(get("chat-transcript").querySelector(".role-user p").textContent, "send me");
+  input.value = "next";
+  assert.equal(key("Enter", {}, input), false);
+  assert.deepEqual(calls("send_message"), [{ sessionId: null, text: "send me" }]);
+  pending.resolve(ack);
+  await settle();
+  assert.equal(input.value, "next");
+  assert.equal(get("chat-send-btn").disabled, false);
+  assert.equal(get("chat-stop-btn").disabled, false);
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  assert.deepEqual(calls("list_sessions"), [{ limit: 50, offset: 0 }]);
+});
+
+test("new chat replays only its own early events and stays complete after admission", async (t) => {
+  const pending = Promise.withResolvers();
+  const { get, emit, calls } = await openDesktop(t, {
+    send_message: () => pending.promise,
+    list_sessions: list,
+  });
+  emit(attached, outcome());
+  emit(stream, completed({ content: "unrelated" }));
+  assert.equal(calls("list_sessions").length, 1);
+  get("chat-input").value = "request";
+  get("chat-send-btn").click();
+  emit(stream, null);
+  emit(stream, { kind: "unknown" });
+  emit(stream, completed({ session_id: "other", content: "wrong chat" }));
+  emit(stream, completed({ session_id: "", content: "unknown chat" }));
+  emit(stream, event("message_start"));
+  emit(stream, event("message_delta", { delta: "partial", blocks: [] }));
+  emit(stream, completed());
+  const transcript = get("chat-transcript");
+  assert.equal(transcript.querySelector(".role-assistant"), null);
+  pending.resolve(ack);
+  await settle();
+  assert.equal(transcript.querySelectorAll(".role-assistant").length, 1);
+  assert.equal(transcript.querySelector(".role-assistant p").textContent, "Done");
+  assert.doesNotMatch(transcript.textContent, /unrelated|wrong|unknown|partial/);
+  assert.equal(get("chat-stop-btn").disabled, true);
+  assert.equal(get("chat-stream-badge").textContent, "Connected");
+  assert.equal(calls("list_sessions").length, 2, "the sent message reads the list once");
+});
+
+test("other sessions cannot evict the first buffered reply at the session limit", async (t) => {
+  const pending = Promise.withResolvers();
+  const { get, emit } = await openDesktop(t, {
+    send_message: () => pending.promise,
+    list_sessions: list,
+  });
+  emit(attached, outcome());
+  get("chat-input").value = "request";
+  get("chat-send-btn").click();
+  emit(stream, completed());
+  for (let i = 0; i < 64; i++) {
+    emit(stream, completed({ session_id: "other-" + i, content: "unrelated" }));
+  }
+  pending.resolve(ack);
+  await settle();
+  const transcript = get("chat-transcript");
+  assert.equal(transcript.querySelector(".role-assistant p").textContent, "Done");
+  assert.doesNotMatch(transcript.textContent, /unrelated/);
+});
+
+test("a finished reply before admission never reopens streaming on the current chat", async (t) => {
+  const pending = Promise.withResolvers();
+  const { get, emit, calls } = await openDesktop(t, {
+    send_message: () => pending.promise,
+    list_sessions: list,
+  });
+  attach(emit);
+  get("chat-input").value = "question";
+  get("chat-form").requestSubmit();
+  assert.deepEqual(calls("send_message"), [{ sessionId: "current", text: "question" }]);
+  emit(stream, event("message_start"));
+  emit(stream, event("message_start"));
+  assert.equal(get("chat-transcript").querySelectorAll(".role-assistant").length, 1);
+  emit(stream, completed({ session_id: "elsewhere", content: "unrelated" }));
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  emit(stream, completed());
+  pending.resolve(ack);
+  await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Connected");
+  assert.equal(get("chat-stop-btn").disabled, true);
+  assert.doesNotMatch(get("chat-transcript").textContent, /unrelated/);
+});
+
+test("choosing Send moves the keyboard to the message box", async (t) => {
+  const pending = Promise.withResolvers();
+  const { document, emit, get } = await openDesktop(t, { send_message: () => pending.promise });
+  attach(emit);
+  get("chat-input").value = "question";
+  get("chat-send-btn").focus();
+  get("chat-send-btn").click();
+  assert.equal(get("chat-send-btn").disabled, true);
+  assert.equal(document.activeElement.id, "chat-input");
+});
+
+test("a message whose turn has already ended leaves no reply running and an empty box", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    send_message: () => ({ ...ack, admission_id: null, status: "terminal" }),
+    list_sessions: list,
+  });
+  attach(emit);
+  get("chat-input").value = "question";
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Connected");
+  assert.equal(get("chat-input").value, "");
+  assert.match(get("chat-transcript").querySelector(".role-user").textContent, /question/);
+});
+
+test("deltas without a start accumulate and show a persistence warning on completion", async (t) => {
+  const { get, emit } = await openDesktop(t, { list_sessions: list });
+  attach(emit);
+  for (const delta of ["first", " second"]) {
+    emit(stream, event("message_delta", { delta, blocks: [] }));
+  }
+  assert.equal(get("chat-transcript").querySelector(".role-assistant p").textContent, "first second");
+  const blocks = [{ kind: "paragraph", children: [{ kind: "code", text: "safe" }] }];
+  emit(stream, completed({ blocks, reply_saved: false }));
+  await settle();
+  assert.equal(get("chat-transcript").querySelector("code").textContent, "safe");
+  assert.match(get("chat-transcript").querySelector(".role-system").textContent, /This reply was not saved\. Copy it now if you want to keep it\./);
+  assert.match(get("sr-live").textContent, /^This reply was not saved\./);
+});
+
+test("completion keeps a specific warning and a failed reply visible", async (t) => {
+  const { get, emit } = await openDesktop(t, { list_sessions: list });
+  attach(emit);
+  emit(stream, completed({ status: "failed", error: "turn failed", warning: "retry later" }));
+  await settle();
+  const transcript = get("chat-transcript");
+  assert.match(transcript.querySelector(".role-error.status-failed").textContent, /turn failed/);
+  assert.match(transcript.querySelector(".role-system").textContent, /retry later/);
+  assert.equal(get("sr-live").textContent, "retry later");
+  assert.equal(get("chat-stop-btn").disabled, true);
+});
+
+for (const newText of ["", "next message"]) {
+  test(`send failure preserves the ${newText ? "new" : "original"} draft`, async (t) => {
+    const pending = Promise.withResolvers();
+    const { get, emit } = await openDesktop(t, { send_message: () => pending.promise });
+    attach(emit);
+    const input = get("chat-input");
+    input.value = "original";
+    get("chat-send-btn").click();
+    input.value = newText;
+    pending.reject(new Error("could not send"));
+    await settle();
+    assert.equal(input.value, newText || "original");
+    assert.equal(get("chat-error").hidden, false);
+    assert.match(get("chat-error").textContent, /could not send/);
+    assert.equal(get("chat-send-btn").disabled, false);
+    const failed = get("chat-transcript").querySelector(".role-user.status-failed");
+    if (newText) assert.match(failed.textContent, /May not have been sent.*original/);
+    else assert.equal(failed, null);
+  });
+}
+
+test("new chat discards an outstanding acknowledgement without losing the new draft", async (t) => {
+  const pending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    send_message: () => pending.promise,
+    list_sessions: list,
+  });
+  attach(emit, [message("previous", "old chat")]);
+  get("chat-input").value = "send";
+  get("chat-send-btn").click();
+  get("new-chat-btn").click();
+  get("chat-input").value = "keep this";
+  pending.resolve(ack);
+  await settle();
+  assert.equal(get("workspace-heading").textContent, "New chat");
+  assert.equal(get("chat-transcript").hidden, true);
+  assert.equal(get("chat-input").value, "keep this");
+  assert.equal(get("chat-stop-btn").disabled, true);
+});
+
+for (const [when, target, leave] of [
+  ["a new chat is open", "\u2018current\u2019", ({ get }) => get("new-chat-btn").click()],
+  ["another chat is open", "\u2018current\u2019", async ({ choose, opening }) => {
+    choose("other");
+    opening.resolve(history("other", [message("b", "Other answer")]));
+    await settle();
+  }],
+  ["another chat is still opening", "\u2018current\u2019", ({ choose }) => choose("other")],
+  ["a saved chat replaced the new one", "a new chat", async ({ choose, opening }) => {
+    choose("other");
+    opening.resolve(history("other", [message("b", "Other answer")]));
+    await settle();
+  }],
+]) {
+  test(`a message that fails when ${when} is kept apart from that chat`, async (t) => {
+    const [sending, opening] = [Promise.withResolvers(), Promise.withResolvers()];
+    const copied = [];
+    const desktop = await openDesktop(t, {
+      send_message: () => sending.promise,
+      load_session_history: () => opening.promise,
+    }, {
+      before: ({ navigator }) => Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text) => copied.push(text) },
+      }),
+    });
+    const { document, emit, get } = desktop;
+    emit(attached, outcome({
+      sessions: [session("current"), session("other")],
+      active_session: target === "a new chat" ? null : history("current"),
+    }));
+    const text = "Compare\nthe budgets";
+    get("chat-input").value = text;
+    get("chat-send-btn").click();
+    const choose = (id) => document.querySelector(`[data-session-id="${id}"]`).click();
+    await leave({ choose, get, opening });
+    sending.reject("The gateway refused it");
+    await settle();
+    opening.resolve(history("other", [message("b", "Other answer")]));
+    await settle();
+
+    assert.equal(get("chat-input").value, "", "the text is not put in the other chat's box");
+    assert.doesNotMatch(get("chat-transcript").textContent, /budgets/);
+    assert.match(document.body.textContent, /the budgets/, "the text is still on the page");
+    const [notice, ...more] = get("unsent-messages").children;
+    assert.equal(more.length, 0);
+    const [reason, unsent] = notice.querySelectorAll("p");
+    assert.equal(
+      reason.textContent,
+      `Your message to ${target} may not have been sent. The gateway refused it.`
+    );
+    assert.equal(reason.getAttribute("role"), "alert");
+    assert.equal(unsent.textContent, text);
+
+    // It outlasts the next message and the next chat, until the person dismisses it.
+    get("new-chat-btn").click();
+    get("chat-form").requestSubmit();
+    const [copy, dismiss] = notice.querySelectorAll("button");
+    copy.click();
+    await settle();
+    assert.deepEqual(copied, [text]);
+    dismiss.focus();
+    dismiss.click();
+    assert.equal(get("unsent-messages").children.length, 0);
+    assert.equal(document.activeElement, get("chat-input"));
+  });
+}
+
+test("the message box gets the focus when Stop turns off", async (t) => {
+  const { document, emit, get } = await openDesktop(t, { list_sessions: list });
+  attach(emit);
+  emit(stream, event("message_start"));
+  get("chat-stop-btn").focus();
+  emit(stream, event("message_delta", { delta: "one", blocks: [] }));
+  assert.equal(document.activeElement.id, "chat-stop-btn", "Stop keeps the focus during a reply");
+  emit(stream, completed({ status: "interrupted" }));
+  assert.equal(get("chat-stop-btn").disabled, true);
+  assert.equal(document.activeElement.id, "chat-input");
+
+  get("new-chat-btn").focus();
+  emit(stream, event("message_start"));
+  emit(stream, completed());
+  assert.equal(document.activeElement.id, "new-chat-btn", "no other button loses the focus");
+});
+
+test("requesting a stop names the active chat and surfaces cancellation errors", async (t) => {
+  let stopped = false;
+  const { emit, get, calls } = await openDesktop(t, {
+    cancel_turn() {
+      if (stopped) throw new Error("already stopping");
+      stopped = true;
+      return { session_id: "current", cancelled: true };
+    },
+  });
+  attach(emit);
+  emit(stream, event("message_start"));
+  get("chat-stop-btn").click();
+  await settle();
+  assert.deepEqual(calls("cancel_turn"), [{ sessionId: "current" }]);
+  assert.equal(get("sr-live").textContent, "Stopping the reply.");
+  get("chat-stop-btn").click();
+  await settle();
+  assert.equal(get("chat-error").hidden, false);
+  assert.match(get("chat-error").textContent, /already stopping/);
+  emit(stream, { kind: "gateway_disconnected" });
+  assert.equal(get("chat-stop-btn").disabled, true);
+  assert.equal(get("chat-stream-badge").textContent, "Not connected");
+  assert.equal(get("chat-send-btn").disabled, true);
+});
+
+test("Ctrl+Enter and Command+Enter still send, and the hint names the keys", async (t) => {
+  const { calls, emit, get, key } = await openDesktop(t, {
+    send_message: () => ack, list_sessions: list,
+  });
+  attach(emit);
+  for (const options of [{ ctrlKey: true }, { metaKey: true }]) {
+    get("chat-input").value = "hello";
+    assert.equal(key("Enter", options, get("chat-input")), false);
+    await settle();
+  }
+  assert.equal(calls("send_message").length, 2);
+  assert.equal(
+    get("chat-hint").textContent.replace(/\s+/g, " ").trim(),
+    "To send, choose Send or press Enter. Shift+Enter starts a new line."
+  );
+});

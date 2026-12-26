@@ -20,6 +20,9 @@ pub struct Cli {
     /// Attach to an already-running persistent local gateway instead of spawning an owned one.
     #[arg(long)]
     pub attach_gateway: bool,
+    /// Use a private engine for this launch, ignoring the saved background choice.
+    #[arg(long, conflicts_with_all = ["attach_gateway", "gateway_url"])]
+    pub private_engine: bool,
     /// Optional loopback gateway URL (`127.0.0.1`, `[::1]`, or `localhost`).
     #[arg(long, value_name = "URL")]
     pub gateway_url: Option<String>,
@@ -144,9 +147,26 @@ mod tests {
             CliOutcome::Run(Cli {
                 exit_after_first_frame: true,
                 attach_gateway: true,
+                private_engine: false,
                 gateway_url: Some("ws://127.0.0.1:9120/ws".to_owned()),
             })
         );
+    }
+
+    #[test]
+    fn private_engine_conflicts_with_explicit_connections() {
+        for flags in [
+            &["--attach-gateway"][..],
+            &["--gateway-url", "ws://localhost:8123"][..],
+        ] {
+            let args = [&["reformed-desktop", "--private-engine"][..], flags].concat();
+            assert_eq!(
+                parse_from_args(&argv(&args))
+                    .expect_err("conflicting mode")
+                    .exit_code(),
+                2
+            );
+        }
     }
 
     #[test]

@@ -22,6 +22,28 @@ pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> Age
     bridge_offered_tools_with(tools, offered, hermes_tools::ToolOverrides::new())
 }
 
+/// [`bridge_offered_tools`] for a session its user can stop: an interrupt of `stop` ends the
+/// running calls and what they started, such as a terminal command.
+fn bridge_stoppable_tools(
+    tools: &ToolRegistry,
+    offered: &[ToolSchema],
+    stop: &InterruptController,
+) -> AgentToolRegistry {
+    let (registry, stop) = (tools.clone(), stop.clone());
+    bridge_offered_schemas(tools, offered, move |name, params| {
+        Ok(registry.dispatch_until(name, params, stop.interrupted()))
+    })
+}
+
+/// `config` with `model`, the one the session runs, so the tool list is planned
+/// for it: a flag, a fallback or `/model` can differ from the configured one.
+pub(crate) fn with_active_model(config: &GatewayConfig, model: &str) -> GatewayConfig {
+    GatewayConfig {
+        model: Some(model.to_string()),
+        ..config.clone()
+    }
+}
+
 /// The MCP tools a cron run's gateway may reach under `config`.
 fn cron_mcp_gateway_scope(config: &GatewayConfig) -> hermes_tools::mcp_gateway::McpGatewayScope {
     let config = config.clone();
@@ -50,7 +72,7 @@ pub fn bridge_tool_registry_for_cron(
             );
         }
     }
-    let offered = hermes_tool_planning::resolve_platform_tool_schemas(
+    let mut offered = hermes_tool_planning::resolve_platform_tool_schemas(
         config,
         "cron",
         &Arc::new(tools.clone()),
@@ -63,13 +85,12 @@ pub fn bridge_tool_registry_for_cron(
         .copied()
         .chain(crate::kanban::kanban_tool_names())
         .collect();
-    let mut bridged = bridge_tool_schemas(tools, &excluded, move |name, params| {
+    offered.retain(|schema| !excluded.contains(&schema.name.as_str()));
+    bridge_offered_schemas(tools, &offered, move |name, params| {
         Ok(weak
             .upgrade_for_call()?
             .dispatch_with(name, params, &overrides))
-    });
-    bridged.retain_offered(&offered);
-    bridged
+    })
 }
 
 /// Build a cron runner weakly bound to `tools` and scoped to the `"cron"`
@@ -107,7 +128,10 @@ fn build_cron_runner_with_optional_owner(
     ));
     let schemas_for_run = schemas.clone();
     let config_for_run = config.clone();
-    CronRunner::new(provider, schemas).with_planned_run_tools(move || {
+    let rule = CloudEscalationPolicy::from_config(config).unwrap_or(CloudEscalationPolicy::Never);
+    let runner = CronRunner::new(provider, schemas)
+        .with_provider_rule(CloudEscalationPolicy::effective(rule));
+    runner.with_planned_run_tools(move || {
         let _keep_owner_alive = &owner;
         let browser =
             hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);

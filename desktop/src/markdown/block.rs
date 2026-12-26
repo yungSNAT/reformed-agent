@@ -178,20 +178,22 @@ fn parse_table_row(line: &str) -> Vec<Vec<InlineNode>> {
 
 fn try_parse_list(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)> {
     if strip_unordered_marker(lines[idx]).is_some() {
-        return Some(collect_list(lines, idx, false, strip_unordered_marker));
+        return Some(collect_list(lines, idx, false, 1, strip_unordered_marker));
     }
-    if strip_ordered_marker(lines[idx]).is_some() {
-        return Some(collect_list(lines, idx, true, strip_ordered_marker));
-    }
-    None
+    let (start, _) = strip_ordered_marker(lines[idx])?;
+    Some(collect_list(lines, idx, true, start, |line| {
+        strip_ordered_marker(line).map(|(_, text)| text)
+    }))
 }
 
 fn collect_list(
     lines: &[&str],
     idx: usize,
     ordered: bool,
+    start: i32,
     stripper: fn(&str) -> Option<&str>,
 ) -> (MarkdownBlock, usize) {
+    let indent = |line: &str| line.find(|ch: char| !ch.is_whitespace());
     let mut items = Vec::new();
     let mut cursor = idx;
     while cursor < lines.len() {
@@ -200,8 +202,18 @@ fn collect_list(
         };
         items.push(parse_inline(item_text.trim()));
         cursor += 1;
+        // Steps inside a step have numbers of their own.
+        let same_level = |next: &&str| indent(next) == indent(lines[idx]);
+        if ordered && !lines.get(cursor).is_some_and(same_level) {
+            break;
+        }
     }
-    (MarkdownBlock::List { ordered, items }, cursor)
+    let block = MarkdownBlock::List {
+        ordered,
+        start,
+        items,
+    };
+    (block, cursor)
 }
 
 fn strip_unordered_marker(line: &str) -> Option<&str> {
@@ -211,16 +223,15 @@ fn strip_unordered_marker(line: &str) -> Option<&str> {
         .or_else(|| trimmed.strip_prefix("* "))
 }
 
-fn strip_ordered_marker(line: &str) -> Option<&str> {
+/// The number and the text of an ordered list item. A number too large for a list stays as text.
+fn strip_ordered_marker(line: &str) -> Option<(i32, &str)> {
     let trimmed = line.trim_start();
     let digits = trimmed
         .bytes()
         .take_while(|byte| byte.is_ascii_digit())
         .count();
-    if digits == 0 {
-        return None;
-    }
-    trimmed[digits..].strip_prefix(". ")
+    let (number, rest) = trimmed.split_at(digits);
+    Some((number.parse().ok()?, rest.strip_prefix(". ")?))
 }
 
 fn parse_paragraph(lines: &[&str], idx: usize) -> (MarkdownBlock, usize) {

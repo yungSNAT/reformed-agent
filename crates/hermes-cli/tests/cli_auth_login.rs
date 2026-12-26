@@ -72,6 +72,11 @@ async fn write_session(sandbox: &Path, folder: &str, file: &str, session: &str) 
 /// from the selected profile on every platform, never from the Windows profile folder.
 #[tokio::test]
 async fn login_imports_the_session_from_the_selected_home() {
+    check_login_home(false).await;
+    check_login_home(true).await;
+}
+
+async fn check_login_home(empty_home: bool) {
     let codex = (
         "openai-codex",
         [".codex", "auth.json"],
@@ -91,9 +96,12 @@ async fn login_imports_the_session_from_the_selected_home() {
     for (provider, [folder, file], session, label) in cases {
         let sandbox = tempfile::tempdir().expect("temporary CLI home");
         let path = write_session(sandbox.path(), folder, file, &session).await;
+        let mut cli = isolated_hermes(sandbox.path());
+        if empty_home {
+            cli.env("HOME", "");
+        }
         let output = output_within(
-            isolated_hermes(sandbox.path())
-                .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            cli.env("HTTPS_PROXY", "http://127.0.0.1:1")
                 .args(["auth", "login", provider]),
             30,
             "login",
@@ -144,11 +152,8 @@ async fn assert_pool_state(state_path: &Path, action: &str) {
     let saved: serde_json::Value =
         serde_json::from_slice(&tokio::fs::read(state_path).await.unwrap()).unwrap();
     if action == "add" {
-        assert_eq!(saved["providers"]["anthropic"]["access_token"], POOL_ACCESS);
-        assert_eq!(
-            saved["providers"]["anthropic"]["refresh_token"],
-            POOL_REFRESH
-        );
+        assert!(saved["providers"]["anthropic"]["access_token"] == POOL_ACCESS);
+        assert!(saved["providers"]["anthropic"]["refresh_token"] == POOL_REFRESH);
     } else if action == "remove" {
         assert!(saved["providers"].get("anthropic").is_none());
         assert!(saved.get("active_provider").is_none());
@@ -293,8 +298,8 @@ async fn qwen_login_and_pool_import_use_the_isolated_cli_state() {
         let saved: serde_json::Value =
             serde_json::from_slice(&tokio::fs::read(&state_path).await.unwrap()).unwrap();
         let state = &saved["providers"]["qwen-oauth"];
-        assert_eq!(state["access_token"], QWEN_ACCESS);
-        assert_eq!(state["refresh_token"], QWEN_REFRESH);
+        assert!(state["access_token"] == QWEN_ACCESS);
+        assert!(state["refresh_token"] == QWEN_REFRESH);
         assert_eq!(state["expiry_date"], expires);
     }
     let unchanged = tokio::fs::read_to_string(&source).await.unwrap();

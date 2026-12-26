@@ -8,13 +8,13 @@ fn trimmed_optional(value: Option<&str>) -> Option<String> {
 fn expand_home_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home);
+        if let Some(home) = paths::env_home_dir() {
+            return home;
         }
     }
     if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
+        if let Some(home) = paths::env_home_dir() {
+            return home.join(rest);
         }
     }
     PathBuf::from(trimmed)

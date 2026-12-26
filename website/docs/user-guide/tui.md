@@ -6,37 +6,28 @@ description: "Launch the modern terminal UI for Hermes — mouse-friendly, rich 
 
 # TUI
 
-The TUI is the modern front-end for Hermes — a terminal UI backed by the same Python runtime as the [Classic CLI](cli.md). Same agent, same sessions, same slash commands; a cleaner, more responsive surface for interacting with them.
-
-It's the recommended way to run Hermes interactively.
+The TUI is the modern front-end for Hermes — a terminal UI that works alongside the [Classic CLI](cli.md). Same agent, same sessions, same slash commands; a cleaner, more responsive surface for interacting with them.
 
 ## Launch
 
-```bash
-# Launch the TUI
-hermes --tui
-
-# Resume the latest TUI session (falls back to the latest classic session)
-hermes --tui -c
-hermes --tui --continue
-
-# Resume a specific session by ID or title
-hermes --tui -r 20260409_000000_aa11bb
-hermes --tui --resume "my t0p session"
-
-# Run source directly — skips the prebuild step (for TUI contributors)
-hermes --tui --dev
-```
-
-You can also enable it via env var:
+The TUI runs from a checkout of the repository. Build its gateway once, from the repository root:
 
 ```bash
-export HERMES_TUI=1
-hermes          # now uses the TUI
-hermes chat     # same
+cargo build --release -p hermes-desktop-gateway
 ```
 
-The classic CLI remains available as the default. Anything documented in [CLI Interface](cli.md) — slash commands, quick commands, skill preloading, personalities, multi-line input, interrupts — works in the TUI identically.
+Then install the dependencies and start it:
+
+```bash
+cd ui-tui
+npm install
+npm run build --prefix packages/hermes-ink
+npm start
+```
+
+If the gateway binary is somewhere else, set `HERMES_TUI_GATEWAY_BIN` to its absolute path.
+
+The `hermes` command starts the [Classic CLI](cli.md), not the TUI.
 
 ## Why the TUI
 
@@ -48,25 +39,12 @@ The classic CLI remains available as the default. Anything documented in [CLI In
 - **Alternate-screen rendering** — differential updates mean no flicker when streaming, no scrollback clutter after you quit.
 - **Composer affordances** — inline paste-collapse for long snippets, `Cmd+V` / `Ctrl+V` text paste with clipboard-image fallback, bracketed-paste safety, and image/file-path attachment normalization.
 
-Same [skins](features/skins.md) and [personalities](features/personality.md) apply. Switch mid-session with `/skin ares`, `/personality pirate`, and the UI repaints live. See [Skins & Themes](features/skins.md) for the full list of customizable keys and which ones apply to classic vs TUI — the TUI honors the banner palette, UI colors, prompt glyph/color, session display, completion menu, selection bg, `tool_prefix`, and `help_header`.
+The same [personalities](features/personality.md) apply. Switch mid-session with `/personality pirate`. The CLI's [skins](features/skins.md) do not apply: this TUI has its own dark and light colours (see [Light-terminal detection](#light-terminal-detection)).
 
 ## Requirements
 
-- **Node.js** ≥ 20 — the TUI runs as a subprocess launched from the Python CLI. `hermes doctor` verifies this.
-- **TTY** — like the classic CLI, piping stdin or running in non-interactive environments falls back to single-query mode.
-
-On first launch Hermes installs the TUI's Node dependencies into `ui-tui/node_modules` (one-time, a few seconds). Subsequent launches are fast. If you pull a new Hermes version, the TUI bundle is rebuilt automatically when sources are newer than the dist.
-
-### External prebuild
-
-Distributions that ship a prebuilt bundle (Nix, system packages) can point Hermes at it:
-
-```bash
-export HERMES_TUI_DIR=/path/to/prebuilt/ui-tui
-hermes --tui
-```
-
-The directory must contain `dist/entry.js` and an up-to-date `node_modules`.
+- **Node.js**: the TUI is a Node program.
+- **TTY**: the TUI does not start when stdin is piped or the environment is non-interactive.
 
 ## Keybindings
 
@@ -88,11 +66,11 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 | `/help` | Overlay with categorized commands, arrow-key navigable |
 | `/sessions` | Modal session picker — preview, title, token totals, resume inline |
 | `/model` | Modal model picker grouped by provider, with cost hints |
-| `/skin` | Live preview — theme change applies as you browse |
+| `/skin` | Shows the `display.skin` value. It does not change the colours |
 | `/details` | Toggle verbose tool-call details (global or per-section) |
 | `/usage` | Rich token / cost / context panel |
 | `/agents` (alias `/tasks`) | Observability overlay — live subagent tree with kill/pause controls, per-branch cost / token / file rollups, turn-by-turn history |
-| `/reload` | Re-reads `~/.hermes/.env` into the running TUI process so newly added API keys take effect without a restart |
+| `/reload` | Re-reads `~/.reformed-agent/.env` into the running TUI process so newly added API keys take effect without a restart. `/reload skills` rescans installed skills. The built-in gateway cannot refresh MCP tools, so `/reload mcp` says that nothing was reloaded |
 | `/mouse` | Toggle mouse tracking on/off at runtime (also persists to `display.mouse_tracking` in `config.yaml`) |
 
 Every other slash command (including installed skills, quick commands, and personality toggles) works identically to the classic CLI. See [Slash Commands Reference](../reference/slash-commands.md).
@@ -105,17 +83,27 @@ This is always-on — nothing to configure. Classic CLI keeps the raw TeX.
 
 ## Light-terminal detection
 
-The TUI auto-detects light terminals and swaps to the light theme accordingly. Detection works in three layers:
+The TypeScript TUI uses the first recognised setting in this list.
 
-1. `HERMES_TUI_THEME` env var — highest priority. Values: `light`, `dark`, or a raw 6-char background hex (e.g. `ffffff`, `1a1a2e`).
-2. `COLORFGBG` env var — the classic "what's my background color?" hint used by xterm-derived terminals.
-3. Terminal background probe via OSC 11 — works on modern terminals (Ghostty, Warp, iTerm2, WezTerm, Kitty) that don't set `COLORFGBG`.
+1. `HERMES_TUI_LIGHT` accepts `1`, `true`, `yes` or `on` for light and `0`, `false`, `no` or `off` for dark.
+2. `HERMES_TUI_THEME` accepts `light` or `dark`.
+3. `HERMES_TUI_BACKGROUND` estimates brightness from a 3 or 6 digit hexadecimal background hint. The leading `#` is optional.
+4. The last field of `COLORFGBG` selects light for ANSI slots 7 and 15 and dark for the other slots from 0 to 15.
+5. The default is light for `TERM_PROGRAM=Apple_Terminal` and dark otherwise.
 
-If you want the light theme permanently regardless of terminal:
+To force a light theme in the current shell, run
 
 ```bash
-export HERMES_TUI_THEME=light
+export HERMES_TUI_LIGHT=1
 ```
+
+## Native tab status
+
+Set `HERMES_TUI_TAB_STATUS=1` before launching the native Rust TUI to show an activity dot and a short label in terminals that support OSC 21337. The label changes between `Idle`, `Working…` and `Waiting`. It never includes prompt text. Closing the TUI clears the indicator.
+
+The tab shows `Waiting` when a question needs an answer. Opening a menu leaves the current activity label in place.
+
+Set `HERMES_TUI_TAB_STATUS=0` to opt out. If the variable is unset, only sessions with `USER_TYPE=ant` opt in. A non-empty `NO_COLOR` value suppresses the indicator even when enabled.
 
 ## Busy indicator styles
 
@@ -130,15 +118,18 @@ Or in-session: `/indicator emoji` (etc.). Styles ship with matched glyph widths 
 
 ## Auto-resume
 
-By default, `hermes --tui` starts a fresh session each launch. To re-attach to the most recent TUI session automatically (useful when your terminal or SSH connection drops unexpectedly), opt in:
+By default, the TUI starts a fresh session each launch. To resume your most recent conversation instead, set this in `~/.reformed-agent/config.yaml`:
 
-```bash
-export HERMES_TUI_RESUME=1          # most-recent TUI session
-# or:
-export HERMES_TUI_RESUME=<session-id>   # specific session
+```yaml
+display:
+  tui_auto_resume_recent: true
 ```
 
-Unset the variable or pass `--resume <id>` explicitly to override on a per-launch basis.
+To resume a specific session, give its ID when you start the TUI. The ID takes priority over the setting above.
+
+```bash
+HERMES_TUI_RESUME=<session-id> npm start
+```
 
 ## Status line
 
@@ -150,9 +141,7 @@ The TUI's status line tracks agent state in real time:
 | `ready` | Agent is idle, accepting input. |
 | `thinking…` / `running…` | Agent is reasoning or running a tool. |
 | `interrupted` | Current turn was cancelled; press Enter to send again. |
-| `forging session…` / `resuming…` | Initial connect or `--resume` handshake. |
-
-The per-skin status-bar colors and thresholds are shared with the classic CLI — see [Skins](features/skins.md) for customization.
+| `forging session…` / `resuming…` | Connecting, or resuming a session. |
 
 The status line also shows:
 
@@ -161,13 +150,12 @@ The status line also shows:
 
 ## Configuration
 
-The TUI respects all standard Hermes config: `~/.hermes/config.yaml`, profiles, personalities, skins, quick commands, credential pools, memory providers, tool/skill enablement. No TUI-specific config file exists.
+The TUI respects all standard Hermes config: `~/.reformed-agent/config.yaml`, profiles, personalities, quick commands, credential pools, memory providers, tool/skill enablement. No TUI-specific config file exists.
 
 A handful of keys tune the TUI surface specifically:
 
 ```yaml
 display:
-  skin: default              # any built-in or custom skin
   personality: helpful
   details_mode: collapsed    # hidden | collapsed | expanded — global accordion default
   sections:                  # optional: per-section overrides (any subset)
@@ -211,20 +199,14 @@ existing configs keep working unchanged.
 
 ## Sessions
 
-Sessions are shared between the TUI and the classic CLI — both write to the same `~/.hermes/state.db`. You can start a session in one, resume in the other. The session picker surfaces sessions from both sources, with a source tag.
+Sessions are shared between the TUI and the classic CLI — both write to the same `~/.reformed-agent/sessions.db`. You can start a session in one, resume in the other. The session picker surfaces sessions from both sources, with a source tag.
 
 See [Sessions](sessions.md) for lifecycle, search, compression, and export.
-
-## Reverting to the classic CLI
-
-Launching `hermes` (without `--tui`) stays on the classic CLI. To make a machine prefer the TUI, set `HERMES_TUI=1` in your shell profile. To go back, unset it.
-
-If the TUI fails to launch (no Node, missing bundle, TTY issue), Hermes prints a diagnostic and falls back — rather than leaving you stuck.
 
 ## See also
 
 - [CLI Interface](cli.md) — full slash command and keybinding reference (shared)
 - [Sessions](sessions.md) — resume, branch, and history
-- [Skins & Themes](features/skins.md) — theme the banner, status bar, and overlays
+- [Skins & Themes](features/skins.md) — terminal colours for the CLI
 - [Voice Mode](features/voice-mode.md) — works in both interfaces
 - [Configuration](configuration.md) — all config keys

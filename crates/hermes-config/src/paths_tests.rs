@@ -100,6 +100,51 @@ fn the_profile_uses_userprofile_when_home_is_absent() {
 }
 
 #[test]
+fn account_files_resolve_under_the_selected_home() {
+    with_clean_home(|user_home| {
+        assert_eq!(account_home_dir().as_deref(), Some(user_home));
+        std::env::remove_var("HOME");
+        std::env::set_var("USERPROFILE", user_home);
+        assert_eq!(account_home_dir().as_deref(), Some(user_home));
+        std::env::set_var("HOME", "");
+        assert_eq!(account_home_dir().as_deref(), Some(user_home));
+        std::env::remove_var("USERPROFILE");
+        assert_eq!(account_home_dir(), dirs::home_dir());
+    });
+}
+
+#[test]
+fn account_homes_add_the_profile_folder_when_it_is_another_one() {
+    with_clean_home(|user_home| {
+        let homes = account_home_dirs();
+        assert_eq!(homes[0], user_home);
+        // Outside Windows the OS profile is `HOME` itself.
+        assert_eq!(homes.len(), if cfg!(windows) { 2 } else { 1 });
+
+        std::env::remove_var("HOME");
+        std::env::set_var("USERPROFILE", user_home);
+        let mut expected = vec![user_home.to_path_buf()];
+        expected.extend(dirs::home_dir());
+        assert_eq!(account_home_dirs(), expected);
+    });
+}
+
+#[test]
+fn an_account_file_is_found_in_the_profile_folder_until_the_selected_home_has_one() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let homes = ["selected", "profile"].map(|name| tmp.path().join(name));
+    for relative in [".aws/credentials", ".codex"] {
+        let [selected, profile] = homes.each_ref().map(|home| home.join(relative));
+        assert_eq!(account_file(&homes, relative).as_ref(), Some(&selected));
+        std::fs::create_dir_all(&profile).expect("profile file");
+        assert_eq!(account_file(&homes, relative).as_ref(), Some(&profile));
+        std::fs::create_dir_all(&selected).expect("selected file");
+        assert_eq!(account_file(&homes, relative).as_ref(), Some(&selected));
+    }
+    assert_eq!(account_file(&[], ".codex"), None);
+}
+
+#[test]
 fn an_unconfigured_default_needs_a_choice_until_a_profile_is_selected() {
     with_clean_home(|user_home| {
         assert!(needs_profile_choice());
@@ -305,6 +350,56 @@ fn a_profile_choice_names_the_earlier_home_when_it_exists() {
             )),
             "{message}"
         );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_settings_do_not_switch_to_the_earlier_profile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    with_clean_home(|user_home| {
+        let own = user_home.join(DEFAULT_HOME_DIR);
+        with_data(&own);
+        with_data(&user_home.join(EARLIER_HOME_DIR));
+        let permissions = own.metadata().unwrap().permissions();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let probe = own.join("config.yaml").symlink_metadata();
+        let selected = select_home_at_start();
+        std::fs::set_permissions(&own, permissions).unwrap();
+
+        // A privileged test process can still read its own fixture.
+        if let Err(error) = probe {
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        selected.unwrap();
+        assert_eq!(hermes_home(), own);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_lookup_error_does_not_adopt_another_home() {
+    with_clean_home(|user_home| {
+        let own = user_home.join(DEFAULT_HOME_DIR);
+        std::os::unix::fs::symlink(&own, &own).unwrap();
+        with_data(&user_home.join(EARLIER_HOME_DIR));
+        let error = select_home_at_start().unwrap_err();
+        assert!(error.contains("config.yaml"), "{error}");
+        assert_eq!(hermes_home(), own);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_settings_entry_prevents_silent_profile_switches() {
+    with_clean_home(|user_home| {
+        let own = user_home.join(DEFAULT_HOME_DIR);
+        std::fs::create_dir(&own).unwrap();
+        std::os::unix::fs::symlink("missing", own.join("config.yaml")).unwrap();
+        with_data(&user_home.join(EARLIER_HOME_DIR));
+        select_home_at_start().unwrap();
+        assert_eq!(hermes_home(), own);
     });
 }
 

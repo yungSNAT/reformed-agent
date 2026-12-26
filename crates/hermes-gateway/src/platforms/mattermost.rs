@@ -16,6 +16,7 @@ use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter, SendM
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::platforms::helpers::download_media_url;
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 #[cfg(test)]
 use std::future::Future;
@@ -148,7 +149,7 @@ impl MattermostAdapter {
             .await
             .map_err(|e| MattermostPostFailure {
                 status: None,
-                body: format!("Mattermost send failed: {e}"),
+                body: describe_lost_reply("Mattermost send failed", e),
             })?;
 
         if !resp.status().is_success() {
@@ -162,7 +163,7 @@ impl MattermostAdapter {
 
         let result: serde_json::Value = resp.json().await.map_err(|e| MattermostPostFailure {
             status: None,
-            body: format!("Mattermost parse failed: {e}"),
+            body: describe_lost_reply("Mattermost parse failed", e),
         })?;
         Ok(result
             .get("id")
@@ -800,6 +801,7 @@ impl PlatformAdapter for MattermostAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -824,6 +826,7 @@ impl PlatformAdapter for MattermostAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn test_adapter() -> MattermostAdapter {
@@ -1024,6 +1027,35 @@ mod tests {
             local.websocket_url(),
             "ws://127.0.0.1:8065/api/v4/websocket"
         );
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let path = "/api/v4/posts";
+        check_link_fallback(path, path, |server_url, proxy| {
+            MattermostAdapter::new(MattermostConfig {
+                server_url,
+                proxy,
+                ..test_adapter().config
+            })
+            .unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_post_whose_reply_cannot_be_read_may_have_arrived() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::path("/api/v4/posts"))
+            .respond_with(wiremock::ResponseTemplate::new(201).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let mut adapter = test_adapter();
+        adapter.config.server_url = server.uri();
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        let error = adapter.send_text("channel7", "Hello").await.unwrap_err();
+        assert!(may_have_arrived(&error), "{error}");
+        assert!(error.to_string().contains("Mattermost parse failed: "));
     }
 
     #[tokio::test]

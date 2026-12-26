@@ -1192,6 +1192,172 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn minimax_without_a_saved_address_chats_at_the_documented_host() {
+        // The local-only policy names the address a chat would use and sends nothing.
+        let built = {
+            let _guard = env_test_lock();
+            let env_vars = ["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"];
+            let _env = EnvSnapshot::capture(&env_vars);
+            for env_var in env_vars {
+                std::env::remove_var(env_var);
+            }
+            [
+                ("minimax", "'https://api.minimax.io'"),
+                ("mini-max", "'https://api.minimax.io'"),
+                ("minimax-cn", "'https://api.minimaxi.com'"),
+                ("minimax_cn", "'https://api.minimaxi.com'"),
+                ("minimax-china", "'https://api.minimaxi.com'"),
+                ("minimax-oauth", "'https://api.minimax.io'"),
+                ("minimax_oauth", "'https://api.minimax.io'"),
+            ]
+            .map(|(provider, host)| {
+                let built = build_provider_with_policy(
+                    &GatewayConfig::default(),
+                    &format!("{provider}:MiniMax-M3"),
+                    None,
+                    CloudEscalationPolicy::Never,
+                );
+                (built, host)
+            })
+        };
+        for (built, host) in built {
+            let err = built
+                .chat_completion(&[], &[], None, None, None, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(host), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_minimax_name_reads_only_its_own_services_key() {
+        let _guard = env_test_lock();
+        let env_vars = ["MINIMAX_API_KEY", "MINIMAX_CN_API_KEY"];
+        let _env = EnvSnapshot::capture(&env_vars);
+        for env_var in env_vars {
+            std::env::remove_var(env_var);
+        }
+        let mut config = GatewayConfig::default();
+        let entry = LlmProviderConfig {
+            api_key: Some("fixture-only".into()),
+            ..Default::default()
+        };
+        config
+            .llm_providers
+            .insert("mini-max".into(), entry.clone());
+        config.llm_providers.insert("minimax".into(), entry);
+        let source = |config: &GatewayConfig, model: &str| {
+            provider_runtime_diagnostic(config, model).api_key_source
+        };
+        assert_eq!(source(&config, "minimax-cn:MiniMax-M3"), None);
+
+        // The global entry's key comes before a lone China variable.
+        config.llm_providers.remove("minimax");
+        std::env::set_var("MINIMAX_CN_API_KEY", "china-fixture");
+        assert_eq!(
+            source(&config, "minimax:MiniMax-M3").as_deref(),
+            Some("config.api_key")
+        );
+    }
+
+    #[test]
+    fn minimax_oauth_uses_its_own_entry_at_the_documented_address() {
+        let _guard = env_test_lock();
+        // These two variables belong to `minimax`.
+        let _env = EnvSnapshot::capture(&["MINIMAX_API_KEY", "MINIMAX_BASE_URL"]);
+        std::env::set_var("MINIMAX_API_KEY", "global-variable");
+        std::env::set_var("MINIMAX_BASE_URL", "https://global-variable.example/v1");
+        for (saved, asked, source) in [
+            ("minimax-oauth", "minimax-oauth", Some("config.api_key")),
+            ("minimax-oauth", "minimax_oauth", Some("config.api_key")),
+            ("minimax_oauth", "minimax-oauth", Some("config.api_key")),
+            ("minimax", "minimax-oauth", None),
+        ] {
+            let mut config = GatewayConfig::default();
+            let entry = LlmProviderConfig {
+                api_key: Some("fixture-only".into()),
+                ..Default::default()
+            };
+            config.llm_providers.insert(saved.into(), entry);
+            let shown = provider_runtime_diagnostic(&config, &format!("{asked}:MiniMax-M3"));
+            assert_eq!(
+                shown.base_url.as_deref(),
+                Some(provider_profiles::MINIMAX_BASE_URL),
+                "{asked} with {saved}"
+            );
+            assert_eq!(
+                shown.api_key_source.as_deref(),
+                source,
+                "{asked} with {saved}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn minimax_china_never_uses_the_global_address() {
+        // The local-only policy names the address a chat would use and sends nothing.
+        let global = ("minimax", "https://global.example/anthropic");
+        let own = "https://own.example/anthropic";
+        let mut chats = Vec::new();
+        {
+            let _guard = env_test_lock();
+            let _env = EnvSnapshot::capture(&["MINIMAX_BASE_URL", "MINIMAX_CN_BASE_URL"]);
+            std::env::set_var("MINIMAX_BASE_URL", "https://global-variable.example/v1");
+            for (entries, variable, host) in [
+                (vec![global], None, "'https://api.minimaxi.com'"),
+                (
+                    vec![global],
+                    Some("https://variable.example/v1"),
+                    "'https://variable.example'",
+                ),
+                (
+                    vec![global, ("minimax-cn", own)],
+                    None,
+                    "'https://own.example'",
+                ),
+                (
+                    vec![global, ("minimax_cn", own)],
+                    None,
+                    "'https://own.example'",
+                ),
+            ] {
+                match variable {
+                    Some(url) => std::env::set_var("MINIMAX_CN_BASE_URL", url),
+                    None => std::env::remove_var("MINIMAX_CN_BASE_URL"),
+                }
+                let mut config = GatewayConfig::default();
+                for (name, address) in entries {
+                    let entry = LlmProviderConfig {
+                        api_key: Some("fixture-only".into()),
+                        base_url: Some(address.into()),
+                        ..Default::default()
+                    };
+                    config.llm_providers.insert(name.into(), entry);
+                }
+                for provider in ["minimax-cn", "minimax_cn", "minimax-china"] {
+                    let model = format!("{provider}:MiniMax-M3");
+                    let shown = provider_runtime_diagnostic(&config, &model).base_url;
+                    assert!(shown.is_some_and(|url| url.starts_with(host.trim_matches('\''))));
+                    let policy = CloudEscalationPolicy::Never;
+                    chats.push((
+                        build_provider_with_policy(&config, &model, None, policy),
+                        host,
+                    ));
+                }
+            }
+        }
+        for (built, host) in chats {
+            let err = built
+                .chat_completion(&[], &[], None, None, None, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(host), "{err}");
+        }
+    }
+
     #[test]
     fn provider_default_base_url_supports_upstream_aliases() {
         assert_eq!(
@@ -1823,9 +1989,14 @@ mod tests {
         }
 
         // Network error (closed loopback port)
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
-        let port = listener.local_addr().expect("addr").port();
-        drop(listener);
+        let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+        reserved
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
+        let port = reserved.local_addr().expect("addr").port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
+        drop(reserved);
         let net_res = verify_api_key(&ApiKeyVerificationRequest {
             provider: "openai".to_string(),
             api_key: secret.to_string(),

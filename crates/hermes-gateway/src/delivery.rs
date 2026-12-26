@@ -18,6 +18,7 @@ use tracing::{debug, error, info, warn};
 use crate::media::validate_media_delivery_path;
 use hermes_core::errors::{GatewayError, SendErrorKind};
 use hermes_core::traits::{PlatformAdapter, SendMessageOptions};
+use hermes_cron::DeliverTarget;
 
 /// Cap before gateway-level truncation for adapters that cannot split long text.
 pub(crate) const MAX_PLATFORM_OUTPUT: usize = 4000;
@@ -462,7 +463,9 @@ impl DeliveryTarget {
                 return Self::local();
             }
 
-            let mut parts = rest.splitn(2, ':');
+            // IRC has no threads, and a channel name can contain ':'.
+            let limit = if platform == "irc" { 1 } else { 2 };
+            let mut parts = rest.splitn(limit, ':');
             let chat_id = parts.next().map(str::trim).filter(|s| !s.is_empty());
             let thread_id = parts.next().map(str::trim).filter(|s| !s.is_empty());
 
@@ -517,29 +520,9 @@ fn normalize_platform(name: &str) -> String {
 fn is_known_platform(name: &str) -> bool {
     matches!(
         name,
-        "local"
-            | "telegram"
-            | "discord"
-            | "slack"
-            | "whatsapp"
-            | "signal"
-            | "matrix"
-            | "mattermost"
-            | "dingtalk"
-            | "feishu"
-            | "wecom"
-            | "wecom_callback"
-            | "weixin"
-            | "qqbot"
-            | "qq"
-            | "bluebubbles"
-            | "email"
-            | "sms"
-            | "homeassistant"
-            | "ntfy"
-            | "api_server"
-            | "webhook"
-    )
+        "wecom_callback" | "qqbot" | "qq" | "api_server" | "webhook"
+    ) || DeliverTarget::from_name(name)
+        .is_some_and(|target| !matches!(target, DeliverTarget::Origin | DeliverTarget::Inbox))
 }
 
 /// Parse a target string into a `DeliveryTarget`.
@@ -1194,6 +1177,26 @@ mod tests {
         assert_eq!(discord.platform, "discord");
         assert_eq!(discord.chat_id, None);
         assert!(!discord.is_explicit);
+
+        let thread = "spaces/A/threads/T";
+        for (raw, platform, chat_id, thread_id) in [
+            ("line:U1", "line", "U1", None),
+            ("qqbot:room", "qqbot", "room", None),
+            ("google_chat:spaces/A", "google_chat", "spaces/A", None),
+            (
+                "google_chat:spaces/A:spaces/A/threads/T",
+                "google_chat",
+                "spaces/A",
+                Some(thread),
+            ),
+            ("whatsapp-cloud:+614", "whatsapp_cloud", "+614", None),
+            ("irc:#agents:ops", "irc", "#agents:ops", None),
+        ] {
+            let target = parse_target(raw);
+            assert_eq!(target.platform, platform);
+            assert_eq!(target.chat_id.as_deref(), Some(chat_id));
+            assert_eq!(target.thread_id.as_deref(), thread_id);
+        }
     }
 
     #[test]
@@ -1232,6 +1235,7 @@ mod tests {
     fn test_parse_target_fallback() {
         assert_eq!(parse_target("unknown").platform, "local");
         assert_eq!(parse_target("unknown:123").platform, "local");
+        assert_eq!(parse_target("inbox").platform, "local");
     }
 
     #[test]

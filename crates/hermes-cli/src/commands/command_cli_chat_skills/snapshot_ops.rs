@@ -15,10 +15,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::checklist::sanitize_display_text;
 use flate2::read::GzDecoder;
 use hermes_core::AgentError;
+use hermes_skills::{revoked_install, revoked_repo_refusal};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+use super::{normalize_install_path, read_skills_hub_lock, write_skills_hub_lock};
 
 const MAX_SNAPSHOT_ENTRIES: usize = 2_000;
 const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
@@ -141,7 +145,7 @@ fn is_windows_reserved_name(seg: &str) -> bool {
         && upper.as_bytes()[3].is_ascii_digit())
 }
 
-fn is_safe_segment(seg: &str) -> bool {
+pub(super) fn is_safe_segment(seg: &str) -> bool {
     let has_bad_char = seg.chars().any(|c| {
         c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
     });
@@ -452,6 +456,7 @@ fn commit_staged_snapshot(
     stage_root: &Path,
     skills_dir: &Path,
     staged: &StagedSnapshot,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), AgentError> {
     verify_staged_destinations(skills_dir, staged)?;
     let backups =
@@ -469,23 +474,63 @@ fn commit_staged_snapshot(
                 ensure_real_dir_chain(skills_dir, parent, &mut record_dir)?;
             }
             let destination = skills_dir.join(rel_file);
+            let mut moved = false;
             // Preserve the relative name so a failed rollback leaves usable backups.
             let backup = if destination.try_exists()? {
                 if let Some(parent) = parent {
                     ensure_real_dir_chain(backups.path(), parent, |_| {})?;
                 }
                 let path = backups.path().join(rel_file);
-                fs::hard_link(&destination, &path)?;
+                if link(&destination, &path).is_err() {
+                    // A copy would lose the original file's identity on rollback.
+                    fs::rename(&destination, &path)?;
+                    moved = true;
+                }
                 Some(path)
             } else {
                 None
             };
-            fs::rename(stage_root.join(rel_file), &destination)?;
-            published.push((destination, backup));
+            let result = fs::rename(stage_root.join(rel_file), &destination);
+            if moved || result.is_ok() {
+                published.push((destination, backup));
+            }
+            result?;
         }
         Ok(())
     })();
     publish.map_err(|error| rollback_snapshot(error, backups, published, created))
+}
+
+/// Refuses an archive whose install record names a revoked repository, and keeps the local records the
+/// archive does not replace, so that skills already installed stay tied to their repositories.
+fn check_staged_install_record(stage_root: &Path, skills_dir: &Path) -> Result<(), AgentError> {
+    if !stage_root.join(".hub").join("lock.json").is_file() {
+        return Ok(());
+    }
+    let mut staged = read_skills_hub_lock(stage_root)?;
+    for entry in &mut staged.installed {
+        entry.install_path = normalize_install_path(skills_dir, &entry.install_path, &entry.name);
+        if let Some(repo) = revoked_install(&entry.source, &entry.identifier, &entry.metadata) {
+            return Err(AgentError::Config(format!(
+                "Nothing was imported, because the archive holds the revoked skill '{}'. {}",
+                sanitize_display_text(&entry.name).replace(['\n', '\t'], " "),
+                revoked_repo_refusal(repo)
+            )));
+        }
+    }
+    let mut kept = read_skills_hub_lock(skills_dir)?.installed;
+    kept.retain(|local| {
+        // The import adds to a folder without emptying it, so a revoked skill's files can remain.
+        let revoked = revoked_install(&local.source, &local.identifier, &local.metadata).is_some()
+            && !matches!(skills_dir.join(&local.install_path).try_exists(), Ok(false));
+        let mut imported = staged.installed.iter();
+        revoked || !imported.any(|entry| entry.install_path == local.install_path)
+    });
+    if kept.is_empty() {
+        return Ok(());
+    }
+    staged.installed.extend(kept);
+    write_skills_hub_lock(stage_root, &staged)
 }
 
 pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), AgentError> {
@@ -496,7 +541,10 @@ pub(super) fn import_snapshot(skills_dir: &Path, input: &Path) -> Result<(), Age
         .map_err(extract_err)
         .and_then(|stage| {
             let staged = extract_into_stage(tar_gz, stage.path())?;
-            commit_staged_snapshot(stage.path(), skills_dir, &staged)
+            check_staged_install_record(stage.path(), skills_dir)?;
+            commit_staged_snapshot(stage.path(), skills_dir, &staged, |from, to| {
+                fs::hard_link(from, to)
+            })
         });
     if result.is_err() && created_root {
         let _ = fs::remove_dir(skills_dir);

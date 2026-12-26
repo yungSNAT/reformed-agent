@@ -388,6 +388,208 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
     assert_eq!(errors[0].error, results[0].content);
 }
 
+/// A stop ends the batch: a call that has not started never runs.
+#[tokio::test]
+async fn a_stop_skips_the_calls_that_have_not_started() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "fixture_stop",
+        ToolSchema::new("fixture_stop", "Test tool", JsonSchema::new("object")),
+        Arc::new(move |_args| {
+            stop.interrupt(None);
+            Ok("ran".into())
+        }),
+    );
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::with_interrupt(
+        config,
+        Arc::new(registry),
+        Arc::new(DummyProvider),
+        interrupt,
+    );
+    let calls = ["first", "second"].map(|id| ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: "fixture_stop".into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    });
+    let mut errors = Vec::new();
+    let results = agent
+        .execute_tool_calls(
+            &calls,
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    let results: Vec<_> = results
+        .iter()
+        .map(|r| (r.tool_call_id.as_str(), r.is_error, r.content.as_str()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("first", false, "ran"),
+            ("second", true, "Not run: this turn was stopped first."),
+        ]
+    );
+    assert!(errors.is_empty());
+
+    // The turn is still stopped, so no subagent starts either.
+    let orchestrator = crate::sub_agent_orchestrator::SubAgentOrchestrator::from_parent(
+        &agent,
+        home.path().to_path_buf(),
+    );
+    let agent = agent.with_sub_agent_orchestrator(Arc::new(orchestrator));
+    let delegate = ToolCall {
+        id: "delegate".into(),
+        function: hermes_core::FunctionCall {
+            name: "delegate_task".into(),
+            arguments: r#"{"task":"Summarise the timetable","background":true}"#.into(),
+        },
+        extra_content: None,
+    };
+    let results = agent
+        .execute_tool_calls(
+            &[delegate],
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].content, "Not run: this turn was stopped first.");
+    assert!(errors.is_empty());
+}
+
+/// Asks for `calls`, or stops the run and never answers when there are none.
+struct StopProvider {
+    stop: crate::interrupt::InterruptController,
+    calls: Vec<ToolCall>,
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for StopProvider {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        if self.calls.is_empty() {
+            self.stop.interrupt(None);
+            return std::future::pending().await;
+        }
+        Ok(hermes_core::LlmResponse {
+            message: Message::assistant_with_tool_calls(None, self.calls.clone()),
+            usage: None,
+            model: "dummy".into(),
+            finish_reason: Some("tool_calls".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        futures::stream::empty().boxed()
+    }
+}
+
+/// Runs a turn whose tool stops it.
+async fn stopped_run(calls: Vec<ToolCall>) -> AgentResult {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "fixture_stop",
+        ToolSchema::new("fixture_stop", "Test tool", JsonSchema::new("object")),
+        Arc::new(move |_args| {
+            stop.interrupt(None);
+            Ok("ran".into())
+        }),
+    );
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let _home = isolate_route_learning_home(&mut config);
+    let provider = Arc::new(StopProvider {
+        stop: interrupt.clone(),
+        calls,
+    });
+    let agent = AgentLoop::with_interrupt(config, Arc::new(registry), provider, interrupt.clone());
+    let run = agent.run(vec![Message::user("Check the timetable")], None);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(30), run)
+        .await
+        .expect("the stop ends the run")
+        .expect("run");
+    assert!(result.interrupted);
+    assert!(!interrupt.is_interrupted(), "the next turn can run");
+    result
+}
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_the_model() {
+    let result = stopped_run(Vec::new()).await;
+    assert!(result.messages.iter().all(|m| m.role != MessageRole::Tool));
+}
+
+/// More calls than can run at once, so that the stop skips enough to pass the rollback threshold.
+#[tokio::test]
+async fn a_stop_keeps_the_results_of_the_calls_that_ran() {
+    let calls: Vec<_> = (0..100)
+        .map(|n| ToolCall {
+            id: format!("call-{n}"),
+            function: hermes_core::FunctionCall {
+                name: "fixture_stop".into(),
+                arguments: format!(r#"{{"n":{n}}}"#),
+            },
+            extra_content: None,
+        })
+        .collect();
+    let result = stopped_run(calls).await;
+    let results: Vec<_> = result
+        .messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Tool)
+        .filter_map(|m| m.content.as_deref())
+        .collect();
+    assert_eq!(results.len(), 100, "every call has a result");
+    let skipped = results.iter().filter(|c| c.contains("Not run")).count();
+    assert!((3..100).contains(&skipped), "{skipped} skipped");
+}
+
 /// The kanban tools refuse every call below the top level, so a delegated
 /// child is not offered them, inherited from its parent or not.
 #[test]
@@ -418,4 +620,389 @@ fn a_delegated_child_is_not_offered_the_kanban_tools() {
     let child = parent.with_delegate_depth(1);
     assert_eq!(offered(&child, None), ["read_file"]);
     assert_eq!(offered(&child, Some(inherited)), ["read_file"]);
+}
+
+/// Ends an [`InlineReasoningFixture`] reply that stops at the output limit. It is not sent.
+const CUT: &str = "[cut]";
+
+/// An agent on a real provider whose server sends `replies` in turn, one
+/// character per event when streamed. Each reply costs $2.
+struct InlineReasoningFixture {
+    server: wiremock::MockServer,
+    agent: AgentLoop,
+    tool_runs: Arc<std::sync::atomic::AtomicUsize>,
+    schema: ToolSchema,
+    _home: tempfile::TempDir,
+}
+
+impl InlineReasoningFixture {
+    async fn start(replies: &'static [&'static str], max_cost_usd: Option<f64>) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let server = wiremock::MockServer::start().await;
+        let sent = AtomicUsize::new(0);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                let index = sent.fetch_add(1, Ordering::Relaxed);
+                let reply = replies[index.min(replies.len() - 1)];
+                Self::respond(reply, request)
+            })
+            .mount(&server)
+            .await;
+
+        let schema = ToolSchema::new(
+            "fixture_echo",
+            "Echo a local note",
+            JsonSchema::new("object"),
+        );
+        let tool_runs = Arc::new(AtomicUsize::new(0));
+        let runs = tool_runs.clone();
+        let mut registry = ToolRegistry::new();
+        registry.register(
+            "fixture_echo",
+            schema.clone(),
+            Arc::new(move |_| {
+                runs.fetch_add(1, Ordering::Relaxed);
+                Ok("echoed".to_string())
+            }),
+        );
+        let mut config = AgentConfig {
+            max_turns: 4,
+            isolated: true,
+            skip_memory: true,
+            skip_context_files: true,
+            budget_pressure_enabled: false,
+            stored_system_prompt: Some("Local fixture session".into()),
+            prompt_cost_per_million_usd: Some(1_000.0),
+            completion_cost_per_million_usd: Some(1_000.0),
+            max_cost_usd,
+            ..Default::default()
+        };
+        let home = isolate_route_learning_home(&mut config);
+        let provider = crate::provider::GenericProvider::new(
+            format!("{}/v1", server.uri()),
+            "test-key",
+            "fixture-model",
+        );
+        Self {
+            agent: AgentLoop::new(config, Arc::new(registry), Arc::new(provider)),
+            server,
+            tool_runs,
+            schema,
+            _home: home,
+        }
+    }
+
+    fn respond(reply: &str, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let usage = serde_json::json!({
+            "prompt_tokens": 1_000, "completion_tokens": 1_000, "total_tokens": 2_000
+        });
+        let (reply, finish_reason) = match reply.strip_suffix(CUT) {
+            Some(reply) => (reply, "length"),
+            None => (reply, "stop"),
+        };
+        let template = wiremock::ResponseTemplate::new(200);
+        if request.body_json::<Value>().unwrap()["stream"] != true {
+            return template.set_body_json(serde_json::json!({
+                "model": "fixture-model",
+                "choices": [{
+                    "message": { "role": "assistant", "content": reply },
+                    "finish_reason": finish_reason
+                }],
+                "usage": usage
+            }));
+        }
+        let mut events: Vec<_> = reply
+            .chars()
+            .map(|text| serde_json::json!({ "choices": [{ "delta": { "content": text } }] }))
+            .collect();
+        events.push(serde_json::json!({
+            "choices": [{ "delta": {}, "finish_reason": finish_reason }], "usage": usage
+        }));
+        let mut body: String = events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
+        body.push_str("data: [DONE]\n\n");
+        template.set_body_raw(body, "text/event-stream")
+    }
+
+    /// Runs one turn and returns its result with the text that was streamed.
+    async fn turn(
+        &self,
+        streaming: bool,
+        messages: Vec<Message>,
+    ) -> (hermes_core::AgentResult, String) {
+        let schemas = Some(vec![self.schema.clone()]);
+        let streamed = Arc::new(Mutex::new(String::new()));
+        let result = if streaming {
+            let streamed = streamed.clone();
+            let on_chunk = move |chunk: StreamChunk| {
+                if let Some(text) = chunk.delta.and_then(|delta| delta.content) {
+                    streamed.lock().unwrap().push_str(&text);
+                }
+            };
+            self.agent
+                .run_stream(messages, schemas, Some(Box::new(on_chunk)))
+                .await
+        } else {
+            self.agent.run(messages, schemas).await
+        };
+        let streamed = streamed.lock().unwrap().clone();
+        (result.unwrap(), streamed)
+    }
+
+    /// The `messages` array of each request the server has received.
+    async fn sent_messages(&self) -> Vec<Vec<Value>> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| {
+                let body: Value = request.body_json().unwrap();
+                body["messages"].as_array().unwrap().clone()
+            })
+            .collect()
+    }
+}
+
+fn run_inline_reasoning_test(test: impl std::ops::AsyncFn(bool)) {
+    let _env = env_test_lock();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for streaming in [false, true] {
+        runtime.block_on(test(streaming));
+    }
+}
+
+#[test]
+fn a_tool_call_inside_inline_reasoning_never_runs() {
+    const CALL: &str = concat!(
+        r#"<think>try <tool_call name="fixture_echo">"#,
+        r#"<argument name="text">note</argument></tool_call></think>Done"#,
+    );
+    const UNCLOSED: &str = concat!(
+        r#"<think>try <tool_call name="fixture_echo">"#,
+        r#"<argument name="text">note</argument></tool_call>"#,
+    );
+    run_inline_reasoning_test(async |streaming| {
+        let closed = InlineReasoningFixture::start(&[CALL, "Bye"], None).await;
+        let (result, streamed) = closed
+            .turn(streaming, vec![Message::user("Greetings.")])
+            .await;
+        assert_eq!(
+            closed.tool_runs.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            closed.sent_messages().await.len(),
+            1,
+            "streaming={streaming}"
+        );
+        assert_eq!(streamed, if streaming { "Done" } else { "" });
+        let reply = result.messages.last().unwrap();
+        assert_eq!(reply.content.as_deref(), Some("Done"));
+        assert!(reply
+            .reasoning_content
+            .as_deref()
+            .unwrap()
+            .starts_with("try "));
+
+        let mut messages = result.messages;
+        messages.push(Message::user("Thanks."));
+        closed.turn(streaming, messages).await;
+        let sent = closed.sent_messages().await;
+        assert_eq!(sent.len(), 2, "streaming={streaming}");
+        let replayed = serde_json::to_string(&sent[1]).unwrap();
+        assert!(
+            replayed.contains("Done") && !replayed.contains("<think>"),
+            "{replayed}"
+        );
+
+        let unclosed = InlineReasoningFixture::start(&[UNCLOSED, "Done"], None).await;
+        let (result, _) = unclosed
+            .turn(streaming, vec![Message::user("Greetings.")])
+            .await;
+        assert_eq!(
+            unclosed
+                .tool_runs
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        let reply = result.messages.last().unwrap();
+        assert_eq!(
+            reply.content.as_deref(),
+            Some("Done"),
+            "streaming={streaming}"
+        );
+    });
+}
+
+#[test]
+fn the_rest_of_a_cut_reply_keeps_its_first_spaces_after_inline_reasoning() {
+    const CASES: [(&[&str], &str); 2] = [
+        (
+            &[
+                "<think>plan</think> The heron nested[cut]",
+                "<think>go on</think> under the bridge",
+            ],
+            "The heron nested under the bridge",
+        ),
+        (
+            &[
+                "<think>plan</think>\n\n- Reeds\n[cut]",
+                "<think>go on</think>\n\n  - Willow",
+            ],
+            "- Reeds\n  - Willow",
+        ),
+    ];
+    run_inline_reasoning_test(async |streaming| {
+        for (replies, whole) in CASES {
+            let fixture = InlineReasoningFixture::start(replies, None).await;
+            let (result, streamed) = fixture
+                .turn(streaming, vec![Message::user("Greetings.")])
+                .await;
+            assert_eq!(
+                result.messages.last().unwrap().content.as_deref(),
+                Some(whole),
+                "streaming={streaming}"
+            );
+            assert_eq!(streamed, if streaming { whole } else { "" });
+            assert_eq!(fixture.sent_messages().await.len(), 2);
+        }
+    });
+}
+
+#[test]
+fn inline_reasoning_without_an_answer_is_asked_again() {
+    run_inline_reasoning_test(async |streaming| {
+        let replies = &[
+            "<think>first plan</think>",
+            "\n<think>second plan</think>\n",
+            "<think>x</think>Answer",
+        ];
+        let fixture = InlineReasoningFixture::start(replies, None).await;
+        let (result, streamed) = fixture
+            .turn(streaming, vec![Message::user("Greetings.")])
+            .await;
+        assert!(!streamed.contains("plan"), "{streamed:?}");
+        assert_eq!(
+            result.messages.last().unwrap().content.as_deref(),
+            Some("Answer")
+        );
+        // Stored history keeps every reply; only the request leaves them out.
+        let stored: Vec<_> = result
+            .messages
+            .iter()
+            .filter(|message| message.role == MessageRole::Assistant)
+            .filter_map(|message| message.reasoning_content.as_deref())
+            .collect();
+        assert_eq!(stored, ["first plan", "second plan", "x"]);
+
+        let sent = fixture.sent_messages().await;
+        assert_eq!(sent.len(), 3, "streaming={streaming}");
+        assert!(
+            sent[2].iter().all(|message| message["role"] != "assistant"),
+            "streaming={streaming}: {:?}",
+            sent[2]
+        );
+
+        // Each retry differs from the first request by one reminder, which is not stored.
+        let mut reminded = sent[0].clone();
+        let tail = reminded
+            .iter_mut()
+            .rfind(|message| message["role"] == "user")
+            .unwrap();
+        let text = tail["content"].as_str().unwrap();
+        tail["content"] = format!("{text}\n\n{COMPLETION_REMINDER}").into();
+        assert_eq!(sent[1], reminded, "streaming={streaming}");
+        assert_eq!(sent[2], reminded, "streaming={streaming}");
+        let stored = serde_json::to_string(&result.messages).unwrap();
+        assert!(!stored.contains(COMPLETION_REMINDER), "{stored}");
+    });
+}
+
+#[test]
+fn the_completion_reminder_ends_once_a_reply_arrives() {
+    const CALL: &str =
+        r#"<tool_call name="fixture_echo"><argument name="text">note</argument></tool_call>"#;
+    run_inline_reasoning_test(async |streaming| {
+        let replies = &["<think>plan</think>", CALL, "Answer"];
+        let fixture = InlineReasoningFixture::start(replies, None).await;
+        fixture
+            .turn(streaming, vec![Message::user("Greetings.")])
+            .await;
+        let reminded: Vec<_> = fixture
+            .sent_messages()
+            .await
+            .iter()
+            .map(|sent| {
+                serde_json::to_string(sent)
+                    .unwrap()
+                    .contains(COMPLETION_REMINDER)
+            })
+            .collect();
+        assert_eq!(reminded, [false, true, false], "streaming={streaming}");
+    });
+}
+
+#[test]
+fn the_completion_reminder_goes_on_the_last_user_or_tool_message() {
+    let reminder = format!("\n\n{COMPLETION_REMINDER}");
+    let mut thinking = Message::assistant("");
+    thinking.reasoning_content = Some("plan".into());
+
+    let result = Message::tool_result("call-1", "42");
+    let mut messages = vec![
+        Message::user("Question"),
+        result.clone(),
+        thinking.clone(),
+        Message::system("Note"),
+    ];
+    let mut expected = messages.clone();
+    expected[1].content = Some(format!("42{reminder}"));
+    AgentLoop::add_completion_reminder(&mut messages);
+    assert_eq!(messages, expected);
+
+    // Content in parts gets a part of its own, after any part that holds a cache marker.
+    let prefix = crate::provider::ACP_MULTIMODAL_PREFIX;
+    let mut parts = vec![
+        json!({ "type": "text", "text": "Look", "cache_control": { "type": "ephemeral" } }),
+        json!({ "type": "image_url", "image_url": { "url": "data:," } }),
+    ];
+    let content = format!("{prefix}{}", Value::Array(parts.clone()));
+    let mut messages = [Message::user(content), thinking];
+    AgentLoop::add_completion_reminder(&mut messages);
+    parts.push(json!({ "type": "text", "text": reminder }));
+    let content = messages[0].content.as_deref().unwrap();
+    assert_eq!(
+        crate::provider::parse_acp_multimodal_parts(content),
+        Some(parts)
+    );
+
+    // Guard: a message that already has an answer is left alone.
+    let mut answered = [Message::user("Question"), Message::assistant("Answer")];
+    let expected = answered.clone();
+    AgentLoop::add_completion_reminder(&mut answered);
+    assert_eq!(answered, expected);
+}
+
+/// Guard: a reply that reaches the cost cap is not asked again.
+#[test]
+fn inline_reasoning_that_reaches_the_cost_cap_is_not_asked_again() {
+    run_inline_reasoning_test(async |streaming| {
+        let replies = &["<think>plan</think>", "Answer"];
+        let fixture = InlineReasoningFixture::start(replies, Some(1.0)).await;
+        fixture
+            .turn(streaming, vec![Message::user("Greetings.")])
+            .await;
+        assert_eq!(
+            fixture.sent_messages().await.len(),
+            1,
+            "streaming={streaming}"
+        );
+    });
 }

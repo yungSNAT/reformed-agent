@@ -1,18 +1,19 @@
 ---
-title: "Here.Now — Publish static sites to {slug}"
-sidebar_label: "Here.Now"
+title: "here.now — Publish static sites to {slug}"
+sidebar_label: "here.now"
 description: "Publish static sites to {slug}"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Here.Now
+# here.now
 
 Publish static sites to &#123;slug&#125;.here.now and store private files in cloud Drives for agent-to-agent handoff.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/here-now` |
 | Path | `optional-skills/productivity/here-now` |

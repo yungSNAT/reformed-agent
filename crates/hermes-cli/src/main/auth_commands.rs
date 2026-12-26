@@ -895,8 +895,13 @@ mod coverage_close_auth_commands {
             .unwrap_err()
             .contains("missing inference base URL"));
 
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let port = closed.local_addr().unwrap().port();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         creds.base_url = format!("http://127.0.0.1:{port}");
         assert!(verify_nous_runtime_credentials_live(&creds)
@@ -923,7 +928,7 @@ mod coverage_close_auth_commands {
             .await
             .unwrap()
             .expect("existing credential");
-        assert_eq!(existing.access_token, "existing-openai");
+        assert!(existing.access_token == "existing-openai");
     }
 
     #[cfg(unix)]
@@ -977,12 +982,12 @@ mod coverage_close_auth_commands {
         let (resolved, _auth_path, imported, _state) =
             resolve_or_fresh_login_nous(&manager, true).await.unwrap();
         assert!(!imported);
-        assert_eq!(resolved.api_key, jwt);
+        assert!(resolved.api_key == jwt);
 
         let (resolved_fresh, _, imported_fresh, fresh_state) =
             resolve_or_fresh_login_nous(&manager, false).await.unwrap();
         assert!(!imported_fresh);
-        assert_eq!(resolved_fresh.api_key, jwt);
+        assert!(resolved_fresh.api_key == jwt);
 
         // Clear auth.json so verify_single_oauth_provider exercises the vault_invoke_jwt fallback
         // and hits the live_probe_failed branch when /v1/chat/completions returns 503.
@@ -1008,7 +1013,7 @@ mod coverage_close_auth_commands {
         let resolution = async {
             let persisted =
                 read_nous_auth_state()?.expect("vault state imported before resolution");
-            assert_eq!(persisted.access_token, saved.access_token);
+            assert!(persisted.access_token == saved.access_token);
             Err(AgentError::Io("fixture resolution failed".into()))
         };
         assert!(
@@ -1020,10 +1025,7 @@ mod coverage_close_auth_commands {
         assert_eq!(result.expires_at, expires_at);
         assert!(result.detail.is_none());
         assert!(read_nous_auth_state().unwrap().is_none());
-        assert_eq!(
-            store.get("nous").await.unwrap().access_token,
-            saved.access_token
-        );
+        assert!(store.get("nous").await.unwrap().access_token == saved.access_token);
 
         // Cover qwen-oauth verify with a valid non-expiring CLI token.
         let qwen_path = home.join("qwen_oauth.json");

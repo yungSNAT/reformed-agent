@@ -83,7 +83,9 @@ Hermes Agent uses your DingTalk User ID to control who can interact with the bot
 To find yours:
 
 1. Ask your DingTalk organization admin — User IDs are configured in the DingTalk admin console under **Contacts** → **Members**.
-2. Alternatively, the bot logs the `sender_id` for each incoming message. Start the gateway, send the bot a message, then check the logs for your ID.
+2. Alternatively, read the ID from the debug log. Start the gateway with `hermes --verbose gateway run`, send the bot a message from a group that is not allowed yet, then look for `user_id` on the `Group message denied` line.
+
+The gateway compares your list with the `senderId` that DingTalk sends with each message. It may differ from the User ID in the admin console. If a listed user is still ignored in groups, set `group_policy: open` as shown under [Manual Configuration](#option-b-manual-configuration).
 
 ## Step 4: Configure Hermes Agent
 
@@ -119,10 +121,7 @@ DINGTALK_ALLOWED_USERS=user-id-1
 # Multiple allowed users (comma-separated)
 # DINGTALK_ALLOWED_USERS=user-id-1,user-id-2
 
-# Optional: group-chat gating (mirrors Slack/Telegram/Discord/WhatsApp)
-# DINGTALK_REQUIRE_MENTION=true
-# DINGTALK_FREE_RESPONSE_CHATS=cidABC==,cidDEF==
-# DINGTALK_MENTION_PATTERNS=^小马
+# Optional: home channel and allow-all override
 # DINGTALK_HOME_CHANNEL=cidXXXX==
 # DINGTALK_ALLOW_ALL_USERS=true
 ```
@@ -132,24 +131,29 @@ Optional behavior settings in `~/.hermes/config.yaml`:
 ```yaml
 group_sessions_per_user: true
 
-gateway:
-  platforms:
-    dingtalk:
-      extra:
-        # Require @mention in groups before the bot replies (parity with Slack/Telegram/Discord).
-        # DMs ignore this — the bot always replies in 1:1 chats.
-        require_mention: true
+platforms:
+  dingtalk:
+    enabled: true
 
-        # Per-platform allowlist. When set, only these DingTalk user IDs can interact with the bot
-        # (same semantics as DINGTALK_ALLOWED_USERS, but scoped here instead of in .env).
-        allowed_users:
-          - user-id-1
-          - user-id-2
+    # Require @mention in groups before the bot replies (parity with Slack/Telegram/Discord).
+    # DMs ignore this — the bot always replies in 1:1 chats.
+    require_mention: true
+
+    # Per-platform allowlist. When set, only these DingTalk user IDs can interact with the bot
+    # (same semantics as DINGTALK_ALLOWED_USERS, but scoped here instead of in .env).
+    allowed_users:
+      - user-id-1
+      - user-id-2
+
+    # Or let every group member use the agent.
+    # group_policy: open
 ```
 
 - `group_sessions_per_user: true` keeps each participant's context isolated inside shared group chats
 - `require_mention: true` prevents the bot from responding to every group message — it only answers when someone @-mentions it
-- `allowed_users` under `dingtalk.extra` is an alternative to `DINGTALK_ALLOWED_USERS`; if both are set, they're merged
+- `allowed_users` under `platforms.dingtalk` is an alternative to `DINGTALK_ALLOWED_USERS`; if both are set, they're merged
+- With no allowed users or chats, group messages are ignored and the gateway logs a warning once. `group_policy: open` lets every group member use the agent
+- If your DingTalk settings are in a root-level `dingtalk` block, add the keys there. A `platforms.dingtalk` entry replaces that block instead of merging with it. Keys under a nested `extra` or under `gateway.platforms` are not read for these settings
 
 ### Start the Gateway
 

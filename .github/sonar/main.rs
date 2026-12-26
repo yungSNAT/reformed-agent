@@ -5,6 +5,7 @@ mod report;
 mod target;
 #[cfg(test)]
 mod tests;
+mod webview;
 
 use std::{env, process::Command};
 

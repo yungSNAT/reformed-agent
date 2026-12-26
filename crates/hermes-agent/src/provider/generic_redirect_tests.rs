@@ -73,11 +73,14 @@ async fn generic_default_opt_out_wrappers_and_reconnect_retry_error() {
     let ok = send_completion(&opt_out, "hi").await.unwrap();
     assert_eq!(ok.message.content.as_deref(), Some("ok"));
 
-    let closed_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let dead = GenericProvider::new(format!("http://127.0.0.1:{closed_port}"), KEY, "gpt-4o");
     let retry_err = send_completion(&dead, "hi").await.unwrap_err().to_string();
     assert!(
@@ -127,6 +130,7 @@ async fn generic_restrictive_policies_hold_across_timeout_builder_orders() {
         HttpTransportPolicy::NoRedirect,
         HttpTransportPolicy::NoRedirectNoProxy,
         HttpTransportPolicy::LocalOnly,
+        HttpTransportPolicy::Loopback,
     ] {
         let a = GenericProvider::new(same.uri(), KEY, "gpt-4o")
             .with_transport_policy(policy)
@@ -160,6 +164,7 @@ async fn generic_precedence_local_only_above_direct_endpoint_above_default() {
             HttpTransportPolicy::LocalOnly,
             HttpTransportPolicy::LocalOnly,
         ),
+        (HttpTransportPolicy::Loopback, HttpTransportPolicy::Loopback),
     ] {
         let dir_first = GenericProvider::new(same.uri(), KEY, "gpt-4o")
             .with_direct_endpoint()

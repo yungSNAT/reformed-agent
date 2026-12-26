@@ -246,6 +246,14 @@ impl App {
         });
     }
 
+    /// Undoes what a quorum turn that was dropped part-way leaves behind. Only its copy of the
+    /// app was disarmed, and the environment may still name a voter's model.
+    pub(crate) fn abandon_quorum_turn(&mut self) {
+        self.quorum_armed_once = false;
+        self.clear_quorum_system_hints_inplace();
+        sync_runtime_model_env(&self.config, &self.current_model);
+    }
+
     fn collect_quorum_models(policy: &QuorumPolicy, current_model: &str) -> Vec<String> {
         let mut models: Vec<String> = Vec::new();
         let push_unique = |target: &mut Vec<String>, raw: &str| {

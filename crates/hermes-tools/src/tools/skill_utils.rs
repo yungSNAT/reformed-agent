@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub use hermes_skills::RevokedInstalls;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

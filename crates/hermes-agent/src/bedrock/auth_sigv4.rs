@@ -28,13 +28,14 @@ pub fn classify_bedrock_error(message: &str) -> BedrockErrorClass {
 
 fn map_bedrock_error(status: u16, body: &str) -> AgentError {
     let lower = body.to_ascii_lowercase();
+    let masked = || mask(body);
     if status == 401
         || status == 403
         || lower.contains("unauthorized")
         || lower.contains("accessdenied")
         || lower.contains("invalidsignature")
     {
-        AgentError::AuthFailed(format!("Bedrock authorization failed: {body}"))
+        AgentError::AuthFailed(format!("Bedrock authorization failed: {}", masked()))
     } else {
         match classify_bedrock_error(body) {
             BedrockErrorClass::ContextOverflow => AgentError::ContextTooLong,
@@ -42,13 +43,13 @@ fn map_bedrock_error(status: u16, body: &str) -> AgentError {
                 retry_after_secs: None,
             },
             BedrockErrorClass::Overloaded => {
-                AgentError::LlmApi(format!("Bedrock model overloaded: {body}"))
+                AgentError::LlmApi(format!("Bedrock model overloaded: {}", masked()))
             }
             BedrockErrorClass::Unknown if status == 429 => AgentError::RateLimited {
                 retry_after_secs: None,
             },
             BedrockErrorClass::Unknown => {
-                AgentError::LlmApi(format!("Bedrock API error {status}: {body}"))
+                AgentError::LlmApi(format!("Bedrock API error {status}: {}", masked()))
             }
         }
     }
@@ -124,18 +125,24 @@ fn aws_profile_name() -> String {
         .unwrap_or_else(|| "default".to_string())
 }
 
+fn account_aws_file(file: &str) -> Option<PathBuf> {
+    let files = [".aws/credentials", ".aws/config"];
+    crate::account_files::home_of(&crate::account_files::homes(), &files)
+        .map(|home| home.join(file))
+}
+
 fn aws_shared_credentials_path() -> Option<PathBuf> {
     std::env::var("AWS_SHARED_CREDENTIALS_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".aws").join("credentials")))
+        .or_else(|| account_aws_file(".aws/credentials"))
 }
 
 fn aws_config_path() -> Option<PathBuf> {
     std::env::var("AWS_CONFIG_FILE")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".aws").join("config")))
+        .or_else(|| account_aws_file(".aws/config"))
 }
 
 fn parse_ini_section(raw: &str, profile: &str) -> HashMap<String, String> {
@@ -380,7 +387,7 @@ fn percent_encode_bytes(input: &[u8], encode_tilde: bool) -> String {
 }
 
 fn truncate_json(value: &Value, max_chars: usize) -> String {
-    let raw = value.to_string();
+    let raw = mask(&value.to_string()).into_owned();
     if raw.chars().count() <= max_chars {
         raw
     } else {

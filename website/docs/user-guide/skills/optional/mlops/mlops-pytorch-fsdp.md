@@ -1,18 +1,19 @@
 ---
-title: "Pytorch Fsdp"
-sidebar_label: "Pytorch Fsdp"
+title: "PyTorch FSDP"
+sidebar_label: "PyTorch FSDP"
 description: "Expert guidance for Fully Sharded Data Parallel training with PyTorch FSDP - parameter sharding, mixed precision, CPU offloading, FSDP2"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Pytorch Fsdp
+# PyTorch FSDP
 
 Expert guidance for Fully Sharded Data Parallel training with PyTorch FSDP - parameter sharding, mixed precision, CPU offloading, FSDP2
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/pytorch-fsdp` |
 | Path | `optional-skills/mlops/pytorch-fsdp` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Pytorch-Fsdp Skill
+## Pytorch-Fsdp Skill
 
 Comprehensive assistance with pytorch-fsdp development, generated from official documentation.
 

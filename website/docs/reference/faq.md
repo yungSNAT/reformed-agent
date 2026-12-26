@@ -262,7 +262,7 @@ After adding a new provider via `hermes model`, start a new chat session — `/m
 
 **Solution:**
 ```bash
-# Check your configuration
+# Check your configuration. Secret values show as ***
 hermes config show
 
 # Re-configure your provider
@@ -440,7 +440,7 @@ reformed doctor
 # Check for port conflicts
 lsof -i :8080
 
-# Verify configuration
+# Verify configuration. Secret values show as ***
 reformed config show
 ```
 
@@ -584,14 +584,14 @@ mcp_servers:
 - Ensure the server responds to the `tools/list` RPC method
 - Review any `tools.include`, `tools.exclude`, `tools.resources`, `tools.prompts`, or `enabled` settings under that server
 - Remember that resource/prompt utility tools are only registered when the session actually supports those capabilities
-- Use `/reload-mcp` after changing config
+- Restart the CLI after changing the MCP configuration. To refresh the list of tools already registered, use `/reload mcp`.
 
 ```bash
 # Verify MCP servers are configured
-hermes config show | grep -A 12 mcp_servers
+reformed mcp list
 
-# Restart Hermes or reload MCP after config changes
-hermes chat
+# Reconnect the servers after changing the configuration
+reformed chat
 ```
 
 See also:
@@ -838,7 +838,7 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 **Solution:**
 ```bash
 # Check what model and provider are configured
-hermes config show | head -20
+hermes config get model
 
 # Re-run model selection
 hermes model
@@ -857,4 +857,4 @@ If your issue isn't covered here:
 
 1. **Search existing issues:** [GitHub Issues](https://github.com/NousResearch/hermes-agent/issues)
 2. **Ask the community:** [Nous Research Discord](https://discord.gg/nousresearch)
-3. **File a bug report:** Include your OS, Python version (`python3 --version`), Hermes version (`hermes --version`), and the full error message
+3. **File a bug report:** Include your OS, Python version (`python3 --version`), Hermes version (`hermes --version`), and the full error message. To add diagnostics, run `reformed debug`. It saves a report on your computer and uploads nothing. Read the report before you attach it. If you add your settings from `reformed config show`, check them first: secret values show as `***`, but names, folders and server addresses do not

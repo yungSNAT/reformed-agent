@@ -7,6 +7,7 @@
 //! - Dispatch with error catching that always returns JSON
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -73,6 +74,9 @@ impl ToolEntry {
 /// Handlers that [`ToolRegistry::dispatch_with`] runs in place of the
 /// registered tools of the same name.
 pub type ToolOverrides = HashMap<String, Arc<dyn ToolHandler>>;
+
+/// The result of a call [`ToolRegistry::dispatch_until`] stopped.
+const STOPPED_CALL: &str = "[stopped by the user before it finished]";
 
 /// Typed outcome of a tool dispatch, distinguishing success from error without
 /// string-sniffing serialized JSON payloads.
@@ -156,7 +160,7 @@ struct PreparedDispatch {
 /// Thread-safe registry of all available tools.
 pub struct ToolRegistryInner {
     /// Registered tools keyed by name.
-    tools: HashMap<String, ToolEntry>,
+    tools: HashMap<String, Arc<ToolEntry>>,
     /// Explicit aliases for dynamic toolset names, for example an MCP server
     /// name (`dynserver`) pointing at its canonical toolset (`mcp-dynserver`).
     toolset_aliases: HashMap<String, String>,
@@ -360,7 +364,7 @@ impl ToolRegistry {
         };
         let replaced = {
             let mut inner = self.inner.write_or_recover();
-            inner.tools.insert(name, entry)
+            inner.tools.insert(name, Arc::new(entry))
         };
         if let Some(previous) = replaced {
             warn!("Tool '{}' already registered; overwriting", previous.name);
@@ -415,6 +419,34 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// [`Self::get_definitions`] for the tools in `names` only, in no set
+    /// order. No other tool's `check_fn` runs.
+    pub fn get_definitions_for_names(&self, names: &HashSet<String>) -> Vec<ToolSchema> {
+        self.with_scoped_definitions(names, |defs, _| defs.into_iter().cloned().collect())
+    }
+
+    /// Snapshot scoped entries without cloning schemas. Availability checks and
+    /// search can then run without blocking registrations or reconnects.
+    pub(crate) fn with_scoped_definitions<R>(
+        &self,
+        scope: &HashSet<String>,
+        read: impl FnOnce(Vec<&ToolSchema>, usize) -> R,
+    ) -> R {
+        let inner = self.inner.read_or_recover();
+        let entries: Vec<_> = scope
+            .iter()
+            .filter_map(|name| inner.tools.get(name).cloned())
+            .collect();
+        let max_chars = inner.global_max_result_size_chars;
+        drop(inner);
+        let definitions = entries
+            .iter()
+            .filter(|entry| (entry.check_fn)())
+            .map(|entry| &entry.schema)
+            .collect();
+        read(definitions, max_chars)
+    }
+
     /// Dispatch a tool call by name, catching all errors.
     ///
     /// On success, returns the tool result string.
@@ -439,6 +471,28 @@ impl ToolRegistry {
         params: Value,
         overrides: &ToolOverrides,
     ) -> ToolExecutionOutcome {
+        self.dispatch_blocking(name, params, overrides, std::future::pending())
+    }
+
+    /// [`Self::dispatch`], ending the call once `stop` resolves: the handler's future is dropped,
+    /// which ends what it started, and the result says the user stopped it.
+    pub fn dispatch_until(
+        &self,
+        name: &str,
+        params: Value,
+        stop: impl Future<Output = ()>,
+    ) -> String {
+        self.dispatch_blocking(name, params, &HashMap::new(), stop)
+            .into_content()
+    }
+
+    fn dispatch_blocking(
+        &self,
+        name: &str,
+        params: Value,
+        overrides: &ToolOverrides,
+        stop: impl Future<Output = ()>,
+    ) -> ToolExecutionOutcome {
         let name = hermes_core::tool_schema::canonical_tool_name(name);
         let mut prepared = match self.prepare_dispatch(name, &params, Some(overrides)) {
             Ok(prepared) => prepared,
@@ -453,7 +507,13 @@ impl ToolRegistry {
         let exec_params = prepared.effective_params.clone();
         // Use tokio to run the async handler.
         let result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async { handler.execute(exec_params).await })
+            tokio::runtime::Handle::current().block_on(async {
+                tokio::select! {
+                    biased;
+                    () = stop => Ok(STOPPED_CALL.to_string()),
+                    done = handler.execute(exec_params) => done,
+                }
+            })
         });
         self.complete_dispatch(name, prepared, guard, deferred, result)
     }
@@ -638,13 +698,13 @@ impl ToolRegistry {
     /// Get metadata for a registered tool entry by name, or `None` if absent.
     pub fn get_tool(&self, name: &str) -> Option<ToolEntryInfo> {
         let inner = self.inner.read_or_recover();
-        inner.tools.get(name).map(ToolEntry::to_info)
+        inner.tools.get(name).map(|entry| entry.to_info())
     }
 
     /// List all registered tool entries.
     pub fn list_tools(&self) -> Vec<ToolEntryInfo> {
         let inner = self.inner.read_or_recover();
-        inner.tools.values().map(ToolEntry::to_info).collect()
+        inner.tools.values().map(|entry| entry.to_info()).collect()
     }
 
     /// List distinct toolset names.
@@ -939,6 +999,10 @@ mod tests {
 
         let defs = registry.get_definitions();
         assert_eq!(defs.len(), 1);
+        registry.with_scoped_definitions(&["echo".into()].into(), |schemas, _| {
+            assert_eq!(schemas, [&defs[0]]);
+            assert!(registry.inner.try_write().is_ok());
+        });
         assert_eq!(defs[0].name, "echo");
     }
 

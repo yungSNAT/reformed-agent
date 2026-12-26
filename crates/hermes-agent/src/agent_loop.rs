@@ -48,20 +48,23 @@ use crate::context_files::{load_hermes_context_files, load_workspace_context};
 use crate::context_references::preprocess_context_references_async;
 use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
+use crate::local_policy::{
+    is_strict_loopback_url, validate_cloud_escalation, CloudEscalationPolicy,
+};
 use crate::lsp_context::{build_lsp_context_note, LspContextConfig};
 use crate::memory_manager::{MemoryManager, StreamingContextScrubber};
 use crate::plugins::{HookResult, HookType, PluginManager, ToolExecutionMiddlewareContext};
 use crate::provider::{
     is_codex_chatgpt_token, is_openai_dynamic_model_alias, AnthropicProvider, GenericProvider,
-    OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    HttpTransportPolicy, OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
+    minimax_provider, CopilotProvider, KimiProvider, NousProvider, QwenProvider,
 };
 use crate::python_alignment::{
     budget_pressure_text, inject_budget_pressure_into_last_tool_result,
     looks_like_codex_intermediate_ack, sanitize_surrogates, strip_budget_warnings_from_messages,
-    strip_think_blocks_for_ack, CODEX_CONTINUE_USER_MESSAGE,
+    strip_think_blocks_for_ack, CODEX_CONTINUE_USER_MESSAGE, COMPLETION_REMINDER,
 };
 use crate::skill_orchestrator::SkillOrchestrator;
 use crate::smart_model_routing::{
@@ -73,6 +76,7 @@ use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
 mod compaction_gate;
+pub(crate) mod cut_reply;
 mod delegation_origin;
 mod otel_genai;
 mod repo_report_intent;

@@ -11,19 +11,20 @@ use reqwest::{
     Client,
 };
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
+    LlmResponse, Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta,
+    ToolSchema, UsageStats,
 };
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
-    build_provider_http_client_with_policy, build_same_origin_provider_http_client,
-    codex_cloudflare_headers, format_reqwest_error, is_openai_dynamic_model_alias,
-    HttpTransportPolicy, OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    build_provider_http_client_with_policy, cached_provider_http_client, codex_cloudflare_headers,
+    format_reqwest_error, is_openai_dynamic_model_alias, HttpTransportPolicy,
+    OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
@@ -48,7 +49,7 @@ pub struct CodexProvider {
     pub model: String,
     pub headers: Vec<(String, String)>,
     chatgpt_codex_backend: bool,
-    client: Client,
+    client: Arc<Mutex<Option<Client>>>,
     request_timeout: Option<Duration>,
     transport_policy: HttpTransportPolicy,
     pub rate_limiter: Option<Arc<RateLimitTracker>>,
@@ -61,15 +62,14 @@ pub struct CodexProvider {
 
 impl CodexProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
-        let request_timeout = None;
         Self {
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: api_key.into(),
             model: "codex-mini-latest".to_string(),
             headers: Vec::new(),
             chatgpt_codex_backend: false,
-            client: build_same_origin_provider_http_client(request_timeout),
-            request_timeout,
+            client: Arc::new(Mutex::new(None)),
+            request_timeout: None,
             transport_policy: HttpTransportPolicy::SameOriginRedirect,
             rate_limiter: None,
             credential_pool: None,
@@ -101,11 +101,7 @@ impl CodexProvider {
 
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let Ok(client) =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
-        {
-            self.client = client;
-        }
+        self.client = Arc::new(Mutex::new(None));
         self
     }
 
@@ -116,8 +112,8 @@ impl CodexProvider {
         policy: HttpTransportPolicy,
     ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
-        self.client =
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        let client = build_provider_http_client_with_policy(self.request_timeout, policy)?;
+        self.client = Arc::new(Mutex::new(Some(client)));
         Ok(self)
     }
 
@@ -146,12 +142,7 @@ impl CodexProvider {
     }
 
     fn uses_chatgpt_codex_backend(&self) -> bool {
-        self.chatgpt_codex_backend
-            || self
-                .base_url
-                .trim()
-                .to_ascii_lowercase()
-                .contains("chatgpt.com/backend-api/codex")
+        self.chatgpt_codex_backend || crate::provider::is_chatgpt_codex_base_url(&self.base_url)
     }
 
     fn effective_wire_model(&self, requested_model: &str) -> String {
@@ -187,6 +178,10 @@ impl CodexProvider {
         headers
     }
 
+    fn current_client(&self) -> Client {
+        cached_provider_http_client(&self.client, self.request_timeout, self.transport_policy)
+    }
+
     fn request_builder(&self, url: &str, api_key: &str, body: &Value) -> reqwest::RequestBuilder {
         let accept = if body.get("stream").and_then(Value::as_bool).unwrap_or(false) {
             "text/event-stream"
@@ -194,7 +189,7 @@ impl CodexProvider {
             "application/json"
         };
         let mut request = self
-            .client
+            .current_client()
             .post(url)
             .header(AUTHORIZATION, format!("Bearer {}", api_key))
             .header(CONTENT_TYPE, "application/json")
@@ -430,14 +425,21 @@ impl CodexProvider {
             .unwrap_or("unknown")
             .to_string();
 
+        let incomplete_reason = json
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("max_output_tokens");
         let stop_reason = json
             .get("status")
             .and_then(|s| s.as_str())
             .map(|s| match s {
-                "completed" => "stop".to_string(),
-                "incomplete" => "length".to_string(),
-                other => other.to_string(),
-            });
+                "completed" => "stop",
+                "incomplete" if incomplete_reason == "max_output_tokens" => "length",
+                // Such as `content_filter`, which asking for the rest would not lift.
+                "incomplete" => incomplete_reason,
+                other => other,
+            })
+            .map(str::to_string);
 
         let message = Message {
             role: MessageRole::Assistant,
@@ -490,9 +492,10 @@ impl CodexProvider {
     async fn collect_streaming_response(
         &self,
         resp: reqwest::Response,
+        api_key: &str,
         effective_model: &str,
     ) -> Result<LlmResponse, AgentError> {
-        let mut events = SseEvents::open(resp).await?;
+        let mut events = SseEvents::open(resp, api_key).await?;
         let mut content_text = String::new();
         let mut completed_response: Option<Value> = None;
 
@@ -512,7 +515,10 @@ impl CodexProvider {
                     completed_response = json.get("response").cloned();
                 }
                 "response.failed" => {
-                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "response failed: {}",
+                        mask_with(&json.to_string(), api_key)
+                    )));
                 }
                 _ => {}
             }
@@ -608,10 +614,12 @@ impl LlmProvider for CodexProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body_text = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "<no body>".to_string());
+            let body_text = crate::sse_buffer::read_bounded_error_body(
+                resp,
+                crate::sse_buffer::MAX_ERROR_BODY_BYTES,
+            )
+            .await;
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -619,7 +627,7 @@ impl LlmProvider for CodexProvider {
 
         if self.uses_chatgpt_codex_backend() {
             return self
-                .collect_streaming_response(resp, effective_model.as_str())
+                .collect_streaming_response(resp, &api_key, effective_model.as_str())
                 .await;
         }
 
@@ -681,7 +689,7 @@ impl LlmProvider for CodexProvider {
             provider.update_rate_limit(resp.headers());
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
+            let mut events = match SseEvents::open(resp, &api_key).await {
                 Ok(events) => events,
                 Err(e) => {
                     yield Err(e);
@@ -743,6 +751,13 @@ impl LlmProvider for CodexProvider {
                             finish_reason: Some("stop".to_string()),
                             usage,
                         });
+                        return;
+                    }
+                    "response.failed" => {
+                        yield Err(AgentError::LlmApi(format!(
+                            "response failed: {}",
+                            mask_with(&json.to_string(), &api_key)
+                        )));
                         return;
                     }
                     _ => {}
@@ -824,6 +839,26 @@ mod tests {
                 CodexProvider::new("sk-test").with_optional_request_timeout_seconds(value);
             assert_eq!(provider.configured_request_timeout(), None);
         }
+    }
+
+    #[test]
+    fn codex_provider_lazily_builds_and_resets_http_client() {
+        let provider = CodexProvider::new("sk-test").with_optional_request_timeout_seconds(None);
+        assert!(provider.client.lock().unwrap().is_none());
+
+        let _ = provider.current_client();
+        assert!(provider.client.lock().unwrap().is_some());
+
+        let detached = provider
+            .clone()
+            .with_optional_request_timeout_seconds(Some(15.0));
+        assert!(detached.client.lock().unwrap().is_none());
+        assert!(provider.client.lock().unwrap().is_some());
+
+        let restricted = detached
+            .with_transport_policy(HttpTransportPolicy::NoRedirect)
+            .unwrap();
+        assert!(restricted.client.lock().unwrap().is_some());
     }
 
     #[test]
@@ -1054,6 +1089,27 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_response_is_cut_only_at_the_output_limit() {
+        for (details, finish_reason) in [
+            (Value::Null, "length"),
+            (serde_json::json!({"reason": "max_output_tokens"}), "length"),
+            (
+                serde_json::json!({"reason": "content_filter"}),
+                "content_filter",
+            ),
+            (serde_json::json!({"reason": "other"}), "other"),
+        ] {
+            let resp = CodexProvider::parse_response(&serde_json::json!({
+                "output": [],
+                "status": "incomplete",
+                "incomplete_details": details
+            }))
+            .unwrap();
+            assert_eq!(resp.finish_reason.as_deref(), Some(finish_reason));
+        }
+    }
+
+    #[test]
     fn responses_usage_counts_cached_prompt_tokens() {
         let json = serde_json::json!({
             "output": [],
@@ -1155,7 +1211,7 @@ mod tests {
             .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("<no body>"));
+        assert!(err.to_string().ends_with(": part...[truncated]"), "{err}");
         // After the 5ms retry-after elapses, check_rate_limit takes the no-wait path.
         provider.check_rate_limit().await;
 
@@ -1175,10 +1231,24 @@ mod tests {
         let sse_url = serve_once(sse_raw).await;
         let resp = reqwest::get(&sse_url).await.unwrap();
         let streamed = provider
-            .collect_streaming_response(resp, "gpt-5")
+            .collect_streaming_response(resp, "test-key", "gpt-5")
             .await
             .unwrap();
         assert!(streamed.message.content.is_none());
+
+        let failed_url = serve_once(
+            b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nevent: response.failed\ndata: {\"error\":\"Bad key made-up-plover-5150\"}\n\n",
+        )
+        .await;
+        let resp = reqwest::get(&failed_url).await.unwrap();
+        let err = provider
+            .collect_streaming_response(resp, "made-up-plover-5150", "gpt-5")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"LLM API error: response failed: {"error":"Bad key ***"}"#
+        );
     }
 }
 
