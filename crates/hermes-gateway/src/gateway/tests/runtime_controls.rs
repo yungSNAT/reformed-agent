@@ -1898,18 +1898,14 @@ async fn assert_gateway_review_notification_order(streaming: bool) {
     };
     gateway.route_message(&incoming).await.unwrap();
 
-    let expected: &[&str] = if streaming {
-        &["...", "main-response", "💾 deferred-memory-update"]
-    } else {
-        &["main-response", "💾 deferred-memory-update"]
-    };
+    let expected = ["main-response", "💾 deferred-memory-update"];
     {
         let messages = sent.lock().unwrap();
         let ordered: Vec<_> = messages
             .iter()
             .map(|(_, text, _, _)| text.as_str())
             .collect();
-        assert_eq!(ordered.as_slice(), expected);
+        assert_eq!(ordered, expected);
     }
 
     let notify = receiver

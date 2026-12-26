@@ -1,73 +1,58 @@
 use super::*;
 
 #[tokio::test]
-async fn streaming_preview_and_final_reply_keep_the_incoming_thread() {
-    let sends = Arc::new(Mutex::new(Vec::new()));
-    let mut dm_manager = DmManager::with_pair_behavior();
-    dm_manager.authorize_user("user1");
-    let gateway = Gateway::new(
-        Arc::new(SessionManager::new(SessionConfig::default())),
-        dm_manager,
-        GatewayConfig {
-            streaming_enabled: true,
-            ..GatewayConfig::default()
-        },
-    );
-    gateway
-        .register_adapter(
-            "test",
-            Arc::new(ThreadOptionTestAdapter {
-                sends: sends.clone(),
-            }),
-        )
-        .await;
-    let preview = "The timetable and the first section of the workshop outline are ready.";
-    let observed = sends.clone();
-    gateway
-        .set_streaming_handler(Arc::new(move |_, on_chunk| {
-            let observed = observed.clone();
-            Box::pin(async move {
-                on_chunk(preview.to_owned());
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    while {
-                        let sends = observed.lock().unwrap();
-                        !sends.iter().any(|send| send.1 == preview)
-                    } {
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+async fn streaming_sends_the_reply_once_when_the_adapter_cannot_draft() {
+    for is_dm in [true, false] {
+        let sends = Arc::new(Mutex::new(Vec::new()));
+        let mut dm_manager = DmManager::with_pair_behavior();
+        dm_manager.authorize_user("user1");
+        let gateway = Gateway::new(
+            Arc::new(SessionManager::new(SessionConfig::default())),
+            dm_manager,
+            GatewayConfig {
+                streaming_enabled: true,
+                ..GatewayConfig::default()
+            },
+        );
+        gateway
+            .register_adapter(
+                "test",
+                Arc::new(ThreadOptionTestAdapter {
+                    sends: sends.clone(),
+                }),
+            )
+            .await;
+        gateway
+            .set_streaming_handler(Arc::new(|_, on_chunk| {
+                Box::pin(async move {
+                    for _ in 0..10 {
+                        on_chunk("x".repeat(60));
+                        // Lets a message sent from another task reach the adapter during the turn.
+                        for _ in 0..10 {
+                            tokio::task::yield_now().await;
+                        }
                     }
+                    Ok("x".repeat(600))
                 })
-                .await
-                .expect("the preview reached the adapter during the turn");
-                Ok("The complete workshop outline is ready.".to_owned())
-            })
-        }))
-        .await;
-    let mut input = test_incoming("Prepare the workshop outline");
-    input.thread_id = Some("workshop-thread".into());
+            }))
+            .await;
+        let mut input = test_incoming("Prepare the workshop outline");
+        input.thread_id = Some("workshop-thread".into());
+        input.is_dm = is_dm;
 
-    gateway.route_message(&input).await.unwrap();
+        gateway.route_message(&input).await.unwrap();
 
-    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
-    let sends = sends.lock().unwrap();
-    let deliveries: Vec<_> = sends
-        .iter()
-        .map(|(chat, text, thread, notify)| {
-            (chat.as_str(), text.as_str(), thread.as_deref(), *notify)
-        })
-        .collect();
-    assert_eq!(
-        deliveries,
-        [
-            ("chat1", "...", Some("workshop-thread"), false),
-            ("chat1", preview, Some("workshop-thread"), false),
-            (
-                "chat1",
-                "The complete workshop outline is ready.",
-                Some("workshop-thread"),
-                true,
-            ),
-        ]
-    );
+        assert_eq!(
+            *sends.lock().unwrap(),
+            [(
+                "chat1".to_string(),
+                "x".repeat(600),
+                Some("workshop-thread".to_string()),
+                true
+            )],
+            "is_dm={is_dm}"
+        );
+    }
 }
 
 #[tokio::test]

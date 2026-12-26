@@ -804,7 +804,7 @@ async fn a_failed_deferred_notice_does_not_lose_the_next_notice_or_the_reply() {
 }
 
 #[tokio::test]
-async fn failed_stream_anchor_clears_pending_reply_before_retry() {
+async fn failed_streaming_turn_clears_pending_reply_before_retry() {
     let home = tempfile::tempdir().unwrap();
     let sends = Arc::new(Mutex::new(Vec::new()));
     let mut dm_manager = DmManager::with_pair_behavior();
@@ -820,9 +820,7 @@ async fn failed_stream_anchor_clears_pending_reply_before_retry() {
     gateway
         .register_adapter(
             "test",
-            Arc::new(FailThenOkAdapter {
-                succeed_first: Mutex::new(0),
-                fail_remaining: Mutex::new(1),
+            Arc::new(TestAdapter {
                 messages: sends.clone(),
             }),
         )
@@ -832,17 +830,20 @@ async fn failed_stream_anchor_clears_pending_reply_before_retry() {
     let observed = calls.clone();
     gateway
         .set_streaming_handler(Arc::new(move |_, _| {
-            observed.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async { Ok("The workshop outline is ready.".into()) })
+            let first = observed.fetch_add(1, Ordering::Relaxed) == 0;
+            Box::pin(async move {
+                if first {
+                    return Err(GatewayError::Platform("model offline".into()));
+                }
+                Ok("The workshop outline is ready.".into())
+            })
         }))
         .await;
 
     assert!(matches!(
         gateway.route_message(&incoming("Prepare the outline")).await,
-        Err(GatewayError::Platform(message)) if message == "platform offline"
+        Err(GatewayError::Platform(message)) if message == "model offline"
     ));
-    assert_eq!(calls.load(Ordering::Relaxed), 0);
-    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
     assert!(record_files(home.path()).is_empty());
 
     gateway
@@ -850,17 +851,14 @@ async fn failed_stream_anchor_clears_pending_reply_before_retry() {
         .await
         .unwrap();
 
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
     assert!(record_files(home.path()).is_empty());
     let sends = sends.lock().unwrap();
-    assert_eq!(sends.len(), 4);
-    assert_eq!(sends[0], ("chat1".into(), "...".into()));
-    assert_eq!(sends[1].0, "chat1");
-    assert!(sends[1].1.contains("Platform error: platform offline"));
-    assert_eq!(sends[2], ("chat1".into(), "...".into()));
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].0, "chat1");
+    assert!(sends[0].1.contains("Platform error: model offline"));
     assert_eq!(
-        sends[3],
+        sends[1],
         ("chat1".into(), "The workshop outline is ready.".into())
     );
 }
@@ -915,7 +913,7 @@ async fn streaming_turns_record_recover_and_count_live_sends() {
     let fail_home = tempfile::tempdir().expect("tempdir");
     let fail_calls = Arc::new(Mutex::new(Vec::new()));
     let fail_adapter = Arc::new(FailThenOkAdapter {
-        succeed_first: Mutex::new(1),
+        succeed_first: Mutex::new(0),
         fail_remaining: Mutex::new(10),
         messages: fail_calls.clone(),
     });
