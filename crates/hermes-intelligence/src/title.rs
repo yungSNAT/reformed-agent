@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Title generator — generates concise conversation titles using a small/fast model.
 //!
 //! Requirement 16.4

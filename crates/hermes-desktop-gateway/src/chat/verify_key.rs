@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `provider.verify_key`: privileged local-only API-key and local-Ollama connectivity verification.
 //!
 //! Enforces the effective `[safety].cloud_escalation` and `HERMES_CLOUD_ESCALATION` policy,

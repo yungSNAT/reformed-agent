@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Agent-facing deterministic replay trace controls.
 //!
 //! The TUI exposes these through `/raw trace ...`; this tool makes the same

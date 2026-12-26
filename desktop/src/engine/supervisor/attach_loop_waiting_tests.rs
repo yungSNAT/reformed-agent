@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Opening the app without Keep running whilst a shared gateway has the profile but not its lock.
 
 use std::path::Path;

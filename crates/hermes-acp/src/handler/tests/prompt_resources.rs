@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn test_prompt_slash_command() {
     let handler = make_handler();

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Exposes an MCP server's advertised resources and prompts as callable tools
 //! in `ToolRegistry` alongside the server's regular tools.
 

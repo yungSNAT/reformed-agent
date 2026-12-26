@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn replay_enabled_runtime() -> bool {
     std::env::var("HERMES_REPLAY_ENABLED")
         .ok()

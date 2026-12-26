@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The legacy desktop's per-profile choice. Only an explicit yes authorises startup.
 
 use std::io;

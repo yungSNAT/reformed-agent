@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn run_self_evolution_loop_native(
     repo_root: &Path,
     objective: &str,

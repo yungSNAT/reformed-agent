@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Discovery of the profile's shared persistent gateway and its one-use tickets, ported from
 //! the legacy desktop's `engine/attach.rs`.
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Revision archiving and atomic rollback for approved managed skills.
 //!
 //! Every `approve_and_promote` archives the superseded live `SKILL.md` (when

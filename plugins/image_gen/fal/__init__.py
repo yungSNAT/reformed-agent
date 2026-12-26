@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Register the Python host's FAL image pipeline when available."""
 
 from __future__ import annotations

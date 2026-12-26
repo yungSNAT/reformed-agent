@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Deterministic adapter chaos harness runner and report comparison gate.
 //! Ports of `scripts/run-adapter-chaos-harness.py` and
 //! `scripts/compare-adapter-chaos-reports.py`.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_config::GatewayConfig;
 use hermes_tool_planning::configured_platform_toolsets;
 

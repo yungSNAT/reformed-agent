@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Web tools: web_search, web_extract, and web_crawl.
 
 use async_trait::async_trait;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn google_workspace_finaliser_checks_probe_evidence_before_accepting_the_answer() {
     let request = Message::user("Summarise recent Gmail messages.");

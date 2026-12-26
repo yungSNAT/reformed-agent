@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const FORTUNES = [
   'you are one clean refactor away from clarity',
   'a tiny rename today prevents a huge bug tomorrow',

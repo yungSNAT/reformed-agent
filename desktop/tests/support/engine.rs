@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What the real-engine tests share: the built `reformed`, an isolated home for it, and a mock
 //! window that connects to it.
 

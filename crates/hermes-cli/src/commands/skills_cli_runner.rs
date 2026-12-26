@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runs a `/skills` subcommand through the CLI binary with capped output.
 //!
 //! Read-only actions get a time limit; actions that install, update or sync

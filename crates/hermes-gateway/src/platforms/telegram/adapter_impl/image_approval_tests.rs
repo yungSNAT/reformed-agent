@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use std::sync::Arc;
 use wiremock::matchers::{body_partial_json, method, path};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Caps the delegated results one parent turn gets back, so a fan-out of
 //! subagents cannot fill the parent's context window.
 //!

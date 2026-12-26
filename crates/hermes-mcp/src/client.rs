@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MCP Client (Requirement 14.1-14.3)
 //!
 //! Connects to external MCP servers, discovers their tools, and
@@ -103,6 +106,10 @@ const MAX_MCP_CALL_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_MCP_KEEPALIVE_INTERVAL_SECS: u64 = 180;
 const MIN_MCP_KEEPALIVE_INTERVAL_SECS: u64 = 5;
 const MCP_KEEPALIVE_PROBE_TIMEOUT_SECS: u64 = 30;
+/// The wait before the second try to reach a server that is down. It doubles
+/// after each failure, up to `MCP_RECONNECT_MAX_WAIT_SECS`.
+const MCP_RECONNECT_FIRST_WAIT_SECS: u64 = 5;
+const MCP_RECONNECT_MAX_WAIT_SECS: u64 = 300;
 /// Upstream's default `connect_timeout`: how long a server has to start,
 /// finish its handshake and list its tools.
 const MCP_CONNECT_TIMEOUT_SECS: u64 = 60;
@@ -850,6 +857,8 @@ pub struct McpClient {
     connected_at: Option<Instant>,
     /// Latched when a server returns JSON-RPC -32601 for optional `ping`.
     ping_unsupported: bool,
+    /// Whether the stdio server was lost, so the next request starts it again.
+    restart_stdio: bool,
     /// Whether this connection uses the current per-request protocol.
     modern_stdio: bool,
     modern_http: bool,

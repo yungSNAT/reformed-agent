@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Honcho memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for Honcho's AI-native cross-session

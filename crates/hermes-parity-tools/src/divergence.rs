@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Validate intentional-divergence registry quality and review freshness.
 //! Port of `scripts/validate-intentional-divergence.py`.
 

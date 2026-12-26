@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Outbound recipient, error-body and partial-delivery tests on recorded responses.
 
 use wiremock::matchers::method;

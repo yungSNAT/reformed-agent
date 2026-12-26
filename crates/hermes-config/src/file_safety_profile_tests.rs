@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Profile home discovery and incomplete-enumeration boundary tests for `file_safety`.
 
 use super::*;

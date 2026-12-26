@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{CopilotCatalog, CopilotProvider};
 use futures::StreamExt;
 use hermes_core::{LlmProvider, Message};

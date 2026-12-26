@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `listen`: the GitHub webhook receiver (`serve_webhook` in the script).
 //!
 //! Stricter than the script, which gave every connection a thread with no

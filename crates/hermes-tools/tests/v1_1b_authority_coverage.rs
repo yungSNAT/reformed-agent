@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Coverage tests closing all V1-1B approval, authority_guards and terminal branches.
 
 use std::sync::Arc;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared platform helper functions.
 //!
 //! Common text manipulation utilities used across platform adapters.

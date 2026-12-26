@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Sink dispatch helpers for `publish-automation-summary`.
 
 use std::fs::{self, OpenOptions};

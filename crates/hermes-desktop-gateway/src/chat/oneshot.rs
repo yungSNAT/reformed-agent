@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `llm.oneshot`: one stateless model call outside any conversation, as the desktop asks for a
 //! commit message or a project idea. Nothing is saved and no session changes.
 //!

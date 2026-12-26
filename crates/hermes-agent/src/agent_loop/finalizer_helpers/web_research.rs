@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn history_includes_web_tool(messages: &[Message]) -> bool {
     messages.iter().any(|m| {
         if !matches!(m.role, MessageRole::Tool) {

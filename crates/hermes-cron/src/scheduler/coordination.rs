@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Coordination between independent CLI, app and gateway schedulers.
 //! Lock the local map before the store. Never wait for a run lease under either.
 use super::{is_valid_context_job_ref, CronError, CronJob, JobPersistence};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 import {excludedDocs} from './excludedDocs';
 
