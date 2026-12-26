@@ -76,7 +76,8 @@ pub struct PkcePair {
 }
 
 pub fn generate_pkce_pair() -> PkcePair {
-    let verifier = uuid::Uuid::new_v4().to_string().replace('-', "");
+    let entropy: [u8; 32] = rand::random();
+    let verifier = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(entropy);
     let digest = Sha256::digest(verifier.as_bytes());
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
     PkcePair {
@@ -723,6 +724,17 @@ mod tests {
             client_auth_method: OAuth2ClientAuthMethod::default(),
         };
         let pkce = generate_pkce_pair();
+        assert_eq!(pkce.verifier.len(), 43);
+        assert!(pkce
+            .verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert_eq!(
+            pkce.challenge,
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(Sha256::digest(pkce.verifier.as_bytes()))
+        );
+        assert_ne!(pkce.verifier, generate_pkce_pair().verifier);
         let url = build_authorization_url(&endpoints, &pkce, "state-xyz").unwrap();
         assert!(url.contains("code_challenge="));
         assert!(url.contains("code_challenge_method=S256"));
@@ -743,6 +755,17 @@ mod tests {
             client_auth_method: OAuth2ClientAuthMethod::default(),
         };
         let pkce = generate_pkce_pair();
+        assert_eq!(pkce.verifier.len(), 43);
+        assert!(pkce
+            .verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert_eq!(
+            pkce.challenge,
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(Sha256::digest(pkce.verifier.as_bytes()))
+        );
+        assert_ne!(pkce.verifier, generate_pkce_pair().verifier);
         let url = build_authorization_url(&endpoints, &pkce, "state-xyz").unwrap();
         assert!(url.contains("redirect_uri=http%3A%2F%2Fhermes.internal%3A9119%2Fauth%2Fcallback"));
     }
