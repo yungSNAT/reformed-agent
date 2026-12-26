@@ -232,35 +232,6 @@ async fn runs_python3((program, args): Python) -> bool {
     }
 }
 
-/// The first of `pythons` that `runs`. An only name is not tried first: if it
-/// is missing, starting the script says so.
-fn find_python(pythons: &[Python], runs: impl Fn(&Python) -> bool) -> Result<Python, CronError> {
-    match pythons {
-        [only] => Some(only),
-        several => several.iter().find(|python| runs(python)),
-    }
-    .copied()
-    .ok_or_else(|| {
-        CronError::Scheduler(
-            "script execution failed: no Python 3 found. Install it from \
-             https://www.python.org/downloads/, or set HERMES_CRON_PYTHON to its path"
-                .into(),
-        )
-    })
-}
-
-fn runs_python3((program, args): &Python) -> bool {
-    std::process::Command::new(program)
-        .args(*args)
-        .args(["-c", "import sys; sys.exit(sys.version_info[0] < 3)"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .suppress_windows_console()
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 fn default_script_shell() -> Result<String, CronError> {
     script_shell_or_error(posix_shell(DEFAULT_SCRIPT_SHELL))
 }
