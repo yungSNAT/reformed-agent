@@ -203,7 +203,8 @@ impl SqliteReadErr {
     }
 }
 
-/// Whether `immutable=1` may be tried: only when SQLite cannot open or use the `-shm` file.
+/// Whether `immutable=1` may be tried: only when SQLite cannot open or use the `-shm` file, or
+/// cannot create a missing `-wal` file because the folder is read-only.
 /// Every other failure is reported, above all `SQLITE_READONLY_ROLLBACK`: an immutable open
 /// ignores a hot rollback journal and would show half-committed rows.
 pub(super) fn is_retryable_sqlite_err(err: &rusqlite::Error) -> bool {
@@ -216,6 +217,7 @@ pub(super) fn is_retryable_sqlite_err(err: &rusqlite::Error) -> bool {
                     ffi::SQLITE_READONLY_RECOVERY
                         | ffi::SQLITE_READONLY_CANTLOCK
                         | ffi::SQLITE_READONLY_CANTINIT
+                        | ffi::SQLITE_READONLY_DIRECTORY
                 )
     )
 }

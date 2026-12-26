@@ -189,6 +189,7 @@ fn only_open_and_shm_failures_retry_as_immutable() {
         ffi::SQLITE_READONLY_RECOVERY,
         ffi::SQLITE_READONLY_CANTLOCK,
         ffi::SQLITE_READONLY_CANTINIT,
+        ffi::SQLITE_READONLY_DIRECTORY,
     ] {
         assert!(retries(code), "{code} must retry");
     }
@@ -196,7 +197,6 @@ fn only_open_and_shm_failures_retry_as_immutable() {
         ffi::SQLITE_READONLY,
         ffi::SQLITE_READONLY_ROLLBACK,
         ffi::SQLITE_READONLY_DBMOVED,
-        ffi::SQLITE_READONLY_DIRECTORY,
         ffi::SQLITE_IOERR,
         ffi::SQLITE_IOERR_READ,
         ffi::SQLITE_IOERR_SHMOPEN,
