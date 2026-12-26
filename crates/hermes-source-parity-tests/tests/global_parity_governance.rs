@@ -178,6 +178,29 @@ fn test_sota_harness_matrix_gate_passes() {
     );
 }
 
+fn assert_no_diff_gaps(summary: &Value, label: &str) {
+    assert_eq!(
+        summary["regressions"].as_u64(),
+        Some(0),
+        "{label} must have zero regressions"
+    );
+    assert_eq!(
+        summary["gaps"].as_u64(),
+        Some(0),
+        "{label} must have zero gaps"
+    );
+    assert_eq!(
+        summary["unverified_cases"].as_u64(),
+        Some(0),
+        "{label} must have zero unverified cases"
+    );
+    assert_eq!(
+        summary["missing_rust_test_refs"].as_u64(),
+        Some(0),
+        "{label} must have zero missing Rust test refs"
+    );
+}
+
 #[test]
 fn test_behavioral_similarity_diff_gate_passes_and_references_real_tests() {
     let payload = read_json("docs/parity/behavioral-similarity-diff.json");
@@ -191,26 +214,7 @@ fn test_behavioral_similarity_diff_gate_passes_and_references_real_tests() {
         Some(1.0),
         "behavioral similarity must be perfect for release"
     );
-    assert_eq!(
-        payload["summary"]["regressions"].as_u64(),
-        Some(0),
-        "behavioral diff must have zero regressions"
-    );
-    assert_eq!(
-        payload["summary"]["gaps"].as_u64(),
-        Some(0),
-        "behavioral diff must have zero gaps"
-    );
-    assert_eq!(
-        payload["summary"]["unverified_cases"].as_u64(),
-        Some(0),
-        "behavioral diff must have zero unverified cases"
-    );
-    assert_eq!(
-        payload["summary"]["missing_rust_test_refs"].as_u64(),
-        Some(0),
-        "behavioral diff must have zero missing Rust test refs"
-    );
+    assert_no_diff_gaps(&payload["summary"], "behavioral diff");
 
     let superior_cases = payload["summary"]["superior_cases"]
         .as_u64()
@@ -275,26 +279,7 @@ fn test_deep_problem_solving_diff_gate_passes_and_references_real_tests() {
         Some(1.0),
         "deep problem-solving ratio must be perfect for release"
     );
-    assert_eq!(
-        payload["summary"]["regressions"].as_u64(),
-        Some(0),
-        "deep problem-solving diff must have zero regressions"
-    );
-    assert_eq!(
-        payload["summary"]["gaps"].as_u64(),
-        Some(0),
-        "deep problem-solving diff must have zero gaps"
-    );
-    assert_eq!(
-        payload["summary"]["unverified_cases"].as_u64(),
-        Some(0),
-        "deep problem-solving diff must have zero unverified cases"
-    );
-    assert_eq!(
-        payload["summary"]["missing_rust_test_refs"].as_u64(),
-        Some(0),
-        "deep problem-solving diff must have zero missing Rust test refs"
-    );
+    assert_no_diff_gaps(&payload["summary"], "deep problem-solving diff");
 
     let superior_cases = payload["summary"]["superior_cases"]
         .as_u64()

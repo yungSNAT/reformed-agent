@@ -163,10 +163,7 @@ fn scan_tests(root: &Path, directory: &Path, tests: &mut TestsByFile) -> Result<
 }
 
 fn as_list(value: Option<&Py>) -> &[Py] {
-    match value {
-        Some(Py::List(values)) => values,
-        _ => &[],
-    }
+    crate::report_io::py_list(value).unwrap_or_default()
 }
 
 fn field_text(case: &Py, field: &str) -> String {
