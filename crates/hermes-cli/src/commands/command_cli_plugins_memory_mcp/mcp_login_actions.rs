@@ -111,7 +111,7 @@ fn verify_login_target_unchanged(
     let current = resolve_login_canonical_url(mcp_config_path, server_name)?;
     if current.as_ref() != expected_canonical || current_generation != expected_generation {
         return Err(hermes_core::AgentError::Config(format!(
-            "MCP server '{}' configuration changed during login; re-run `hermes mcp login`",
+            "MCP server '{}' configuration changed during login; re-run `reformed mcp login`",
             crate::mcp_config::redact_display(server_name)
         )));
     }
@@ -191,7 +191,7 @@ async fn handle_mcp_login(
     let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
     let srv = selected.ok_or_else(|| {
         hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp login <name>".into(),
+            "Missing server name. Usage: reformed mcp login <name>".into(),
         )
     })?;
     let prepared = prepare_mcp_login(config_dir, &srv).await?;

@@ -110,7 +110,7 @@ impl ImageGenBackend for OpenAICodexImageGenBackend {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
                 ToolError::ExecutionFailed(
-                    "OpenAI Codex image generation requires Codex OAuth credentials. Run `hermes auth codex` or set HERMES_OPENAI_CODEX_API_KEY.".into(),
+                    "OpenAI Codex image generation requires Codex OAuth credentials. Run `reformed auth login openai-codex` or set HERMES_OPENAI_CODEX_API_KEY.".into(),
                 )
             })?;
         let image_size = codex_image_size_from_tool_size(request.size.as_deref());

@@ -193,7 +193,7 @@ async fn isolated_acp_actions() {
     assert!(
         matches!(error, hermes_core::AgentError::Config(ref message)
             if message.contains("node dependency command `node`")
-                && message.contains("hermes acp setup-browser --yes")),
+                && message.contains("reformed acp setup-browser --yes")),
         "{error}"
     );
 

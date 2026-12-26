@@ -607,7 +607,7 @@ pub async fn handle_billing_slash_args(args: &[&str]) -> Result<String, AgentErr
 }
 
 fn billing_usage() -> &'static str {
-    "Usage:\n  hermes billing\n  hermes billing portal\n  hermes billing limit\n  hermes billing step-up\n  hermes billing charge <amount-usd> --confirm [--idempotency-key=<key>]\n  hermes billing charge-status <charge-id>\n  hermes billing auto-reload <threshold-usd> <top-up-usd> --confirm"
+    "Usage:\n  reformed billing\n  reformed billing portal\n  reformed billing limit\n  reformed billing step-up\n  reformed billing charge <amount-usd> --confirm [--idempotency-key=<key>]\n  reformed billing charge-status <charge-id>\n  reformed billing auto-reload <threshold-usd> <top-up-usd> --confirm"
 }
 
 async fn run_billing_step_up() -> Result<String, AgentError> {
@@ -629,7 +629,7 @@ async fn run_billing_step_up() -> Result<String, AgentError> {
     Ok(if granted {
         "Billing permission granted for Nous Portal.".to_string()
     } else {
-        "Nous Portal login completed, but billing:manage was not granted. Ask an org admin/owner to allow terminal billing, then run `hermes billing step-up` again.".to_string()
+        "Nous Portal login completed, but billing:manage was not granted. Ask an org admin/owner to allow terminal billing, then run `reformed billing step-up` again.".to_string()
     })
 }
 
@@ -686,7 +686,7 @@ fn announce_charge_key_to(output: &mut impl std::io::Write, key: &str) -> Result
 
 async fn run_charge_command(args: &[String]) -> Result<String, AgentError> {
     let Some(amount) = args.get(1).map(String::as_str) else {
-        return Ok("Usage: hermes billing charge <amount-usd> --confirm".to_string());
+        return Ok("Usage: reformed billing charge <amount-usd> --confirm".to_string());
     };
     let (confirmed, supplied_key) = parse_charge_options(args[2..].iter().map(String::as_str))?;
     if !confirmed {
@@ -718,7 +718,7 @@ async fn run_charge_command(args: &[String]) -> Result<String, AgentError> {
     let charge_id = render_billing_reference(charge_id);
     let idempotency_key = render_billing_reference(&idempotency_key);
     Ok(format!(
-        "Billing charge submitted\n  charge_id: {charge_id}\n  idempotency_key: {idempotency_key}\nPoll with: hermes billing charge-status {charge_id}"
+        "Billing charge submitted\n  charge_id: {charge_id}\n  idempotency_key: {idempotency_key}\nPoll with: reformed billing charge-status {charge_id}"
     ))
 }
 
@@ -745,7 +745,7 @@ fn render_billing_reference(value: &str) -> String {
 
 async fn run_charge_status_command(args: &[String]) -> Result<String, AgentError> {
     let Some(charge_id) = args.get(1).map(String::as_str) else {
-        return Ok("Usage: hermes billing charge-status <charge-id>".to_string());
+        return Ok("Usage: reformed billing charge-status <charge-id>".to_string());
     };
     let client = NousBillingClient::from_auth_store().map_err(billing_error_to_agent_error)?;
     let payload = client
@@ -801,7 +801,8 @@ fn render_charge_status(payload: &Value) -> Result<String, AgentError> {
 async fn run_auto_reload_command(args: &[String]) -> Result<String, AgentError> {
     let (Some(threshold), Some(top_up)) = (args.get(1), args.get(2)) else {
         return Ok(
-            "Usage: hermes billing auto-reload <threshold-usd> <top-up-usd> --confirm".to_string(),
+            "Usage: reformed billing auto-reload <threshold-usd> <top-up-usd> --confirm"
+                .to_string(),
         );
     };
     if !args.iter().any(|arg| arg == "--confirm" || arg == "--yes") {
@@ -831,13 +832,13 @@ async fn run_auto_reload_command(args: &[String]) -> Result<String, AgentError> 
 fn billing_error_to_agent_error(err: BillingError) -> AgentError {
     let hint = match err.kind {
         BillingErrorKind::ScopeRequired => {
-            " Run `hermes billing step-up` to request billing:manage.".to_string()
+            " Run `reformed billing step-up` to request billing:manage.".to_string()
         }
         BillingErrorKind::RateLimited => err
             .retry_after
             .map(|seconds| format!(" Retry after {seconds}s."))
             .unwrap_or_default(),
-        BillingErrorKind::Auth => " Run `hermes portal` to log in.".to_string(),
+        BillingErrorKind::Auth => " Run `reformed portal` to log in.".to_string(),
         _ => String::new(),
     };
     AgentError::AuthFailed(format!("{err}{hint}"))
@@ -894,8 +895,8 @@ pub fn billing_state_from_payload(payload: &Value, fallback_portal_url: String) 
 
 pub fn render_billing_state(state: &BillingState) -> String {
     if !state.logged_in {
-        let mut out =
-            "Nous billing\nNot logged into Nous Portal. Run `hermes portal` to log in.".to_string();
+        let mut out = "Nous billing\nNot logged into Nous Portal. Run `reformed portal` to log in."
+            .to_string();
         if let Some(error) = state
             .error
             .as_deref()
@@ -983,7 +984,7 @@ pub fn render_billing_state(state: &BillingState) -> String {
     } else if !state.cli_billing_enabled {
         out.push_str("\nTerminal billing is turned off for this org.");
     } else {
-        out.push_str("\nWrite actions require explicit confirmation: `hermes billing charge <amount> --confirm`.");
+        out.push_str("\nWrite actions require explicit confirmation: `reformed billing charge <amount> --confirm`.");
     }
     if let Some(url) = state.portal_url.as_deref() {
         out.push_str(&format!("\nManage on portal: {url}"));
@@ -1627,7 +1628,7 @@ mod tests {
                 assert!(
                     result.is_ok_and(|output| {
                         output.contains("charge_id: fixture-charge")
-                            && output.contains("hermes billing charge-status fixture-charge")
+                            && output.contains("reformed billing charge-status fixture-charge")
                     }),
                     "the documented acknowledgement should retain its charge identifier"
                 );
@@ -2027,7 +2028,7 @@ mod tests {
         );
         assert!(
             billing_error_to_agent_error(err).to_string()
-                == "Authentication failed: This action needs the billing:manage scope. (403) Run `hermes billing step-up` to request billing:manage.",
+                == "Authentication failed: This action needs the billing:manage scope. (403) Run `reformed billing step-up` to request billing:manage.",
             "the scope error must retain step-up guidance"
         );
     }

@@ -108,7 +108,7 @@ fn handle_bundles_command(app: &mut App) -> Result<CommandResult, AgentError> {
         emit_command_output(
             app,
             format!(
-                "No skill bundles installed.\nCreate one with `hermes bundles create <name> --skill <s1> --skill <s2>`.\nDirectory: {}",
+                "No skill bundles installed.\nAdd one as a YAML file with a list of `skills`, and optionally a `name` and a `description`.\nDirectory: {}",
                 app.state_root.join("skill-bundles").display()
             ),
         );
@@ -140,7 +140,7 @@ fn handle_plugins_command(app: &mut App) -> Result<CommandResult, AgentError> {
         emit_command_output(
             app,
             format!(
-                "No plugin bundles discovered.\nUser plugin dir: {}\nInstall with `hermes plugins install <owner/repo>`.",
+                "No plugin bundles discovered.\nUser plugin dir: {}\nInstall with `reformed plugins install <owner/repo>`.",
                 plugins_dir.display()
             ),
         );
@@ -180,7 +180,7 @@ fn render_mcp_runtime_status(
 
     if names.is_empty() {
         return format!(
-            "No MCP servers configured.\n  config.yaml entries: 0\n  mcp_servers.json: {} ({})\nAdd one with `hermes mcp add <name> --url <url>` or `hermes mcp add <name> --command <cmd>`.",
+            "No MCP servers configured.\n  config.yaml entries: 0\n  mcp_servers.json: {} ({})\nAdd one with `reformed mcp add <name> --url <url>` or `reformed mcp add <name> --command <cmd>`.",
             if json_path.exists() { "present" } else { "missing" },
             json_path.display()
         );
@@ -307,7 +307,7 @@ fn render_memory_backend_status(hermes_home: &Path) -> String {
     if disabled_marker.exists() {
         out.push_str("Memory provider: disabled\n");
         let _ = writeln!(out, "  Marker: {}", disabled_marker.display());
-        out.push_str("Run `hermes memory setup` to re-enable.");
+        out.push_str("Run `reformed memory setup` to re-enable.");
         return out;
     }
 
@@ -345,12 +345,12 @@ fn render_memory_backend_status(hermes_home: &Path) -> String {
         out.push_str("Memory provider: legacy sqlite artifact only\n");
         let _ = writeln!(out, "  File: {}", legacy_memory_db.display());
         let _ = writeln!(out, "  Size: {} KB", size / 1024);
-        out.push_str("Run `hermes memory setup` to initialize the current file backend.");
+        out.push_str("Run `reformed memory setup` to initialize the current file backend.");
         return out;
     }
 
     out.push_str("Memory provider: not configured\n");
-    out.push_str("Run `hermes memory setup` to initialize.");
+    out.push_str("Run `reformed memory setup` to initialize.");
     out
 }
 
@@ -516,7 +516,7 @@ fn handle_memory_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         "setup" | "off" | "reset" => {
             emit_command_output(
                 app,
-                "Use `hermes memory status|setup|off|reset` outside the chat session for memory backend changes. Slash `/memory` is read-only: `/memory [status|pending]`.",
+                "Use `reformed memory status|setup|off|reset` outside the chat session for memory backend changes. Slash `/memory` is read-only: `/memory [status|pending]`.",
             );
         }
         _ => {
@@ -585,7 +585,7 @@ fn handle_cron_command(app: &mut App) -> Result<CommandResult, AgentError> {
     emit_command_output(
         app,
         format!(
-            "Cron scheduler data dir: {}\nPersisted jobs: {}\nUse `hermes cron list` for full job table.",
+            "Cron scheduler data dir: {}\nPersisted jobs: {}\nUse `reformed cron list` for full job table.",
             cron_data.display(),
             count
         ),
@@ -1048,7 +1048,7 @@ async fn schedule_filled_blueprint(
     emit_command_output(
         app,
         format!(
-            "Scheduled `{}` from blueprint `{}`.\nJob: {}\nSchedule: {}\nDeliver: {}\nManage it with `hermes cron list` or `/cron`.",
+            "Scheduled `{}` from blueprint `{}`.\nJob: {}\nSchedule: {}\nDeliver: {}\nManage it with `reformed cron list` or `/cron`.",
             spec.title, spec.key, job_id, spec.schedule, spec.deliver
         ),
     );

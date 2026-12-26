@@ -7,7 +7,7 @@ fn removing_a_missing_plugin_keeps_an_installed_one_of_that_name() {
     assert_output(
         &stdout,
         &[
-            "run `hermes plugins remove notes` to drop its record; that run removes no installed plugin",
+            "run `reformed plugins remove notes` to drop its record; that run removes no installed plugin",
             "  Dropped the provenance record of 1 missing plugin(s) named 'notes'.",
             "  Plugin 'notes' was not removed, as a recorded plugin of that name was missing",
             "Plugin 'notes' removed.",

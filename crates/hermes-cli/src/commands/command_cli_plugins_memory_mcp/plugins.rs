@@ -250,7 +250,7 @@ fn record_lines(
         }
     }
     let note = (others > 0).then(|| {
-        format!("  {others} recorded plugin(s) of another project not checked: run `hermes plugins verify` in that project with HERMES_ENABLE_PROJECT_PLUGINS on")
+        format!("  {others} recorded plugin(s) of another project not checked: run `reformed plugins verify` in that project with HERMES_ENABLE_PROJECT_PLUGINS on")
     });
     (lines, note)
 }
@@ -340,7 +340,7 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
         .collect();
     if rows.is_empty() {
         println!("No plugin bundles discovered.");
-        println!("Install one with: hermes plugins install <owner/repo>  (or a trusted git URL)");
+        println!("Install one with: reformed plugins install <owner/repo>  (or a trusted git URL)");
         return Ok(());
     }
 
@@ -458,12 +458,12 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
 pub async fn handle_cli_external_plugin_subcommand(raw: Vec<String>) -> Result<(), AgentError> {
     if raw.is_empty() {
         return Err(AgentError::Config(
-            "Unknown command. Run `hermes --help` for available commands.".to_string(),
+            "Unknown command. Run `reformed --help` for available commands.".to_string(),
         ));
     }
     let command_name = raw[0].trim().to_string();
     Err(AgentError::Config(format!(
-        "Unknown command '{}'. Run `hermes --help` for Rust-native commands. Python plugin command dispatch is disabled in Reformed Agent's Rust-only runtime.",
+        "Unknown command '{}'. Run `reformed --help` for Rust-native commands. Python plugin command dispatch is disabled in Reformed Agent's Rust-only runtime.",
         command_name
     )))
 }

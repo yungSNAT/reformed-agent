@@ -135,7 +135,7 @@ fn autoprune_reply(home: &Path, requested: Option<&str>) -> String {
     if target {
         format!("Auto-prune is on: at start-up, ended sessions inactive for more than {days} days are deleted.")
     } else {
-        "Auto-prune is off. `hermes sessions prune` still works any time.".to_string()
+        "Auto-prune is off. `reformed sessions prune` still works any time.".to_string()
     }
 }
 

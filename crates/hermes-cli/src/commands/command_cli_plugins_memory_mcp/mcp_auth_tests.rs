@@ -176,7 +176,7 @@ fn store_and_resolve_bind_tokens_and_reject_all_url_mismatches() {
             resolve_bound_mcp_auth_token(&auth_path, "reports", wrong_url).expect("mismatch");
         assert!(matches!(lookup, McpAuthLookup::UrlMismatch { .. }));
         let prompt = lookup.reauth_prompt("reports").expect("reauth prompt");
-        assert!(prompt.contains("hermes mcp login reports"));
+        assert!(prompt.contains("reformed mcp login reports"));
         assert!(prompt.contains("different server URL"));
     }
 }

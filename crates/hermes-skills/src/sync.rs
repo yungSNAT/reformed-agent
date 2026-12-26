@@ -199,8 +199,8 @@ pub fn set_bundled_skills_opt_out(
         fs::create_dir_all(hermes_home)?;
         fs::write(
             &marker,
-            "This profile opted out of bundled-skill seeding (`hermes skills opt-out`).\n\
-             Delete this file to re-enable sync on the next `hermes update`.\n",
+            "This profile opted out of bundled-skill seeding (`reformed skills opt-out`).\n\
+             Delete this file to re-enable sync on the next `reformed update`.\n",
         )?;
         let changed = !existed;
         let message = if changed {
@@ -220,7 +220,7 @@ pub fn set_bundled_skills_opt_out(
         fs::remove_file(&marker)?;
     }
     let message = if existed {
-        "Opted back in. The next `hermes update` (or `hermes skills opt-in --sync`) will re-seed bundled skills."
+        "Opted back in. The next `reformed update` (or `reformed skills opt-in --sync`) will re-seed bundled skills."
     } else {
         "Not opted out - no marker to remove."
     };
@@ -492,7 +492,7 @@ pub fn sync_skills(config: &SkillSyncConfig, quiet: bool) -> Result<SkillSyncRes
             result.collisions.push(skill.name.clone());
             if !quiet {
                 println!(
-                    "Bundled skill '{}' is shadowed by an existing local copy. Run `hermes skills reset {}` to accept bundled.",
+                    "Bundled skill '{}' is shadowed by an existing local copy. Run `reformed skills reset {}` to accept bundled.",
                     skill.name, skill.name
                 );
             }

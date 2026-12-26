@@ -157,7 +157,7 @@ fn auth_error_maps_to_login_hint() {
 
     let rendered = billing_error_to_agent_error(BillingError::auth("Login needed.")).to_string();
     assert!(rendered.contains("Login needed. (401)"));
-    assert!(rendered.contains("Run `hermes portal` to log in."));
+    assert!(rendered.contains("Run `reformed portal` to log in."));
 }
 
 #[test]
@@ -222,7 +222,7 @@ async fn simple_actions_return_usage_text() {
         .await
         .expect("help");
     assert_eq!(help, billing_usage());
-    assert!(help.starts_with("Usage:\n  hermes billing"));
+    assert!(help.starts_with("Usage:\n  reformed billing"));
 
     let unknown = handle_billing_slash_args(&["bogus"])
         .await
@@ -235,20 +235,20 @@ async fn simple_actions_return_usage_text() {
         .expect("charge");
     assert_eq!(
         charge,
-        "Usage: hermes billing charge <amount-usd> --confirm"
+        "Usage: reformed billing charge <amount-usd> --confirm"
     );
 
     let status = handle_billing_args(&["charge-status".to_string()])
         .await
         .expect("charge status");
-    assert_eq!(status, "Usage: hermes billing charge-status <charge-id>");
+    assert_eq!(status, "Usage: reformed billing charge-status <charge-id>");
 
     let reload = handle_billing_slash_args(&["auto-reload", "20"])
         .await
         .expect("auto reload");
     assert_eq!(
         reload,
-        "Usage: hermes billing auto-reload <threshold-usd> <top-up-usd> --confirm"
+        "Usage: reformed billing auto-reload <threshold-usd> <top-up-usd> --confirm"
     );
 }
 

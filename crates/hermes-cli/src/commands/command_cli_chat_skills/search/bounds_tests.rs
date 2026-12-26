@@ -86,7 +86,7 @@ pub(super) fn no_proxy_client() -> reqwest::Client {
 #[tokio::test]
 async fn search_empty_query_prints_usage() {
     let output = run_search_with_hub("", "http://127.0.0.1:1/hub", no_proxy_client).await;
-    assert_eq!(output, "Usage: hermes skills search <query>\n");
+    assert_eq!(output, "Usage: reformed skills search <query>\n");
 }
 
 #[tokio::test]
@@ -384,6 +384,6 @@ async fn search_uses_the_configured_tap_when_remote_results_are_unusable() {
     assert!(output.ends_with(concat!(
         "\nTap-backed matches:\n",
         "  \u{2022} report-review \u{2014} fixture/reporting/skills/report-review\n",
-        "\nInstall with: hermes skills install <name> or hermes skills install <owner/repo/path>\n",
+        "\nInstall with: reformed skills install <name> or reformed skills install <owner/repo/path>\n",
     )));
 }

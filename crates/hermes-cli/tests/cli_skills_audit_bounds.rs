@@ -537,7 +537,9 @@ fn skills_quality_scores_unread_docs_as_fallback_and_reads_linked_skill_folders(
         "linked-md",
     ] {
         assert!(
-            out.contains(&format!("\n- {skill}: run `hermes skills update --apply`")),
+            out.contains(&format!(
+                "\n- {skill}: run `reformed skills update --apply`"
+            )),
             "'{skill}' must be in the fallback recommendations:\n{out}"
         );
     }

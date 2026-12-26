@@ -82,7 +82,7 @@ async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
 
     let listed = update(skills, &entries, None).await;
     assert!(listed.contains("2 update(s) available."), "{listed}");
-    assert!(listed.contains("skills update --apply"), "{listed}");
+    assert!(listed.contains("reformed skills update --apply"), "{listed}");
     for name in ["heron", "wren"] {
         assert_eq!(
             read(skills.join(name).join("SKILL.md")).await,
@@ -98,7 +98,7 @@ async fn an_update_keeps_and_names_edited_files_until_told_to_replace_them() {
         )),
         "{applied}"
     );
-    assert!(applied.contains("skills update heron --force"), "{applied}");
+    assert!(applied.contains("reformed skills update heron --force"), "{applied}");
     assert!(applied.contains("wren updated"), "{applied}");
     assert_eq!(read(skills.join("heron/SKILL.md")).await, "# Version 1\n");
     assert_eq!(read(skills.join("heron/local.txt")).await, "Mine\n");

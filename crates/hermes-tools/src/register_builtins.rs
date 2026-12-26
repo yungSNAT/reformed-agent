@@ -1595,15 +1595,15 @@ pub(crate) mod tests {
             .collect();
         assert!(
             names.contains(&"integrations_snapshot".to_string()),
-            "`hermes tools list` should expose integrations_snapshot"
+            "`reformed tools list` should expose integrations_snapshot"
         );
         assert!(
             names.contains(&"objective_snapshot".to_string()),
-            "`hermes tools list` should expose objective_snapshot"
+            "`reformed tools list` should expose objective_snapshot"
         );
         assert!(
             names.contains(&"mission_snapshot".to_string()),
-            "`hermes tools list` should expose mission_snapshot"
+            "`reformed tools list` should expose mission_snapshot"
         );
     }
 

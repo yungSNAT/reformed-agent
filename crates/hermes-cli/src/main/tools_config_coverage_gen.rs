@@ -408,7 +408,7 @@ fn computer_use_install_aliases_print_platform_hint_and_unknown_actions_fail() {
     let root = temp.path();
     let hint = computer_use_install_hint();
     assert!(hint.starts_with("Install cua-driver with:\n"));
-    assert!(hint.ends_with("Then run:\n  hermes computer-use doctor"));
+    assert!(hint.ends_with("Then run:\n  reformed computer-use doctor"));
     #[cfg(windows)]
     let script = "install.ps1";
     #[cfg(not(windows))]
@@ -473,7 +473,7 @@ esac"#,
 
     let text = invoke_ok(root, &["computer-use", "status"]);
     assert_line(&text, &format!("cua-driver: available ({command})"));
-    assert_line(&text, "  doctor: hermes computer-use doctor");
+    assert_line(&text, "  doctor: reformed computer-use doctor");
 
     let failed = invoke(
         root,
