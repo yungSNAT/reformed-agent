@@ -1,4 +1,5 @@
 use super::*;
+use crate::dashboard::settings as dash_settings;
 
 #[test]
 fn every_template_is_named_html_so_it_is_escaped() {
@@ -12,6 +13,7 @@ fn every_template_is_named_html_so_it_is_escaped() {
     for name in names {
         assert!(name.ends_with(".html"), "{name}");
     }
+    assert_eq!(dashboard.home, std::env::current_dir().unwrap());
     let missing = dashboard.page(StatusCode::OK, "absent.html", context! {});
     assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -71,7 +73,7 @@ async fn assert_status_page_escapes_config() {
                   platforms:\n  \"<b>chat</b>\":\n    enabled: true\n  webhook:\n    enabled: false\n";
     let page = status_page(config, running).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    page.assert_strict_with("same-origin");
+    page.assert_strict();
     // A meta referrer policy would override the header for the sign-out POST.
     assert!(!page.body.contains("name=\"referrer\""));
     assert_eq!(page.header("content-type").as_deref(), Some(HTML));
@@ -124,8 +126,12 @@ async fn assert_status_page_sorts_platforms() {
         named.body
     );
     assert!(!page.body.contains("could not be read"));
-    assert!(page.body.contains("come from <code>config.yaml</code>"));
-    assert!(page.body.contains("Environment variables can change"));
+    assert!(page
+        .body
+        .contains("The platforms come from <code>config.yaml</code>."));
+    assert!(page.body.contains(
+        "The settings come from <code>config.yaml</code> and the <code>.env</code> file"
+    ));
 }
 
 #[tokio::test]
@@ -135,16 +141,18 @@ async fn the_status_page_shows_the_gateway_and_escapes_what_config_sets() {
 
     let page = status_page("model: [unclosed\n", stopped).await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains("could not be read"), "{}", page.body);
+    assert!(
+        page.body.contains("could not be read here"),
+        "{}",
+        page.body
+    );
     assert!(!page.body.contains("<dt>Model</dt>"));
     assert!(!page.body.contains("<dt>Platforms enabled</dt>"));
     assert!(page
         .body
         .contains(r#"<p class="note">This page is read-only. Reload it to update.</p>"#));
     let page = status_page("platforms: {}\n", stopped).await;
-    assert!(page
-        .body
-        .contains("<dd>Not set in <code>config.yaml</code></dd>"));
+    assert!(page.body.contains("None named. The gateway uses gpt-5.5."));
     assert!(page
         .body
         .contains("<dd>None in <code>config.yaml</code></dd>"));
@@ -169,7 +177,7 @@ async fn a_missing_config_is_not_shown_as_a_fault() {
     assert!(!page.body.contains("<dt>Model</dt>"));
     // Any other failure to find the file is a fault.
     assert_eq!(
-        read_config(Path::new("bad\0home")).err(),
+        dash_settings::read_config(Path::new("bad\0home")).err(),
         Some("unreadable")
     );
 }
@@ -181,10 +189,13 @@ fn a_config_that_is_not_a_regular_file_is_not_read() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.yaml");
     std::fs::write(&config, "").unwrap();
-    assert!(read_config(home.path()).is_ok());
+    assert!(dash_settings::read_config(home.path()).is_ok());
     std::fs::remove_file(&config).unwrap();
     std::os::unix::fs::symlink("/dev/null", config).unwrap();
-    assert_eq!(read_config(home.path()).err(), Some("unreadable"));
+    assert_eq!(
+        dash_settings::read_config(home.path()).err(),
+        Some("unreadable")
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -206,7 +217,7 @@ async fn status_reads_the_exact_config_limit_and_skips_one_extra_byte() {
     let mut config = String::from("model: size-boundary\n# ");
     config.extend(std::iter::repeat_n(
         'x',
-        MAX_CONFIG_BYTES as usize - config.len(),
+        dash_settings::MAX_CONFIG_BYTES as usize - config.len(),
     ));
     let page = status_page(&config, stopped).await;
     assert_eq!(page.status, 200);
@@ -215,7 +226,7 @@ async fn status_reads_the_exact_config_limit_and_skips_one_extra_byte() {
     let page = status_page(&config, stopped).await;
     assert_eq!(page.status, 200);
     assert!(page.body.contains("is larger than 1 MiB"));
-    assert!(!page.body.contains("could not be read"));
+    assert!(!page.body.contains("could not be read here"));
     assert!(!page.body.contains("size-boundary"));
 }
 
@@ -258,8 +269,9 @@ async fn status_skips_a_directory_and_head_has_no_body() {
 }
 
 /// Every path the secrets test fetches with a valid session.
-const SECRET_PATHS: [&str; 10] = [
+const SECRET_PATHS: [&str; 11] = [
     "/",
+    "/jobs",
     "/launch",
     "/static/dashboard.css",
     "/static/../config.yaml",
@@ -276,7 +288,7 @@ async fn fetch_secret_paths(served: &Served, cookie: &str) -> Vec<String> {
     let mut bodies = Vec::new();
     for path in SECRET_PATHS {
         let reply = served.call("GET", path, &[("Cookie", cookie)]).await;
-        if !["/", "/launch", "/static/dashboard.css"].contains(&path) {
+        if !["/", "/jobs", "/launch", "/static/dashboard.css"].contains(&path) {
             assert_eq!(reply.status, 404, "{path}");
             reply.assert_strict();
         }
@@ -295,10 +307,23 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     let served = Served::start(&config, stopped).await;
     tokio::fs::write(
         served.home.path().join(".env"),
-        format!("OPENAI_API_KEY={CANARY}\nAPI_SERVER_KEY={CANARY}\n"),
+        format!(
+            "OPENAI_API_KEY={CANARY}\n\
+             API_SERVER_KEY={CANARY}\n\
+             {CANARY}=value\n\
+             UNKNOWN_KEY={CANARY}\n\
+             TERMINAL_ENV={CANARY}\n\
+             TERMINAL_BACKEND={CANARY}\n\
+             TERMINAL_TIMEOUT={CANARY}\n\
+             HERMES_MAX_TURNS={CANARY}\n\
+             HERMES_MAX_TURNS_UNLIMITED={CANARY}\n"
+        ),
     )
     .await
     .unwrap();
+    let folder = served.home.path().join("cron");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("planted.json"), super::jobs::planted_job()).unwrap();
     let ticket = served.ticket(false);
     let cookie = served.sign_in().await;
     let id = cookie
@@ -315,10 +340,11 @@ async fn no_page_shows_a_secret_from_config_or_env() {
     assert!(signed_in.body.contains("<dd>API Server</dd>"));
     let mut bodies = vec![signed_in.body];
     bodies.extend(fetch_secret_paths(&served, &cookie).await);
+    assert!(bodies.iter().any(|body| body.contains("Planted job")));
     for body in &bodies {
         assert!(
             !body.contains(CANARY),
-            "a page showed the config and env canary"
+            "a page showed the canary from config, env or a job"
         );
         assert!(
             !body.contains(ticket.as_str()),

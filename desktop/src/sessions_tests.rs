@@ -5,6 +5,7 @@ use serde_json::json;
 use crate::markdown::InlineNode;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::markdown::MarkdownBlock;
+use crate::markdown::render_markdown;
 use crate::rpc::GatewayNotification;
 
 use super::DEFAULT_SESSION_LIMIT;
@@ -95,6 +96,26 @@ fn parses_session_history_roles_and_sanitizes_markdown_blocks() {
 }
 
 #[test]
+fn a_persons_own_message_is_not_read_as_markdown() {
+    let typed = "x = 1\n# note\ny = a * b * c";
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "messages": [
+                { "role": "user", "content": typed },
+                { "role": "assistant", "content": typed }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let [mine, reply] = history.messages.as_slice() else {
+        panic!("both messages must be listed");
+    };
+    assert_eq!((mine.content.as_str(), mine.blocks.len()), (typed, 0));
+    assert_eq!((reply.content.as_str(), reply.blocks.len()), (typed, 3));
+}
+
+#[test]
 fn parses_submit_ack_and_setup_status_variants() {
     let ack = parse_submit_ack(
         "s1".to_owned(),
@@ -115,6 +136,47 @@ fn parses_submit_ack_and_setup_status_variants() {
         Some((false, "no_model".to_owned(), false))
     );
     assert_eq!(parse_setup_status(&json!({})), None);
+}
+
+#[test]
+fn a_running_chat_shows_the_messages_that_are_not_saved_yet() {
+    let long = "a".repeat(MAX_INPUT_BYTES + 1);
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "running": true,
+            "messages": [{ "id": "user-dup", "role": "user", "content": "saved" }],
+            "pending": [
+                { "status": "unknown", "admission_id": "a0", "text": "cut off" },
+                { "status": "started", "admission_id": "a9", "input_id": "dup", "text": "saved" },
+                { "status": "started", "admission_id": "a1", "input_id": "i1", "text": "*now*" },
+                { "status": "queued", "admission_id": "a2", "input_id": "", "text": long },
+                { "status": "queued", "admission_id": "", "input_id": "", "text": "blank id" },
+                { "status": "queued", "admission_id": "a3" },
+                { "status": "queued", "text": "no id" }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let shown: Vec<_> = history
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message.content.len()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("user-dup", 5),
+            ("user-i1", 5),
+            ("user-a2", MAX_INPUT_BYTES)
+        ]
+    );
+    let running = &history.messages[1];
+    assert_eq!(running.content, "*now*");
+    assert_eq!(running.role, MessageRole::User);
+    assert_eq!(running.status, MessageStatus::Complete);
+    assert!(running.blocks.is_empty(), "shown as it was typed");
+    assert_eq!(history.message_count, 1, "only saved messages count");
 }
 
 fn make_note(
@@ -169,6 +231,80 @@ fn streams_start_delta_and_complete_events() {
             ..
         }) if content == "Hi **world**"
     ));
+}
+
+#[test]
+fn a_finished_reply_keeps_what_the_model_wrote_before_its_tool_calls() {
+    let resent = "Chec\n\n[connection dropped mid tool-call; reconnecting...]\n\nChecking.";
+    for (deltas, last_part, expected) in [
+        (
+            ["Checking.", "\n\nFound it.\n"],
+            " Found it.",
+            "Checking.\n\nFound it.\n",
+        ),
+        (["Checking.", "\n\nFou"], "Found it.", "Found it."),
+        (
+            ["Checking.", "\n\nFound it."],
+            "   ",
+            "Checking.\n\nFound it.",
+        ),
+        ([resent, "\n\nFound it."], "Found it.", "Found it."),
+    ] {
+        let mut acc = StreamAccumulator::default();
+        for text in deltas {
+            let _ = acc.translate(&make_note(
+                "message.delta",
+                1,
+                Some("adm-1"),
+                json!({ "text": text }),
+            ));
+        }
+        let done = json!({ "status": "complete", "text": last_part });
+        let Some(StreamEvent::MessageComplete {
+            content, blocks, ..
+        }) = acc.translate(&make_note("message.complete", 2, Some("adm-1"), done))
+        else {
+            panic!("a finished reply must be forwarded");
+        };
+        assert_eq!(content, expected);
+        assert_eq!(blocks, render_markdown(expected).blocks);
+    }
+}
+
+#[test]
+fn a_reopened_chat_leaves_out_steps_that_only_called_tools() {
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "message_count": 7,
+            "messages": [
+                { "role": "user", "content": "q" },
+                { "role": "assistant", "content": "" },
+                { "role": "assistant", "content": " \n" },
+                { "role": "assistant", "content": "answer" },
+                { "role": "user", "content": "" },
+                { "role": "system", "content": "" },
+                { "role": "error", "content": " " }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let shown: Vec<_> = history
+        .messages
+        .iter()
+        .map(|message| (message.id.as_str(), message.content.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("msg-0", "q"),
+            ("msg-3", "answer"),
+            ("msg-4", ""),
+            ("msg-5", ""),
+            ("msg-6", " "),
+        ]
+    );
+    assert_eq!(history.message_count, 7);
 }
 
 #[test]

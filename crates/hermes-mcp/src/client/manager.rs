@@ -30,10 +30,39 @@ fn mcp_keepalive_interval_duration(config: &McpServerConfig) -> Duration {
     )
 }
 
+fn next_keepalive_wait(
+    server_name: &str,
+    was_up: bool,
+    wait: Duration,
+    interval: Duration,
+    available: &AtomicBool,
+    reconnect: Result<(), McpError>,
+) -> Duration {
+    match reconnect {
+        Ok(()) => {
+            info!("MCP server '{server_name}' is connected again");
+            available.store(true, Ordering::SeqCst);
+            interval
+        }
+        // Only the first failure is a warning: a server may be down for days.
+        Err(err) if was_up => {
+            warn!("MCP server '{server_name}' is down ({err}); its tools return when it does");
+            available.store(false, Ordering::SeqCst);
+            Duration::from_secs(MCP_RECONNECT_FIRST_WAIT_SECS)
+        }
+        Err(err) => {
+            debug!("MCP server '{server_name}' is still down: {err}");
+            (wait * 2).min(Duration::from_secs(MCP_RECONNECT_MAX_WAIT_SECS))
+        }
+    }
+}
+
+/// Probe an HTTP server at its keepalive interval. When it goes down, its tools
+/// are hidden and it is tried again until it answers, as upstream does.
 fn spawn_keepalive_task(
     server_name: String,
     config: &McpServerConfig,
-    client: SharedMcpClient,
+    client: std::sync::Weak<tokio::sync::Mutex<McpClient>>,
     available: Arc<AtomicBool>,
     shutdown: Arc<AtomicBool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -42,37 +71,29 @@ fn spawn_keepalive_task(
     }
     let interval = mcp_keepalive_interval_duration(config);
     Some(tokio::spawn(async move {
+        let mut wait = interval;
         loop {
-            tokio::time::sleep(interval).await;
-            if shutdown.load(Ordering::SeqCst) || !available.load(Ordering::SeqCst) {
+            tokio::time::sleep(wait).await;
+            let Some(client) = client.upgrade() else {
+                break;
+            };
+            if shutdown.load(Ordering::SeqCst) {
                 break;
             }
-
-            let probe = {
-                let mut client = client.lock().await;
-                client.keepalive_probe().await
-            };
-            if probe.is_ok() {
-                continue;
+            let was_up = available.load(Ordering::SeqCst);
+            if was_up {
+                let probe = client.lock().await.keepalive_probe().await;
+                let Err(err) = probe else {
+                    continue;
+                };
+                warn!("MCP server '{server_name}' keepalive failed ({err}); reconnecting");
             }
-
-            let probe_err = probe.expect_err("probe failed");
-            warn!(
-                "MCP server '{}' keepalive failed ({}); reconnecting once",
-                server_name, probe_err
-            );
-            let reconnect = {
-                let mut client = client.lock().await;
-                client.reconnect_after_keepalive_failure().await
-            };
-            if let Err(err) = reconnect {
-                warn!(
-                    "MCP server '{}' keepalive reconnect failed: {}",
-                    server_name, err
-                );
-                available.store(false, Ordering::SeqCst);
-                break;
-            }
+            let reconnect = client
+                .lock()
+                .await
+                .reconnect_after_keepalive_failure()
+                .await;
+            wait = next_keepalive_wait(&server_name, was_up, wait, interval, &available, reconnect);
         }
     }))
 }
@@ -119,7 +140,7 @@ fn make_managed_client(
     let keepalive_task = spawn_keepalive_task(
         name.to_string(),
         &config,
-        Arc::clone(&shared_client),
+        Arc::downgrade(&shared_client),
         Arc::clone(&available),
         Arc::clone(&keepalive_shutdown),
     );
@@ -557,7 +578,11 @@ impl McpManager {
         let (tools, supports_resources, supports_prompts) = {
             let mut client = managed.client.lock().await;
             let tools = client.list_tools().await?;
-            (tools, client.supports_resources(), client.supports_prompts())
+            (
+                tools,
+                client.supports_resources(),
+                client.supports_prompts(),
+            )
         };
         deregister_mcp_tools(
             self.tool_registry.as_ref(),
@@ -828,6 +853,16 @@ impl McpManager {
                     resources: vec![],
                     server_info: None,
                 })
+            }
+        }
+    }
+}
+
+impl Drop for McpManager {
+    fn drop(&mut self) {
+        for managed in self.clients.values_mut() {
+            if Arc::strong_count(&managed.client) <= 1 {
+                stop_keepalive_task(managed);
             }
         }
     }

@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "std::string::String::truncate", reason = "A byte limit may split a UTF-8 character. Use crate::budget::truncate_utf8." },
+]

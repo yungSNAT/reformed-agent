@@ -1,18 +1,19 @@
 ---
-title: "Github Pr Workflow — GitHub PR lifecycle: branch, commit, open, CI, merge"
-sidebar_label: "Github Pr Workflow"
+title: "GitHub PR Workflow — GitHub PR lifecycle: branch, commit, open, CI, merge"
+sidebar_label: "GitHub PR Workflow"
 description: "GitHub PR lifecycle: branch, commit, open, CI, merge"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Github Pr Workflow
+# GitHub PR Workflow
 
 GitHub PR lifecycle: branch, commit, open, CI, merge.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-pr-workflow` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# GitHub Pull Request Workflow
+## GitHub Pull Request Workflow
 
 Complete guide for managing the PR lifecycle. Each section shows the `gh` way first, then the `git` + `curl` fallback for machines without `gh`.
 

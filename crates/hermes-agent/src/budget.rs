@@ -21,6 +21,12 @@ pub(crate) fn is_shortened(body: &str) -> bool {
         || matches!(body, "" | "." | ".." | "..." | "....")
 }
 
+/// Keep the longest complete UTF-8 prefix that fits the byte budget.
+pub(crate) fn truncate_utf8(text: &mut String, max_bytes: usize) {
+    #[expect(clippy::disallowed_methods, reason = "the cut is a character boundary")]
+    text.truncate(text.floor_char_boundary(max_bytes));
+}
+
 /// Truncate a single result string to a UTF-8 boundary within `max_chars` bytes.
 ///
 /// If the content exceeds `max_chars`, it is truncated and a sentinel
@@ -242,6 +248,20 @@ mod tests {
             truncated,
             format!("{}\n\n[... truncated 100 characters ...]", "a".repeat(100))
         );
+    }
+
+    #[test]
+    fn truncation_keeps_the_longest_valid_prefix_at_every_byte_limit() {
+        let input = "aé日🌏";
+        for limit in (0..=input.len()).chain([usize::MAX]) {
+            let mut text = input.to_owned();
+            truncate_utf8(&mut text, limit);
+            assert!(input.starts_with(&text));
+            assert!(text.len() <= limit);
+            if let Some(next) = input[text.len()..].chars().next() {
+                assert!(text.len() + next.len_utf8() > limit);
+            }
+        }
     }
 
     #[test]

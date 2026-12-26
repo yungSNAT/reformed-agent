@@ -98,6 +98,7 @@ const CREDENTIAL_DIRS: &[&str] = &[
 
 pub(crate) fn contains_profile_data(
     root: &Path,
+    include_config_yaml: bool,
     budget: &mut ReadChainBudget,
 ) -> std::io::Result<bool> {
     let entries = match std::fs::read_dir(budget.local_profile_path(root)?) {
@@ -116,6 +117,9 @@ pub(crate) fn contains_profile_data(
         budget.visit_profile_entry()?;
         let name = entry?.file_name();
         let name = name.to_string_lossy();
+        if include_config_yaml && name.eq_ignore_ascii_case("config.yaml") {
+            return Ok(true);
+        }
         for marker in ["profiles", "cli-config.yaml", "gateway.json", "state.db"]
             .iter()
             .chain(CREDENTIAL_FILES)

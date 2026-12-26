@@ -2,6 +2,7 @@
 title: "Baoyu Comic — Knowledge comics (知识漫画): educational, biography, tutorial"
 sidebar_label: "Baoyu Comic"
 description: "Knowledge comics (知识漫画): educational, biography, tutorial"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Knowledge comics (知识漫画): educational, biography, tutorial.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/baoyu-comic` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Knowledge Comic Creator
+## Knowledge Comic Creator
 
 Adapted from [baoyu-comic](https://github.com/JimLiu/baoyu-skills) for Hermes Agent's tool ecosystem.
 

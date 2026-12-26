@@ -1,10 +1,11 @@
 //! Command approval in desktop turns: a command that needs confirmation never runs without a
 //! grant; a grant is one-use, bound to the exact parameters, lapses with a turn that began after
-//! it and belongs to one live session; with nobody listening the command is refused outright.
+//! it and belongs to one live session. The desktop has no way to give a grant yet, so the tests
+//! make their own.
 //!
-//! The command tests run on Unix only: they use `chmod`, and a Windows path holds backslashes,
-//! which an approval prompt refuses to show.
-// Elsewhere only the dropped-session test runs.
+//! The tests on a real file run on Unix only: they use `chmod`, and a Windows path holds
+//! backslashes, which an approval prompt refuses to show.
+// Elsewhere the imports that only those tests use are idle.
 #![cfg_attr(not(unix), allow(unused_imports))]
 
 #[cfg(unix)]
@@ -12,15 +13,12 @@ use std::os::unix::fs::PermissionsExt;
 
 use hermes_tools::gateway_approval::{self, Resolution};
 
-#[cfg(unix)]
-use super::admissions_tests::next_event;
 use super::admissions_tests::{canonical, create, gateway, submit};
 #[cfg(unix)]
 use super::tools_tests::until;
 use super::tools_tests::{last_tool_result, model, terminal, turn_events, Reply};
 use super::*;
 
-#[cfg(unix)]
 /// The key `session`'s command approvals are kept under.
 fn approval_key(chat: &Chat, session: &str) -> String {
     chat.lock_sessions()
@@ -30,10 +28,27 @@ fn approval_key(chat: &Chat, session: &str) -> String {
         .to_string()
 }
 
-#[cfg(unix)]
 /// Approves `session`'s pending request, as its one user (`desktop`).
 fn approve(chat: &Chat, session: &str) -> Resolution {
     gateway_approval::approve(&approval_key(chat, session), "desktop")
+}
+
+#[cfg(unix)]
+/// Grants `command` to `session`, as an answer to its request would.
+async fn grant(chat: &Chat, session: &str, command: &str) {
+    let live = chat.lock_sessions().get(session).cloned();
+    let binding = gateway_approval::GatewayApprovalBinding {
+        session_key: approval_key(chat, session),
+        user_id: "desktop".to_string(),
+        generation: live.expect("a live session").approvals().clone(),
+        notify: gateway_approval::notify_with(|_| async { true }),
+    };
+    // The agent trims a command before it runs it, and a grant holds only for the same text.
+    let command = command.trim();
+    let params = json!({ "command": command });
+    let asked = gateway_approval::authorise(&binding, command, &params).await;
+    assert!(asked.is_err(), "the command needs an answer first");
+    assert_eq!(approve(chat, session), Resolution::Resolved);
 }
 
 #[cfg(unix)]
@@ -64,33 +79,34 @@ impl Guarded {
     }
 }
 
-#[cfg(unix)]
+/// The desktop cannot answer a request yet, so none is sent and none stays pending.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_command_that_needs_confirmation_is_refused_and_waits_for_approval() {
+async fn a_command_that_needs_confirmation_is_refused_and_leaves_no_request() {
     let home = tempfile::tempdir().unwrap();
-    let guarded = Guarded::new(home.path());
-    let command = guarded.command();
-    let model = model(vec![terminal(&command), Reply::Text("done")]);
+    let model = model(vec![
+        terminal("chmod 777 /nonexistent-g4c"),
+        terminal("chmod 777 /nonexistent-g4d"),
+        Reply::Text("done"),
+    ]);
     let chat = gateway(home.path(), &model.api);
     let (conn, mut events) = canonical(1);
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
 
-    let request = next_event(&mut events, "approval.request").await;
-    assert_eq!(request["payload"]["command"], command.trim(), "{request}");
-    let end = next_event(&mut events, "message.complete").await;
-    assert_eq!(end["payload"]["status"], "complete", "{end}");
-    assert!(guarded.untouched(), "the command did not run");
-    let results = model.tool_results(1);
+    let seen = turn_events(&mut events).await;
     assert!(
-        results
-            .iter()
-            .any(|r| r.contains("requires explicit user approval")),
-        "{results:?}"
+        seen.iter().all(|e| e["type"] != "approval.request"),
+        "{seen:?}"
     );
-    // It waits for this session's user: approving it now makes a grant for the retry.
-    assert_eq!(approve(&chat, &session), Resolution::Resolved);
-    gateway_approval::clear(&approval_key(&chat, &session));
+    // A pending request would have the second command refused for another reason.
+    for request in [1, 2] {
+        let refused = last_tool_result(&model, request);
+        assert!(
+            refused.contains("could not be sent to the user"),
+            "{refused}"
+        );
+    }
+    assert_eq!(approve(&chat, &session), Resolution::NothingPending);
 }
 
 /// A grant runs the command it was made for once, with exactly the parameters approved.
@@ -114,7 +130,7 @@ async fn a_grant_runs_its_command_once_and_only_with_the_same_parameters() {
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     turn_events(&mut events).await;
-    assert_eq!(approve(&chat, &session), Resolution::Resolved);
+    grant(&chat, &session, &command).await;
 
     submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
     turn_events(&mut events).await;
@@ -127,9 +143,7 @@ async fn a_grant_runs_its_command_once_and_only_with_the_same_parameters() {
     assert!(!guarded.untouched(), "the approved command ran");
     let again = last_tool_result(&model, 5);
     assert!(again.contains(REFUSED), "{again}");
-    // The repeat waits for approval of its own.
-    assert_eq!(approve(&chat, &session), Resolution::Resolved);
-    gateway_approval::clear(&approval_key(&chat, &session));
+    assert_eq!(approve(&chat, &session), Resolution::NothingPending);
 }
 
 #[cfg(unix)]
@@ -151,7 +165,7 @@ async fn a_grant_lapses_when_a_turn_that_began_after_it_ends() {
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     turn_events(&mut events).await;
-    assert_eq!(approve(&chat, &session), Resolution::Resolved);
+    grant(&chat, &session, &command).await;
     submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
     turn_events(&mut events).await;
 
@@ -182,7 +196,7 @@ async fn one_sessions_grant_is_not_used_by_another_session() {
     let second = create(&chat, &conn).await;
     submit(&chat, &conn, &first, "U1", "s-1").await.unwrap();
     turn_events(&mut events).await;
-    assert_eq!(approve(&chat, &first), Resolution::Resolved);
+    grant(&chat, &first, &command).await;
 
     submit(&chat, &conn, &second, "U2", "s-2").await.unwrap();
     turn_events(&mut events).await;

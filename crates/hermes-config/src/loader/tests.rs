@@ -1932,3 +1932,42 @@ fn warn_keep_mode_failure_handles_ok_and_err() {
         target,
     );
 }
+
+#[test]
+fn no_follow_read_from_opened_allows_unchanged_and_rejects_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cfg.yaml");
+    std::fs::write(&path, "first").unwrap();
+    let (file, _) = open_regular_file_no_follow(&path, &path).unwrap();
+    let read = NoFollowRead::from_opened(file, "first".into()).unwrap();
+    atomic_write_bytes_no_follow(&path, b"second", Some(read)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+
+    let (file2, _) = open_regular_file_no_follow(&path, &path).unwrap();
+    let stale = NoFollowRead::from_opened(file2, "second".into()).unwrap();
+    let replacement = dir.path().join("replacement.yaml");
+    std::fs::write(&replacement, "external").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert!(atomic_write_bytes_no_follow(&path, b"clobber", Some(stale)).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+}
+
+#[test]
+fn user_config_from_text_keeps_unnormalised_keys_and_validates() {
+    let (raw, cfg) = user_config_from_text("agent:\n  max_turns: 42\n").unwrap();
+    assert!(raw.as_mapping().unwrap().get("max_turns").is_none());
+    assert_eq!(raw["agent"]["max_turns"].as_u64(), Some(42));
+    assert_eq!(cfg.max_turns, 42);
+    assert!(user_config_from_text("terminal:\n  timeout: 0\n").is_err());
+    assert!(user_config_from_text("model: [unclosed\n").is_err());
+}
+
+#[test]
+fn find_embedded_assignment_start_handles_long_uppercase_runs() {
+    let caps = "A".repeat(64 * 1024);
+    assert_eq!(find_embedded_assignment_start(&caps), None);
+    assert_eq!(find_embedded_assignment_start("AB=FOO_BAR=1"), Some(3));
+    assert_eq!(find_embedded_assignment_start("x FOO_BAR=1"), Some(2));
+    assert_eq!(find_embedded_assignment_start("A_B=1"), None);
+    assert_eq!(find_embedded_assignment_start("FOOBAR=1"), None);
+}

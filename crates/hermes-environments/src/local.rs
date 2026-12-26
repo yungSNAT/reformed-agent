@@ -16,7 +16,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 use hermes_config::{paths::env_home_dir, TerminalConfig, TerminalHomeMode};
-use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
+use hermes_core::{
+    subprocess::CommandNoWindowExt, windows_shell::posix_shell, AgentError, CommandOutput,
+    TerminalBackend,
+};
 
 #[cfg(target_os = "macos")]
 mod macos_pty;
@@ -1006,21 +1009,14 @@ impl TerminalBackend for LocalBackend {
             return Ok(content);
         }
 
-        let lines: Vec<&str> = content.lines().collect();
-
-        // Apply offset (0-indexed line number to start from)
-        let start = offset.unwrap_or(0) as usize;
-        let start = start.min(lines.len());
-
-        // Apply limit (max number of lines to return)
-        let end = if let Some(lim) = limit {
-            (start + lim as usize).min(lines.len())
-        } else {
-            lines.len()
-        };
-
-        let selected_lines = &lines[start..end];
-        Ok(selected_lines.join("\n"))
+        let start = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+        let count = usize::try_from(limit.unwrap_or(u64::MAX)).unwrap_or(usize::MAX);
+        Ok(content
+            .lines()
+            .skip(start)
+            .take(count)
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {

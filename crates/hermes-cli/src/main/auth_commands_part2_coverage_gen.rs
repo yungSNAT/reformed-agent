@@ -78,8 +78,8 @@ async fn openai_verify_reports_env_missing_and_imports_an_existing_session() {
     assert!(imported.credential_present);
     assert!(imported.expires_at.is_some());
     let saved = store.get("openai").await.expect("imported credential");
-    assert_eq!(saved.access_token, access);
-    assert_eq!(saved.refresh_token.as_deref(), Some(refresh.as_str()));
+    assert!(saved.access_token == access);
+    assert!(saved.refresh_token.as_deref() == Some(refresh.as_str()));
     assert_eq!(saved.token_type, "bearer");
     let expires = saved.expires_at.expect("expiry from the identity token");
     assert!(expires.as_second() > jiff::Timestamp::now().as_second());

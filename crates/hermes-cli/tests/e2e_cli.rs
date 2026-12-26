@@ -220,6 +220,122 @@ platform_toolsets:
 }
 
 #[test]
+fn e2e_cli_config_env_path_respects_config_dir() {
+    let home = tempfile::tempdir().expect("home tempdir");
+    let custom = tempfile::tempdir().expect("custom tempdir");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
+    cmd.env("HERMES_HOME", home.path());
+    cmd.args([
+        "-C",
+        &custom.path().display().to_string(),
+        "config",
+        "env-path",
+    ]);
+    let out = cmd.assert().success().get_output().stdout.clone();
+    let stdout = String::from_utf8(out).expect("utf8");
+    let expected = custom.path().join(".env").display().to_string();
+    assert!(
+        stdout.contains(&expected),
+        "expected {expected:?} in {stdout:?}"
+    );
+    assert!(
+        !stdout.contains(&home.path().display().to_string()),
+        "expected HERMES_HOME not to appear when -C is set, got: {stdout:?}"
+    );
+
+    // Without `-C`, `env-path` uses `HERMES_HOME`.
+    let mut default_cmd = Command::cargo_bin("reformed").expect("binary exists");
+    default_cmd
+        .env("HERMES_HOME", home.path())
+        .args(["config", "env-path"]);
+    let default_out = String::from_utf8(default_cmd.assert().success().get_output().stdout.clone())
+        .expect("utf8");
+    assert!(
+        default_out.contains(&home.path().join(".env").display().to_string()),
+        "expected HERMES_HOME .env path, got: {default_out:?}"
+    );
+}
+
+#[test]
+fn e2e_cli_config_check_accepts_missing_empty_valid_and_ignored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("config.yaml");
+
+    // Missing, empty/comment-only and valid `config.yaml` all pass.
+    for (contents, action) in [
+        (None, "check"),
+        (Some("# comment only\n"), "check"),
+        (Some("max_turns: 12\n"), "validate"),
+    ] {
+        if let Some(yaml) = contents {
+            fs::write(&cfg, yaml).expect("write config");
+        }
+        Command::cargo_bin("reformed")
+            .expect("binary exists")
+            .env("HERMES_HOME", dir.path())
+            .args(["config", action])
+            .assert()
+            .success();
+    }
+
+    // `--ignore-user-config` skips the disk file check, matching `doctor`.
+    fs::write(&cfg, "model: [unclosed\n").expect("write bad config");
+    Command::cargo_bin("reformed")
+        .expect("binary exists")
+        .env("HERMES_HOME", dir.path())
+        .args(["--ignore-user-config", "config", "check"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn e2e_cli_config_check_reports_unparseable_config_yaml() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("config.yaml");
+    let run_fail = |action: &str| {
+        Command::cargo_bin("reformed")
+            .expect("binary exists")
+            .env("HERMES_HOME", dir.path())
+            .args(["config", action])
+            .assert()
+            .failure()
+            .get_output()
+            .clone()
+    };
+
+    // Unparseable `config.yaml` fails with fault kind/location and does not echo values.
+    fs::write(&cfg, "api_key: SECRET_DO_NOT_LEAK\nmodel: [unclosed\n").expect("write bad config");
+    let output = run_fail("validate");
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+    assert!(
+        stderr.contains("config.yaml was not used: not valid YAML: line"),
+        "expected YAML syntax error with location, got: {stderr:?}"
+    );
+    assert!(!stderr.contains("SECRET_DO_NOT_LEAK") && !stdout.contains("SECRET_DO_NOT_LEAK"));
+
+    // A directory at `config.yaml` fails closed on every platform.
+    fs::remove_file(&cfg).expect("remove bad config");
+    fs::create_dir(&cfg).expect("create config.yaml dir");
+    let dir_err = String::from_utf8(run_fail("check").stderr).expect("utf8 stderr");
+    assert!(
+        dir_err.contains("config.yaml was not used: cannot be read:"),
+        "expected unreadable directory error, got: {dir_err:?}"
+    );
+    fs::remove_dir(&cfg).expect("remove config.yaml dir");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path().join("missing.yaml"), &cfg).expect("symlink");
+        let link_err = String::from_utf8(run_fail("check").stderr).expect("utf8 stderr");
+        assert!(
+            link_err.contains("config.yaml was not used: cannot be read:"),
+            "expected dangling symlink error, got: {link_err:?}"
+        );
+    }
+}
+
+#[test]
 fn e2e_cli_model_switch_keeps_raw_settings_without_persisting_the_old_endpoint() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");

@@ -82,4 +82,9 @@ exclude_re = [
     # - ask and ask_again (setup_key_check): a prompt that always gets an answer makes setup test
     #   a key for ever. Their `None` mutants stay in the gate.
     "setup_key_check\\.rs:.*replace ask(_again)? -> .* with Ok\\(Some\\(",
+    # Test-only assertion helpers in auth_coverage_gen.rs (included under compound
+    # cfg(all(test, any(coverage, feature = "coverage-gen"))), which cargo-mutants
+    # does not auto-skip): replacing a helper that returns () with () drops its own
+    # assertions without affecting production code.
+    "auth_coverage_gen\\.rs:.*replace check_(openai_discovery|anthropic_discovery|nous_discovery_and_resolution) with \\(\\)$",
 ]

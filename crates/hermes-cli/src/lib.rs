@@ -57,17 +57,21 @@ pub mod webhook_delivery;
 
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(test)]
+mod test_home_guard;
 
-// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture.
+// Windows known folders ignore HOME. Keep test discovery and restores inside the fixture, and
+// return no home when HOME is the real profile (for example under Git Bash).
 #[cfg(test)]
 #[cfg(windows)]
 mod fixture_home {
     use std::path::PathBuf;
 
     pub(crate) fn account_home() -> Option<PathBuf> {
-        std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
+        crate::test_home_guard::non_profile_home(
+            std::env::var_os("HOME").as_deref(),
+            dirs::home_dir().as_deref(),
+        )
     }
 
     pub(crate) fn account_homes() -> Vec<PathBuf> {

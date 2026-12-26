@@ -152,11 +152,8 @@ async fn assert_pool_state(state_path: &Path, action: &str) {
     let saved: serde_json::Value =
         serde_json::from_slice(&tokio::fs::read(state_path).await.unwrap()).unwrap();
     if action == "add" {
-        assert_eq!(saved["providers"]["anthropic"]["access_token"], POOL_ACCESS);
-        assert_eq!(
-            saved["providers"]["anthropic"]["refresh_token"],
-            POOL_REFRESH
-        );
+        assert!(saved["providers"]["anthropic"]["access_token"] == POOL_ACCESS);
+        assert!(saved["providers"]["anthropic"]["refresh_token"] == POOL_REFRESH);
     } else if action == "remove" {
         assert!(saved["providers"].get("anthropic").is_none());
         assert!(saved.get("active_provider").is_none());
@@ -301,8 +298,8 @@ async fn qwen_login_and_pool_import_use_the_isolated_cli_state() {
         let saved: serde_json::Value =
             serde_json::from_slice(&tokio::fs::read(&state_path).await.unwrap()).unwrap();
         let state = &saved["providers"]["qwen-oauth"];
-        assert_eq!(state["access_token"], QWEN_ACCESS);
-        assert_eq!(state["refresh_token"], QWEN_REFRESH);
+        assert!(state["access_token"] == QWEN_ACCESS);
+        assert!(state["refresh_token"] == QWEN_REFRESH);
         assert_eq!(state["expiry_date"], expires);
     }
     let unchanged = tokio::fs::read_to_string(&source).await.unwrap();

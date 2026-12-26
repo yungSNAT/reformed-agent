@@ -60,7 +60,7 @@ benchmark. The other columns were read from source unless a link says otherwise.
 | Default tools | Partial | 64, including operator, Spotify and smart home tools | Core list, with less-used tools loaded on request | Yes | Run | [3.1](../roadmap.md#milestone-3-less-context-better-used) |
 | Repeated identical reads | Missing | Returned in full each time | Shortened, then refused | Yes | Run | [3.4](../roadmap.md#milestone-3-less-context-better-used) |
 | First run in an empty home | Partial | Most commands exit with code 2 until `reformed setup` runs | Offers setup, or starts a chat if a provider key is set | Yes | Run | [1.3](../roadmap.md#milestone-1-every-turn-behaves) |
-| Recurring jobs | Partial | One failed run ends the schedule | Schedule continues | Yes | Run | [1.4](../roadmap.md#milestone-1-every-turn-behaves) |
+| Recurring jobs | Partial | Recurring jobs keep running after a failed run; an interrupted run still stops for manual review | Schedule continues | Yes | Run | [1.4](../roadmap.md#milestone-1-every-turn-behaves) |
 | Jobs run through the API | Partial | Record stub text without calling the model | Not traced | Not traced | Run | [1.4](../roadmap.md#milestone-1-every-turn-behaves) |
 | Subagents | Partial | Work only in the interactive command line; other hosts return `pending` | Work, and can be resumed after a restart | Yes | Run | [1.5](../roadmap.md#milestone-1-every-turn-behaves) |
 | Stopping a running tool | Partial | Only the desktop terminal tool stops at once | Tools check for a stop | Yes | Read | [1.5](../roadmap.md#milestone-1-every-turn-behaves) |

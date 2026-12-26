@@ -2,6 +2,11 @@ use super::*;
 
 #[test]
 fn imports_cursor_mcp_rules_and_skills_without_leaking_secrets() {
+    if !crate::isolated_test_profile::enter(
+        "agent_import::cursor_import_tests::imports_cursor_mcp_rules_and_skills_without_leaking_secrets",
+    ) {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join(".cursor");
     let home = tmp.path().join("home");

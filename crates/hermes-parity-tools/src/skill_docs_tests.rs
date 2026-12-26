@@ -94,7 +94,15 @@ fn relative_links_and_catalog_rows_match_source_layout() {
     );
     assert_eq!(
         text,
-        "H\n\n## dev\n\n| S | D | P |\n|---|---|---|\n| [`lint`](/user-guide/skills/bundled/dev/dev-lint) | a \\| b c | `dev/lint` |\n"
+        "H\n\n## Dev\n\n| S | D | P |\n|---|---|---|\n| [`lint`](/user-guide/skills/bundled/dev/dev-lint) | a \\| b c | `dev/lint` |\n"
+    );
+}
+
+#[test]
+fn body_h1_is_lowered_outside_code_blocks() {
+    assert_eq!(
+        mdx_escape_body("# A\n\n```sh\n# note\n```\n# B\n#C\n## D", &tag()),
+        "## A\n\n```sh\n# note\n```\n## B\n#C\n## D"
     );
 }
 

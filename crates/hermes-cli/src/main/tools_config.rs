@@ -350,7 +350,11 @@ fn run_config(
             println!("{}", cfg_path.display());
         }
         Some("env-path") => {
-            let env_path = hermes_home().join(".env");
+            let base = cli
+                .config_dir
+                .as_deref()
+                .map_or_else(hermes_home, PathBuf::from);
+            let env_path = base.join(".env");
             println!("{}", env_path.display());
             if env_path.exists() {
                 println!("(exists)");
@@ -360,12 +364,25 @@ fn run_config(
         }
         Some("check") | Some("validate") => {
             println!("Validating configuration...");
-            println!("Configuration is valid. ✓");
-            let base: PathBuf = cli
+            let base = cli
                 .config_dir
-                .as_ref()
-                .map(PathBuf::from)
-                .unwrap_or_else(hermes_home);
+                .as_deref()
+                .map_or_else(hermes_home, PathBuf::from);
+            if !hermes_config::loader::user_config_ignored() {
+                let cfg_path = base.join("config.yaml");
+                let present = !matches!(
+                    cfg_path.symlink_metadata(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                );
+                if present {
+                    if let Some(problem) = config_yaml_problem(&cfg_path) {
+                        return Err(AgentError::Config(format!(
+                            "config.yaml was not used: {problem}"
+                        )));
+                    }
+                }
+            }
+            println!("Configuration is valid. ✓");
             let stale = stale_platform_toolset_diagnostics(&config, &base);
             if !stale.is_empty() {
                 println!("Platform toolset warnings:");

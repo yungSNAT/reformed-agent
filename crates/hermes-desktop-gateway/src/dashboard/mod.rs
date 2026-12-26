@@ -24,6 +24,8 @@
 //! with the process.
 
 mod auth;
+mod jobs;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -62,12 +64,16 @@ const STYLESHEET: &str = concat!(
     include_str!("static/dashboard.css")
 );
 /// Every template, each named `*.html` so minijinja escapes what it renders.
-const TEMPLATES: [(&str, &str); 4] = [
+const TEMPLATES: [(&str, &str); 5] = [
     ("base.html", include_str!("templates/base.html")),
     ("expired.html", include_str!("templates/expired.html")),
+    ("jobs.html", include_str!("templates/jobs.html")),
     ("not_found.html", include_str!("templates/not_found.html")),
     ("status.html", include_str!("templates/status.html")),
 ];
+
+/// The pages a signed-in browser can open: address and title, in the order of the links to them.
+const PAGES: [(&str, &str); 2] = [("/", "Status"), ("/jobs", "Scheduled jobs")];
 
 /// The launch page's script: spends the fragment's ticket, then loads the dashboard at a clean
 /// address, whatever the answer. The server then shows Status to a browser that is signed in, by
@@ -127,8 +133,10 @@ impl Dashboard {
                 .add_template(name, source)
                 .expect("the dashboard's templates parse");
         }
+        templates.add_global("pages", Value::from_serialize(PAGES));
         Dashboard {
-            home,
+            // A page names the home folder for a terminal in any folder.
+            home: std::path::absolute(&home).unwrap_or(home),
             local,
             // Browsers share cookies across ports on the same host.
             cookie_name: format!("ra_dashboard_{}", local.port()),
@@ -200,6 +208,7 @@ pub async fn serve(
 fn router(dashboard: Arc<Dashboard>) -> Router {
     Router::new()
         .route("/", get(status_page))
+        .route("/jobs", get(jobs_page))
         .route("/launch", get(launch_page))
         .route("/launch/redeem", post(redeem))
         .route("/logout", post(logout))
@@ -233,15 +242,15 @@ fn plain(status: StatusCode) -> Response {
 /// Refuse caching, cross-origin referrers and loading by other origins' pages (which could tell
 /// from the stylesheet that the dashboard runs here) on every response, refusals included.
 async fn hardened(request: Request, next: Next) -> Response {
-    let status_page = request.uri().path() == "/";
-    let mut response = next.run(request).await;
-    // A native form POST under no-referrer sends Origin: null. Only the signed-in
-    // status page has a form, and sign out requires this listener's exact origin.
-    let referrer = if status_page && response.status() == StatusCode::OK {
-        "same-origin"
-    } else {
+    // A native form POST under no-referrer sends Origin: null, and sign out requires this
+    // listener's exact origin. same-origin sends nothing to any other origin or port. The launch
+    // page has no form and holds a ticket.
+    let referrer = if request.uri().path() == "/launch" {
         "no-referrer"
+    } else {
+        "same-origin"
     };
+    let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers
         .entry(header::CONTENT_SECURITY_POLICY)
@@ -410,50 +419,68 @@ async fn not_found(State(dashboard): State<Arc<Dashboard>>) -> Response {
     )
 }
 
-/// Maximum `config.yaml` size the dashboard `/status` page will read (1 MiB).
-const MAX_CONFIG_BYTES: u64 = 1 << 20;
-
-/// What `config.yaml` sets, or why it is not shown: `missing`, `too_large` or `unreadable`.
-fn read_config(home: &Path) -> Result<hermes_config::GatewayConfig, &'static str> {
-    let path = home.join("config.yaml");
-    let meta = match path.metadata() {
-        Ok(meta) if meta.is_file() => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("missing"),
-        _ => return Err("unreadable"),
-    };
-    if meta.len() > MAX_CONFIG_BYTES {
-        return Err("too_large");
-    }
-    hermes_config::loader::load_existing_user_config_file(&path).map_err(|_| "unreadable")
+/// Status: the version, the gateway and what `config.yaml` and `.env` set. No key, token or
+/// unlisted `.env` value is read into the page, and no config error text is shown.
+async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {
+    signed_in_page(dashboard, headers, render_status).await
 }
 
-/// Status: the version, the gateway and what `config.yaml` sets. Nothing secret is read into
-/// the page: no key, token or `.env` value, and no config error text (it can quote the file).
-async fn status_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {
+async fn jobs_page(State(dashboard): State<Arc<Dashboard>>, headers: HeaderMap) -> Response {
+    signed_in_page(dashboard, headers, jobs::render).await
+}
+
+/// What `render` returns, off the async workers, or how to sign in if the browser is not signed in.
+async fn signed_in_page(
+    dashboard: Arc<Dashboard>,
+    headers: HeaderMap,
+    render: fn(&Dashboard) -> Response,
+) -> Response {
     if !dashboard.signed_in(&headers) {
         return dashboard.expired();
     }
-    tokio::task::spawn_blocking(move || render_status(&dashboard))
+    tokio::task::spawn_blocking(move || render(&dashboard))
         .await
         .unwrap_or_else(|_| plain(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn enabled_platforms(cfg: &hermes_config::GatewayConfig) -> Vec<&str> {
+    let mut enabled: Vec<&str> = cfg
+        .platforms
+        .iter()
+        .filter(|(_, platform)| platform.enabled)
+        .map(|(name, _)| platform_name(name))
+        .collect();
+    enabled.sort_unstable_by_key(|name| name.to_lowercase());
+    enabled
 }
 
 // The configuration loader and gateway process probe both use synchronous I/O.
 fn render_status(dashboard: &Dashboard) -> Response {
     let gateway = (dashboard.gateway)(&dashboard.home);
-    let config = read_config(&dashboard.home);
-    let (model, platforms) = match &config {
-        Ok(config) => {
-            let mut enabled: Vec<&str> = config
-                .platforms
-                .iter()
-                .filter(|(_, platform)| platform.enabled)
-                .map(|(name, _)| platform_name(name))
-                .collect();
-            enabled.sort_unstable_by_key(|name| name.to_lowercase());
-            (config.model.as_deref(), enabled)
-        }
-        Err(_) => (None, Vec::new()),
+    let config = settings::read_config(&dashboard.home);
+    let managed_active = hermes_config::loader::managed_scope_dir()
+        .as_deref()
+        .is_some_and(settings::managed_dir_has_settings);
+    let (platforms, settings_ctx) = match &config {
+        Ok((raw, cfg, config_mtime)) => (
+            enabled_platforms(cfg),
+            settings::status_context(
+                &dashboard.home,
+                raw,
+                cfg,
+                *config_mtime,
+                &gateway,
+                managed_active,
+            ),
+        ),
+        Err(_) => (
+            Vec::new(),
+            context! {
+                settings_hidden => Option::<&str>::None,
+                settings_rows => Vec::<Value>::new(),
+                restart_state => "",
+            },
+        ),
     };
     dashboard.page(
         StatusCode::OK,
@@ -466,8 +493,8 @@ fn render_status(dashboard: &Dashboard) -> Response {
             gateway_checked => gateway.is_ok(),
             gateway_pid => gateway.ok().flatten(),
             config_problem => config.as_ref().err(),
-            model => model,
             platforms => platforms,
+            ..settings_ctx
         },
     )
 }

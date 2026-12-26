@@ -199,6 +199,8 @@ mod config_cmd;
 mod cron_inbox;
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(test)]
+mod test_home_guard;
 
 #[cfg(test)]
 mod test_subprocess_helpers {

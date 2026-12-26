@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CrosstermEvent, KeyEvent, KeyEventKind, MouseEvent,
+    Event as CrosstermEvent, KeyCode, KeyEvent, KeyEventKind, MouseEvent,
 };
 use crossterm::style::ResetColor;
 use crossterm::terminal::{

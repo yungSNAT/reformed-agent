@@ -1,18 +1,19 @@
 ---
-title: "Ascii Art — ASCII art: pyfiglet, cowsay, boxes, image-to-ascii"
-sidebar_label: "Ascii Art"
+title: "ASCII Art — ASCII art: pyfiglet, cowsay, boxes, image-to-ascii"
+sidebar_label: "ASCII Art"
 description: "ASCII art: pyfiglet, cowsay, boxes, image-to-ascii"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Ascii Art
+# ASCII Art
 
 ASCII art: pyfiglet, cowsay, boxes, image-to-ascii.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/ascii-art` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# ASCII Art Skill
+## ASCII Art Skill
 
 Multiple tools for different ASCII art needs. All tools are local CLI programs or free REST APIs — no API keys required.
 

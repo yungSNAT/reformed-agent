@@ -2,6 +2,7 @@
 title: "Simplify Code — Parallel 3-agent cleanup of recent code changes"
 sidebar_label: "Simplify Code"
 description: "Parallel 3-agent cleanup of recent code changes"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Parallel 3-agent cleanup of recent code changes.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/simplify-code` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Simplify Code — Parallel Review & Cleanup
+## Simplify Code — Parallel Review & Cleanup
 
 Review your recent code changes with three focused reviewers running in
 parallel, aggregate their findings, and apply the fixes worth applying.

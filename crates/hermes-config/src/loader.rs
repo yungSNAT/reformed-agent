@@ -776,6 +776,23 @@ pub struct NoFollowRead {
     open: std::fs::File,
 }
 
+impl NoFollowRead {
+    /// Captures the live [`FileIdentity`] of an already-opened regular file
+    /// handle alongside its read UTF-8 content.
+    pub fn from_opened(open: std::fs::File, content: String) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        let identity = crate::file_identity::file_identity_from_metadata(&open.metadata()?);
+        #[cfg(windows)]
+        let identity = crate::file_identity_from_file(&open)
+            .ok_or_else(|| std::io::Error::other("could not read file identity"))?;
+        Ok(Self {
+            content,
+            identity,
+            open,
+        })
+    }
+}
+
 /// Read a regular UTF-8 file without following a leaf symlink. Pass the result
 /// to [`atomic_write_bytes_no_follow`] to refuse a write over a swapped file.
 pub fn read_regular_file_no_follow(path: &Path) -> Result<NoFollowRead, ConfigError> {
@@ -1694,7 +1711,7 @@ pub fn project_env_values(home: &Path) -> Option<std::collections::HashMap<Strin
     let Some(path) = project_env_path(home) else {
         return Some(values);
     };
-    let contents = sanitize_env_lines(&std::fs::read_to_string(path).ok()?);
+    let contents = sanitize_env_lines(&read_env_text(&path).ok()?);
     for (key, value) in contents.lines().filter_map(dotenv_assignment) {
         let name = env_name_key(key);
         let denied = PROJECT_ENV_DENYLIST.contains(&name.as_str())
@@ -1782,13 +1799,33 @@ fn startup_only_on(key: &str, ignores_case: bool) -> bool {
     STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
 }
 
+fn should_report_unreadable_env_path(path: &Path) -> bool {
+    static REPORTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    REPORTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(path.to_path_buf())
+}
+
 /// Sets what the file at `path` holds, except the proxy variables, which it returns by
 /// [`env_name_key`] for [`proxy_env_steps`].
 fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
     let mut proxy_env = std::collections::BTreeMap::new();
-    let contents = match std::fs::read_to_string(path) {
+    let contents = match read_env_text(path) {
         Ok(c) => c,
-        Err(_) => return proxy_env,
+        Err(err) => {
+            // Once per path, and not through `tracing`, as for an ignored project file.
+            if should_report_unreadable_env_path(path) {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not read {}, so none of its keys are set: {err}",
+                    path.display()
+                );
+            }
+            return proxy_env;
+        }
     };
 
     for (key, value) in dotenv_assignments(&contents) {
@@ -1801,6 +1838,35 @@ fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
         }
     }
     proxy_env
+}
+
+/// The raw bytes and decoded text of the `.env` file at `path`. Windows PowerShell saves text as
+/// UTF-16, or as UTF-8 behind a byte order mark, which would otherwise become part of the first
+/// key's name. NUL characters are rejected so environment updates cannot panic.
+fn read_env_bytes_and_text(path: &Path) -> std::io::Result<(Vec<u8>, String)> {
+    fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+        let units = bytes.chunks(2).map(|pair| pair.try_into().map(unit));
+        String::from_utf16(&units.collect::<Result<Vec<u16>, _>>().ok()?).ok()
+    }
+    let bytes = std::fs::read(path)?;
+    let text = match bytes.as_slice() {
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] | rest => String::from_utf8(rest.to_vec()).ok(),
+    }
+    .filter(|text| !text.contains('\0'));
+    let text = text.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the file is neither UTF-8 nor UTF-16 text; save it as UTF-8",
+        )
+    })?;
+    Ok((bytes, text))
+}
+
+/// The text of the `.env` file at `path`.
+fn read_env_text(path: &Path) -> std::io::Result<String> {
+    read_env_bytes_and_text(path).map(|(_, text)| text)
 }
 
 /// Split a `.env` line into its trimmed key and raw value. Blank lines,
@@ -1820,12 +1886,14 @@ pub fn dotenv_assignment(line: &str) -> Option<(&str, &str)> {
     (!key.is_empty()).then_some((key, value))
 }
 
+/// Repairs the assignments in the file at `path` and saves it as UTF-8, the only encoding that
+/// other readers of the file know.
 fn sanitize_env_file_if_needed(path: &Path) {
-    let Ok(original) = std::fs::read_to_string(path) else {
+    let Ok((saved, original)) = read_env_bytes_and_text(path) else {
         return;
     };
     let sanitized = sanitize_env_lines(&original);
-    if sanitized != original {
+    if saved != sanitized.as_bytes() {
         let _ = atomic_write_bytes(path, sanitized.as_bytes());
     }
 }
@@ -1876,8 +1944,15 @@ fn split_concatenated_assignments(line: &str) -> Vec<String> {
 fn find_embedded_assignment_start(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut i = 0usize;
+    let mut quote: Option<u8> = None;
     while i < bytes.len() {
-        if bytes[i].is_ascii_uppercase() {
+        if let Some(q) = quote {
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            quote = Some(bytes[i]);
+        } else if bytes[i].is_ascii_uppercase() {
             let mut j = i + 1;
             while j < bytes.len()
                 && (bytes[j].is_ascii_uppercase() || bytes[j].is_ascii_digit() || bytes[j] == b'_')
@@ -1890,6 +1965,8 @@ fn find_embedded_assignment_start(value: &str) -> Option<usize> {
                     return Some(i);
                 }
             }
+            // No shorter uppercase suffix of `i..j` can pass once `i..j` fails.
+            i = j;
         }
         i += 1;
     }
@@ -2456,17 +2533,23 @@ pub fn load_from_yaml(path: &Path) -> Result<GatewayConfig, ConfigError> {
     Ok(load_from_yaml_inner(path, true)?.1)
 }
 
-fn load_from_yaml_preserving_env_refs(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    Ok(load_from_yaml_inner(path, false)?.1)
-}
-
 /// The file as [`GatewayConfig`] reads it, before and after the defaults fill what it leaves out.
 fn load_from_yaml_inner(
     path: &Path,
     expand_env_refs: bool,
 ) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    let mut root: serde_yaml::Value = read_yaml_root(&contents)?;
+    let (_, root, config) = load_yaml_text_inner(&contents, expand_env_refs)?;
+    Ok((root, config))
+}
+
+/// Parses YAML text into `(raw_before_normalize, normalized_root, config)`.
+fn load_yaml_text_inner(
+    contents: &str,
+    expand_env_refs: bool,
+) -> Result<(Option<serde_yaml::Value>, serde_yaml::Value, GatewayConfig), ConfigError> {
+    let mut root: serde_yaml::Value = read_yaml_root(contents)?;
+    let raw = (!expand_env_refs).then(|| root.clone());
     let api_key_env_sources = if expand_env_refs {
         let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
@@ -2489,7 +2572,7 @@ fn load_from_yaml_inner(
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
-    Ok((root, config))
+    Ok((raw, root, config))
 }
 
 fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
@@ -2706,14 +2789,26 @@ pub fn load_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> 
     }
 }
 
-/// Load and validate a user config without expanding environment references.
-/// A missing file is an error, even if it disappeared after a metadata check.
-pub fn load_existing_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> {
-    let mut cfg = load_from_yaml_preserving_env_refs(path)?;
+/// Parse and validate YAML user config text without expanding environment references.
+/// Returns the YAML value as parsed (before key normalisation) alongside the validated config.
+pub fn user_config_from_text(
+    text: &str,
+) -> Result<(serde_yaml::Value, GatewayConfig), ConfigError> {
+    let (raw, _, mut cfg) = load_yaml_text_inner(text, false)?;
     normalize_platform_aliases(&mut cfg);
     normalize_provider_secrets(&mut cfg);
     validate_config(&cfg)?;
-    Ok(cfg)
+    Ok((
+        raw.expect("raw YAML captured when expand_env_refs is false"),
+        cfg,
+    ))
+}
+
+/// Load and validate a user config without expanding environment references.
+/// A missing file is an error, even if it disappeared after a metadata check.
+pub fn load_existing_user_config_file(path: &Path) -> Result<GatewayConfig, ConfigError> {
+    let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
+    user_config_from_text(&contents).map(|(_, cfg)| cfg)
 }
 
 fn normalize_provider_secrets(config: &mut GatewayConfig) {

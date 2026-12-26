@@ -106,7 +106,7 @@ async fn unavailable_qq_portal_falls_back_to_manual_credentials() {
     let qq = &config.platforms["qqbot"];
     assert!(qq.enabled);
     assert_eq!(qq.extra["app_id"], "manual-app");
-    assert_eq!(qq.extra["client_secret"], FIXTURE);
+    assert!(qq.extra["client_secret"] == FIXTURE);
     assert!(!qq.extra.contains_key("user_openid"));
 }
 
@@ -159,7 +159,7 @@ async fn weixin_retries_transient_polls_and_discards_an_incomplete_confirmation(
     let accounts = home.join("hermes/weixin/accounts");
     assert_eq!(fs::read_dir(&accounts).unwrap().count(), 1);
     let account = read_json(&accounts.join("manual-account.json"));
-    assert_eq!(account["token"], FIXTURE);
+    assert!(account["token"] == FIXTURE);
     assert_eq!(account["base_url"], server.uri());
 }
 
@@ -304,14 +304,14 @@ async fn fresh_authorisation_persists_the_exchange_and_only_pools_an_explicit_ad
         run(&mut command, " fixture-code#fixture-state \n", true).await;
         let state = read_json(&home.join("state.json"));
         let saved = &state["providers"]["anthropic"];
-        assert_eq!(saved["access_token"], FIXTURE);
+        assert!(saved["access_token"] == FIXTURE);
         assert_eq!(saved["source"], "hermes_pkce");
         let pool = home.join("hermes/auth/pool.json");
         if action == "add" {
             let pool = read_json(&pool);
             let entries = pool["providers"]["anthropic"].as_array().unwrap();
             assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0]["access_token"], FIXTURE);
+            assert!(entries[0]["access_token"] == FIXTURE);
             assert_eq!(entries[0]["source"], "hermes_pkce");
         } else {
             assert!(!pool.exists());
@@ -393,7 +393,7 @@ async fn telegram_login_saves_a_trimmed_environment_token_without_prompting() {
     let config = hermes_config::load_user_config_file(&home.join("hermes/config.yaml")).unwrap();
     let telegram = &config.platforms["telegram"];
     assert!(telegram.enabled);
-    assert_eq!(telegram.token.as_deref(), Some(FIXTURE));
+    assert!(telegram.token.as_deref() == Some(FIXTURE));
 }
 
 #[tokio::test]
@@ -415,7 +415,7 @@ async fn prompted_secret_can_supply_a_pool_entry_without_echoing_the_value() {
     let pool = read_json(&home.join("hermes/auth/pool.json"));
     let entry = &pool["providers"]["openrouter"][0];
     assert_eq!(entry["auth_type"], "api_key");
-    assert_eq!(entry["access_token"], FIXTURE);
+    assert!(entry["access_token"] == FIXTURE);
 }
 
 #[cfg(target_os = "linux")]
@@ -473,7 +473,7 @@ async fn expired_weixin_codes_stop_retrying_and_allow_manual_recovery() {
     .await;
     assert!(report.contains("weixin qr expired too many times"));
     let account = read_json(&home.join("hermes/weixin/accounts/fallback.json"));
-    assert_eq!(account["token"], FIXTURE);
+    assert!(account["token"] == FIXTURE);
 }
 
 #[tokio::test]

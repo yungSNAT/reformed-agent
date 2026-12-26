@@ -112,7 +112,9 @@ fn latest_assistant_output(result: &AgentResult) -> Option<String> {
     })
 }
 
-fn is_valid_context_job_ref(job_id: &str) -> bool {
+/// Whether `job_id` is made of ASCII letters, digits, `-` and `_` only, so it is safe in a file
+/// name and a command.
+pub fn is_valid_context_job_ref(job_id: &str) -> bool {
     !job_id.is_empty()
         && job_id
             .chars()
@@ -527,7 +529,8 @@ impl CronScheduler {
                 }
                 None => {
                     if !rescheduled && completed.status == JobStatus::Active {
-                        completed.mark_failed();
+                        completed.mark_run_failed(scheduled_at);
+                        completed.last_output = None;
                     }
                 }
             }
@@ -1669,6 +1672,7 @@ mod tests {
             .await
             .expect("job still exists");
         assert_eq!(paused_after_fail.status, JobStatus::Paused);
+        assert_eq!(paused_after_fail.run_count, 0);
         let persisted_failed = FileJobPersistence::with_dir(fail_dir.path().to_path_buf())
             .load_jobs()
             .await

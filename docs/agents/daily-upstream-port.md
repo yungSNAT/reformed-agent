@@ -91,8 +91,9 @@ when each one that still does is listed for a maintainer with the reason.
    linked in the description. Put the day's not-carried decisions and the
    cursor file in one further draft pull request.
 
-7. Run the checks in [AGENTS.md](../../AGENTS.md) for each crate you changed
-   before opening its pull request.
+7. [Batch focused tests](fast-feedback.md) as you work. Run the checks in
+   [AGENTS.md](../../AGENTS.md) for each crate you changed before opening
+   its pull request.
 
 ## Reviewing a cursor change
 

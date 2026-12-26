@@ -443,7 +443,7 @@ hermes skills update react --force   # Update it even if you have edited it, los
 
 An update keeps any skill you have edited since it was installed, and names the files that differ from the new version. Links and the files that a skill's own setup adds to its folder also count as edits. `.DS_Store`, `Thumbs.db`, `*.pyc` and anything in `__pycache__` do not, unless they came with the skill.
 
-If a skill's setup commands need confirmation and there is no terminal to ask on, they do not run. Set `HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1` to allow them.
+A skill's setup commands are shown and require confirmation before running (defaulting to no). If there is no terminal to ask on, they do not run. Set `HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1` or `HERMES_SKILL_BOOTSTRAP_FORCE=1` (also accepts `true`, `yes` or `on`) to allow them.
 
 This uses the stored source identifier plus the current upstream bundle content hash to detect drift.
 

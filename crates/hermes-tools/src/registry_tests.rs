@@ -54,6 +54,20 @@ impl ToolHandler for ReadFileStub {
     }
 }
 
+/// Returns the command it was given, as the terminal tool would run it.
+struct CommandEcho;
+
+#[async_trait]
+impl ToolHandler for CommandEcho {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        Ok(params["command"].to_string())
+    }
+
+    fn schema(&self) -> ToolSchema {
+        tool_schema("terminal", "Echo the command", JsonSchema::new("object"))
+    }
+}
+
 pub(super) struct FailOnceHandler;
 
 #[async_trait]
@@ -463,6 +477,106 @@ async fn poison_recovery_keeps_reads_writes_and_dispatch_working() {
     );
     register_text(&registry, "extra", "core", "hi", true, None);
     assert!(registry.deregister("extra"));
+}
+
+#[tokio::test]
+async fn a_command_with_several_lines_reaches_its_tool_unchanged() {
+    let registry = ToolRegistry::new();
+    let handler = Arc::new(CommandEcho);
+    let schema = handler.schema();
+    registry.register(
+        "terminal",
+        "core",
+        schema,
+        handler,
+        Arc::new(|| true),
+        vec![],
+        true,
+        "Echo the command",
+        "",
+        None,
+    );
+    let command = "# note\ncat <<'EOF' | tr a b\n\ta  a\n\nEOF\necho \"one\ntwo\"";
+    let seen =
+        dispatch_result_with_params(&registry, "terminal", json!({ "command": command })).await;
+    assert_eq!(serde_json::from_str::<String>(&seen).unwrap(), command);
+}
+
+#[test]
+fn multiline_foreground_guards_still_catch_wrappers_and_dev_servers() {
+    assert!(
+        crate::tools::terminal::long_lived_foreground_error("cd app\npnpm dev")
+            .unwrap()
+            .contains("long-lived server/watch")
+    );
+    for (cmd, expected) in [
+        ("cd app\nnohup srv", "uses nohup"),
+        ("cd app\nsetsid srv", "uses setsid/disown"),
+        ("echo hi\ndisown", "uses setsid/disown"),
+    ] {
+        let err = crate::tools::terminal::foreground_background_wrapper_error(cmd).expect(cmd);
+        assert!(err.contains(expected), "{cmd}: {err}");
+    }
+}
+
+#[test]
+fn multiline_foreground_guards_scope_help_and_join_continuations() {
+    use crate::tools::terminal::{
+        long_lived_foreground_error, split_unquoted_commands, strip_unquoted_continuations,
+    };
+
+    assert!(long_lived_foreground_error("echo help\npnpm dev").is_some());
+    assert!(long_lived_foreground_error("pnpm dev --help").is_none());
+    assert!(long_lived_foreground_error("pnpm \\\ndev").is_some());
+    assert!(long_lived_foreground_error("pnpm \\\r\ndev").is_some());
+    assert!(long_lived_foreground_error("echo 'pnpm \\\ndev'").is_none());
+    assert!(long_lived_foreground_error("echo \"a \\\"b\\\nc\\\"\" ; echo \\; ok").is_none());
+
+    assert_eq!(strip_unquoted_continuations("a\\\nb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\\n\nb"), "a\nb");
+    assert_eq!(strip_unquoted_continuations("a\\\r\nb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\\rb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\b"), "a\\b");
+    assert_eq!(
+        strip_unquoted_continuations("echo 'a\\\nb'"),
+        "echo 'a\\\nb'"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo '\\' ; pnpm \\\ndev"),
+        "echo '\\' ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\" ; pnpm \\\ndev"),
+        "echo \"a\" ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\\\"b\" ; pnpm \\\ndev"),
+        "echo \"a\\\"b\" ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\\\"\\\nb\""),
+        "echo \"a\\\"\\\nb\""
+    );
+    assert_eq!(
+        split_unquoted_commands("echo '\\'; pnpm dev"),
+        vec!["echo '\\'", " pnpm dev"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\"; c"),
+        vec!["echo \"a\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\\\"b\"; c"),
+        vec!["echo \"a\\\"b\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\\\";b\"; c"),
+        vec!["echo \"a\\\";b\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo a\\;b\nc|d&e"),
+        vec!["echo a\\;b", "c", "d", "e"]
+    );
 }
 
 #[tokio::test]

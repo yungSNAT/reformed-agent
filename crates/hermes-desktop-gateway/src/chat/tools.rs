@@ -11,12 +11,11 @@
 //!   agent once it ends.
 //! - Confirmation is selective, as in the CLI: only a command matching the approval patterns
 //!   needs one, and any other command runs at once. One that needs it never runs without a grant:
-//!   the terminal is bound to the session's approvals, refuses such a command and makes it the
-//!   session's pending request. The answer (`approval.respond`) and the retry turn are not built
-//!   yet. A command that runs without a prompt is not behind `read_file`'s guards: it can read
-//!   any file the account can read, credential files included.
-//! - With no connection to receive `approval.request`, the command is refused outright and
-//!   nothing is pending.
+//!   the terminal is bound to the session's approvals and refuses such a command. The answer
+//!   (`approval.respond`) and the retry turn are not built yet, so no request is sent, none is
+//!   pending and the model is told that the user could not be asked. A command that runs without
+//!   a prompt is not behind `read_file`'s guards: it can read any file the account can read,
+//!   credential files included.
 //! - A grant is one-use and bound to the exact parameters (`hermes_tools::gateway_approval`).
 //! - A grant made before a turn began lapses when that turn ends (`Turn::run`).
 //! - A session's approvals are its own: they are kept under a key made for its [`LiveSession`],
@@ -24,8 +23,7 @@
 //! - `tool.start`'s `context` and `tool.complete`'s `summary` are one line without control,
 //!   zero-width, filler, variation selector, tag or direction characters (the ranges in
 //!   [`shown`]), at most 200 and 400 characters; known secret values are masked in both, after
-//!   those characters are dropped, as the registry masks tool output. `approval.request` carries
-//!   only what `gateway_approval` shows, which is printable ASCII.
+//!   those characters are dropped, as the registry masks tool output.
 //! - The tools keep their own data in the gateway's home, not the process's.
 //!
 //! A stop ends a running command: the terminal gives up on it once the turn's agent is
@@ -200,16 +198,8 @@ pub(super) fn for_turn(
     stop: &InterruptController,
 ) -> TurnTools {
     let offered = offered(tools, config);
-    let (shown_turn, shown_session) = (unslotted(turn), Arc::clone(session));
-    let notify = notify_with(move |prompt: String| {
-        let listening = shown_turn.emit(
-            &shown_session,
-            "approval.request",
-            approval_request(&prompt),
-            None,
-        ) > 0;
-        async move { listening }
-    });
+    // No client can answer a request yet, so telling the model that the user has one would be false.
+    let notify = notify_with(|_| async { false });
     let mut overrides = ToolOverrides::new();
     hermes_app_runtime::bind_terminal_approval(
         &mut overrides,
@@ -344,24 +334,6 @@ fn shown(text: &str, limit: usize) -> String {
     line.chars().take(limit - 3).chain("...".chars()).collect()
 }
 
-/// The `approval.request` payload for the prompt `gateway_approval` sends: the command from its
-/// first code block, and the other parameters the grant is bound to. Neither holds a backtick,
-/// which the prompt refuses, so its fences are unambiguous.
-fn approval_request(prompt: &str) -> Value {
-    let block = |label: &str| {
-        prompt
-            .split_once(&format!("{label}:\n```\n"))
-            .and_then(|(_, rest)| rest.split_once("\n```"))
-            .map(|(block, _)| block.to_string())
-    };
-    let command = block("Command").unwrap_or_else(|| prompt.to_string());
-    let others = block("Other parameters").unwrap_or_else(|| "none".to_string());
-    json!({
-        "command": command,
-        "description": format!("needs approval to run once; other parameters: {others}"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,24 +425,5 @@ mod tests {
             ]
         );
         unfinished.close(|payload| panic!("closed twice: {payload}"));
-    }
-
-    #[test]
-    fn an_approval_request_names_the_command_and_its_other_parameters() {
-        let prompt = "Approval needed to run this command once.\nCommand:\n```\nrm -r /tmp/a\n```\n\
-                      Other parameters:\n```\n{\"timeout\":5}\n```\nReply /approve to run it once, or /deny.";
-        let request = approval_request(prompt);
-        assert_eq!(request["command"], "rm -r /tmp/a");
-        assert_eq!(
-            request["description"],
-            "needs approval to run once; other parameters: {\"timeout\":5}"
-        );
-        let bare = "Approval needed to run this command once.\nCommand:\n```\nsudo ls\n```\n\
-                    Other parameters: none\nReply /approve to run it once, or /deny.";
-        assert_eq!(
-            approval_request(bare)["description"],
-            "needs approval to run once; other parameters: none"
-        );
-        assert_eq!(approval_request("odd")["command"], "odd");
     }
 }

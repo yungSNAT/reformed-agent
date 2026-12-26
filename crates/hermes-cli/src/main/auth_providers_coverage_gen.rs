@@ -153,7 +153,7 @@ fn auth_pool_store_roundtrip_and_errors() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].id, "id-a");
     assert_eq!(entries[0].last_error_code, Some(429));
-    assert_eq!(entries[1].access_token, "tok-id-b");
+    assert!(entries[1].access_token == "tok-id-b");
 
     std::fs::write(&path, "not json").unwrap();
     let err = load_auth_pool_store(&path).unwrap_err();
@@ -297,7 +297,7 @@ fn qqbot_decrypt_roundtrip_with_generated_key() {
     let key_b64 = qqbot_generate_bind_key_base64();
     let sealed = qqbot_seal_fixture(&key_b64, b"qq-client-secret");
     let plain = qqbot_decrypt_secret(&format!(" {sealed} "), &key_b64).unwrap();
-    assert_eq!(plain, "qq-client-secret");
+    assert!(plain == "qq-client-secret");
 }
 
 #[test]
@@ -597,7 +597,7 @@ async fn qqbot_app_id_and_secret_from_existing() {
     let secret = qqbot_client_secret_from_env_or_prompt(Some(" sec-456 "))
         .await
         .unwrap();
-    assert_eq!(secret, env_or("QQ_CLIENT_SECRET", "sec-456"));
+    assert!(secret == env_or("QQ_CLIENT_SECRET", "sec-456"));
 }
 
 #[test]

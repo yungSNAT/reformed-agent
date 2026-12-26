@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use rusqlite::TransactionBehavior;
@@ -13,7 +13,10 @@ use tokio::fs;
 
 use crate::job::CronJob;
 
+mod read_only;
 mod sqlite_hardening;
+
+pub use read_only::{read_jobs, JobFiles};
 
 // ---------------------------------------------------------------------------
 // JobPersistence trait
@@ -235,14 +238,7 @@ impl JobPersistence for FileJobPersistence {
         let mut entries = fs::read_dir(&self.data_dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            if path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .is_some_and(|s| s.eq_ignore_ascii_case("suggestions"))
-            {
-                continue;
-            }
-            if path.extension().is_some_and(|ext| ext == "json") {
+            if is_job_file(&path) {
                 let contents = fs::read_to_string(&path).await?;
                 let job = serde_json::from_str::<CronJob>(&contents).map_err(|e| {
                     CronPersistenceError::Corrupted(format!(
@@ -274,6 +270,15 @@ impl JobPersistence for FileJobPersistence {
         }
         Ok(())
     }
+}
+
+/// Whether `path` is named as a job file: `*.json` but not the suggestions catalogue.
+fn is_job_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "json")
+        && !path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("suggestions"))
 }
 
 fn check_job_name(id: &str) -> Result<(), CronPersistenceError> {

@@ -22,7 +22,13 @@ The first pages are read-only. Chat is left to the Webapp and the desktop app.
 
 ## Read-only first
 
-Pages show and never change state until writes have per-action authorisation, session rotation and a confirmation step for sensitive changes. The planned order is Status, Sessions, Cron, Logs and Config (secrets masked), then the first writes.
+Pages show and never change state until writes have per-action authorisation, session rotation and a confirmation step for sensitive changes. The first 2 pages are Status and Scheduled jobs, as nothing else shows clearly that a job has stopped for good.
+
+The planned order after them has changed:
+
+- Conversations wait, and a page to read them is dropped.
+- Logs are dropped for now. Most setups keep no gateway log file, and most refused messages are not logged by default. Nothing writes the file `reformed logs` reads.
+- Configuration is 4 settings on Status, not a page. `reformed config show` prints values without their source, and it prints keys.
 
 ## Security
 

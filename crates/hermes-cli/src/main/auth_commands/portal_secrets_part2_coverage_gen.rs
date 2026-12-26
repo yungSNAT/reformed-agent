@@ -66,16 +66,16 @@ async fn anthropic_login_imports_the_existing_session_into_the_vault_and_auth_st
     let state = read_provider_auth_state("anthropic")
         .expect("read auth store")
         .expect("anthropic auth state");
-    assert_eq!(state["access_token"], access.as_str());
-    assert_eq!(state["refresh_token"], refresh.as_str());
+    assert!(state["access_token"] == access.as_str());
+    assert!(state["refresh_token"] == refresh.as_str());
     assert_eq!(state["expires_at_ms"], expires_at);
     assert_eq!(state["source"], "claude_code_credentials_file");
 
     let credential = vault_credential(&home, "anthropic")
         .await
         .expect("vault credential");
-    assert_eq!(credential.access_token, access);
-    assert_eq!(credential.refresh_token.as_deref(), Some(refresh.as_str()));
+    assert!(credential.access_token == access);
+    assert!(credential.refresh_token.as_deref() == Some(refresh.as_str()));
     assert_eq!(credential.token_type, "bearer");
     assert_eq!(
         credential.expires_at,
@@ -112,7 +112,7 @@ async fn generic_login_saves_the_vault_secret_and_logout_removes_it() {
     let credential = vault_credential(&home, "openrouter")
         .await
         .expect("login credential");
-    assert_eq!(credential.access_token, secret);
+    assert!(credential.access_token == secret);
     assert_eq!(credential.token_type, "bearer");
     assert!(credential.refresh_token.is_none());
     assert!(credential.expires_at.is_none());

@@ -59,12 +59,36 @@ where
 {
     let mlen = marker.len();
     let body = &rest[mlen..];
-    let end = body.find(marker)?;
-    if end == 0 {
-        return None;
-    }
+    let end = find_closing_marker(body, marker)?;
     let children = parse_inline(&body[..end]);
     Some((build(children), mlen + end + mlen))
+}
+
+/// Finds the end of the emphasis that starts at `body`. As in `CommonMark`, a marker cannot open
+/// before white space or close after it, so multiplication signs and wildcards stay as text.
+fn find_closing_marker(body: &str, marker: &str) -> Option<usize> {
+    if body.starts_with(marker) || body.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut stars = body.match_indices('*');
+    while let Some((at, _)) = stars.next() {
+        let pair = body[at..].starts_with("**");
+        if pair {
+            stars.next();
+        }
+        // Bold text inside italic text has its own markers, and the reverse.
+        if pair != (marker == "**") {
+            continue;
+        }
+        if !body[..at].ends_with(char::is_whitespace) {
+            return Some(at);
+        }
+        // This marker opens a later emphasis, which the next closing marker belongs to.
+        if !body[at + marker.len()..].starts_with(char::is_whitespace) {
+            return None;
+        }
+    }
+    None
 }
 
 fn parse_link(rest: &str) -> Option<(InlineNode, usize)> {

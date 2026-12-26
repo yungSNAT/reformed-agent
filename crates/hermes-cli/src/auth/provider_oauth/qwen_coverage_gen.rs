@@ -176,8 +176,8 @@ fn save_tokens_writes_file_that_reads_back() {
     assert!(raw.contains("acc-123"));
 
     let back = read_qwen_cli_tokens().expect("read back");
-    assert_eq!(back.access_token, "acc-123");
-    assert_eq!(back.refresh_token.as_deref(), Some("ref-456"));
+    assert!(back.access_token == "acc-123");
+    assert!(back.refresh_token.as_deref() == Some("ref-456"));
     assert_eq!(back.token_type, "Custom");
     assert_eq!(back.resource_url, "res.example.test");
     assert_eq!(back.expiry_date, Some(987_654_321));
@@ -231,16 +231,16 @@ fn refresh_success_updates_and_persists_tokens() {
     })
     .expect("refresh ok");
 
-    assert_eq!(refreshed.access_token, "new-access");
-    assert_eq!(refreshed.refresh_token.as_deref(), Some("new-refresh"));
+    assert!(refreshed.access_token == "new-access");
+    assert!(refreshed.refresh_token.as_deref() == Some("new-refresh"));
     assert_eq!(refreshed.token_type, "Bearer");
     assert_eq!(refreshed.resource_url, "portal.example.test");
     let expiry = refreshed.expiry_date.expect("expiry");
     assert!(expiry > jiff::Timestamp::now().as_millisecond() + 3_000_000);
 
     let on_disk = read_qwen_cli_tokens().expect("persisted");
-    assert_eq!(on_disk.access_token, "new-access");
-    assert_eq!(on_disk.refresh_token.as_deref(), Some("new-refresh"));
+    assert!(on_disk.access_token == "new-access");
+    assert!(on_disk.refresh_token.as_deref() == Some("new-refresh"));
 }
 
 #[test]
@@ -339,11 +339,11 @@ fn resolve_refreshes_expiring_tokens() {
     })
     .expect("resolve ok");
 
-    assert_eq!(creds.api_key, "fresh");
+    assert!(creds.api_key == "fresh");
     assert_eq!(creds.provider, "qwen-oauth");
     assert_eq!(creds.source, "qwen-cli");
     assert_eq!(creds.base_url, "https://qwen.example.test/v1");
-    assert_eq!(creds.refresh_token.as_deref(), Some("keep-me"));
+    assert!(creds.refresh_token.as_deref() == Some("keep-me"));
     assert_eq!(creds.token_type, "Bearer2");
     assert_eq!(creds.auth_file, file);
     assert!(creds.expires_at_ms.is_some());
@@ -373,7 +373,7 @@ fn auth_status_reports_logged_in_and_errors() {
     assert!(ok.logged_in);
     assert_eq!(ok.auth_file, file);
     assert_eq!(ok.source.as_deref(), Some("qwen-cli"));
-    assert_eq!(ok.api_key.as_deref(), Some("abc"));
+    assert!(ok.api_key.as_deref() == Some("abc"));
     assert_eq!(ok.expires_at_ms, Some(123));
     assert!(ok.error.is_none());
 }
@@ -442,5 +442,5 @@ fn env_guard_restores_existing_value_and_nous_empty_runtime_key_is_none() {
         agent_key_obtained_at: None,
         agent_key_reused: None,
     };
-    assert_eq!(empty_nous.runtime_api_key(), None);
+    assert!(empty_nous.runtime_api_key().is_none());
 }

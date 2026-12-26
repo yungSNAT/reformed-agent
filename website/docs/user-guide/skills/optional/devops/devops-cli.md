@@ -1,18 +1,19 @@
 ---
-title: "Inference Sh Cli — Run 150+ AI apps via inference"
-sidebar_label: "Inference Sh Cli"
+title: "Inference Sh CLI — Run 150+ AI apps via inference"
+sidebar_label: "Inference Sh CLI"
 description: "Run 150+ AI apps via inference"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Inference Sh Cli
+# Inference Sh CLI
 
 Run 150+ AI apps via inference.sh CLI (infsh) — image generation, video creation, LLMs, search, 3D, social automation. Uses the terminal tool. Triggers: inference.sh, infsh, ai apps, flux, veo, image generation, video generation, seedream, seedance, tavily
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/devops/cli` |
 | Path | `optional-skills/devops/cli` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# inference.sh CLI
+## inference.sh CLI
 
 Run 150+ AI apps in the cloud with a simple CLI. No GPU required.
 

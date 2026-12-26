@@ -202,7 +202,7 @@
             cfg.webhook_url.as_deref(),
             Some("https://hooks.example.com/tg")
         );
-        assert_eq!(cfg.webhook_secret.as_deref(), Some("env-secret"));
+        assert!(cfg.webhook_secret.as_deref() == Some("env-secret"));
         assert_eq!(cfg.reply_to_mode, "all");
         assert!(cfg.reactions);
         assert!(cfg.disable_link_previews);
@@ -1709,12 +1709,7 @@
         let repaired = read_provider_auth_state("nous")
             .expect("read repaired state")
             .expect("repaired state");
-        assert_eq!(
-            repaired
-                .get("agent_key")
-                .and_then(serde_json::Value::as_str),
-            Some(oauth_token.as_str())
-        );
+        assert!(repaired.get("agent_key").and_then(serde_json::Value::as_str) == Some(oauth_token.as_str()));
 
         match previous_auth_file {
             Some(value) => std::env::set_var("HERMES_AUTH_FILE", value),
@@ -1943,10 +1938,10 @@
                     .await
                     .expect("save vault credential");
             }
-            assert_eq!(sign_in().await, "own-vault-key", "{provider}");
+            assert!(sign_in().await == "own-vault-key", "{provider}");
 
             std::env::set_var(own_var, "own-variable-key");
-            assert_eq!(sign_in().await, "own-variable-key", "{provider}");
+            assert!(sign_in().await == "own-variable-key", "{provider}");
         }
     }
 
@@ -2065,5 +2060,43 @@
             .await
             .expect("fresh nous login");
         assert_eq!(saved_path, auth_path);
-        assert_eq!(resolved.refresh_token.as_deref(), Some("rt-fresh"));
+        assert!(resolved.refresh_token.as_deref() == Some("rt-fresh"));
+    }
+
+    #[test]
+    fn whatsapp_platform_token_accepts_legacy_access_token_without_changing_shared_helper() {
+        let mut cfg = PlatformConfig::default();
+        assert_eq!(platform_token_or_extra(&cfg), None);
+        assert_eq!(whatsapp_platform_token(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!("  "));
+        assert_eq!(whatsapp_platform_token(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!(42));
+        assert_eq!(whatsapp_platform_token(&cfg), None);
+
+        cfg.extra
+            .insert("access_token".into(), serde_json::json!(" legacy-tok "));
+        assert!(platform_token_or_extra(&cfg).is_none());
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("legacy-tok"));
+
+        cfg.extra
+            .insert("token".into(), serde_json::json!("  "));
+        assert!(platform_token_or_extra(&cfg).is_none());
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("legacy-tok"));
+
+        cfg.extra
+            .insert("token".into(), serde_json::json!(" extra-tok "));
+        assert!(platform_token_or_extra(&cfg).as_deref() == Some("extra-tok"));
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("extra-tok"));
+
+        cfg.token = Some("  ".into());
+        assert!(platform_token_or_extra(&cfg).as_deref() == Some("extra-tok"));
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("extra-tok"));
+
+        cfg.token = Some(" top-tok ".into());
+        assert!(platform_token_or_extra(&cfg).as_deref() == Some("top-tok"));
+        assert!(whatsapp_platform_token(&cfg).as_deref() == Some("top-tok"));
     }
