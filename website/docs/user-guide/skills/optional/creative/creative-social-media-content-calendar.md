@@ -2,6 +2,7 @@
 title: "Social Media Content Calendar — Plan multi-platform social campaigns: briefs to posting"
 sidebar_label: "Social Media Content Calendar"
 description: "Plan multi-platform social campaigns: briefs to posting"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Plan multi-platform social campaigns: briefs to posting.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/social-media-content-calendar` |
 | Path | `optional-skills/creative/social-media-content-calendar` |

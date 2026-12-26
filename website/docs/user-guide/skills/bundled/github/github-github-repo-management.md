@@ -1,18 +1,19 @@
 ---
-title: "Github Repo Management — Clone/create/fork repos; manage remotes, releases"
-sidebar_label: "Github Repo Management"
+title: "GitHub Repo Management — Clone/create/fork repos; manage remotes, releases"
+sidebar_label: "GitHub Repo Management"
 description: "Clone/create/fork repos; manage remotes, releases"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Github Repo Management
+# GitHub Repo Management
 
 Clone/create/fork repos; manage remotes, releases.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-repo-management` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# GitHub Repository Management
+## GitHub Repository Management
 
 Create, clone, fork, configure, and manage GitHub repositories. Each section shows `gh` first, then the `git` + `curl` fallback.
 

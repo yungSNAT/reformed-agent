@@ -1,18 +1,19 @@
 ---
-title: "Clip — OpenAI's model connecting vision and language"
-sidebar_label: "Clip"
+title: "CLIP — OpenAI's model connecting vision and language"
+sidebar_label: "CLIP"
 description: "OpenAI's model connecting vision and language"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Clip
+# CLIP
 
 OpenAI's model connecting vision and language. Enables zero-shot image classification, image-text matching, and cross-modal retrieval. Trained on 400M image-text pairs. Use for image search, content moderation, or vision-language tasks without fine-tuning. Best for general-purpose image understanding.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/clip` |
 | Path | `optional-skills/mlops/clip` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# CLIP - Contrastive Language-Image Pre-Training
+## CLIP - Contrastive Language-Image Pre-Training
 
 OpenAI's model that understands images from natural language.
 

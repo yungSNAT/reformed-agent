@@ -2,6 +2,7 @@
 title: "Weekly Review Planning — Weekly reset: commitments, stalled work, next-week plan"
 sidebar_label: "Weekly Review Planning"
 description: "Weekly reset: commitments, stalled work, next-week plan"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Weekly reset: commitments, stalled work, next-week plan.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/weekly-review-planning` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Weekly Review and Planning
+## Weekly Review and Planning
 
 Run a bounded weekly reset across the user's chosen systems. This is a concrete recurring task, not a generic productivity methodology — the `weekly-review` Automation Blueprint schedules it as a cron job.
 

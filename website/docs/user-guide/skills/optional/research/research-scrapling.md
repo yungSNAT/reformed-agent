@@ -2,6 +2,7 @@
 title: "Scrapling"
 sidebar_label: "Scrapling"
 description: "Web scraping with Scrapling - HTTP fetching, stealth browser automation, Cloudflare bypass, and spider crawling via CLI and Python"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Web scraping with Scrapling - HTTP fetching, stealth browser automation, Cloudfl
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/scrapling` |
 | Path | `optional-skills/research/scrapling` |

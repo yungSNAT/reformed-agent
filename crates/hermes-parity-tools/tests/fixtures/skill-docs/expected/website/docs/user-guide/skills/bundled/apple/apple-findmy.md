@@ -1,18 +1,19 @@
 ---
-title: "Findmy"
-sidebar_label: "Findmy"
+title: "FindMy"
+sidebar_label: "FindMy"
 description: "Find devices | with a pipe and a very long description that keeps going well past the one hundred and sixty character limit so that the short description mus..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Findmy
+# FindMy
 
 Find devices | with a pipe and a very long description that keeps going well past the one hundred and sixty character limit so that the short description must be truncated by the generator
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/findmy` |

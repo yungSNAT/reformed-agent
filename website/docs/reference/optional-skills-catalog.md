@@ -31,7 +31,7 @@ To uninstall:
 reformed skills uninstall <skill-name>
 ```
 
-## autonomous-ai-agents
+## Autonomous AI Agents
 
 | Skill | Description |
 |-------|-------------|
@@ -43,7 +43,7 @@ reformed skills uninstall <skill-name>
 | [**honcho**](/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-honcho) | Configure and use Honcho memory with Hermes -- cross-session user modeling, multi-profile peer isolation, observation config, dialectic reasoning, session summaries, and context budget enforcement. Use when setting up Honcho, troubleshoo... |
 | [**openhands**](/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-openhands) | Delegate coding to OpenHands CLI (model-agnostic, LiteLLM). |
 
-## blockchain
+## Blockchain
 
 | Skill | Description |
 |-------|-------------|
@@ -51,13 +51,13 @@ reformed skills uninstall <skill-name>
 | [**hyperliquid**](/user-guide/skills/optional/blockchain/blockchain-hyperliquid) | Hyperliquid market data, account history, trade review. |
 | [**solana**](/user-guide/skills/optional/blockchain/blockchain-solana) | Query Solana blockchain data with USD pricing — wallet balances, token portfolios with values, transaction details, NFTs, whale detection, and live network stats. Uses Solana RPC + CoinGecko. No API key required. |
 
-## communication
+## Communication
 
 | Skill | Description |
 |-------|-------------|
 | [**one-three-one-rule**](/user-guide/skills/optional/communication/communication-one-three-one-rule) | Structured decision-making framework for technical proposals and trade-off analysis. When the user faces a choice between multiple approaches (architecture decisions, tool selection, refactoring strategies, migration paths), this skill p... |
 
-## creative
+## Creative
 
 | Skill | Description |
 |-------|-------------|
@@ -82,13 +82,13 @@ reformed skills uninstall <skill-name>
 | [**touchdesigner-mcp**](/user-guide/skills/optional/creative/creative-touchdesigner-mcp) | Control and debug TouchDesigner projects through MCP-backed tooling for scene graph edits, operator introspection, timeline automation, and audio-reactive visuals. |
 | [**unreal-mcp**](/user-guide/skills/optional/creative/creative-unreal-mcp) | Use when the user wants to do anything in Unreal Engine through Epic's official editor-embedded MCP server (catalog entry: unreal-engine) — build/light/populate scenes, place and transform actors, author Blueprints, animate with Sequence... |
 
-## data-science
+## Data Science
 
 | Skill | Description |
 |-------|-------------|
 | [**jupyter-notebook**](/user-guide/skills/optional/data-science/data-science-jupyter-notebook) | Iterative Python via live Jupyter kernel (hamelnb). |
 
-## devops
+## DevOps
 
 | Skill | Description |
 |-------|-------------|
@@ -99,19 +99,19 @@ reformed skills uninstall <skill-name>
 | [**pinggy-tunnel**](/user-guide/skills/optional/devops/devops-pinggy-tunnel) | Zero-install localhost tunnels over SSH via Pinggy. |
 | [**watchers**](/user-guide/skills/optional/devops/devops-watchers) | Poll RSS, JSON APIs, and GitHub with watermark dedup. |
 
-## dogfood
+## Dogfood
 
 | Skill | Description |
 |-------|-------------|
 | [**adversarial-ux-test**](/user-guide/skills/optional/dogfood/dogfood-adversarial-ux-test) | Roleplay the most difficult, tech-resistant user for your product. Browse the app as that persona, find every UX pain point, then filter complaints through a pragmatism layer to separate real problems from noise. Creates actionable ticke... |
 
-## email
+## Email
 
 | Skill | Description |
 |-------|-------------|
 | [**agentmail**](/user-guide/skills/optional/email/email-agentmail) | Give the agent its own dedicated email inbox via AgentMail. Send, receive, and manage email autonomously using agent-owned email addresses (e.g. hermes-agent@agentmail.to). |
 
-## finance
+## Finance
 
 | Skill | Description |
 |-------|-------------|
@@ -124,14 +124,14 @@ reformed skills uninstall <skill-name>
 | [**pptx-author**](/user-guide/skills/optional/finance/finance-pptx-author) | Build PowerPoint decks headless with python-pptx. Pairs with excel-author for model-backed decks where every number traces to a workbook cell. Use for pitch decks, IC memos, earnings notes. |
 | [**stocks**](/user-guide/skills/optional/finance/finance-stocks) | Stock quotes, history, search, compare, crypto via Yahoo. |
 
-## health
+## Health
 
 | Skill | Description |
 |-------|-------------|
 | [**fitness-nutrition**](/user-guide/skills/optional/health/health-fitness-nutrition) | Gym workout planner and nutrition tracker. Search 690+ exercises by muscle, equipment, or category via wger. Look up macros and calories for 380,000+ foods via USDA FoodData Central. Compute BMI, TDEE, one-rep max, macro splits, and body... |
 | [**neuroskill-bci**](/user-guide/skills/optional/health/health-neuroskill-bci) | Connect to a running NeuroSkill instance and incorporate the user's real-time cognitive and emotional state (focus, relaxation, mood, cognitive load, drowsiness, heart rate, HRV, sleep staging, and 40+ derived EXG scores) into responses.... |
 
-## mcp
+## MCP
 
 | Skill | Description |
 |-------|-------------|
@@ -139,13 +139,13 @@ reformed skills uninstall <skill-name>
 | [**mcp-oauth-remote-gateway**](/user-guide/skills/optional/mcp/mcp-mcp-oauth-remote-gateway) | Manual OAuth for remote MCP servers on headless gateways. |
 | [**mcporter**](/user-guide/skills/optional/mcp/mcp-mcporter) | Use the mcporter CLI to list, configure, auth, and call MCP servers/tools directly (HTTP or stdio), including ad-hoc servers, config edits, and CLI/type generation. |
 
-## migration
+## Migration
 
 | Skill | Description |
 |-------|-------------|
 | [**openclaw-migration**](/user-guide/skills/optional/migration/migration-openclaw-migration) | Migrate a user's OpenClaw customization footprint into Hermes Agent. Imports Hermes-compatible memories, SOUL.md, command allowlists, user skills, and selected workspace assets from ~/.openclaw, then reports exactly what could not be mig... |
 
-## mlops
+## MLOps
 
 | Skill | Description |
 |-------|-------------|
@@ -179,7 +179,7 @@ reformed skills uninstall <skill-name>
 | [**unsloth**](/user-guide/skills/optional/mlops/mlops-training-unsloth) | Unsloth: 2-5x faster LoRA/QLoRA fine-tuning, less VRAM. |
 | [**whisper**](/user-guide/skills/optional/mlops/mlops-whisper) | OpenAI's general-purpose speech recognition model. Supports 99 languages, transcription, translation to English, and language identification. Six model sizes from tiny (39M params) to large (1550M params). Use for speech-to-text, podcast... |
 
-## payments
+## Payments
 
 | Skill | Description |
 |-------|-------------|
@@ -187,7 +187,7 @@ reformed skills uninstall <skill-name>
 | [**stripe-link-cli**](/user-guide/skills/optional/payments/payments-stripe-link-cli) | Agent payments via Stripe Link — cards, SPT, approvals. |
 | [**stripe-projects**](/user-guide/skills/optional/payments/payments-stripe-projects) | Provision SaaS services + sync creds via Stripe Projects. |
 
-## productivity
+## Productivity
 
 | Skill | Description |
 |-------|-------------|
@@ -203,7 +203,7 @@ reformed skills uninstall <skill-name>
 | [**siyuan**](/user-guide/skills/optional/productivity/productivity-siyuan) | SiYuan Note API for searching, reading, creating, and managing blocks and documents in a self-hosted knowledge base via curl. |
 | [**telephony**](/user-guide/skills/optional/productivity/productivity-telephony) | Give Hermes phone capabilities without core tool changes. Provision and persist a Twilio number, send and receive SMS/MMS, make direct calls, and place AI-driven outbound calls through Bland.ai or Vapi. |
 
-## research
+## Research
 
 | Skill | Description |
 |-------|-------------|
@@ -219,7 +219,7 @@ reformed skills uninstall <skill-name>
 | [**scrapling**](/user-guide/skills/optional/research/research-scrapling) | Web scraping with Scrapling - HTTP fetching, stealth browser automation, Cloudflare bypass, and spider crawling via CLI and Python. |
 | [**searxng-search**](/user-guide/skills/optional/research/research-searxng-search) | Free meta-search via SearXNG — aggregates results from 70+ search engines. Self-hosted or use a public instance. No API key needed. Falls back automatically when the web search toolset is unavailable. |
 
-## security
+## Security
 
 | Skill | Description |
 |-------|-------------|
@@ -228,7 +228,7 @@ reformed skills uninstall <skill-name>
 | [**sherlock**](/user-guide/skills/optional/security/security-sherlock) | OSINT username search across 400+ social networks. Hunt down social media accounts by username. |
 | [**web-pentest**](/user-guide/skills/optional/security/security-web-pentest) | Authorized web application penetration testing — reconnaissance, vulnerability analysis, proof-based exploitation, and professional reporting. Adapts Shannon's "No Exploit, No Report" methodology with hard guardrails for scope, authoriza... |
 
-## software-development
+## Software Development
 
 | Skill | Description |
 |-------|-------------|
@@ -237,7 +237,7 @@ reformed skills uninstall <skill-name>
 | [**pr-lens**](/user-guide/skills/optional/software-development/software-development-pr-lens) | Draw code changes as animated architecture/data-flow SVGs. |
 | [**rest-graphql-debug**](/user-guide/skills/optional/software-development/software-development-rest-graphql-debug) | Debug REST/GraphQL APIs: status codes, auth, schemas, repro. |
 
-## web-development
+## Web Development
 
 | Skill | Description |
 |-------|-------------|
