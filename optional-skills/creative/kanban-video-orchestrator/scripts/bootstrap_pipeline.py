@@ -138,15 +138,17 @@ def validate_plan(plan: dict) -> list[str]:
                         f"team[{i}].skills must be a list of strings"
                     )
 
-    if "slug" in plan:
-        if not isinstance(plan["slug"], str) or not SLUG_RE.fullmatch(plan["slug"]):
-            errors.append("slug must be lowercase, hyphenated, "
-                          "starting with [a-z0-9]")
+    if "slug" in plan and (
+        not isinstance(plan["slug"], str) or not SLUG_RE.fullmatch(plan["slug"])
+    ):
+        errors.append("slug must be lowercase, hyphenated, "
+                      "starting with [a-z0-9]")
 
-    if "tenant" in plan:
-        if not isinstance(plan["tenant"], str) or not SLUG_RE.fullmatch(plan["tenant"]):
-            errors.append("tenant must be lowercase, hyphenated, "
-                          "starting with [a-z0-9]")
+    if "tenant" in plan and (
+        not isinstance(plan["tenant"], str) or not SLUG_RE.fullmatch(plan["tenant"])
+    ):
+        errors.append("tenant must be lowercase, hyphenated, "
+                      "starting with [a-z0-9]")
 
     if "api_keys_required" in plan:
         keys = plan["api_keys_required"]

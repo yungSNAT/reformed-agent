@@ -399,10 +399,10 @@ def _write_private_text(path: Path, text: str) -> None:
         raise
 
 
-def save_env_file(path: Path, data: Dict[str, str]) -> None:
+def save_env_file(path: Path, data: dict[str, str]) -> None:
     existing_lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     seen = set()
-    lines: List[str] = []
+    lines: list[str] = []
     for raw_line in existing_lines:
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#") or "=" not in raw_line:

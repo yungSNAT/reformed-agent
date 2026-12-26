@@ -25,7 +25,16 @@ Usage:
 
 NEVER prints secret values — only lengths, scope, expiry, and HTTP status.
 """
-import json, os, re, sys, tempfile, time, argparse, urllib.request, urllib.error, urllib.parse
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 UA = "python-httpx/0.27"  # CF blocks default urllib UA on many providers
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
