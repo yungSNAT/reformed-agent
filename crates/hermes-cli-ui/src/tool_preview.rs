@@ -972,6 +972,17 @@ mod tests {
     }
 
     #[test]
+    fn only_runs_of_three_or_more_backticks_are_split() {
+        for (text, expected) in [
+            ("`a` ``b``", "`a` ``b``"),
+            ("```", "``\u{200b}`"),
+            ("`````", "``\u{200b}``\u{200b}`"),
+        ] {
+            assert_eq!(escape_triple_backticks(text), expected, "{text}");
+        }
+    }
+
+    #[test]
     fn terminal_summary_handles_assignments_redirections_and_fallbacks() {
         let cases = [
             ("", ""),
