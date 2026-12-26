@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! In-process sub-agent orchestrator.
 //!
 //! Python v2026.4.13 parity: when the primary agent calls `delegate_task`, we

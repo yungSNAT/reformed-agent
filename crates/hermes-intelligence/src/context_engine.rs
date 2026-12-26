@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Context engine — pluggable context compression for long conversations.
 //!
 //! Provides a trait-based interface for compressing conversation context when

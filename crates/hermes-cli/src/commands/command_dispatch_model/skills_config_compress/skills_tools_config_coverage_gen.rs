@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 fn assert_invocation(args: &[&str], action: Option<&str>, name: Option<&str>, extra: Option<&str>) {

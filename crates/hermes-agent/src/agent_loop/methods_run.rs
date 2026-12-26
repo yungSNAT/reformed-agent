@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl AgentLoop {
     /// Expands `@file:`, `@folder:`, `@diff` and `@git` references in the user message that
     /// opens this turn, confined to the working folder, for `run` and `run_stream` alike.

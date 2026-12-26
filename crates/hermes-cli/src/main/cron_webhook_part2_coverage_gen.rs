@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
         #[tokio::test]
         async fn cron_job_lifecycle_persists_edits_and_status() {
             let Some(state) = isolated_state(&[], |stdout| {

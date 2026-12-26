@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::hook_context_spill_writes_file_for_oversized_payload;
 
 fn check_spill_threshold_restoration(test_name: &str) {

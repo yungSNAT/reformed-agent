@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runtime wiring helpers for swapping signal backends to live implementations.
 
 use std::io::IsTerminal;

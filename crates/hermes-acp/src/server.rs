@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! ACP server (JSON-RPC over stdin/stdout).
 //!
 //! Full implementation with:

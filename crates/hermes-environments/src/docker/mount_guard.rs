@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Host directory guard for Docker working-directory binds and container reuse.
 //!
 //! Refuses binding a user home, any Hermes / Reformed Agent home, any ancestor

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! XSS-safe HTML serialiser for parsed Markdown blocks.
 
 use std::fmt::Write;

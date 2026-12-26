@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Rapid-refill guard wired into automatic compaction (upstream PR #173036).
 
 type RefillStatusRows = Arc<std::sync::Mutex<Vec<(String, String)>>>;

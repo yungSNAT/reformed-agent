@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! How a browser gets the credential without it crossing a URL, argv or output (upstream
 //! hermes_cli/web_routers/webapp.py): one-use tickets, the 2 credential-free pages that spend
 //! them, `POST /webapp/window-session` and the browser's socket tickets. Portable, so the

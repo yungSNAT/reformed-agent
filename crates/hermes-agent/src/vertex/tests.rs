@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Ports of upstream `tests/agent/test_vertex_adapter.py` and the runtime
 //! cases of `tests/hermes_cli/test_vertex_provider.py`, plus the token
 //! protocol cases the Rust implementation needs. Every token endpoint and the

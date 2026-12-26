@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Budget enforcement for tool results.
 //!
 //! Ensures that tool output doesn't overwhelm the context window by

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Contracts for the Reformed Agent Compose services."""
 
 from __future__ import annotations

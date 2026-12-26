@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Video analysis and generation tools.
 //!
 //! This tool samples representative frames from a video and runs vision

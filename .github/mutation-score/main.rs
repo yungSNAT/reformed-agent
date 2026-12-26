@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Validate one fresh, complete cargo-mutants 27.1.0 run before emitting a badge.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, env, fs, io::Read, path::Path};

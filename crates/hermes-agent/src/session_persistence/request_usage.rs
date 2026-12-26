@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Per-request token and prompt-cache usage persistence in `sessions.db`.
 
 use hermes_core::{AgentError, UsageStats};

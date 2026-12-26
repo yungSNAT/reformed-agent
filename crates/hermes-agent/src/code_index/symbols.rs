@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Language detection and regex-based top-level symbol extraction for `code_index`.
 
 use std::path::Path;

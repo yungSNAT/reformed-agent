@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::download::download_parent_dir;
 use super::retry_tests::{direct_provider, fast_client, oauth_provider, spawn_raw_http_server};
 use super::*;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn boolish_query_param(query: Option<&str>, key: &str) -> bool {
     query_param(query, key)
         .as_deref()

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { resetTerminalModes, TERMINAL_MODE_RESET } from '../lib/terminalModes.js'

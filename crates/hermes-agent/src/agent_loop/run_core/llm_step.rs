@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Count the replies this turn already paid for in the result of an interrupted run.
 fn add_turn_usage(result: &mut AgentResult, turn_usage: Option<&UsageStats>) {
     if let Some(used) = turn_usage {

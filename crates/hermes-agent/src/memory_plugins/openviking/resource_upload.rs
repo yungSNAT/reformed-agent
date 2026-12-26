@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn is_remote_resource_source(value: &str) -> bool {
     REMOTE_RESOURCE_PREFIXES
         .iter()

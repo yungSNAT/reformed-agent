@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Per-task auxiliary configuration.
 //!
 //! Resolution priority (matches the Python `_resolve_task_provider_model`):

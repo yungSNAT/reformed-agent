@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Curses-style interactive multi-select checklist.
 //!
 //! Ported from Python `hermes_cli/curses_ui.py`.

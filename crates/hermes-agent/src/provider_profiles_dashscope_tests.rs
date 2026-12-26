@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::alias_tests::ScopedEnv;
 use super::{
     apply_profile_to_body, canonical_provider_profile_id, dashscope_preserve_thinking_extras,

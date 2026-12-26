@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The fixture for the CLI's and the HTTP server's `linked_home` tests, which
 //! include this file with `#[path]`.
 

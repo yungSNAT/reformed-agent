@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Plugin system for extending Hermes with custom functionality.
 //!
 //! Plugins can provide:

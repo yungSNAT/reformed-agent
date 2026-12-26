@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn value_to_display_text(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(raw) => {

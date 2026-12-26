@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A desktop gateway for the tests, served on a free local port.
 
 use std::net::SocketAddr;

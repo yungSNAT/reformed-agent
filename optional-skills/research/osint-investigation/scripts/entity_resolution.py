@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Cross-source entity resolution (stdlib-only).
 
 Given two CSV files with name columns, find candidate matches using three

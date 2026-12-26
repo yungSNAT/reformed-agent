@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenAI-compatible HTTP API server platform adapter.
 //!
 //! Exposes `/v1/chat/completions` (streaming SSE + non-streaming) and

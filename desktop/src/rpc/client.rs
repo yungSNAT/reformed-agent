@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Async loopback `hermes-gateway-v1` JSON-RPC client with bounded multiplexing and clean close.
 
 use std::collections::HashMap;

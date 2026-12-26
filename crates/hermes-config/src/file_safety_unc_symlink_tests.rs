@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Windows UNC/NT symlink, junction and canonicalization stop-boundary tests for `file_safety`.
 
 use super::*;

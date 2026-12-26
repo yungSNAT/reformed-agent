@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Single-pass O(n) HTML comment, raw-text (`<script>`/`<style>`), and tag stripper.
 //!
 //! Handles HTML5 comments, bogus comments, attribute quoting, `<script>`

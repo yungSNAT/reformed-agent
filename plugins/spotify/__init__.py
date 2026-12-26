@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Spotify integration plugin — bundled, auto-loaded.
 
 Registers 7 tools (playback, devices, queue, search, playlists, albums,

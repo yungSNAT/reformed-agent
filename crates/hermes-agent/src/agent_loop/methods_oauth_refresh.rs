@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// What the OAuth store refreshes read from a loop, held apart from it so a
 /// prompt-cache keep-alive, which outlives its loop, renews a credential
 /// under the same locks and back-off.
