@@ -156,6 +156,7 @@ pub const TOOL_HINTS: &[(&str, ToolAnnotations)] = &[
     ("spotify_queue", ADDS_ONLINE),
     ("browser_get_images", ONLINE),
     ("browser_snapshot", ONLINE),
+    ("elevenlabs_sound_effect", ONLINE),
     ("image_generate", ONLINE),
     ("mixture_of_agents", ONLINE),
     ("transcription", ONLINE),
@@ -252,6 +253,10 @@ mod tests {
             (
                 "send_message",
                 json!({r: false, d: false, i: false, o: true}),
+            ),
+            (
+                "elevenlabs_sound_effect",
+                json!({r: false, d: true, i: false, o: true}),
             ),
             (
                 "vision_analyze",

@@ -131,7 +131,7 @@ When you run `reformed auth login anthropic`, Reformed Agent first looks for an 
 | `CAMOFOX_URL` | Any value selects the Camofox backend when no Chrome DevTools Protocol URL or cloud browser is configured. Set the address to connect to in `CAMOFOX_CDP_URL` (default: `http://localhost:9222`). |
 | `FAL_KEY` | Image and video generation ([fal.ai](https://fal.ai/)) |
 | `GROQ_API_KEY` | Groq Whisper STT API key ([groq.com](https://groq.com/)) |
-| `ELEVENLABS_API_KEY` | ElevenLabs premium TTS voices ([elevenlabs.io](https://elevenlabs.io/)) |
+| `ELEVENLABS_API_KEY` | ElevenLabs premium TTS voices and the `elevenlabs_sound_effect` tool ([elevenlabs.io](https://elevenlabs.io/)) |
 | `STT_GROQ_MODEL` | Override the Groq STT model (default: `whisper-large-v3-turbo`) |
 | `GROQ_BASE_URL` | Override the Groq OpenAI-compatible STT endpoint. `STT_GROQ_BASE_URL` takes precedence. |
 | `STT_OPENAI_MODEL` | Override the OpenAI STT model (default: `whisper-1`) |
@@ -149,13 +149,15 @@ These variables send traces to Langfuse. Release builds do not include trace exp
 
 | Variable | Description |
 |----------|-------------|
-| `HERMES_LANGFUSE_PUBLIC_KEY` | Langfuse project public key (`pk-lf-...`). Required. |
+| `HERMES_LANGFUSE_PUBLIC_KEY` | Langfuse project public key (`pk-lf-...`) or Langfuse Cloud project ID. Required. |
 | `HERMES_LANGFUSE_SECRET_KEY` | Langfuse project secret key (`sk-lf-...`). Required. |
 | `HERMES_LANGFUSE_BASE_URL` | Langfuse server URL (default: `https://cloud.langfuse.com`). Set for self-hosted. |
-| `HERMES_LANGFUSE_ENV` | Environment tag on traces (`production`, `staging`, …) |
+| `HERMES_LANGFUSE_ENV` | Environment tag on traces (`production`, `staging`, …). `LANGFUSE_ENV` and `LANGFUSE_TRACING_ENVIRONMENT` are fallbacks. |
 | `HERMES_LANGFUSE_RELEASE` | Release/version tag on traces |
 | `HERMES_LANGFUSE_SAMPLE_RATE` | Trace sampling rate from `0.0` to `1.0`. Values outside that range are moved to the nearest limit. |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | Standard Langfuse SDK names. Accepted as fallbacks when the `HERMES_LANGFUSE_*` equivalents are unset. |
+
+Reformed Agent's native trace export reads the same keys. Template values such as `pk-lf-...` or `sk-lf-your-key` are refused. Keys without the `pk-lf-`/`sk-lf-` prefix are refused for Langfuse Cloud; for any other server they are accepted with a start-up warning, since a compatible server may issue its own keys. A sample rate that is not a number also warns, and every trace is sent. These key and sample-rate checks have not been live-tested against a Langfuse server.
 
 ### Nous Tool Gateway
 

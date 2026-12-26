@@ -1,10 +1,25 @@
-//! Publish a recovery marker without overwriting another window's turn.
+//! Create new records and roll back failed writes without removing a replacement.
 use super::{
     atomic_temp_path, check_no_follow_leaf, create_temp_file, io_to_config_error,
     verify_no_follow_target, verify_parent_unchanged, ConfigError, NoFollowRead,
 };
 use std::io::Write;
 use std::path::Path;
+
+/// Roll back a failed write using the original open file, even when its
+/// partial contents are binary. Never reopen a replacement to read it.
+pub fn remove_created_file_no_follow(path: &Path, open: std::fs::File) -> Result<(), ConfigError> {
+    let identity = crate::file_identity_from_file(&open)
+        .ok_or_else(|| ConfigError::ParseError("Could not identify the new file".to_owned()))?;
+    super::remove_file_no_follow(
+        path,
+        NoFollowRead {
+            content: String::new(),
+            identity,
+            open,
+        },
+    )
+}
 
 /// Publish a complete, private record only if the name is still free. A hard
 /// link never replaces an existing leaf, including a concurrently created one.

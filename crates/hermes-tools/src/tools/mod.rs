@@ -16,6 +16,7 @@ pub mod dashboard_control;
 pub mod delegation;
 pub mod disk_cleanup;
 pub(crate) mod doc_extract;
+pub mod elevenlabs_sound_effects;
 pub mod env_passthrough;
 pub mod file;
 pub mod harness_cockpit;

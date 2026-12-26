@@ -2804,7 +2804,7 @@ mod config_path;
 mod config_update;
 pub use config_update::{lock_for_update, persist_model_selection, UserConfigEdit};
 mod record;
-pub use record::create_new_owner_only_text;
+pub use record::{create_new_owner_only_text, remove_created_file_no_follow};
 
 include!("loader/config_write.rs");
 
