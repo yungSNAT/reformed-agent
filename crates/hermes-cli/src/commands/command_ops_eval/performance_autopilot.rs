@@ -57,16 +57,9 @@ fn contextlattice_orchestrator_url() -> String {
         .unwrap_or_else(|| "http://127.0.0.1:8075".to_string())
 }
 
-async fn contextlattice_preflight_section() -> serde_json::Value {
-    run_contextlattice_preflight_section().await
-}
-
+use self::autopilot_guard::run_contextlattice_preflight_section as contextlattice_preflight_section;
 #[cfg(test)]
-async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
-    client_result: Result<reqwest::Client, E>,
-) -> serde_json::Value {
-    run_contextlattice_preflight_with_client(client_result).await
-}
+use self::autopilot_guard::run_contextlattice_preflight_with_client as contextlattice_preflight_section_with_client;
 
 fn parse_hotpath_ns_from_text(text: &str) -> Option<u64> {
     let needle = "tool_policy_hot_path_ns_per_eval=";
