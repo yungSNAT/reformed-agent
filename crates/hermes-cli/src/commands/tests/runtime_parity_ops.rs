@@ -136,7 +136,7 @@ async fn p2_compress_rules_autotune_apply_updates_runtime_env() {
     let out = latest_ui_assistant_text(&app);
     assert!(out.contains("Autotune applied"));
     assert!(
-        std::env::var("HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS")
+        hermes_core::runtime_env::var("HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS")
             .ok()
             .is_some(),
         "autotune should write runtime compression env"
@@ -275,15 +275,15 @@ fn task_depth_profile_application_sets_expected_env() {
     let _guard = env_test_lock();
     apply_task_depth_profile(TaskDepthProfile::Max);
     assert_eq!(
-        std::env::var("HERMES_TASK_DEPTH_PROFILE").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_TASK_DEPTH_PROFILE").ok().as_deref(),
         Some("max")
     );
     assert_eq!(
-        std::env::var("HERMES_MAX_ITERATIONS").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_MAX_ITERATIONS").ok().as_deref(),
         Some("250")
     );
     assert_eq!(
-        std::env::var("HERMES_REPO_REVIEW_BUDGET_PROFILE")
+        hermes_core::runtime_env::var("HERMES_REPO_REVIEW_BUDGET_PROFILE")
             .ok()
             .as_deref(),
         Some("off")
@@ -291,11 +291,11 @@ fn task_depth_profile_application_sets_expected_env() {
 
     apply_task_depth_profile(TaskDepthProfile::Balanced);
     assert_eq!(
-        std::env::var("HERMES_TASK_DEPTH_PROFILE").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_TASK_DEPTH_PROFILE").ok().as_deref(),
         Some("balanced")
     );
     assert_eq!(
-        std::env::var("HERMES_MAX_ITERATIONS").ok().as_deref(),
+        hermes_core::runtime_env::var("HERMES_MAX_ITERATIONS").ok().as_deref(),
         Some("50")
     );
 }

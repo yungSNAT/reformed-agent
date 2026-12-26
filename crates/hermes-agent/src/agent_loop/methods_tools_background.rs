@@ -1092,7 +1092,7 @@ impl AgentLoop {
     }
 
     fn resolve_max_delegate_depth(&self) -> u32 {
-        std::env::var("HERMES_MAX_DELEGATE_DEPTH")
+        hermes_core::runtime_env::var("HERMES_MAX_DELEGATE_DEPTH")
             .ok()
             .and_then(|v| parse_delegate_depth(&v))
             .unwrap_or_else(|| normalize_delegate_depth(self.config.max_delegate_depth))

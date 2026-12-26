@@ -1520,7 +1520,7 @@ fn opens_block_scalar(trimmed: &str) -> bool {
 // load_dotenv
 // ---------------------------------------------------------------------------
 
-/// Load the user and managed dotenv files into the process environment.
+/// Load the user and managed dotenv files into the runtime environment.
 ///
 /// - `$HERMES_HOME/.env` overrides stale shell-exported values.
 /// - `./.env` is neither loaded nor rewritten unless [`ENABLE_PROJECT_ENV`] is on. It then only
@@ -1563,14 +1563,13 @@ fn load_dotenv_in(home: &Path) {
     }
 
     for (key, value) in project_env_values(home).unwrap_or_default() {
-        if std::env::var_os(&key).is_some() {
+        if hermes_core::runtime_env::var_os(&key).is_some() {
             continue;
         }
         if is_proxy_env(&key) {
             proxy_env.entry(key).or_insert(value);
         } else {
-            // SAFETY: called during startup/config loading.
-            unsafe { std::env::set_var(key, value) };
+            hermes_core::runtime_env::set_if_absent(key, value);
         }
     }
 
@@ -1582,13 +1581,12 @@ fn load_dotenv_in(home: &Path) {
         proxy_env.extend(load_dotenv_file(&managed_env));
     }
 
-    for (name, value) in proxy_env_steps(&proxy_env, |name| std::env::var(name).ok()) {
-        // SAFETY: called during startup/config loading.
-        unsafe {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
+    for (name, value) in
+        proxy_env_steps(&proxy_env, |name| hermes_core::runtime_env::var(name).ok())
+    {
+        match value {
+            Some(value) => hermes_core::runtime_env::set(name, value),
+            None => hermes_core::runtime_env::remove(name),
         }
     }
 }
@@ -1836,8 +1834,7 @@ fn load_dotenv_file(path: &Path) -> std::collections::BTreeMap<String, String> {
         if is_proxy_env(key) {
             proxy_env.insert(env_name_key(key), value.to_string());
         } else {
-            // SAFETY: called during startup/config loading.
-            unsafe { std::env::set_var(key, value) };
+            hermes_core::runtime_env::set(key, value);
         }
     }
     proxy_env
@@ -1988,7 +1985,7 @@ pub fn strip_quotes(s: &str) -> &str {
 }
 
 fn env_truthy(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| {
+    hermes_core::runtime_env::var(name).ok().is_some_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
@@ -2201,7 +2198,7 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     // Determine effective hermes home
     let effective_home = home_dir
         .map(|s| s.to_string())
-        .or_else(|| std::env::var("HERMES_HOME").ok())
+        .or_else(|| hermes_core::runtime_env::var("HERMES_HOME").ok())
         .unwrap_or_else(|| paths::hermes_home().to_string_lossy().to_string());
 
     // Layers 1 to 3: gateway.json, config.yaml, then cli-config.yaml, over the defaults
@@ -2523,8 +2520,7 @@ fn set_env_override(name: &str, value: String) {
     if value.trim().is_empty() {
         return;
     }
-    // SAFETY: configuration loading runs during CLI/gateway startup.
-    unsafe { std::env::set_var(name, value) };
+    hermes_core::runtime_env::set(name, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -2681,7 +2677,7 @@ pub fn expand_env_refs_in_str(input: &str) -> String {
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
-            match std::env::var(name) {
+            match hermes_core::runtime_env::var(name) {
                 Ok(value) => output.push_str(&value),
                 Err(_) => {
                     output.push_str("${");

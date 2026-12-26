@@ -72,15 +72,15 @@ async fn runtime_sign_in_refreshes_the_approved_session_and_reuses_it() {
         runtime_auth_notice(&mut events),
         "refreshed Nous runtime credential"
     );
-    assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+    assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
     let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
     assert!(saved.access_token == refreshed);
     assert!(saved.refresh_token.as_deref() == Some("next-renewal"));
 
-    std::env::remove_var("NOUS_API_KEY");
+    hermes_core::runtime_env::remove("NOUS_API_KEY");
     app.refresh_runtime_provider_credentials_if_needed(false)
         .await;
-    assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+    assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
     assert_eq!(
         runtime_auth_notice(&mut events),
         "refreshed Nous runtime credential"
@@ -117,7 +117,7 @@ async fn runtime_sign_in_does_not_install_a_credential_after_refresh_is_refused(
     let warning = runtime_auth_notice(&mut events);
     assert!(warning.contains("Nous credential refresh skipped"));
     assert!(warning.contains("400"));
-    assert!(std::env::var_os("NOUS_API_KEY").is_none());
+    assert!(hermes_core::runtime_env::var_os("NOUS_API_KEY").is_none());
     assert!(events.try_recv().is_err());
 }
 
@@ -140,7 +140,7 @@ async fn runtime_sign_in_reports_a_failed_save_without_replacing_the_store() {
     assert!(runtime_auth_notice(&mut events).contains("launching portal login flow"));
     assert!(runtime_auth_notice(&mut events).contains("Nous OAuth state save failed"));
     assert!(blocked.is_dir());
-    assert!(std::env::var_os("NOUS_API_KEY").is_none());
+    assert!(hermes_core::runtime_env::var_os("NOUS_API_KEY").is_none());
 }
 
 #[tokio::test]
@@ -189,7 +189,7 @@ async fn runtime_sign_in_does_not_reuse_expired_state_during_refresh_contention(
     let warning = runtime_auth_notice(&mut events);
     assert!(warning.contains("cached credential hydration failed after refresh contention"));
     assert!(runtime_auth_notice(&mut events).contains("Nous credential refresh skipped"));
-    assert!(std::env::var_os("NOUS_API_KEY").is_none());
+    assert!(hermes_core::runtime_env::var_os("NOUS_API_KEY").is_none());
     let retained = crate::auth::read_nous_auth_state().unwrap().unwrap();
     assert!(retained.access_token == saved.access_token);
     assert!(retained.refresh_token == saved.refresh_token);
@@ -247,5 +247,5 @@ async fn force_auth_refresh_relogins_nous_when_credentials_missing() {
     let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
     app.current_model = "nous:fixture".into();
     assert!(app.force_auth_refresh_after_error().await);
-    assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+    assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
 }

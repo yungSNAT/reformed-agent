@@ -208,7 +208,7 @@ fn normalize_browser_provider(value: &str) -> Option<&'static str> {
 }
 
 fn env_optional_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

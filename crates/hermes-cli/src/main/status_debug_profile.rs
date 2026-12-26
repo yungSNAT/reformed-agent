@@ -43,11 +43,11 @@ fn run_status(cli: Cli) -> Result<(), AgentError> {
     let config_dir = hermes_config::hermes_home();
     println!("\nConfig dir: {}", config_dir.display());
 
-    let policy_mode = std::env::var("HERMES_TOOL_POLICY_MODE")
+    let policy_mode = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "enforce".to_string());
-    let policy_preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+    let policy_preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "relaxed".to_string());

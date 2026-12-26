@@ -59,6 +59,7 @@ fn derived_paths_and_explicit_home() {
 }
 
 fn restore_var(key: &str, value: Option<std::ffi::OsString>) {
+    hermes_core::runtime_env::clear_override(key);
     match value {
         Some(value) => std::env::set_var(key, value),
         None => std::env::remove_var(key),
@@ -295,7 +296,7 @@ fn the_home_is_selected_once_at_start_for_every_state() {
                 Ok(notice) => format!(
                     "{}{}{}",
                     hermes_home().strip_prefix(h).unwrap().display(),
-                    if std::env::var_os("HERMES_HOME").is_some() {
+                    if hermes_core::runtime_env::var_os("HERMES_HOME").is_some() {
                         " (HERMES_HOME set)"
                     } else {
                         ""
@@ -533,13 +534,14 @@ fn hermes_home_expands_tilde_and_variables() {
     std::env::set_var("REFORMED_AGENT_HOME", "~/profiles/ultra");
     normalize_hermes_home_env();
     assert_eq!(
-        std::env::var_os("HERMES_HOME").map(PathBuf::from),
+        hermes_core::runtime_env::var_os("HERMES_HOME").map(PathBuf::from),
         Some(user_home.join("profiles/work"))
     );
     assert_eq!(
-        std::env::var_os("REFORMED_AGENT_HOME").map(PathBuf::from),
+        hermes_core::runtime_env::var_os("REFORMED_AGENT_HOME").map(PathBuf::from),
         Some(user_home.join("profiles/ultra"))
     );
+    hermes_core::runtime_env::clear_override("HERMES_HOME");
     std::env::set_var("HERMES_HOME", "relative/home");
     normalize_hermes_home_env();
     assert_eq!(std::env::var("HERMES_HOME").unwrap(), "relative/home");

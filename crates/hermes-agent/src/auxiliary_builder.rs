@@ -169,7 +169,7 @@ pub fn build_auxiliary_client_with_main_runtime(
         summary
             .skipped
             .push("openrouter (covered by main runtime)".into());
-    } else if let Ok(key) = std::env::var("OPENROUTER_API_KEY") {
+    } else if let Ok(key) = hermes_core::runtime_env::var("OPENROUTER_API_KEY") {
         if !key.trim().is_empty() {
             let provider: Arc<dyn LlmProvider> = Arc::new(
                 OpenRouterProvider::new(key.trim())
@@ -201,17 +201,17 @@ pub fn build_auxiliary_client_with_main_runtime(
         summary
             .skipped
             .push("custom (covered by main runtime)".into());
-    } else if let Some(key) = std::env::var("HERMES_OPENAI_API_KEY")
+    } else if let Some(key) = hermes_core::runtime_env::var("HERMES_OPENAI_API_KEY")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("OPENAI_API_KEY").ok())
+        .or_else(|| hermes_core::runtime_env::var("OPENAI_API_KEY").ok())
     {
         if !key.trim().is_empty() {
-            let base_url = std::env::var("OPENAI_BASE_URL")
+            let base_url = hermes_core::runtime_env::var("OPENAI_BASE_URL")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-            let model = std::env::var("OPENAI_AUXILIARY_MODEL")
+            let model = hermes_core::runtime_env::var("OPENAI_AUXILIARY_MODEL")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| default_models::OPENAI.into());
@@ -233,7 +233,7 @@ pub fn build_auxiliary_client_with_main_runtime(
         summary
             .skipped
             .push("anthropic (covered by main runtime)".into());
-    } else if let Ok(key) = std::env::var("ANTHROPIC_API_KEY") {
+    } else if let Ok(key) = hermes_core::runtime_env::var("ANTHROPIC_API_KEY") {
         if !key.trim().is_empty() {
             let provider: Arc<dyn LlmProvider> =
                 Arc::new(AnthropicProvider::new(key.trim()).with_model(default_models::ANTHROPIC));
@@ -506,7 +506,7 @@ fn resolve_main_api_key(main: &AuxiliaryMainRuntime, label: &str) -> Option<Stri
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .and_then(|env_var| std::env::var(env_var).ok())
+                .and_then(|env_var| hermes_core::runtime_env::var(env_var).ok())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         })
@@ -559,7 +559,7 @@ fn provider_api_key_from_env(label: &str) -> Option<String> {
         _ => &[],
     };
     env_vars.iter().find_map(|name| {
-        std::env::var(name)
+        hermes_core::runtime_env::var(name)
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -598,7 +598,7 @@ fn default_base_url(label: &str) -> Option<&'static str> {
 }
 
 fn kimi_base_url_from_env_or_key(api_key: &str) -> String {
-    std::env::var("KIMI_BASE_URL")
+    hermes_core::runtime_env::var("KIMI_BASE_URL")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -633,7 +633,7 @@ fn register_direct_key(
     }
 
     let owned;
-    let key = match std::env::var(env_var) {
+    let key = match hermes_core::runtime_env::var(env_var) {
         Ok(v) if !v.trim().is_empty() => {
             owned = v;
             owned.trim()
@@ -703,7 +703,7 @@ fn register_kimi_direct_key(
     let Some(key) = ["KIMI_CODING_API_KEY", "KIMI_API_KEY", "MOONSHOT_API_KEY"]
         .iter()
         .find_map(|env_var| {
-            std::env::var(env_var)
+            hermes_core::runtime_env::var(env_var)
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
@@ -811,11 +811,16 @@ mod tests {
             keys.map(|(label, key)| {
                 let unset = provider_api_key_from_env(label);
                 std::env::set_var(key, " fixture-key ");
-                (unset, provider_api_key_from_env(label))
+                let overridden = {
+                    let _override = hermes_core::runtime_env::ScopedOverride::set(key, " runtime ");
+                    provider_api_key_from_env(label)
+                };
+                (unset, overridden, provider_api_key_from_env(label))
             })
         };
-        for ((label, _), (unset, set)) in keys.into_iter().zip(read) {
+        for ((label, _), (unset, overridden, set)) in keys.into_iter().zip(read) {
             assert_eq!(unset, None, "{label}");
+            assert_eq!(overridden.as_deref(), Some("runtime"), "{label}");
             assert_eq!(set.as_deref(), Some("fixture-key"), "{label}");
         }
     }

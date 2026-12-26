@@ -836,10 +836,98 @@ fn headers_include_agent_and_bearer_key() {
         session_id: "session".to_string(),
         turn_count: 0,
     };
-    let headers = viking_headers(&st);
+    let headers = viking_headers(&st).expect("valid headers");
     assert_eq!(headers["X-OpenViking-Agent"], "agent");
     assert_eq!(headers["X-API-Key"], "secret");
     assert_eq!(headers["Authorization"], "Bearer secret");
+}
+
+#[test]
+fn viking_headers_rejects_invalid_header_values_without_panicking() {
+    let base = VikingState {
+        client: Client::new(),
+        endpoint: DEFAULT_ENDPOINT.to_string(),
+        api_key: "valid-key".to_string(),
+        account: "valid-acct".to_string(),
+        user: "valid-user".to_string(),
+        agent: "valid-agent".to_string(),
+        session_id: "session".to_string(),
+        turn_count: 0,
+    };
+    let bad_account = VikingState {
+        account: "acct\r\nEvil: 1".to_string(),
+        ..base.clone()
+    };
+    assert!(viking_headers(&bad_account)
+        .expect_err("invalid account rejected")
+        .contains("x-openviking-account"));
+
+    let bad_user = VikingState {
+        user: "bad\nuser".to_string(),
+        ..base.clone()
+    };
+    assert!(viking_headers(&bad_user)
+        .expect_err("invalid user rejected")
+        .contains("x-openviking-user"));
+
+    let bad_agent = VikingState {
+        agent: "bad\nagent".to_string(),
+        ..base.clone()
+    };
+    assert!(viking_headers(&bad_agent)
+        .expect_err("invalid agent rejected")
+        .contains("x-openviking-agent"));
+
+    let bad_key = VikingState {
+        api_key: "bad\nkey".to_string(),
+        ..base
+    };
+    assert!(viking_headers(&bad_key)
+        .expect_err("invalid api key rejected")
+        .contains("x-api-key"));
+    assert!(viking_multipart_headers(&bad_key).is_err());
+    assert!(!commit_openviking_session(&bad_account));
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for error in [
+        post_session(&bad_account, "messages", &json!({})).unwrap_err(),
+        upload_temp_file(&bad_account, file.path()).unwrap_err(),
+    ] {
+        assert!(error.contains("x-openviking-account"));
+        assert!(!error.contains(&bad_account.account));
+    }
+
+    let plugin = OpenVikingMemoryPlugin::new();
+    *plugin.state.lock().unwrap() = Some(bad_account);
+    assert!(plugin.prefetch("recall the draft", "session").is_empty());
+    plugin.on_memory_write("add", "memory", "fact");
+    let tool_out = plugin.handle_tool_call("viking_search", &json!({"query": "q"}));
+    assert!(tool_out.contains("invalid OpenViking header"), "{tool_out}");
+}
+
+#[test]
+fn invalid_tenant_stops_initialisation_before_the_health_check() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = json!({
+        "enabled": true,
+        "endpoint": format!("http://{}", listener.local_addr().unwrap()),
+        "account": "invalid\naccount"
+    });
+    std::fs::write(home.path().join("openviking.json"), config.to_string()).unwrap();
+    let plugin = OpenVikingMemoryPlugin::new();
+    plugin.initialize_with_client("test", home.path().to_str().unwrap(), || {
+        Client::builder()
+            .timeout(StdDuration::from_millis(250))
+            .no_proxy()
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    assert!(plugin.state.lock().unwrap().is_none());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

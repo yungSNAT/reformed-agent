@@ -4,7 +4,7 @@
 use hermes_config::GatewayConfig;
 use serde_json::Value;
 
-/// Mirror selected config.yaml values into process environment variables.
+/// Mirror selected config.yaml values into the runtime environment.
 ///
 /// Existing environment variables are never overwritten.
 /// Returns number of variables set from configuration.
@@ -133,12 +133,7 @@ fn set_if_absent(key: &str, value: Option<&str>) -> usize {
 }
 
 fn set_if_absent_owned<K: Into<String>>(key: K, value: String) -> usize {
-    let key = key.into();
-    if value.is_empty() || std::env::var_os(&key).is_some() {
-        return 0;
-    }
-    std::env::set_var(key, value);
-    1
+    usize::from(!value.is_empty() && hermes_core::runtime_env::set_if_absent(key.into(), value))
 }
 
 fn normalize_env_component(raw: &str) -> String {
@@ -193,61 +188,16 @@ fn platform_extra_json_to_env_string(key: &str, value: &Value) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_env_lock;
     use hermes_config::{GatewayConfig, PlatformConfig};
     use std::collections::HashMap;
 
-    struct EnvGuard {
-        pairs: Vec<(String, Option<std::ffi::OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn capture(keys: &[&str]) -> Self {
-            let pairs = keys
-                .iter()
-                .map(|k| (k.to_string(), std::env::var_os(k)))
-                .collect();
-            Self { pairs }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, original) in &self.pairs {
-                match original {
-                    Some(v) => std::env::set_var(key, v),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     #[test]
     fn hydrate_env_sets_platform_and_top_level_vars() {
-        let _lock = test_env_lock::lock();
-        let _guard = EnvGuard::capture(&[
-            "HERMES_MODEL",
-            "HERMES_MAX_TURNS",
-            "HERMES_PREFILL_MESSAGES_FILE",
-            "DISCORD_ALLOWED_USERS",
-            "HERMES_PLATFORM_DISCORD_ALLOWED_USERS",
-            "DISCORD_CUSTOM_FLAG",
-            "DISCORD_IGNORED_CHANNELS",
-            "DISCORD_NO_THREAD_CHANNELS",
-            "DISCORD_AUTO_THREAD",
-            "DISCORD_REPLY_TO_MODE",
-        ]);
-        std::env::remove_var("HERMES_MODEL");
-        std::env::remove_var("HERMES_MAX_TURNS");
-        std::env::remove_var("HERMES_PREFILL_MESSAGES_FILE");
-        std::env::remove_var("DISCORD_ALLOWED_USERS");
-        std::env::remove_var("HERMES_PLATFORM_DISCORD_ALLOWED_USERS");
-        std::env::remove_var("DISCORD_CUSTOM_FLAG");
-        std::env::remove_var("DISCORD_IGNORED_CHANNELS");
-        std::env::remove_var("DISCORD_NO_THREAD_CHANNELS");
-        std::env::remove_var("DISCORD_AUTO_THREAD");
-        std::env::remove_var("DISCORD_REPLY_TO_MODE");
-
+        if !crate::isolated_test_profile::enter(
+            "config_env::tests::hydrate_env_sets_platform_and_top_level_vars",
+        ) {
+            return;
+        }
         let mut cfg = GatewayConfig {
             model: Some("openai:gpt-4o".to_string()),
             max_turns: 77,
@@ -285,71 +235,72 @@ mod tests {
         let applied = hydrate_env_from_config(&cfg);
         assert!(applied > 0);
         assert_eq!(
-            std::env::var("HERMES_MODEL").unwrap(),
+            hermes_core::runtime_env::var("HERMES_MODEL").unwrap(),
             "openai:gpt-4o".to_string()
         );
-        assert_eq!(std::env::var("HERMES_MAX_TURNS").unwrap(), "77".to_string());
         assert_eq!(
-            std::env::var("HERMES_PREFILL_MESSAGES_FILE").unwrap(),
+            hermes_core::runtime_env::var("HERMES_MAX_TURNS").unwrap(),
+            "77".to_string()
+        );
+        assert_eq!(
+            hermes_core::runtime_env::var("HERMES_PREFILL_MESSAGES_FILE").unwrap(),
             "prefill.json".to_string()
         );
         assert_eq!(
-            std::env::var("DISCORD_ALLOWED_USERS").unwrap(),
+            hermes_core::runtime_env::var("DISCORD_ALLOWED_USERS").unwrap(),
             "123,456".to_string()
         );
         assert_eq!(
-            std::env::var("HERMES_PLATFORM_DISCORD_ALLOWED_USERS").unwrap(),
+            hermes_core::runtime_env::var("HERMES_PLATFORM_DISCORD_ALLOWED_USERS").unwrap(),
             "123,456".to_string()
         );
         assert_eq!(
-            std::env::var("DISCORD_CUSTOM_FLAG").unwrap(),
+            hermes_core::runtime_env::var("DISCORD_CUSTOM_FLAG").unwrap(),
             "enabled".to_string()
         );
         assert_eq!(
-            std::env::var("DISCORD_IGNORED_CHANNELS").unwrap(),
+            hermes_core::runtime_env::var("DISCORD_IGNORED_CHANNELS").unwrap(),
             "111,222".to_string()
         );
         assert_eq!(
-            std::env::var("DISCORD_NO_THREAD_CHANNELS").unwrap(),
+            hermes_core::runtime_env::var("DISCORD_NO_THREAD_CHANNELS").unwrap(),
             "333".to_string()
         );
         assert_eq!(
-            std::env::var("DISCORD_AUTO_THREAD").unwrap(),
+            hermes_core::runtime_env::var("DISCORD_AUTO_THREAD").unwrap(),
             "false".to_string()
         );
         assert_eq!(
-            std::env::var("DISCORD_REPLY_TO_MODE").unwrap(),
+            hermes_core::runtime_env::var("DISCORD_REPLY_TO_MODE").unwrap(),
             "off".to_string()
         );
     }
 
     #[test]
     fn hydrate_env_sets_prefill_from_legacy_agent_key() {
-        let _lock = test_env_lock::lock();
-        let _guard = EnvGuard::capture(&["HERMES_PREFILL_MESSAGES_FILE"]);
-        std::env::remove_var("HERMES_PREFILL_MESSAGES_FILE");
-
+        if !crate::isolated_test_profile::enter(
+            "config_env::tests::hydrate_env_sets_prefill_from_legacy_agent_key",
+        ) {
+            return;
+        }
         let mut cfg = GatewayConfig::default();
         cfg.agent.prefill_messages_file = Some("legacy-prefill.json".to_string());
 
         let applied = hydrate_env_from_config(&cfg);
         assert!(applied > 0);
         assert_eq!(
-            std::env::var("HERMES_PREFILL_MESSAGES_FILE").unwrap(),
+            hermes_core::runtime_env::var("HERMES_PREFILL_MESSAGES_FILE").unwrap(),
             "legacy-prefill.json"
         );
     }
 
     #[test]
     fn hydrate_env_never_overwrites_existing_values() {
-        let _lock = test_env_lock::lock();
-        let _guard = EnvGuard::capture(&[
-            "HERMES_MODEL",
-            "HERMES_PREFILL_MESSAGES_FILE",
-            "DISCORD_ALLOWED_USERS",
-            "DISCORD_IGNORED_CHANNELS",
-            "DISCORD_REPLY_TO_MODE",
-        ]);
+        if !crate::isolated_test_profile::enter(
+            "config_env::tests::hydrate_env_never_overwrites_existing_values",
+        ) {
+            return;
+        }
         std::env::set_var("HERMES_MODEL", "existing:model");
         std::env::set_var("HERMES_PREFILL_MESSAGES_FILE", "existing-prefill.json");
         std::env::set_var("DISCORD_ALLOWED_USERS", "from-env");
@@ -379,26 +330,33 @@ mod tests {
 
         let _ = hydrate_env_from_config(&cfg);
 
-        assert_eq!(std::env::var("HERMES_MODEL").unwrap(), "existing:model");
         assert_eq!(
-            std::env::var("HERMES_PREFILL_MESSAGES_FILE").unwrap(),
+            hermes_core::runtime_env::var("HERMES_MODEL").unwrap(),
+            "existing:model"
+        );
+        assert_eq!(
+            hermes_core::runtime_env::var("HERMES_PREFILL_MESSAGES_FILE").unwrap(),
             "existing-prefill.json"
         );
-        assert_eq!(std::env::var("DISCORD_ALLOWED_USERS").unwrap(), "from-env");
-        assert_eq!(std::env::var("DISCORD_IGNORED_CHANNELS").unwrap(), "999");
-        assert_eq!(std::env::var("DISCORD_REPLY_TO_MODE").unwrap(), "first");
+        assert_eq!(
+            hermes_core::runtime_env::var("DISCORD_ALLOWED_USERS").unwrap(),
+            "from-env"
+        );
+        assert_eq!(
+            hermes_core::runtime_env::var("DISCORD_IGNORED_CHANNELS").unwrap(),
+            "999"
+        );
+        assert_eq!(
+            hermes_core::runtime_env::var("DISCORD_REPLY_TO_MODE").unwrap(),
+            "first"
+        );
     }
 
     #[test]
     fn hydrate_env_covers_private_urls_require_mention_admins_and_extra_conversions() {
-        let _lock = test_env_lock::lock();
-        let _env = EnvGuard::capture(&[
-            "HERMES_ALLOW_PRIVATE_URLS",
-            "HERMES_PLATFORM_SLACK_REQUIRE_MENTION",
-            "SLACK_REQUIRE_MENTION",
-            "HERMES_PLATFORM_SLACK_ADMIN_USERS",
-            "SLACK_ADMIN_USERS",
-        ]);
+        if !crate::isolated_test_profile::enter("config_env::tests::hydrate_env_covers_private_urls_require_mention_admins_and_extra_conversions") {
+            return;
+        }
         let mut cfg = GatewayConfig::default();
         cfg.security.allow_private_urls = true;
         let slack = PlatformConfig {
@@ -409,9 +367,18 @@ mod tests {
         cfg.platforms.insert("slack".into(), slack);
 
         hydrate_env_from_config(&cfg);
-        assert_eq!(std::env::var("HERMES_ALLOW_PRIVATE_URLS").unwrap(), "true");
-        assert_eq!(std::env::var("SLACK_REQUIRE_MENTION").unwrap(), "true");
-        assert_eq!(std::env::var("SLACK_ADMIN_USERS").unwrap(), "U1,U2");
+        assert_eq!(
+            hermes_core::runtime_env::var("HERMES_ALLOW_PRIVATE_URLS").unwrap(),
+            "true"
+        );
+        assert_eq!(
+            hermes_core::runtime_env::var("SLACK_REQUIRE_MENTION").unwrap(),
+            "true"
+        );
+        assert_eq!(
+            hermes_core::runtime_env::var("SLACK_ADMIN_USERS").unwrap(),
+            "U1,U2"
+        );
 
         assert_eq!(
             scalarish_json_to_string(&Value::Array(vec![Value::Bool(true), Value::Bool(false)])),

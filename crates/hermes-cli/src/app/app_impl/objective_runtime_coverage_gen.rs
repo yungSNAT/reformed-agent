@@ -3,33 +3,6 @@
 
 use super::*;
 
-struct SavedEnv {
-    key: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl SavedEnv {
-    fn capture(key: &'static str) -> Self {
-        Self {
-            key,
-            previous: std::env::var_os(key),
-        }
-    }
-
-    fn set(&self, value: &str) {
-        std::env::set_var(self.key, value);
-    }
-}
-
-impl Drop for SavedEnv {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
-
 #[test]
 fn stream_extra_event_leaves_an_empty_handle_slot_available() {
     if run_isolated("stream_extra_event_leaves_an_empty_handle_slot_available") {
@@ -90,59 +63,60 @@ fn objective_runtime_reads_normalized_environment() {
         return;
     }
 
-    let flag = SavedEnv::capture("HERMES_TEST_OBJECTIVE_RUNTIME_FLAG");
-    flag.set("original");
+    use hermes_core::runtime_env;
+    let flag = "HERMES_TEST_OBJECTIVE_RUNTIME_FLAG";
+    runtime_env::set(flag, "original");
     {
-        let _nested = SavedEnv::capture("HERMES_TEST_OBJECTIVE_RUNTIME_FLAG");
-        _nested.set("override");
+        let _nested = runtime_env::ScopedOverride::set(flag, "override");
+        assert_eq!(runtime_env::var(flag).as_deref(), Ok("override"));
     }
-    assert_eq!(std::env::var(flag.key).as_deref().ok(), Some("original"));
-    assert!(!App::set_env_if_changed(flag.key, " \t\n "));
-    assert_eq!(std::env::var(flag.key).as_deref().ok(), Some("original"));
-    assert!(App::set_env_if_changed(flag.key, " \tTrUe\n "));
-    assert_eq!(std::env::var(flag.key).as_deref().ok(), Some("TrUe"));
-    assert!(!App::set_env_if_changed(flag.key, " TrUe "));
-    assert_eq!(std::env::var(flag.key).as_deref().ok(), Some("TrUe"));
+    assert_eq!(runtime_env::var(flag).as_deref().ok(), Some("original"));
+    assert!(!App::set_env_if_changed(flag, " \t\n "));
+    assert_eq!(runtime_env::var(flag).as_deref().ok(), Some("original"));
+    assert!(App::set_env_if_changed(flag, " \tTrUe\n "));
+    assert_eq!(runtime_env::var(flag).as_deref().ok(), Some("TrUe"));
+    assert!(!App::set_env_if_changed(flag, " TrUe "));
+    assert_eq!(runtime_env::var(flag).as_deref().ok(), Some("TrUe"));
 
     for value in [" 1 ", " TrUe ", " YES ", " On "] {
-        flag.set(value);
-        assert_eq!(App::bool_env(flag.key), Some(true), "{value:?}");
+        runtime_env::set(flag, value);
+        assert_eq!(App::bool_env(flag), Some(true), "{value:?}");
     }
     for value in [" 0 ", " FaLsE ", " NO ", " Off "] {
-        flag.set(value);
-        assert_eq!(App::bool_env(flag.key), Some(false), "{value:?}");
+        runtime_env::set(flag, value);
+        assert_eq!(App::bool_env(flag), Some(false), "{value:?}");
     }
-    flag.set(" maybe ");
-    assert_eq!(App::bool_env(flag.key), None);
-    std::env::remove_var(flag.key);
-    assert_eq!(App::bool_env(flag.key), None);
+    runtime_env::set(flag, " maybe ");
+    assert_eq!(App::bool_env(flag), None);
+    runtime_env::remove(flag);
+    assert_eq!(App::bool_env(flag), None);
 
-    let auth = SavedEnv::capture("HERMES_AUTH_REFRESH_MAX_RETRIES");
-    let quorum = SavedEnv::capture("HERMES_QUORUM_VOTER_MAX_RETRIES");
-    auth.set("9");
+    let auth = "HERMES_AUTH_REFRESH_MAX_RETRIES";
+    let quorum = "HERMES_QUORUM_VOTER_MAX_RETRIES";
+    runtime_env::set(auth, "9");
     for value in [" Off ", " UnLiMiTeD ", " infinite ", " MAX "] {
-        quorum.set(value);
+        runtime_env::set(quorum, value);
         assert_eq!(App::quorum_voter_retry_limit(), 16, "{value:?}");
     }
-    quorum.set(" 1 ");
+    runtime_env::set(quorum, " 1 ");
     assert_eq!(App::quorum_voter_retry_limit(), 2);
-    quorum.set(" 4 ");
+    runtime_env::set(quorum, " 4 ");
     assert_eq!(App::quorum_voter_retry_limit(), 4);
     for value in ["0", "invalid"] {
-        quorum.set(value);
+        runtime_env::set(quorum, value);
         assert_eq!(App::quorum_voter_retry_limit(), 9, "{value:?}");
     }
-    auth.set("1");
+    runtime_env::set(auth, "1");
     assert_eq!(App::quorum_voter_retry_limit(), 6);
 
-    let enforcer = SavedEnv::capture("HERMES_OBJECTIVE_EXECUTION_ENFORCER");
+    let enforcer = "HERMES_OBJECTIVE_EXECUTION_ENFORCER";
     for value in [" 0 ", " FaLsE ", " OFF ", " No "] {
-        enforcer.set(value);
+        runtime_env::set(enforcer, value);
         assert!(!App::objective_execution_enforcer_enabled(), "{value:?}");
     }
-    enforcer.set(" yes ");
+    runtime_env::set(enforcer, " yes ");
     assert!(App::objective_execution_enforcer_enabled());
-    std::env::remove_var(enforcer.key);
+    runtime_env::remove(enforcer);
     assert!(App::objective_execution_enforcer_enabled());
 }
 

@@ -205,7 +205,7 @@ fn real_home_dir() -> Option<std::path::PathBuf> {
 }
 
 fn code_subprocess_home() -> Option<std::path::PathBuf> {
-    match std::env::var("TERMINAL_HOME_MODE")
+    match hermes_core::runtime_env::var("TERMINAL_HOME_MODE")
         .ok()
         .map(|v| v.trim().to_ascii_lowercase())
         .as_deref()

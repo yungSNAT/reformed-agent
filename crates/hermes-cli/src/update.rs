@@ -11,7 +11,7 @@ mod verify;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hermes_core::AgentError;
+use hermes_core::{runtime_env, AgentError};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -65,7 +65,7 @@ fn normalize_version(tag: &str) -> String {
 
 /// Compare `tag_name` from GitHub with this binary's `CARGO_PKG_VERSION`.
 pub async fn check_for_updates() -> Result<String, AgentError> {
-    let repo = std::env::var(REPO_VARIABLE).unwrap_or_else(|_| DEFAULT_REPO.to_string());
+    let repo = runtime_env::var(REPO_VARIABLE).unwrap_or_else(|_| DEFAULT_REPO.to_string());
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
 
     let client = reqwest::Client::builder()
@@ -142,7 +142,7 @@ pub async fn apply_update() -> Result<String, AgentError> {
     // `.env` files are loaded into the environment before any command runs, so the home's
     // file, or the working directory's under `HERMES_ENABLE_PROJECT_ENV`, could otherwise
     // choose whose signature is accepted.
-    if let Some(value) = std::env::var_os(REPO_VARIABLE) {
+    if let Some(value) = runtime_env::var_os(REPO_VARIABLE) {
         return Err(refused(format!(
             "{REPO_VARIABLE} is set ({}), and `update --apply` ignores it: it installs only \
              releases signed by {DEFAULT_REPO}'s release workflow, so that no environment \

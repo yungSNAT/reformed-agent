@@ -53,7 +53,8 @@ pub(super) fn literal_source<'a>(
     text: Option<&'a str>,
     vars: &[&'a str],
 ) -> Option<&'a str> {
-    let start_up = |var: &&str| std::env::var(var).is_ok_and(|value| value.trim() == literal);
+    let start_up =
+        |var: &&str| hermes_core::runtime_env::var(var).is_ok_and(|value| value.trim() == literal);
     if let Some(var) = reference(literal) {
         return Some(var);
     }

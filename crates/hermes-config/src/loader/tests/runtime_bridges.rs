@@ -17,8 +17,7 @@ fn set_user_config_value_routes_secret_keys_to_env() {
         .contains("OPENAI_API_KEY=sk-test"));
     assert!(!dir.path().join("config.yaml").exists());
 
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe { std::env::remove_var("OPENAI_API_KEY") };
+    hermes_core::runtime_env::clear_override("OPENAI_API_KEY");
 }
 
 #[test]
@@ -39,8 +38,7 @@ fn set_user_config_value_bridges_terminal_env_keys_and_config() {
     assert!(config_text.contains("vercel_runtime: python3.13"));
     assert!(env_text.contains("TERMINAL_VERCEL_RUNTIME=python3.13"));
 
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe { std::env::remove_var("TERMINAL_VERCEL_RUNTIME") };
+    hermes_core::runtime_env::clear_override("TERMINAL_VERCEL_RUNTIME");
 }
 
 #[test]
@@ -256,19 +254,19 @@ display:
     assert!(!cfg.display.busy_ack_enabled());
     assert!(!cfg.display.friendly_tool_labels_enabled());
     assert_eq!(
-        std::env::var("HERMES_GATEWAY_BUSY_INPUT_MODE")
+        hermes_core::runtime_env::var("HERMES_GATEWAY_BUSY_INPUT_MODE")
             .ok()
             .as_deref(),
         Some("queue")
     );
     assert_eq!(
-        std::env::var("HERMES_GATEWAY_BUSY_ACK_ENABLED")
+        hermes_core::runtime_env::var("HERMES_GATEWAY_BUSY_ACK_ENABLED")
             .ok()
             .as_deref(),
         Some("false")
     );
     assert_eq!(
-        std::env::var("HERMES_FRIENDLY_TOOL_LABELS")
+        hermes_core::runtime_env::var("HERMES_FRIENDLY_TOOL_LABELS")
             .ok()
             .as_deref(),
         Some("false")
@@ -301,13 +299,16 @@ web:
     assert_eq!(cfg.web.backend, "firecrawl");
     assert_eq!(cfg.web.search_backend, "brave-free");
     assert_eq!(cfg.web.extract_backend, "tavily");
-    assert_eq!(std::env::var("HERMES_WEB_BACKEND").unwrap(), "firecrawl");
     assert_eq!(
-        std::env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
+        hermes_core::runtime_env::var("HERMES_WEB_BACKEND").unwrap(),
+        "firecrawl"
+    );
+    assert_eq!(
+        hermes_core::runtime_env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
         "brave-free"
     );
     assert_eq!(
-        std::env::var("HERMES_WEB_EXTRACT_BACKEND").unwrap(),
+        hermes_core::runtime_env::var("HERMES_WEB_EXTRACT_BACKEND").unwrap(),
         "tavily"
     );
     clear_web_env_bridge_vars();
@@ -329,7 +330,7 @@ fn load_config_bridges_keenable_search_backend_yaml_to_env() {
     let cfg = load_config(Some(dir.path().to_string_lossy().as_ref())).unwrap();
     assert_eq!(cfg.web.search_backend, "keenable");
     assert_eq!(
-        std::env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
+        hermes_core::runtime_env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
         "keenable"
     );
     clear_web_env_bridge_vars();
@@ -351,7 +352,7 @@ fn load_config_bridges_perplexity_search_backend_yaml_to_env() {
     let cfg = load_config(Some(dir.path().to_string_lossy().as_ref())).unwrap();
     assert_eq!(cfg.web.search_backend, "perplexity");
     assert_eq!(
-        std::env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
+        hermes_core::runtime_env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
         "perplexity"
     );
     clear_web_env_bridge_vars();
@@ -387,18 +388,24 @@ terminal:
     remove_test_env("HERMES_HOME");
     assert_eq!(cfg.terminal.backend, TerminalBackendType::Docker);
     assert_eq!(cfg.terminal.docker_image.as_deref(), Some("already-set"));
-    assert_eq!(std::env::var("TERMINAL_ENV").unwrap(), "docker");
     assert_eq!(
-        std::env::var("TERMINAL_DOCKER_IMAGE").unwrap(),
+        hermes_core::runtime_env::var("TERMINAL_ENV").unwrap(),
+        "docker"
+    );
+    assert_eq!(
+        hermes_core::runtime_env::var("TERMINAL_DOCKER_IMAGE").unwrap(),
         "already-set"
     );
-    assert_eq!(std::env::var("TERMINAL_DOCKER_ENV").unwrap(), "FOO=bar");
     assert_eq!(
-        std::env::var("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE").unwrap(),
+        hermes_core::runtime_env::var("TERMINAL_DOCKER_ENV").unwrap(),
+        "FOO=bar"
+    );
+    assert_eq!(
+        hermes_core::runtime_env::var("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE").unwrap(),
         "true"
     );
     assert_eq!(
-        std::env::var("TERMINAL_AUTO_SOURCE_BASHRC").unwrap(),
+        hermes_core::runtime_env::var("TERMINAL_AUTO_SOURCE_BASHRC").unwrap(),
         "false"
     );
     clear_terminal_env_bridge_vars();
@@ -427,8 +434,14 @@ vertex:
 
     let cfg = load_config(Some(dir.path().to_string_lossy().as_ref())).unwrap();
     assert_eq!(cfg.vertex.project_id.as_deref(), Some("cfg-project"));
-    assert_eq!(std::env::var("VERTEX_PROJECT_ID").unwrap(), "cfg-project");
-    assert_eq!(std::env::var("VERTEX_REGION").unwrap(), "us-east4");
+    assert_eq!(
+        hermes_core::runtime_env::var("VERTEX_PROJECT_ID").unwrap(),
+        "cfg-project"
+    );
+    assert_eq!(
+        hermes_core::runtime_env::var("VERTEX_REGION").unwrap(),
+        "us-east4"
+    );
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe {
         std::env::remove_var("VERTEX_PROJECT_ID");
@@ -451,7 +464,7 @@ fn load_config_names_a_yaml_terminal_in_terminal_env() {
         std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
         set_test_env("HERMES_HOME", home.path());
         let loaded = load_config(Some(home.path().to_string_lossy().as_ref()));
-        let terminal_env = std::env::var("TERMINAL_ENV");
+        let terminal_env = hermes_core::runtime_env::var("TERMINAL_ENV");
         remove_test_env("HERMES_HOME");
         clear_terminal_env_bridge_vars();
         loaded.unwrap();
@@ -480,7 +493,11 @@ fn set_user_config_value_refuses_an_env_key_the_writer_may_not_touch() {
             set_user_config_value(dir.path(), key, "v").is_err(),
             "{key:?}"
         );
-        assert_eq!(std::fs::read_to_string(&env).unwrap(), "OTHER=keep\n", "{key:?}");
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "OTHER=keep\n",
+            "{key:?}"
+        );
         assert!(!dir.path().join("config.yaml").exists(), "{key:?}");
     }
 }

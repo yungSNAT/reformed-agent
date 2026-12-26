@@ -9,7 +9,7 @@ use super::{Builder, End, Frame, HereDoc, Lexer, Token, MAX_DEPTH};
 impl Lexer<'_> {
     /// `\` outside quotes (or, with `in_double`, inside double quotes).
     pub(super) fn escape(&mut self, word: &mut Builder, in_double: bool) {
-        if self.peek_at(1) == Some(b'\n') {
+        if self.starts_with("\\\n") {
             self.pos += 2;
             return;
         }
@@ -72,6 +72,7 @@ impl Lexer<'_> {
         word.quoted = true;
         self.pos += 1;
         while !self.stop {
+            let at = self.pos;
             match self.peek() {
                 None => return,
                 Some(b'"') => {
@@ -87,6 +88,7 @@ impl Lexer<'_> {
                     self.pos += len;
                 }
             }
+            self.stalled(at);
         }
     }
 
@@ -107,6 +109,14 @@ impl Lexer<'_> {
     /// `$` and what follows it.
     pub(super) fn dollar(&mut self, word: &mut Builder, in_double: bool) {
         let at = self.pos;
+        // A continued line can split the opening of a command substitution.
+        let continued = self.bytes[self.pos + 1..self.end]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take_while(|pair| *pair == b"\\\n")
+            .count();
+        self.pos += 2 * continued;
         match self.peek_at(1) {
             Some(b'(') => {
                 word.computed = true;
@@ -188,6 +198,7 @@ impl Lexer<'_> {
         self.depth += 1;
         word.muted += 1;
         while !self.stop {
+            let at = self.pos;
             match self.peek() {
                 None => break,
                 Some(b'}') => {
@@ -214,6 +225,7 @@ impl Lexer<'_> {
                 Some(b'`') => self.backtick(word, in_double),
                 Some(_) => self.pos += self.char_len(),
             }
+            self.stalled(at);
         }
         word.muted -= 1;
         self.depth -= 1;
@@ -280,6 +292,7 @@ impl Lexer<'_> {
     fn here_document_body(&mut self) -> bool {
         let mut word = Builder::default();
         while !self.stop {
+            let at = self.pos;
             match self.peek() {
                 None => break,
                 Some(b'\\') => self.escape(&mut word, true),
@@ -287,6 +300,7 @@ impl Lexer<'_> {
                 Some(b'`') => self.backtick(&mut word, false),
                 Some(_) => self.pos += 1,
             }
+            self.stalled(at);
         }
         word.computed || word.quoted
     }

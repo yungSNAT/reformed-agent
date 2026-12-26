@@ -111,7 +111,7 @@ impl RepoReviewToolProfileMode {
 }
 
 fn repo_review_tool_profile_mode() -> RepoReviewToolProfileMode {
-    std::env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
+    hermes_core::runtime_env::var("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE")
         .ok()
         .as_deref()
         .and_then(RepoReviewToolProfileMode::parse)

@@ -120,18 +120,18 @@ impl ContextLatticeConfig {
             .to_string();
 
         let mut cfg = Self {
-            orchestrator_url: std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
-                .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
+            orchestrator_url: hermes_core::runtime_env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
+                .or_else(|_| hermes_core::runtime_env::var("MEMMCP_ORCHESTRATOR_URL"))
                 .unwrap_or_else(|_| DEFAULT_ORCHESTRATOR_URL.to_string()),
-            project: std::env::var("CONTEXTLATTICE_PROJECT")
-                .or_else(|_| std::env::var("HERMES_CONTEXTLATTICE_PROJECT"))
+            project: hermes_core::runtime_env::var("CONTEXTLATTICE_PROJECT")
+                .or_else(|_| hermes_core::runtime_env::var("HERMES_CONTEXTLATTICE_PROJECT"))
                 .unwrap_or(project_default),
-            topic_path: std::env::var("CONTEXTLATTICE_TOPIC_PATH")
+            topic_path: hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH")
                 .unwrap_or_else(|_| "runbooks/hermes".to_string()),
-            agent_id: std::env::var("CONTEXTLATTICE_AGENT_ID")
-                .or_else(|_| std::env::var("MEMMCP_AGENT_ID"))
+            agent_id: hermes_core::runtime_env::var("CONTEXTLATTICE_AGENT_ID")
+                .or_else(|_| hermes_core::runtime_env::var("MEMMCP_AGENT_ID"))
                 .unwrap_or_else(|_| "hermes_agent_rs".to_string()),
-            timeout_secs: std::env::var("CONTEXTLATTICE_TIMEOUT_SECS")
+            timeout_secs: hermes_core::runtime_env::var("CONTEXTLATTICE_TIMEOUT_SECS")
                 .ok()
                 .and_then(|s| s.parse::<f64>().ok())
                 .unwrap_or(10.0)
@@ -152,7 +152,7 @@ impl ContextLatticeConfig {
             ],
             pressure_force_fast_mode: true,
             pressure_force_fast_prefetch: true,
-            api_key: std::env::var("CONTEXTLATTICE_API_KEY").ok(),
+            api_key: hermes_core::runtime_env::var("CONTEXTLATTICE_API_KEY").ok(),
         };
 
         let path = std::path::Path::new(hermes_home).join("contextlattice.json");
@@ -256,38 +256,42 @@ impl ContextLatticeConfig {
             }
         }
 
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_AWARE") {
+        if let Ok(raw) = hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_AWARE") {
             if let Some(v) = parse_bool_flag(&raw) {
                 cfg.pressure_aware = v;
             }
         }
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_PENDING_THRESHOLD") {
+        if let Ok(raw) = hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_PENDING_THRESHOLD")
+        {
             if let Ok(v) = raw.trim().parse::<u64>() {
                 cfg.pressure_pending_threshold = v;
             }
         }
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_COOLDOWN_THRESHOLD") {
+        if let Ok(raw) = hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_COOLDOWN_THRESHOLD")
+        {
             if let Ok(v) = raw.trim().parse::<u64>() {
                 cfg.pressure_cooldown_threshold = v;
             }
         }
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_STATUS_TTL_SECS") {
+        if let Ok(raw) = hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_STATUS_TTL_SECS") {
             if let Ok(v) = raw.trim().parse::<f64>() {
                 cfg.pressure_status_ttl_secs = v.clamp(0.2, 30.0);
             }
         }
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_FAST_SOURCES") {
+        if let Ok(raw) = hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_FAST_SOURCES") {
             let parsed = parse_csv_sources(&raw);
             if !parsed.is_empty() {
                 cfg.pressure_fast_sources = parsed;
             }
         }
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_FORCE_FAST_MODE") {
+        if let Ok(raw) = hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_FORCE_FAST_MODE") {
             if let Some(v) = parse_bool_flag(&raw) {
                 cfg.pressure_force_fast_mode = v;
             }
         }
-        if let Ok(raw) = std::env::var("CONTEXTLATTICE_PRESSURE_FORCE_FAST_PREFETCH") {
+        if let Ok(raw) =
+            hermes_core::runtime_env::var("CONTEXTLATTICE_PRESSURE_FORCE_FAST_PREFETCH")
+        {
             if let Some(v) = parse_bool_flag(&raw) {
                 cfg.pressure_force_fast_prefetch = v;
             }
@@ -545,11 +549,11 @@ impl MemoryProviderPlugin for ContextLatticeMemoryPlugin {
     }
 
     fn is_available(&self) -> bool {
-        std::env::var("HERMES_ENABLE_CONTEXTLATTICE")
+        hermes_core::runtime_env::var("HERMES_ENABLE_CONTEXTLATTICE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false)
-            || std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL").is_ok()
-            || std::env::var("MEMMCP_ORCHESTRATOR_URL").is_ok()
+            || hermes_core::runtime_env::var("CONTEXTLATTICE_ORCHESTRATOR_URL").is_ok()
+            || hermes_core::runtime_env::var("MEMMCP_ORCHESTRATOR_URL").is_ok()
     }
 
     fn initialize(&self, session_id: &str, hermes_home: &str) {

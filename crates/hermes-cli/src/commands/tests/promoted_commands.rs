@@ -589,7 +589,7 @@
             .expect("agents pause");
         assert_eq!(pause, CommandResult::Handled);
         assert_eq!(
-            std::env::var("HERMES_DELEGATION_PAUSED").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_DELEGATION_PAUSED").ok().as_deref(),
             Some("1")
         );
         assert!(latest_ui_assistant_text(&app).contains("paused for this runtime"));
@@ -599,7 +599,7 @@
             .expect("agents resume");
         assert_eq!(resume, CommandResult::Handled);
         assert_eq!(
-            std::env::var("HERMES_DELEGATION_PAUSED").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_DELEGATION_PAUSED").ok().as_deref(),
             Some("0")
         );
         assert!(latest_ui_assistant_text(&app).contains("resumed for this runtime"));

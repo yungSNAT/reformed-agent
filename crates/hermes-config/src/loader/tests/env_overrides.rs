@@ -56,14 +56,21 @@ fn load_dotenv_file_sanitizes_home_env_before_loading() {
     load_dotenv_file(&home_env);
 
     assert_eq!(
-        std::env::var("TELEGRAM_BOT_TOKEN").ok().as_deref(),
+        hermes_core::runtime_env::var("TELEGRAM_BOT_TOKEN")
+            .ok()
+            .as_deref(),
         Some("abc123")
     );
     assert_eq!(
-        std::env::var("ANTHROPIC_API_KEY").ok().as_deref(),
+        hermes_core::runtime_env::var("ANTHROPIC_API_KEY")
+            .ok()
+            .as_deref(),
         Some("sk-ant-test")
     );
     let rewritten = std::fs::read_to_string(&home_env).expect("read sanitized env");
+    assert_eq!(std::env::var("TELEGRAM_BOT_TOKEN").as_deref(), Ok("stale"));
+    hermes_core::runtime_env::clear_override("TELEGRAM_BOT_TOKEN");
+    hermes_core::runtime_env::clear_override("ANTHROPIC_API_KEY");
     assert!(rewritten.contains("\nANTHROPIC_API_KEY="));
 
     // SAFETY: test process serializes env mutation via ENV_LOCK.
@@ -91,7 +98,10 @@ fn load_dotenv_file_reads_export_lines() {
 
     load_dotenv_file(&env);
 
-    let values = names.map(|name| std::env::var(name).ok());
+    let values = names.map(|name| hermes_core::runtime_env::var(name).ok());
+    names
+        .iter()
+        .for_each(hermes_core::runtime_env::clear_override);
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe { names.iter().for_each(|name| std::env::remove_var(name)) };
     assert_eq!(
@@ -644,7 +654,7 @@ fn load_config_reads_the_env_file_of_the_home_it_is_given() {
     set_test_env("HERMES_HOME", other.path());
     let loaded = load_config(Some(given.path().to_string_lossy().as_ref()));
     remove_test_env("HERMES_HOME");
-    let probe = std::env::var("R2952_DOTENV_PROBE");
+    let probe = hermes_core::runtime_env::var("R2952_DOTENV_PROBE");
     remove_test_env("R2952_DOTENV_PROBE");
     loaded.expect("load config");
     assert_eq!(probe.as_deref(), Ok("given"));
@@ -727,6 +737,8 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
     // reads as the same variable.
     for spelling in [key, "Hermes_Require_Recorded_Plugins"] {
         let reset = |value: Option<&str>| {
+            hermes_core::runtime_env::clear_override(spelling);
+            hermes_core::runtime_env::clear_override(neighbour);
             // SAFETY: test process serialises env mutation via ENV_LOCK.
             unsafe {
                 match value {
@@ -744,11 +756,22 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
                 .expect("write env");
             reset(start);
             load_dotenv_in(home.path());
-            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
-            assert_eq!(std::env::var(neighbour).ok().as_deref(), Some("set"));
+            assert_eq!(
+                hermes_core::runtime_env::var(key).ok().as_deref(),
+                start,
+                "{spelling}"
+            );
+            assert_eq!(
+                hermes_core::runtime_env::var(neighbour).ok().as_deref(),
+                Some("set")
+            );
             reset(start);
             load_dotenv_file(&env);
-            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
+            assert_eq!(
+                hermes_core::runtime_env::var(key).ok().as_deref(),
+                start,
+                "{spelling}"
+            );
             reset(None);
             let values = dotenv_values_in(home.path());
             assert!(
@@ -807,9 +830,8 @@ fn an_env_file_saved_by_windows_powershell_keeps_every_key() {
         load_dotenv_file(&env);
         for (key, value) in expected {
             assert_eq!(values.get(key).map(String::as_str), Some(value));
-            assert_eq!(std::env::var(key).as_deref(), Ok(value));
-            // SAFETY: test process serialises env mutation via ENV_LOCK.
-            unsafe { std::env::remove_var(key) };
+            assert_eq!(hermes_core::runtime_env::var(key).as_deref(), Ok(value));
+            hermes_core::runtime_env::clear_override(key);
         }
     }
 }
@@ -860,8 +882,12 @@ fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
     // `load_config` still loads it, the home's file overriding the shell's value.
     load_config(Some(home.path().to_str().unwrap())).expect("config");
     assert_eq!(
-        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        hermes_core::runtime_env::var("KEEPING_ENV_TEST_KEY").as_deref(),
         Ok("from-file")
+    );
+    assert_eq!(
+        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        Ok("from-host")
     );
     remove_test_env("KEEPING_ENV_TEST_KEY");
 }

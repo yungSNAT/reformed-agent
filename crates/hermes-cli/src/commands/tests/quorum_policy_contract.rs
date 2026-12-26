@@ -31,7 +31,7 @@ async fn quorum_and_claim_commands_persist_policy_without_dispatching_a_turn() {
 
     handle_quorum_command(&mut app, &["on"]).await.unwrap();
     assert!(load_quorum_policy().unwrap().enabled);
-    assert_eq!(std::env::var("HERMES_QUORUM_ENABLED").as_deref(), Ok("1"));
+    assert_eq!(hermes_core::runtime_env::var("HERMES_QUORUM_ENABLED").as_deref(), Ok("1"));
     for (value, count) in [("99", 8), ("1", 2), ("invalid", 3)] {
         handle_quorum_command(&mut app, &["voters", value])
             .await
@@ -56,7 +56,7 @@ async fn quorum_and_claim_commands_persist_policy_without_dispatching_a_turn() {
     handle_quorum_command(&mut app, &["off"]).await.unwrap();
     assert!(!app.quorum_armed_once);
     assert!(!load_quorum_policy().unwrap().enabled);
-    assert_eq!(std::env::var("HERMES_QUORUM_ENABLED").as_deref(), Ok("0"));
+    assert_eq!(hermes_core::runtime_env::var("HERMES_QUORUM_ENABLED").as_deref(), Ok("0"));
     assert_eq!(app.messages.len(), 2);
     assert_eq!(
         app.messages[0].content.as_deref(),
@@ -74,7 +74,7 @@ async fn quorum_and_claim_commands_persist_policy_without_dispatching_a_turn() {
     handle_claims_command(&mut app, &["off"]).unwrap();
     assert!(!load_claim_verifier_policy().unwrap().enabled);
     assert_eq!(
-        std::env::var("HERMES_CLAIM_VERIFIER_ENABLED").as_deref(),
+        hermes_core::runtime_env::var("HERMES_CLAIM_VERIFIER_ENABLED").as_deref(),
         Ok("0")
     );
     handle_claims_command(&mut app, &["unknown"]).unwrap();

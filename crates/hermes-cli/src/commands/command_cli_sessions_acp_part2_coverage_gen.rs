@@ -310,6 +310,8 @@ fn whatsapp_offline_paths_and_qr_block_art() {
         &[
             "API reachable (HTTP 200 OK).",
             "WhatsApp configuration saved to",
+            "Access Token:   present",
+            "API Connectivity: reachable (HTTP 200 OK)",
         ],
     );
 }
@@ -689,7 +691,7 @@ async fn isolated_worker() {
             Mock::given(method("GET"))
                 .and(path("/fixture-phone/messages"))
                 .respond_with(ResponseTemplate::new(200))
-                .expect(1)
+                .expect(2)
                 .mount(&server)
                 .await;
             std::fs::write(
@@ -703,6 +705,7 @@ async fn isolated_worker() {
             let wa = &parsed["platforms"]["whatsapp"];
             assert_eq!(wa["token"].as_str(), Some("fixture-token"));
             assert!(wa.get("access_token").is_none(), "{saved}");
+            whatsapp_status(&server.uri()).await.unwrap();
         }
         "pairing" => pairing(&home).await,
         "pairing-lifecycle" => pairing_lifecycle(&home).await,

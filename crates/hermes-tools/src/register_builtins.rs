@@ -562,7 +562,7 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Memory --------------------------------------------------------------
-    let memory_workspace = std::env::var("TERMINAL_CWD")
+    let memory_workspace = hermes_core::runtime_env::var("TERMINAL_CWD")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .and_then(|p| {
@@ -1025,6 +1025,8 @@ pub(crate) mod tests {
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
+            // Loading config.yaml can also set the runtime value of a guarded key.
+            hermes_core::runtime_env::clear_override(self.key);
             unsafe {
                 if let Some(value) = &self.original {
                     std::env::set_var(self.key, value);

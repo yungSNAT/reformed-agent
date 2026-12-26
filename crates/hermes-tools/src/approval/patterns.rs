@@ -31,7 +31,8 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // Process killing
         Regex::new(r"(?i)\bkill\s+-9\b").unwrap(),
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
-        // Disk operations. The command reader checks format targets before line folding.
+        // Disk operations. Format targets are checked on decoded command words
+        // in pipe_shell::command_lines.
         Regex::new(r"(?i)\bformat-volume\b").unwrap(),
         Regex::new(r"(?is)\bdd\s+.*(?:if=/dev/|of=)").unwrap(),
         Regex::new(r"(?i)\bchmod\s+(?:-[A-Za-z]*R[A-Za-z]*\s+|--recursive\s+)?777\s").unwrap(),
@@ -71,18 +72,6 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         Regex::new(r"(?i)\bfind\b.*-exec(?:dir)?\s+(?:/(?:usr/)?bin/)?rm\b").unwrap(),
         Regex::new(r"(?i)\bfind\b.*\s-delete\b").unwrap(),
     ]
-});
-
-/// `format` as a command word, then arguments of the same simple command up
-/// to a bare drive letter (`D:`) or a `/dev/` path. The arguments stop at a
-/// redirection or the next command, so `ruff format . > /dev/null` and
-/// `dotnet format C:\repo\app.sln` do not match.
-static FORMAT_DISK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r#"(?i)(?:^|[^\w.-])format(?:\.com|\.exe)?["']?\s+"#,
-        r#"(?:[^\s;&|<>]+\s+)*?["']?(?:[a-z]:(?:[\s"';&|<>)]|$)|/dev/)"#,
-    ))
-    .unwrap()
 });
 
 static COLON_DEVICE_REDIRECT: LazyLock<Regex> =

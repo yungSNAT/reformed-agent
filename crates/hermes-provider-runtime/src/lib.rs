@@ -503,7 +503,7 @@ fn provider_runtime_api_key_source(
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
-            if std::env::var(env_name)
+            if hermes_core::runtime_env::var(env_name)
                 .ok()
                 .is_some_and(|value| !value.trim().is_empty())
             {
@@ -584,7 +584,7 @@ fn resolve_effective_base_url(
 }
 
 pub fn configured_model_fallback_chain(config: &GatewayConfig) -> Vec<String> {
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODELS") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_FALLBACK_MODELS") {
         let parsed: Vec<String> = raw
             .split(',')
             .map(str::trim)
@@ -596,7 +596,7 @@ pub fn configured_model_fallback_chain(config: &GatewayConfig) -> Vec<String> {
         }
     }
 
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODEL") {
+    if let Ok(raw) = hermes_core::runtime_env::var("HERMES_FALLBACK_MODEL") {
         let value = raw.trim();
         if !value.is_empty() {
             return vec![value.to_string()];

@@ -60,45 +60,45 @@ fn local_provider_base_url_env_var(provider: &str) -> Option<&'static str> {
 
 fn local_provider_api_key(provider: &str) -> Option<String> {
     match provider.trim().to_ascii_lowercase().as_str() {
-        "ollama-local" => std::env::var("OLLAMA_LOCAL_API_KEY")
+        "ollama-local" => hermes_core::runtime_env::var("OLLAMA_LOCAL_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .or_else(|| std::env::var("OLLAMA_API_KEY").ok())
+            .or_else(|| hermes_core::runtime_env::var("OLLAMA_API_KEY").ok())
             .filter(|v| !v.trim().is_empty()),
-        "llama-cpp" => std::env::var("LLAMA_CPP_API_KEY")
+        "llama-cpp" => hermes_core::runtime_env::var("LLAMA_CPP_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "vllm" => std::env::var("VLLM_API_KEY")
+        "vllm" => hermes_core::runtime_env::var("VLLM_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "mlx" => std::env::var("MLX_API_KEY")
+        "mlx" => hermes_core::runtime_env::var("MLX_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "apple-ane" => std::env::var("APPLE_ANE_API_KEY")
+        "apple-ane" => hermes_core::runtime_env::var("APPLE_ANE_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "sglang" => std::env::var("SGLANG_API_KEY")
+        "sglang" => hermes_core::runtime_env::var("SGLANG_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "tgi" => std::env::var("TGI_API_KEY")
+        "tgi" => hermes_core::runtime_env::var("TGI_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "lmstudio" => std::env::var("LMSTUDIO_API_KEY")
+        "lmstudio" => hermes_core::runtime_env::var("LMSTUDIO_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "lmdeploy" => std::env::var("LMDEPLOY_API_KEY")
+        "lmdeploy" => hermes_core::runtime_env::var("LMDEPLOY_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "localai" => std::env::var("LOCALAI_API_KEY")
+        "localai" => hermes_core::runtime_env::var("LOCALAI_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "koboldcpp" => std::env::var("KOBOLDCPP_API_KEY")
+        "koboldcpp" => hermes_core::runtime_env::var("KOBOLDCPP_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "text-generation-webui" => std::env::var("TEXT_GENERATION_WEBUI_API_KEY")
+        "text-generation-webui" => hermes_core::runtime_env::var("TEXT_GENERATION_WEBUI_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
-        "tabbyapi" => std::env::var("TABBYAPI_API_KEY")
+        "tabbyapi" => hermes_core::runtime_env::var("TABBYAPI_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty()),
         _ => None,
@@ -108,7 +108,7 @@ fn local_provider_api_key(provider: &str) -> Option<String> {
 // Choose the first non-empty override before decoding it. An invalid value
 // must not send a request to a fallback host.
 fn catalog_base_override(name: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(name).filter(|value| !value.is_empty())
+    hermes_core::runtime_env::var_os(name).filter(|value| !value.is_empty())
 }
 
 fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
@@ -119,7 +119,7 @@ fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
 }
 
 fn parse_boolish_env(name: &str) -> bool {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
@@ -130,7 +130,7 @@ fn huggingface_live_catalog_disabled() -> bool {
 }
 
 fn huggingface_catalog_limit() -> usize {
-    std::env::var("HERMES_HF_CATALOG_LIMIT")
+    hermes_core::runtime_env::var("HERMES_HF_CATALOG_LIMIT")
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .map(|v| v.clamp(10, 500))
@@ -143,10 +143,10 @@ fn resolve_huggingface_catalog_endpoint_and_token() -> Option<(String, Option<St
         .unwrap_or_else(|| HUGGINGFACE_ROUTER_DEFAULT_BASE_URL.into())
         .into_string()
         .ok()?;
-    let token = std::env::var("HF_TOKEN")
+    let token = hermes_core::runtime_env::var("HF_TOKEN")
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("HUGGINGFACE_API_KEY").ok())
+        .or_else(|| hermes_core::runtime_env::var("HUGGINGFACE_API_KEY").ok())
         .filter(|v| !v.trim().is_empty());
     Some((base_url, token))
 }
@@ -244,7 +244,7 @@ fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -
 fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, String)> {
     let (base_env, default_base, key_envs) = openai_compatible_catalog_endpoint(provider)?;
     let token = key_envs.iter().find_map(|name| {
-        std::env::var(name)
+        hermes_core::runtime_env::var(name)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -339,32 +339,30 @@ where
     ) {
         return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
     }
-    let pinned =
-        if host.parse::<std::net::IpAddr>().is_ok() || base.pinned_localhost_port().is_some() {
-            if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
-                return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
-            }
-            Vec::new()
-        } else {
-            let port = base.port_or_known_default();
-            let lookup = lookup_host(host.to_string(), port);
-            let addrs =
-                match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await
-                {
-                    Ok(Ok(addrs)) => addrs,
-                    _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
-                };
-            if addrs.is_empty()
-                || addrs.iter().any(|addr| {
-                    hermes_tools::tools::url_safety::is_always_blocked_url(&format!(
-                        "http://{addr}"
-                    ))
-                })
-            {
-                return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
-            }
-            addrs
-        };
+    let pinned = if host.parse::<std::net::IpAddr>().is_ok()
+        || base.pinned_localhost_port().is_some()
+    {
+        if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        }
+        Vec::new()
+    } else {
+        let port = base.port_or_known_default();
+        let lookup = lookup_host(host.to_string(), port);
+        let addrs =
+            match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await {
+                Ok(Ok(addrs)) => addrs,
+                _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
+            };
+        if addrs.is_empty()
+            || addrs.iter().any(|addr| {
+                hermes_tools::tools::url_safety::is_always_blocked_url(&format!("http://{addr}"))
+            })
+        {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        }
+        addrs
+    };
     let endpoint =
         crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])?;
     Ok(endpoint.with_pinned_addrs(pinned))
@@ -599,7 +597,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
         return Some((creds.base_url, creds.api_key));
     }
     let auth_state = crate::auth::read_provider_auth_state("nous").ok().flatten();
-    let token = std::env::var("NOUS_API_KEY")
+    let token = hermes_core::runtime_env::var("NOUS_API_KEY")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| {
@@ -623,7 +621,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
             })
         })?;
 
-    let base_url = std::env::var("NOUS_INFERENCE_BASE_URL")
+    let base_url = hermes_core::runtime_env::var("NOUS_INFERENCE_BASE_URL")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| {

@@ -235,7 +235,7 @@ pub fn is_local_or_private_base_url(base_url: &str) -> bool {
 }
 
 fn non_empty_env(env_var: &str) -> Option<String> {
-    std::env::var(env_var)
+    hermes_core::runtime_env::var(env_var)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

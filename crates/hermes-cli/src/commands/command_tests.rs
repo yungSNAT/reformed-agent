@@ -57,6 +57,7 @@ mod tests {
                 None => std::env::remove_var("HERMES_TEST_CLIPBOARD_TEXT"),
             }
             for (key, value) in self.previous_runtime_env.drain(..) {
+                hermes_core::runtime_env::clear_override(key);
                 match value {
                     Some(v) => std::env::set_var(key, v),
                     None => std::env::remove_var(key),
@@ -86,6 +87,7 @@ mod tests {
 
     impl Drop for EnvVarGuard {
         fn drop(&mut self) {
+            hermes_core::runtime_env::clear_override(self.key);
             match self.previous.take() {
                 Some(value) => std::env::set_var(self.key, value),
                 None => std::env::remove_var(self.key),

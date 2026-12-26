@@ -44,6 +44,7 @@ mod tests {
     impl Drop for EnvSnapshot {
         fn drop(&mut self) {
             for (key, value) in &self.vars {
+                hermes_core::runtime_env::clear_override(key);
                 match value {
                     Some(value) => std::env::set_var(key, value),
                     None => std::env::remove_var(key),
@@ -455,10 +456,7 @@ mod tests {
             "HERMES_INFERENCE_PROVIDER",
             "HERMES_TUI_PROVIDER",
         ];
-        let saved_env: Vec<(&str, Option<String>)> = env_keys
-            .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
-            .collect();
+        let _snapshot = EnvSnapshot::capture(&env_keys);
 
         let tmp = tempfile::tempdir().unwrap();
         let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
@@ -484,13 +482,6 @@ mod tests {
             app.agent.config.session_id.as_deref(),
             Some(app.session_id.as_str())
         );
-
-        for (key, value) in saved_env {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
     }
 
     #[test]
@@ -502,10 +493,7 @@ mod tests {
             "HERMES_INFERENCE_PROVIDER",
             "HERMES_TUI_PROVIDER",
         ];
-        let saved_env: Vec<(&str, Option<String>)> = env_keys
-            .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
-            .collect();
+        let _snapshot = EnvSnapshot::capture(&env_keys);
 
         let tmp = tempfile::tempdir().unwrap();
         let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
@@ -529,7 +517,7 @@ mod tests {
             Some(old_model.to_string())
         );
         assert_eq!(
-            std::env::var("HERMES_MODEL").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_MODEL").ok().as_deref(),
             Some(old_model)
         );
 
@@ -547,24 +535,17 @@ mod tests {
             Some(old_model.to_string())
         );
         assert_eq!(
-            std::env::var("HERMES_MODEL").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_MODEL").ok().as_deref(),
             Some(old_model)
         );
         assert_eq!(
-            std::env::var("HERMES_INFERENCE_MODEL").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_INFERENCE_MODEL").ok().as_deref(),
             Some(old_model)
         );
         assert_eq!(
-            std::env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
             Some("anthropic")
         );
-
-        for (key, value) in saved_env {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
     }
 
     #[test]
@@ -576,10 +557,7 @@ mod tests {
             "HERMES_INFERENCE_PROVIDER",
             "HERMES_TUI_PROVIDER",
         ];
-        let saved_env: Vec<(&str, Option<String>)> = env_keys
-            .iter()
-            .map(|key| (*key, std::env::var(key).ok()))
-            .collect();
+        let _snapshot = EnvSnapshot::capture(&env_keys);
 
         let tmp = tempfile::tempdir().unwrap();
         let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
@@ -609,11 +587,11 @@ mod tests {
             Some("moa:default".to_string())
         );
         assert_eq!(
-            std::env::var("HERMES_MODEL").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_MODEL").ok().as_deref(),
             Some("moa:default")
         );
         assert_eq!(
-            std::env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
+            hermes_core::runtime_env::var("HERMES_INFERENCE_PROVIDER").ok().as_deref(),
             Some("moa")
         );
 
@@ -622,13 +600,6 @@ mod tests {
             .expect_err("unsupported preset should fail closed");
         assert!(err.to_string().contains("unsupported MoA preset"));
         assert_eq!(app.current_model, "moa:default");
-
-        for (key, value) in saved_env {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
     }
 
     #[tokio::test]
@@ -857,7 +828,7 @@ mod tests {
         let warning = runtime_auth_notice(&mut events);
         assert!(warning.contains("Qwen OAuth refresh skipped"));
         assert!(warning.contains("Qwen CLI credentials not found"));
-        assert!(std::env::var_os("HERMES_QWEN_OAUTH_API_KEY").is_none());
+        assert!(hermes_core::runtime_env::var_os("HERMES_QWEN_OAUTH_API_KEY").is_none());
 
         app.current_model = "openai:fixture".into();
         assert!(!app.force_auth_refresh_after_error().await);
@@ -977,10 +948,10 @@ mod tests {
                 .is_some_and(|notice| notice.contains("Qwen OAuth auto-refresh succeeded"))
         }));
         assert_eq!(
-            std::env::var("HERMES_QWEN_OAUTH_API_KEY").unwrap(),
+            hermes_core::runtime_env::var("HERMES_QWEN_OAUTH_API_KEY").unwrap(),
             REFRESHED
         );
-        assert_eq!(std::env::var("DASHSCOPE_API_KEY").unwrap(), REFRESHED);
+        assert_eq!(hermes_core::runtime_env::var("DASHSCOPE_API_KEY").unwrap(), REFRESHED);
 
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
@@ -989,13 +960,13 @@ mod tests {
 
         let aliases = ["HERMES_QWEN_OAUTH_API_KEY", "DASHSCOPE_API_KEY"];
         for alias in aliases {
-            std::env::remove_var(alias);
+            hermes_core::runtime_env::remove(alias);
         }
         app.refresh_runtime_provider_credentials_if_needed(false)
             .await;
 
         for alias in aliases {
-            assert_eq!(std::env::var(alias).unwrap(), REFRESHED);
+            assert_eq!(hermes_core::runtime_env::var(alias).unwrap(), REFRESHED);
         }
         server.verify().await;
     }
@@ -1122,7 +1093,7 @@ mod tests {
             "{warning}",
         );
         for name in credential_names {
-            assert_eq!(std::env::var(name).unwrap(), ORIGINAL);
+            assert_eq!(hermes_core::runtime_env::var(name).unwrap(), ORIGINAL);
         }
         let still_saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&auth_file).unwrap()).unwrap();
@@ -1142,8 +1113,8 @@ mod tests {
         assert!(saved["refresh"] == "fixture-next-renewal|fixture-project|fixture-managed-project");
 
         for name in credential_names {
-            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
-            std::env::remove_var(name);
+            assert_eq!(hermes_core::runtime_env::var(name).unwrap(), REFRESHED);
+            hermes_core::runtime_env::remove(name);
         }
         app.refresh_runtime_provider_credentials_if_needed(false)
             .await;
@@ -1152,16 +1123,16 @@ mod tests {
             "refreshed Gemini OAuth runtime credential",
         );
         for name in credential_names {
-            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+            assert_eq!(hermes_core::runtime_env::var(name).unwrap(), REFRESHED);
         }
         assert!(events.try_recv().is_err());
         for name in credential_names {
-            std::env::remove_var(name);
+            hermes_core::runtime_env::remove(name);
         }
         let verified = app.verify_runtime_auth(false).await.unwrap();
         assert!(verified.contains("state: updated"), "{verified}");
         for name in credential_names {
-            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+            assert_eq!(hermes_core::runtime_env::var(name).unwrap(), REFRESHED);
         }
         assert!(
             runtime_auth_notice(&mut events).contains("Gemini OAuth"),
@@ -1264,7 +1235,7 @@ mod tests {
             runtime_auth_notice(&mut events),
             "Nous auth auto-refresh succeeded; retrying request.",
         );
-        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
         assert!(saved.access_token == refreshed);
@@ -1272,7 +1243,7 @@ mod tests {
         assert!(events.try_recv().is_err());
 
         drop(app);
-        std::env::remove_var("NOUS_API_KEY");
+        hermes_core::runtime_env::remove("NOUS_API_KEY");
         let mut app = build_minimal_test_app_with_memory(home, false);
         app.current_model = "nous:fixture".into();
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
@@ -1282,17 +1253,17 @@ mod tests {
             runtime_auth_notice(&mut events),
             "Nous refresh busy; reused cached runtime credential and retrying request.",
         );
-        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
 
-        std::env::remove_var("NOUS_API_KEY");
+        hermes_core::runtime_env::remove("NOUS_API_KEY");
         app.refresh_runtime_provider_credentials_if_needed(true)
             .await;
         assert_eq!(
             runtime_auth_notice(&mut events),
             "Nous refresh busy; reused cached runtime credential",
         );
-        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
         assert!(events.try_recv().is_err());
         assert_eq!(app.current_model, "nous:fixture");
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
@@ -1312,7 +1283,7 @@ mod tests {
                 && warning.contains("invalid Nous refresh response"),
             "{warning}",
         );
-        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert_eq!(hermes_core::runtime_env::var("NOUS_API_KEY").unwrap(), refreshed);
         let still_saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
         assert!(still_saved.access_token == refreshed);
         assert!(still_saved.refresh_token.as_deref() == Some("fixture-next-renewal"));

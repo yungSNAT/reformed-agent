@@ -211,7 +211,11 @@ terminal:
         ),
         ("TERMINAL_DOCKER_IMAGE", "fixture-image"),
     ] {
-        assert_eq!(std::env::var(key).as_deref(), Ok(value), "{key}");
+        assert_eq!(
+            hermes_core::runtime_env::var(key).as_deref(),
+            Ok(value),
+            "{key}"
+        );
     }
 }
 

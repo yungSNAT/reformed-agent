@@ -8,7 +8,7 @@ fn route_learning_state_path_for_cli(cli: &Cli) -> PathBuf {
 }
 
 fn route_learning_ttl_secs() -> i64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_TTL_SECS")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_TTL_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|v| *v >= 0)
@@ -16,7 +16,7 @@ fn route_learning_ttl_secs() -> i64 {
 }
 
 fn route_learning_half_life_secs() -> i64 {
-    std::env::var("HERMES_SMART_ROUTING_LEARNING_HALF_LIFE_SECS")
+    hermes_core::runtime_env::var("HERMES_SMART_ROUTING_LEARNING_HALF_LIFE_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|v| *v >= 0)

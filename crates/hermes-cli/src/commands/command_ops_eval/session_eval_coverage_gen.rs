@@ -11,6 +11,7 @@ fn env_snapshot(keys: &[&str]) -> Vec<(String, Option<String>)> {
 
 fn env_restore(snapshot: Vec<(String, Option<String>)>) {
     for (k, v) in snapshot {
+        hermes_core::runtime_env::clear_override(&k);
         match v {
             Some(val) => std::env::set_var(&k, val),
             None => std::env::remove_var(&k),
@@ -105,15 +106,15 @@ fn apply_repo_review_budget_profile_relaxed_and_off() {
     ]);
 
     apply_repo_review_budget_profile(RepoReviewBudgetProfile::Relaxed);
-    let relaxed_profile = std::env::var(REPO_REVIEW_BUDGET_ENV_PROFILE).ok();
-    let relaxed_repeat = std::env::var(REPO_REVIEW_BUDGET_ENV_REPEAT_THRESHOLD).ok();
-    let relaxed_keep_low = std::env::var(REPO_REVIEW_BUDGET_ENV_KEEP_LOW_SIGNAL).ok();
-    let relaxed_min = std::env::var(REPO_REVIEW_BUDGET_ENV_MIN_SIGNAL_SCORE).ok();
+    let relaxed_profile = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_PROFILE).ok();
+    let relaxed_repeat = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_REPEAT_THRESHOLD).ok();
+    let relaxed_keep_low = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_KEEP_LOW_SIGNAL).ok();
+    let relaxed_min = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_MIN_SIGNAL_SCORE).ok();
 
     apply_repo_review_budget_profile(RepoReviewBudgetProfile::Off);
-    let off_profile = std::env::var(REPO_REVIEW_BUDGET_ENV_PROFILE).ok();
-    let off_repeat = std::env::var(REPO_REVIEW_BUDGET_ENV_REPEAT_THRESHOLD).ok();
-    let off_min = std::env::var(REPO_REVIEW_BUDGET_ENV_MIN_SIGNAL_SCORE).ok();
+    let off_profile = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_PROFILE).ok();
+    let off_repeat = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_REPEAT_THRESHOLD).ok();
+    let off_min = hermes_core::runtime_env::var(REPO_REVIEW_BUDGET_ENV_MIN_SIGNAL_SCORE).ok();
 
     env_restore(snapshot);
 

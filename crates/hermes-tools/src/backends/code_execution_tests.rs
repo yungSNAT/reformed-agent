@@ -83,6 +83,7 @@ fn openai_key_seen_by_model_code(canary: &str, setup: impl FnOnce()) -> String {
     let _force = EnvGuard::remove("_HERMES_FORCE_OPENAI_API_KEY");
     crate::tools::env_passthrough::clear_env_passthrough();
     let _pass = EnvGuard::remove("HERMES_SUBPROCESS_ENV_PASSTHROUGH");
+    hermes_core::runtime_env::clear_override("HERMES_SUBPROCESS_ENV_PASSTHROUGH");
     setup();
     let runtime = test_runtime();
     let raw = runtime

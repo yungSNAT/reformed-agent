@@ -40,7 +40,8 @@ pub(super) fn try_load(
     if let Ok(config) = &config {
         // Commands run where this variable says.
         let backend = serde_json::to_value(config.terminal.backend).unwrap();
-        let named = std::env::var("TERMINAL_ENV").unwrap_or_else(|_| "local".to_string());
+        let named =
+            hermes_core::runtime_env::var("TERMINAL_ENV").unwrap_or_else(|_| "local".to_string());
         assert_eq!(named, backend);
     }
     clear_env();

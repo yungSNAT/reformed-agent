@@ -24,7 +24,7 @@ fn expand_home_path(raw: &str) -> PathBuf {
 }
 
 fn env_var_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
+    hermes_core::runtime_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -69,11 +69,9 @@ fn parse_list_env(value: &str, split_colon: bool) -> Vec<String> {
 }
 
 fn set_env_if_missing(name: &str, value: String) {
-    if value.trim().is_empty() || env_var_nonempty(name).is_some() {
-        return;
+    if !value.trim().is_empty() {
+        hermes_core::runtime_env::set_if_blank(name, value);
     }
-    // SAFETY: configuration loading runs during CLI/gateway startup.
-    unsafe { std::env::set_var(name, value) };
 }
 
 fn bridge_terminal_config_to_env(terminal: &TerminalConfig) {
@@ -435,34 +433,34 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
     apply_web_env_overrides(&mut config.web);
     apply_display_env_overrides(&mut config.display);
 
-    if let Ok(v) = std::env::var("HERMES_MODEL") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_MODEL") {
         config.model = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_PERSONALITY") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_PERSONALITY") {
         config.personality = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_HOME") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_HOME") {
         config.home_dir = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_MAX_TURNS") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_MAX_TURNS") {
         if let Ok(n) = v.parse::<u32>() {
             config.max_turns = n;
         } else {
             tracing::warn!("HERMES_MAX_TURNS is not a valid u32: {v}");
         }
     }
-    if let Ok(v) = std::env::var("HERMES_SYSTEM_PROMPT") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_SYSTEM_PROMPT") {
         config.system_prompt = Some(v);
     }
     if let Some(v) = env_var_nonempty("HERMES_PREFILL_MESSAGES_FILE") {
         config.prefill_messages_file = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_KANBAN_DISPATCH_IN_GATEWAY") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_KANBAN_DISPATCH_IN_GATEWAY") {
         if let Some(parsed) = parse_bool_env("HERMES_KANBAN_DISPATCH_IN_GATEWAY", &v) {
             config.kanban.dispatch_in_gateway = parsed;
         }
     }
-    if let Ok(v) = std::env::var("HERMES_AGENT_API_MAX_RETRIES") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_AGENT_API_MAX_RETRIES") {
         if let Ok(parsed) = v.parse::<u32>() {
             config.agent.api_max_retries = Some(parsed);
         } else {
@@ -472,7 +470,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
     if env_truthy("HERMES_AGENT_SKIP_CONTEXT_FILES") || env_truthy("HERMES_IGNORE_RULES") {
         config.agent.skip_context_files = true;
     }
-    if let Ok(v) = std::env::var("HERMES_ALLOW_PRIVATE_URLS") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_ALLOW_PRIVATE_URLS") {
         let normalized = v.trim().to_ascii_lowercase();
         match normalized.as_str() {
             "1" | "true" | "yes" | "on" => config.security.allow_private_urls = true,
@@ -480,19 +478,19 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
             _ => tracing::warn!("HERMES_ALLOW_PRIVATE_URLS is not a valid bool-like value: {v}"),
         }
     }
-    if let Ok(v) = std::env::var("HERMES_PROXY_HTTP") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_PROXY_HTTP") {
         let proxy = config
             .proxy
             .get_or_insert_with(crate::config::ProxyConfig::default);
         proxy.http_proxy = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_PROXY_SOCKS") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_PROXY_SOCKS") {
         let proxy = config
             .proxy
             .get_or_insert_with(crate::config::ProxyConfig::default);
         proxy.socks_proxy = Some(v);
     }
-    if let Ok(v) = std::env::var("HERMES_LLM_API_KEY") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_LLM_API_KEY") {
         if !v.trim().is_empty() {
             for provider in config.llm_providers.values_mut() {
                 provider.api_key = Some(v.clone());
@@ -500,12 +498,12 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
             }
         }
     }
-    if let Ok(v) = std::env::var("HERMES_BUDGET_MAX_RESULT_CHARS") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_BUDGET_MAX_RESULT_CHARS") {
         if let Ok(n) = v.parse::<usize>() {
             config.budget.max_result_size_chars = n;
         }
     }
-    if let Ok(v) = std::env::var("HERMES_BUDGET_MAX_AGGREGATE_CHARS") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_BUDGET_MAX_AGGREGATE_CHARS") {
         if let Ok(n) = v.parse::<usize>() {
             config.budget.max_aggregate_chars = n;
         }
@@ -515,7 +513,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
     let openai_env = ["HERMES_OPENAI_API_KEY", "OPENAI_API_KEY"]
         .into_iter()
         .find_map(|env_var| {
-            std::env::var(env_var)
+            hermes_core::runtime_env::var(env_var)
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .map(|v| (env_var, v))
@@ -566,7 +564,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TEXT_GENERATION_WEBUI_API_KEY", "text-generation-webui"),
         ("TABBYAPI_API_KEY", "tabbyapi"),
     ] {
-        if let Ok(v) = std::env::var(env_var) {
+        if let Ok(v) = hermes_core::runtime_env::var(env_var) {
             let trimmed = v.trim();
             if trimmed.is_empty() {
                 continue;
@@ -606,7 +604,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TEXT_GENERATION_WEBUI_BASE_URL", "text-generation-webui"),
         ("TABBYAPI_BASE_URL", "tabbyapi"),
     ] {
-        if let Ok(v) = std::env::var(env_var) {
+        if let Ok(v) = hermes_core::runtime_env::var(env_var) {
             let trimmed = v.trim();
             if trimmed.is_empty() {
                 continue;
@@ -619,7 +617,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         }
     }
 
-    if let Ok(v) = std::env::var("HERMES_BASE_URL") {
+    if let Ok(v) = hermes_core::runtime_env::var("HERMES_BASE_URL") {
         if !v.trim().is_empty() {
             for provider in config.llm_providers.values_mut() {
                 provider.base_url = Some(v.clone());

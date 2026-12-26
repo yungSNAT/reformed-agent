@@ -121,7 +121,7 @@ fn task_depth_profiles_apply_runtime_budgets() {
     ] {
         apply_task_depth_profile(profile);
         for (key, value) in KEYS.into_iter().zip(expected) {
-            assert_eq!(std::env::var(key).unwrap(), value, "{key}");
+            assert_eq!(hermes_core::runtime_env::var(key).unwrap(), value, "{key}");
         }
         assert_eq!(current_task_depth_profile(), profile);
         assert_eq!(

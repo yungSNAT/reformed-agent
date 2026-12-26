@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use crate::memory_manager::{MemoryManager, MemoryProviderPlugin};
 
 fn preferred_provider_order() -> Vec<String> {
-    std::env::var("HERMES_MEMORY_PROVIDER_ORDER")
+    hermes_core::runtime_env::var("HERMES_MEMORY_PROVIDER_ORDER")
         .ok()
         .map(|raw| {
             raw.split(',')
@@ -216,6 +216,14 @@ mod tests {
         const CASE: &str = "HERMES_TEST_CONTEXTLATTICE_AUTO_REGISTRATION";
         if let Ok(case) = std::env::var(CASE) {
             let home = std::env::var("HERMES_HOME").unwrap();
+            if case == "runtime" {
+                hermes_core::runtime_env::set("HERMES_ENABLE_CONTEXTLATTICE", "true");
+                hermes_core::runtime_env::set("CONTEXTLATTICE_PROJECT", "carry-fixture");
+                hermes_core::runtime_env::set(
+                    "HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT",
+                    "checkpoint-fixture",
+                );
+            }
             let manager = build_initialized_memory_manager("carry-fixture", &home, 1).unwrap();
             let manager = manager.lock().unwrap();
             let providers: Vec<&str> = manager
@@ -226,7 +234,7 @@ mod tests {
                 .collect();
             let expected: &[&str] = match case.as_str() {
                 "disabled" => &["holographic"],
-                "enabled" => &["contextlattice", "holographic"],
+                "enabled" | "runtime" => &["contextlattice", "holographic"],
                 _ => &["holographic", "contextlattice"],
             };
             assert_eq!(providers, expected);
@@ -249,7 +257,7 @@ mod tests {
         let executable = std::env::current_exe().unwrap();
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::contextlattice_is_discovered_initialized_and_ordered");
-        for case in ["disabled", "enabled", "custom-order"] {
+        for case in ["disabled", "enabled", "runtime", "custom-order"] {
             let home = tempfile::tempdir().unwrap();
             let mut command = Command::new(&executable);
             command
@@ -266,7 +274,7 @@ mod tests {
             if let Some(system_root) = std::env::var_os("SystemRoot") {
                 command.env("SystemRoot", system_root);
             }
-            if case != "disabled" {
+            if matches!(case, "enabled" | "custom-order") {
                 command
                     .env("HERMES_ENABLE_CONTEXTLATTICE", "true")
                     .env("CONTEXTLATTICE_PROJECT", "carry-fixture")

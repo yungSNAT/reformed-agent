@@ -503,7 +503,7 @@ impl AgentLoop {
         if !config.code_index_enabled {
             return None;
         }
-        let workspace_root = std::env::var("TERMINAL_CWD")
+        let workspace_root = hermes_core::runtime_env::var("TERMINAL_CWD")
             .ok()
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())
@@ -578,7 +578,7 @@ impl AgentLoop {
 
     fn save_route_learning_state(&self, entries: &HashMap<String, RouteLearningStats>) {
         let path = route_learning_state_path(&self.config);
-        let parent = path.parent().expect("route learning path has parent");
+        let parent = path.parent().unwrap_or(std::path::Path::new("."));
         if let Err(err) = std::fs::create_dir_all(parent) {
             let parent_display = parent.display();
             tracing::warn!(

@@ -318,7 +318,7 @@ where
         .as_ref()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .and_then(|e| std::env::var(e).ok())
+        .and_then(|e| hermes_core::runtime_env::var(e).ok())
         .filter(|s| !s.trim().is_empty());
 
     match try_resolve_cheap_runtime(&cheap_cfg, explicit_key) {

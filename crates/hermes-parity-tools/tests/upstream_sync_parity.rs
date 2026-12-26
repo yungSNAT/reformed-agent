@@ -25,6 +25,10 @@ fn bin() -> &'static str {
 }
 
 const FAKE_CARGO: &str = r#"#!/usr/bin/env bash
+root="${0%/*}/.."
+FAKE_LOG="$root/calls.log"
+if [[ -f "$root/FAKE_CARGO_FAIL" ]]; then FAKE_CARGO_FAIL=$(<"$root/FAKE_CARGO_FAIL"); fi
+if [[ -f "$root/FAKE_DOC_EDIT" ]]; then FAKE_DOC_EDIT=1; fi
 printf 'cargo %s\n' "$*" >> "$FAKE_LOG"
 if [[ -n "${FAKE_CARGO_FAIL:-}" && "$*" == *"$FAKE_CARGO_FAIL"* ]]; then
   echo "fake cargo failing: $*"
@@ -42,6 +46,8 @@ echo "fake cargo note" >&2
 "#;
 
 const FAKE_GH: &str = r#"#!/usr/bin/env bash
+FAKE_LOG="${0%/*}/../calls.log"
+if [[ -f "${0%/*}/../FAKE_GH_FAIL" ]]; then FAKE_GH_FAIL=1; fi
 sub="$1 ${2:-}"
 {
   printf 'gh'
@@ -64,6 +70,10 @@ exit 0
 /// Real git, with the messages of the commands whose output the tools do not
 /// read sent to a side log, so the records do not depend on git's wording.
 const GIT_WRAPPER: &str = r#"#!/usr/bin/env bash
+REAL_GIT="${0%/*}/../sysbin/git"
+GIT_NOISE="${0%/*}/../git-noise.log"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
 case "$1" in
   rev-parse|remote|status|log|diff|rev-list|merge-base) exec "$REAL_GIT" "$@" ;;
 esac
@@ -148,6 +158,22 @@ impl Sandbox {
         self.root.join(rel).to_string_lossy().into_owned()
     }
 
+    // Child commands get an explicit allowlist. Keep the fake programs' controls
+    // beside their executables instead of adding test keys to that allowlist.
+    fn configure(&self, cmd: &mut Command, case: &Case) {
+        for &(key, ref value) in &case.env {
+            match key {
+                "FAKE_CARGO_FAIL" | "FAKE_DOC_EDIT" | "FAKE_GH_FAIL" | "GIT_FAIL_ON"
+                | "GIT_VANISH_ON" => {
+                    self.write(key, value);
+                }
+                _ => {
+                    cmd.env(key, value.replace("<ROOT>", &self.root.to_string_lossy()));
+                }
+            }
+        }
+    }
+
     fn command(&self, program: &str) -> Command {
         let mut cmd = Command::new(program);
         cmd.current_dir(self.root.join("repo"))
@@ -160,8 +186,6 @@ impl Sandbox {
             .env("TMPDIR", self.path("tmp"))
             .env("LC_ALL", "C")
             .env("FAKE_LOG", self.path("calls.log"))
-            .env("REAL_GIT", self.path("sysbin/git"))
-            .env("GIT_NOISE", self.path("git-noise.log"))
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
@@ -451,9 +475,7 @@ fn run(case: &Case) -> String {
     let mut cmd = sandbox.command(bin());
     cmd.arg(case.tool.subcommand());
     cmd.args(case.args.iter().map(|a| a.replace("<ROOT>", &root)));
-    for (k, v) in &case.env {
-        cmd.env(k, v.replace("<ROOT>", &root));
-    }
+    sandbox.configure(&mut cmd, case);
     let _lock = (case.name == "cron_lock_busy").then(|| {
         let dir = sandbox.root.join("home/.hermes/locks");
         fs::create_dir_all(&dir).expect("lock dir");
@@ -972,6 +994,8 @@ fn install_missing_cron_script() {
 /// git call cannot start, as when git is uninstalled during a run. `/bin/sh`,
 /// so it runs without `bash` on `PATH`.
 const FAULTY_GIT: &str = r#"#!/bin/sh
+if [ -f "${0%/*}/../GIT_FAIL_ON" ]; then read -r GIT_FAIL_ON < "${0%/*}/../GIT_FAIL_ON"; fi
+if [ -f "${0%/*}/../GIT_VANISH_ON" ]; then read -r GIT_VANISH_ON < "${0%/*}/../GIT_VANISH_ON"; fi
 if [ "$1 $2" = "${GIT_FAIL_ON:-}" ]; then exit 5; fi
 if [ "$1 $2" = "${GIT_VANISH_ON:-}" ]; then rm -f "$0"; fi
 exec "<REAL_GIT>" "$@"
@@ -1034,9 +1058,7 @@ fn outcome(case: Case) -> Outcome {
     let mut cmd = sandbox.command(bin());
     cmd.arg(case.tool.subcommand());
     cmd.args(case.args.iter().map(|a| a.replace("<ROOT>", &root)));
-    for (k, v) in &case.env {
-        cmd.env(k, v.replace("<ROOT>", &root));
-    }
+    sandbox.configure(&mut cmd, &case);
     outcome_of(sandbox, cmd)
 }
 

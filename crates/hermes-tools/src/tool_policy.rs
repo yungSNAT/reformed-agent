@@ -132,36 +132,36 @@ impl ToolPolicyEngine {
     }
 
     pub fn from_env() -> Self {
-        let preset = std::env::var("HERMES_TOOL_POLICY_PRESET")
+        let preset = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_PRESET")
             .ok()
             .as_deref()
             .and_then(ToolPolicyPreset::parse)
             .unwrap_or(ToolPolicyPreset::Relaxed);
         let mut policy = Self::from_preset(preset);
 
-        if let Ok(path) = std::env::var("HERMES_TOOL_POLICY_FILE") {
+        if let Ok(path) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_FILE") {
             if let Ok(from_file) = Self::from_file(path.trim()) {
                 policy.apply_layer(from_file);
             }
         }
-        if let Ok(mode) = std::env::var("HERMES_TOOL_POLICY_MODE") {
+        if let Ok(mode) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MODE") {
             policy.mode = ToolPolicyMode::parse(&mode);
         }
-        if let Ok(value) = std::env::var("HERMES_TOOL_POLICY_ALLOWLIST") {
+        if let Ok(value) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_ALLOWLIST") {
             policy.allowlist = parse_csv_set(&value);
         }
-        if let Ok(value) = std::env::var("HERMES_TOOL_POLICY_DENYLIST") {
+        if let Ok(value) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_DENYLIST") {
             policy.denylist = parse_csv_set(&value);
         }
-        if let Ok(value) = std::env::var("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS") {
+        if let Ok(value) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_DENY_PARAM_PATTERNS") {
             policy.deny_param_patterns = compile_patterns(&parse_csv_list(&value));
         }
-        if let Ok(value) = std::env::var("HERMES_TOOL_POLICY_MAX_PARAM_BYTES") {
+        if let Ok(value) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_MAX_PARAM_BYTES") {
             if let Some(max) = value.trim().parse::<usize>().ok().filter(|v| *v > 0) {
                 policy.max_param_bytes = max;
             }
         }
-        if let Ok(value) = std::env::var("HERMES_EXECUTION_SANDBOX_PROFILE") {
+        if let Ok(value) = hermes_core::runtime_env::var("HERMES_EXECUTION_SANDBOX_PROFILE") {
             if let Some(profile) = ExecutionSandboxProfile::parse(&value) {
                 policy.sandbox_profile = profile;
             }
@@ -629,7 +629,7 @@ fn sandbox_profile_violation(
 }
 
 pub fn default_tool_policy_counters_path() -> PathBuf {
-    if let Ok(path) = std::env::var("HERMES_TOOL_POLICY_COUNTERS_PATH") {
+    if let Ok(path) = hermes_core::runtime_env::var("HERMES_TOOL_POLICY_COUNTERS_PATH") {
         if !path.trim().is_empty() {
             return PathBuf::from(path);
         }
@@ -838,6 +838,52 @@ mod tests {
         ] {
             assert_eq!(command_field_from_params(&params).as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn home_dotenv_restricts_inherited_policy() {
+        const CHILD: &str = "REFORMED_TEST_POLICY_HOME";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::write(
+                home.path().join(".env"),
+                "HERMES_TOOL_POLICY_MODE=enforce\nHERMES_TOOL_POLICY_ALLOWLIST=read_file\n\
+                 HERMES_TOOL_POLICY_DENYLIST=terminal\nHERMES_TOOL_POLICY_MAX_PARAM_BYTES=123\n",
+            )
+            .unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "tool_policy::tests::home_dotenv_restricts_inherited_policy",
+            ])
+            .current_dir(home.path())
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HERMES_HOME", home.path())
+            .env("HERMES_MANAGED_DIR", home.path().join("managed"))
+            .env("HERMES_TOOL_POLICY_ALLOWLIST", "write_file");
+            if let Some(root) = std::env::var_os("SystemRoot") {
+                cmd.env("SystemRoot", root);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed")
+            );
+            return;
+        }
+        hermes_config::loader::load_dotenv();
+        let policy = ToolPolicyEngine::from_env();
+        let params = serde_json::json!({});
+        assert!(policy.evaluate("read_file", &params).allow);
+        let blocked = policy.evaluate("write_file", &params);
+        assert!(!blocked.allow);
+        assert_eq!(blocked.code.as_deref(), Some("tool_not_allowlisted"));
+        assert!(policy.denylist.contains("terminal"));
+        assert_eq!(policy.max_param_bytes, 123);
+        assert_eq!(
+            std::env::var("HERMES_TOOL_POLICY_ALLOWLIST").as_deref(),
+            Ok("write_file")
+        );
     }
 
     #[test]

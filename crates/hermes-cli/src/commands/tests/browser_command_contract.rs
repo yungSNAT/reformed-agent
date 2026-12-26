@@ -36,7 +36,7 @@ async fn browser_command_reports_the_configured_loopback_endpoint_and_probe_fail
         "{connected}"
     );
     assert!(connected.contains("Saved CHROME_CDP_URL"), "{connected}");
-    assert_eq!(std::env::var("CHROME_CDP_URL").unwrap(), browser.uri());
+    assert_eq!(hermes_core::runtime_env::var("CHROME_CDP_URL").unwrap(), browser.uri());
     let status = command_output(&mut app, "/browser", &[]).await;
     assert!(status.contains("Browser: Fixture browser/1.0"), "{status}");
 
@@ -72,7 +72,7 @@ async fn browser_command_reports_the_configured_loopback_endpoint_and_probe_fail
         disconnected.contains("Browser CDP override removed"),
         "{disconnected}"
     );
-    assert!(std::env::var_os("CHROME_CDP_URL").is_none());
+    assert!(hermes_core::runtime_env::var_os("CHROME_CDP_URL").is_none());
     let help = command_output(&mut app, "/browser", &["unknown"]).await;
     assert!(help.contains("Usage: /browser"), "{help}");
 }

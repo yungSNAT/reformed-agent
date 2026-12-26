@@ -121,8 +121,7 @@ pub fn set_user_config_value(
 
     if let Some(env_key) = env_key {
         save_env_key_value(&env_path, &env_key, value)?;
-        // SAFETY: config writes run on the foreground CLI path.
-        unsafe { std::env::set_var(&env_key, value) };
+        hermes_core::runtime_env::set(&env_key, value);
         result.env_path = Some(env_path);
         result.env_key = Some(env_key);
     }

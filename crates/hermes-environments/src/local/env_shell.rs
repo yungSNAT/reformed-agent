@@ -202,7 +202,9 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
         if path.is_absolute() {
             return Ok(path);
         }
-        if let Some(cwd) = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty()) {
+        if let Some(cwd) =
+            hermes_core::runtime_env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty())
+        {
             return Ok(PathBuf::from(cwd).join(path));
         }
         return Ok(path);
@@ -269,7 +271,7 @@ fn is_forceable_subprocess_env(target: &str) -> bool {
 }
 
 pub(crate) fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
-    let mut values = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
+    let mut values = hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
         .ok()
         .map(|raw| parse_subprocess_env_passthrough(&raw))
         .unwrap_or_default();
@@ -389,7 +391,7 @@ fn parse_shell_init_list(value: &str) -> Vec<String> {
 }
 
 fn bool_env_or_default(name: &str, default: bool) -> bool {
-    let Some(value) = std::env::var(name).ok() else {
+    let Some(value) = hermes_core::runtime_env::var(name).ok() else {
         return default;
     };
     match value.trim().to_ascii_lowercase().as_str() {
@@ -400,16 +402,16 @@ fn bool_env_or_default(name: &str, default: bool) -> bool {
 }
 
 fn terminal_config_from_env() -> (Vec<String>, bool, TerminalHomeMode, Vec<String>) {
-    let explicit = std::env::var("TERMINAL_SHELL_INIT_FILES")
+    let explicit = hermes_core::runtime_env::var("TERMINAL_SHELL_INIT_FILES")
         .ok()
         .map(|v| parse_shell_init_list(&v))
         .unwrap_or_default();
     let auto_source_bashrc = bool_env_or_default("TERMINAL_AUTO_SOURCE_BASHRC", true);
-    let home_mode = std::env::var("TERMINAL_HOME_MODE")
+    let home_mode = hermes_core::runtime_env::var("TERMINAL_HOME_MODE")
         .ok()
         .and_then(|v| TerminalHomeMode::from_env_name(&v))
         .unwrap_or_default();
-    let env_passthrough = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
+    let env_passthrough = hermes_core::runtime_env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
         .ok()
         .map(|v| parse_subprocess_env_passthrough(&v).into_iter().collect())
         .unwrap_or_default();
@@ -601,6 +603,12 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
             warn_withheld_by_pattern(&name);
         }
     }
+    let allowed: Vec<_> = passthrough
+        .iter()
+        .map(String::as_str)
+        .chain(["HERMES_HOME"])
+        .collect();
+    hermes_core::runtime_env::apply_to_command(cmd.as_std_mut(), &allowed);
     let forced_targets: Vec<String> = forced.iter().map(|(target, _)| target.clone()).collect();
     for (target, value) in forced {
         cmd.env(target, value);

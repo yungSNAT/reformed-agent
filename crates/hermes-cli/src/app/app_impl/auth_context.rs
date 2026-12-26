@@ -81,7 +81,7 @@ impl App {
             return;
         }
         let base = Self::contextlattice_orchestrator_url();
-        let topic = std::env::var("CONTEXTLATTICE_TOPIC_PATH")
+        let topic = hermes_core::runtime_env::var("CONTEXTLATTICE_TOPIC_PATH")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())

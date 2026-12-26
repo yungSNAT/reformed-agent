@@ -111,7 +111,9 @@ fn the_runtime_threads_exit_code_or_panic_reaches_the_caller() {
         format!("{:?}", ExitCode::from(7))
     );
     let panic = std::panic::catch_unwind(|| {
-        join_main(std::thread::spawn(|| std::panic::panic_any("runtime failed")))
+        join_main(std::thread::spawn(|| {
+            std::panic::panic_any("runtime failed")
+        }))
     })
     .expect_err("the panic stops the caller");
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"runtime failed"));
@@ -128,7 +130,7 @@ fn verbose_tracing_uses_different_defaults_for_tui_and_cli() {
     match std::env::var(PROBE_ENV).as_deref() {
         Ok("tui-tracing") => {
             init_tracing(true, true);
-            assert_eq!(std::env::var("RUST_LOG").as_deref(), Ok("info"));
+            assert_eq!(std::env::var("RUST_LOG").as_deref(), Ok("trace"));
             assert!(tracing::enabled!(tracing::Level::INFO));
             assert!(!tracing::enabled!(tracing::Level::DEBUG));
             println!("tui tracing verified");

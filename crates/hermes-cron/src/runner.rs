@@ -11,7 +11,6 @@
 //! runs the agent with a restricted tool set that excludes the cronjob tool.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
 use std::panic::{resume_unwind, AssertUnwindSafe};
@@ -99,25 +98,11 @@ struct ScriptRun {
     code: String,
 }
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<OsString>,
-}
+struct EnvVarGuard(#[allow(dead_code)] hermes_core::runtime_env::ScopedOverride);
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: &Path) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(previous) => std::env::set_var(self.key, previous),
-            None => std::env::remove_var(self.key),
-        }
+        Self(hermes_core::runtime_env::ScopedOverride::set(key, value))
     }
 }
 
@@ -1234,6 +1219,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::job::CronJob;
     use hermes_core::ToolError;
+    use std::ffi::OsString;
     use std::sync::Mutex;
 
     pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {

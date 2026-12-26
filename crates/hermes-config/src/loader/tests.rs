@@ -23,33 +23,31 @@ fn yaml_expansion_preserves_invalid_and_unclosed_references() {
 
 fn clear_terminal_env_bridge_vars() {
     for (_, env_key) in terminal_config_env_bridge_pairs() {
-        // SAFETY: tests serialize env mutation with ENV_LOCK.
-        unsafe { std::env::remove_var(env_key) };
+        remove_test_env(env_key);
     }
-    // SAFETY: tests serialize env mutation with ENV_LOCK.
-    unsafe { std::env::remove_var("TERMINAL_BACKEND") };
+    remove_test_env("TERMINAL_BACKEND");
 }
 
 fn clear_web_env_bridge_vars() {
     for (_, env_key) in web_config_env_bridge_pairs() {
-        // SAFETY: tests serialize env mutation with ENV_LOCK.
-        unsafe { std::env::remove_var(env_key) };
+        remove_test_env(env_key);
     }
 }
 
 fn clear_display_env_bridge_vars() {
     for (_, env_key) in display_config_env_bridge_pairs() {
-        // SAFETY: tests serialize env mutation with ENV_LOCK.
-        unsafe { std::env::remove_var(env_key) };
+        remove_test_env(env_key);
     }
 }
 
 fn remove_test_env(name: &str) {
+    hermes_core::runtime_env::clear_override(name);
     // SAFETY: tests serialize env mutation with ENV_LOCK.
     unsafe { std::env::remove_var(name) };
 }
 
 fn set_test_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
+    hermes_core::runtime_env::clear_override(name);
     // SAFETY: tests serialize env mutation with ENV_LOCK.
     unsafe { std::env::set_var(name, value) };
 }
