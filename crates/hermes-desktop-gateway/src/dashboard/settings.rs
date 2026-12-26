@@ -121,13 +121,10 @@ pub(super) fn managed_dir_has_settings(dir: &Path) -> bool {
     path_may_exist(&dir.join("config.yaml")) || path_may_exist(&dir.join(".env"))
 }
 
-/// Matches the loader's key normalisation (`hermes_config::loader::config_write::env_name_key`).
+/// Matches the loader's key normalisation (`hermes_config::loader::env_name_key`).
 fn canonical_env_key(key: &str) -> Option<&'static str> {
-    #[cfg(windows)]
-    let matches = |name: &&str| key.eq_ignore_ascii_case(name);
-    #[cfg(not(windows))]
-    let matches = |name: &&str| key == *name;
-    ENV_NAMES.into_iter().find(matches)
+    let normalized = hermes_config::loader::env_name_key(key);
+    ENV_NAMES.into_iter().find(|name| *name == normalized)
 }
 
 /// Extracts only [`ENV_NAMES`] from `.env` text. The last line for a name wins.

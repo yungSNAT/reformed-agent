@@ -530,6 +530,12 @@ async fn settings_restart_state_renders_each_case() {
     assert!(page
         .body
         .contains("The <code>.env</code> file was saved after the gateway started."));
+
+    set_mtime(&env, base);
+    let page = status_home(home.path(), running).await;
+    assert!(page
+        .body
+        .contains("No settings file has been saved since the gateway started."));
 }
 
 #[test]

@@ -48,7 +48,7 @@ reformed dashboard --no-open
 - The enabled platforms from `config.yaml`
 - 4 settings: the model, where terminal commands run, the usual time limit for a command and the most steps for 1 message
 
-Each setting shows its value and where it came from. The `.env` file in your home folder beats `config.yaml`, and `reformed config set` writes some settings to both. If you later edit only `config.yaml`, the old value in the `.env` file still wins.
+Each setting shows its value and where it came from. The `.env` file in your home folder beats `config.yaml`, and `reformed config set` writes some settings to both. If you later edit only `config.yaml`, the old value in the `.env` file still wins. For the terminal backend, `TERMINAL_ENV` overrides `config.yaml`, whilst `TERMINAL_BACKEND` only applies when `config.yaml` leaves the backend local.
 
 The page cannot see the environment and options that the gateway was started with. They can replace a value that the `.env` file does not set. A variable such as `TELEGRAM_BOT_TOKEN` can also turn a platform on. If the model still looks wrong, send `/status` in the chat. The gateway can also use a fallback model, if you set one and the first model's provider has no key.
 
