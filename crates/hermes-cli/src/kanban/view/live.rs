@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Interactive live-refresh event loop and pure key state machine.
 
 use std::io::{self, Stdout};

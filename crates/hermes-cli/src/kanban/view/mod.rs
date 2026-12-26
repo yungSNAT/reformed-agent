@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strictly read-only terminal Kanban board viewer (`reformed kanban view`).
 //!
 //! Reads Reformed Agent's JSON board store (`alpha/kanban/boards.json`) without

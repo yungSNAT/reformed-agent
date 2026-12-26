@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Deterministic `ratatui` board renderer shared by live TUI and `--once` snapshots.
 
 use std::fmt::Write as _;

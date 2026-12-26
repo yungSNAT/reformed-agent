@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strictly read-only loaders for Reformed Agent JSON stores and SQLite Kanban DBs.
 
 use std::fs::File;

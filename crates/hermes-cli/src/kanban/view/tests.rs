@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for the strictly read-only terminal Kanban board viewer.
 
 use std::path::Path;

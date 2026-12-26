@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Mutation-hardening unit tests for the Kanban terminal viewer.
 
 use std::path::Path;

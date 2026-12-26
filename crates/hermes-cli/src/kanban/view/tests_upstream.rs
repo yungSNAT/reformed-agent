@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Boards built from upstream's own schema: cell types, priority order, crash recovery
 //! and the rule that the viewer never writes to a board.
 

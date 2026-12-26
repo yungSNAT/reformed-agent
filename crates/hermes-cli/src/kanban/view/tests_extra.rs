@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Additional adversarial, mutant-killing and edge-case tests for `kanban::view`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

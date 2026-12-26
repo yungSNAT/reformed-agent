@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strictly read-only SQLite Kanban database discovery and snapshot queries.
 
 use std::collections::{BTreeSet, HashMap};
