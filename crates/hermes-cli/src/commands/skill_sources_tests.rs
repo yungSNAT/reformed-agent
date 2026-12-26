@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::{
     collect_local_skill_summaries, github_default_branch_with_base, github_repo_tree_with_base,
     resolve_registry_index, search_registry_index,

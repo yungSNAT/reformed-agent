@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub(crate) fn isolated_hermes(sandbox: &std::path::Path) -> tokio::process::Command {
     let managed = sandbox.join("managed");
     std::fs::create_dir_all(&managed).expect("empty managed configuration");

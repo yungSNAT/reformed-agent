@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-platform fake-engine subprocess tests verifying `launch` and `Supervisor` end-to-end.
 
 use std::ffi::OsString;

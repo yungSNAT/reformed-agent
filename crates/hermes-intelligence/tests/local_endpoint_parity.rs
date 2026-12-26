@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Parity contract tests for `is_local_endpoint` across local container,
 //! loopback, private, IPv6 and remote endpoint URLs.
 

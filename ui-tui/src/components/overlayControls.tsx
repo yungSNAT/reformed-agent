@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { Text, useInput } from '@hermes/ink'
 
 import type { Theme } from '../theme.js'

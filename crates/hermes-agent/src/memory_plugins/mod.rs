@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bundled memory provider plugins.
 //!
 //! Each module implements `MemoryProviderPlugin` for a specific external

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A forwarded message, or one from an inline bot, reaches the agent as text,
 //! whatever its text starts with.
 

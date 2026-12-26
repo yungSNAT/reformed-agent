@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::client::{
     extract_mcp_error_message, is_mcp_server_config_suspicious, write_mcp_image_cache_file,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn format_catalog_cache_badge(verified: bool, age_secs: Option<u64>) -> &'static str {
     if !verified {
         "cache-unverified"

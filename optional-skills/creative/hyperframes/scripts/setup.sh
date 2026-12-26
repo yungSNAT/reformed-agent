@@ -23,6 +23,7 @@
 set -euo pipefail
 
 MIN_NODE_MAJOR=22
+MIN_NODE_MINOR=12
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HYPERFRAMES_PREFIX="${HYPERFRAMES_PREFIX:-${HERMES_HOME:-$HOME/.hermes}/tools/hyperframes}"
 
@@ -43,8 +44,9 @@ fi
 
 node_version="$(node --version | sed 's/^v//')"
 node_major="$(echo "$node_version" | cut -d. -f1)"
-if [ "$node_major" -lt "$MIN_NODE_MAJOR" ]; then
-  red "✗ Node.js ${node_version} is too old. HyperFrames requires Node.js >= ${MIN_NODE_MAJOR}."
+node_minor="$(echo "$node_version" | cut -d. -f2)"
+if [ "$node_major" -lt "$MIN_NODE_MAJOR" ] || { [ "$node_major" -eq "$MIN_NODE_MAJOR" ] && [ "${node_minor:-0}" -lt "$MIN_NODE_MINOR" ]; }; then
+  red "✗ Node.js ${node_version} is too old. HyperFrames requires Node.js >= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0."
   echo "   Upgrade with 'nvm install ${MIN_NODE_MAJOR} && nvm use ${MIN_NODE_MAJOR}' or your package manager."
   exit 1
 fi
@@ -132,7 +134,7 @@ esac
 
 bold "==> Pre-caching chrome-headless-shell (for best render quality)"
 
-if ! npx --yes puppeteer browsers install chrome-headless-shell >/dev/null 2>&1; then
+if ! "$hyperframes_bin" browser ensure >/dev/null 2>&1; then
   yellow "⚠ Could not pre-install chrome-headless-shell."
   yellow "  Rendering will still work via screenshot-mode fallback (slower)."
   yellow "  If you hit HeadlessExperimental.beginFrame errors:"

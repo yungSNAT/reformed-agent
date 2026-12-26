@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Disk cache for the models.dev registry.
 //!
 //! Mirrors `_load_disk_cache` / `_save_disk_cache` in `agent/models_dev.py`

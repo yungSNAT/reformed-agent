@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `approval` request params and answers for the `access` (folder) and `network` (site) kinds.
 
 use hermes_desktop_gateway::approval::{

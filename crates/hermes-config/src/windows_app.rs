@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Output for a Windows program without a console of its own, such as the desktop app.
 
 use std::io;

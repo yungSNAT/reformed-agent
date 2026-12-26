@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Unified cache eviction for the four hot Ink module-level caches:
 //   - widthCache       (stringWidth.ts)
 //   - wrapCache        (wrap-text.ts)

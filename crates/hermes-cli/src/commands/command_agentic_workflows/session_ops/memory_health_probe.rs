@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Outcome of one ContextLattice health request, with the address already redacted.
 struct MemoryHealthProbe {
     base_url: String,

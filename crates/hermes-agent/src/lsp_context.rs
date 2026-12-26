@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! LSP-style context injection hooks.
 //!
 //! This module augments the conversation with diagnostics + symbol/reference

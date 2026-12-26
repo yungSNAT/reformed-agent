@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Records each prompt and answers "done", after first asking for
 /// `first_calls` when set.
 #[derive(Default)]

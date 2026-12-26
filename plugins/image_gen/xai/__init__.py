@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """xAI image generation backend.
 
 Exposes xAI's ``grok-imagine-image`` model as an

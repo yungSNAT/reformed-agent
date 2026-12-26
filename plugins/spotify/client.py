@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Thin Spotify Web API helper used by Hermes native tools."""
 
 from __future__ import annotations

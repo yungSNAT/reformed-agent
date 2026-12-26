@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use crate::platforms::telegram::{TelegramAdapter, TelegramConfig, TelegramMessage};
 
 fn adapter_with_mention_patterns(patterns: &[&str]) -> TelegramAdapter {

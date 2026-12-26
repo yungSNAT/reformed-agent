@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Recorded-fixture unit and HTTP tests for the Meta WhatsApp Cloud API adapter.
 //!
 //! Explicitly not live-tested against Meta's live WhatsApp Cloud API.

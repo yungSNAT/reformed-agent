@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Crash-safe external write receipt journal and post-restart reconciliation.
 //!
 //! Records every side-effecting external write intent (`InFlight`) durably

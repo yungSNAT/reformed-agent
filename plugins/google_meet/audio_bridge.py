@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Virtual audio bridge for feeding generated speech into Chrome's mic.
 
 v2 module. Provisions a platform-specific virtual audio device so the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Lossless MCP tool selection for direct tool-list planning.
 //!
 //! Instead of truncating tool descriptions or schemas (which drops trailing

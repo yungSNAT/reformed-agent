@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Markdown to plain IRC text, leaving code untouched.
 
 use std::sync::OnceLock;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn discover_setup_env_sources() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit and subprocess tests for durable prompt-store readiness acknowledgement (`durable.rs`
 //! and `Supervisor` gating `EngineState::Running` on database recovery + lock ownership).
 

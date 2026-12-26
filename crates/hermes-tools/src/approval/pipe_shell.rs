@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Remote content piped into a shell, or sourced through process
 //! substitution (upstream hermes-agent#87362).
 //!

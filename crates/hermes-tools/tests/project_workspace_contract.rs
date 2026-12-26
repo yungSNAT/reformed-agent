@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_core::ToolHandler;
 use hermes_tools::{ProjectFactsHandler, ProjectTreeHandler};
 use serde_json::{json, Value};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Trusted terminal OSC 7501/7577 formatting, untrusted OSC stripping,
 //! cron presentation/thread continuity policies and update `--force` invariants (`V1-3C`).
 

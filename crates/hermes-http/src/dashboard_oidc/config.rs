@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Environment configuration and redacted status/Debug formatting for dashboard OIDC.
 
 use std::collections::HashSet;

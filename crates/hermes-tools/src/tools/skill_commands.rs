@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill slash-command support.
 //!
 //! Skills can declare `/command` handlers in their frontmatter. This module

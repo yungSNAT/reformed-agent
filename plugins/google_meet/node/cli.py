@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """`hermes meet node ...` subcommand tree.
 
 Wired into the existing ``hermes meet`` parser by the plugin's top-level

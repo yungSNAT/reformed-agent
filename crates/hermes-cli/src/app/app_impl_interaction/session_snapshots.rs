@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl App {
     /// Append a UI-only message anchored to the current conversation size.
     pub fn push_ui_message(&mut self, message: hermes_core::Message) {
