@@ -58,7 +58,7 @@ jobs:
           def engine_source(path):
               parts = path.split("/", 3)
               return (len(parts) == 4 and parts[0] == "crates" and parts[1] not in local
-                      and parts[2] == "src" and parts[3].endswith(".rs"))
+                      and parts[2] in ("src", "tests") and parts[3].endswith(".rs"))
           known = local == {"reformed-desktop-tauri", "hermes-config", "hermes-core"}
           sys.exit(0 if known and all(map(engine_source, sys.stdin.read().splitlines())) else 1)
           ' <<< "$files"; then

@@ -49,6 +49,10 @@ engine=crates/hermes-tools/src/backends/file.rs
 check unrelated desktop=false,release=false ''
 check engine "$tests" "$engine"
 check parity "$tests" $'crates/hermes-parity-tools/src/upstream_queue.rs\ncrates/hermes-parity-tools/src/upstream_queue_coverage_gen.rs'
+check cli_tests "$tests" "crates/hermes-cli/tests/e2e_kanban.rs"
+check core_tests "$all" "crates/hermes-core/tests/core_test.rs"
+check config_tests "$all" "crates/hermes-config/tests/config_test.rs"
+check cli_fixture "$all" "crates/hermes-cli/tests/fixtures/sample.json"
 check mixed "$all" "$engine"$'\ndesktop/src/main.rs'
 check push "$all" "$engine" push
 check manual "$all" "$engine" workflow_dispatch
