@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Official docs snapshot pricing catalog backed by a process-wide `LazyLock`.
 
 use std::collections::HashMap;

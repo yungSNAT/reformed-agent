@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 fn picker_item(label: &str, detail: &str, value: &str) -> PickerItem {

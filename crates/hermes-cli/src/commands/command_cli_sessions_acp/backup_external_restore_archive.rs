@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RestoreLimits {
     pub(super) max_entries: usize,

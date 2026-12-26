@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! V4A patches for the `patch` tool: which shape a call carries, the write
 //! guard every named path meets, and an all-or-nothing local apply.
 
@@ -10,6 +13,7 @@ use serde_json::{json, Value};
 
 mod plan;
 
+use super::line_endings::LfView;
 use super::LocalPatchBackend;
 use crate::credential_guard::{local_write_path, CredentialGuard};
 use crate::tools::file::{file_edit_lock, PatchBackend};
@@ -447,15 +451,18 @@ fn apply_hunks(path: &str, current: &str, hunks: &[Hunk]) -> Result<String, Stri
         if search == replace {
             continue;
         }
-        let exact = text.matches(search.as_str()).count();
-        if exact > 1 {
-            return Err(fail(&format!(
-                "matches {exact} places; add context lines to make it unique"
-            )));
-        }
-        match LocalPatchBackend::fuzzy_find(&text, &search) {
-            Some(found) => text.replace_range(found.start..found.end, &replace),
-            None if !already_applied(&text, &search, &replace) => return Err(fail("not found")),
+        let view = LfView::new(&text);
+        match LocalPatchBackend::fuzzy_find(view.text(), &search) {
+            Some(found) if found.count > 1 => {
+                return Err(fail(&format!(
+                    "matches {} places; add context lines to make it unique",
+                    found.count
+                )));
+            }
+            Some(found) => text = view.replace(&[(found.start, found.end)], &replace),
+            None if !already_applied(view.text(), &search, &replace) => {
+                return Err(fail("not found"))
+            }
             None => {}
         }
     }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Home Assistant REST API + WebSocket adapter.
 //!
 //! Inbound: subscribes to `state_changed` events on the WebSocket API, keeps

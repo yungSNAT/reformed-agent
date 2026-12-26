@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Home Assistant tools: list entities, get state, list services, call service
 
 use async_trait::async_trait;

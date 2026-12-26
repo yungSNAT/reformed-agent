@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native dashboard OpenID Connect auth.
 //!
 //! This is intentionally scoped to dashboard/API-server auth and keeps machine

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """
 Monitor a running video-production kanban. Polls `hermes kanban list` and
 `events` for a tenant and surfaces issues (stuck tasks, missing heartbeats,

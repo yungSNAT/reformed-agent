@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Discord Gateway payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GatewayPayload {

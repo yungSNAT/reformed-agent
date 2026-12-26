@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn handle_stop_run(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     runtime: &ApiServerRuntime,

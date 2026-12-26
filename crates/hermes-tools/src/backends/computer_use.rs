@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `cua-driver` MCP backend for the Rust `computer_use` tool.
 
 use async_trait::async_trait;

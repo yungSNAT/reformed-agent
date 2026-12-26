@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { randomInt } from 'node:crypto'
 
 import { Box, type ScrollBoxHandle, Text } from '@hermes/ink'

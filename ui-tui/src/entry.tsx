@@ -1,4 +1,7 @@
 #!/usr/bin/env -S node --max-old-space-size=8192 --expose-gc
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Must be first import. If the user explicitly opts into truecolor, this
 // nudges chalk / supports-color before either package is initialized.
 import './lib/forceTruecolor.js'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::HashSet;
 use std::fs::{self, File, FileTimes};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};

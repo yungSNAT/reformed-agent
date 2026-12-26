@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict RFC 3986 / WHATWG URL host and path-segment endpoint classification.
 //!
 //! Replaces substring `.contains(...)` checks so spoofed paths, lookalike

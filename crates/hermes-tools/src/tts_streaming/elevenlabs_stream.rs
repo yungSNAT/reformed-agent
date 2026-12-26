@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! ElevenLabs streaming synthesis.
 //!
 //! Python's `stream_tts_to_speaker` uses the ElevenLabs SDK

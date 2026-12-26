@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway adapter conformance suite for the pure-Rust Google Chat adapter.
 //!
 //! Verified on recorded fixtures only (not live-tested against live Google Chat APIs).

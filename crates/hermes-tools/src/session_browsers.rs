@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! One browser per gateway chat session.
 //!
 //! The gateway registers the builtin tools once for every chat. Each turn

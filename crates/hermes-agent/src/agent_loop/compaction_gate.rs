@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Automatic compaction past the 80% threshold, gated by the refill watch.
 
 use std::sync::{MutexGuard, PoisonError};

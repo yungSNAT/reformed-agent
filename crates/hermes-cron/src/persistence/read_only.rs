@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Reading the job files for display. The scheduler's own load creates the folder and changes its
 //! permissions, and 1 broken file fails it whole. This read writes nothing, takes no lock, names
 //! the broken files and has limits.

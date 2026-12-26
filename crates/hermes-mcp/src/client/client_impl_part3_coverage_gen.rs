@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn modern_http_keepalive_is_silent_and_resource_reads_add_metadata() {
     let result = json!({"resultType": "complete", "contents": []});
@@ -88,7 +91,7 @@ async fn modern_stdio_failed_cancel_aborts_session_and_does_not_replay_request()
     assert_detached(&client);
 
     assert!(matches!(
-        client.recover_modern_stdio().await,
+        client.recover_stdio().await,
         Err(McpError::Config(_))
     ));
     assert!(client.modern_stdio);

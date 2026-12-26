@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! One-true-harness cockpit snapshots.
 //!
 //! This tool intentionally composes existing Hermes surfaces instead of

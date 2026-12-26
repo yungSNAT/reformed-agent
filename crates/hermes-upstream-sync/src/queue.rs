@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Durable local SQLite queue for the webhook listener and worker.
 
 use std::path::{Path, PathBuf};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     /// Records the tool names each request offers the model; each request
     /// reports `cost_usd` when set.
     #[derive(Default)]

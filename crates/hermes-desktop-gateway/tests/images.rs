@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `image.attach` (an image named by a path on the gateway's host, as the terminal UI and a
 //! local desktop send it) and `image.detach` (a removed attachment chip). The model is a
 //! scripted OpenAI-compatible endpoint that keeps each request body.

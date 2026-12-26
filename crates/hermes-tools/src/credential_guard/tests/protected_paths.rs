@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn write_deny_matches_upstream_sensitive_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");

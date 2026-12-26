@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MCP behaviour hints for the built-in tools, which `reformed mcp serve`
 //! lists with each tool. They tell a host which tools only read, which change
 //! or delete things and which reach outside the machine. They are hints, not

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `ManagedToolGatewayConfig` and per-vendor URL building, ported from
 //! `tools/managed_tool_gateway.py`.
 //!

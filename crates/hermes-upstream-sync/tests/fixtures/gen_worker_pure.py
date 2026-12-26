@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Rebuild worker-pure.json: each case's `expected` is what
 scripts/upstream_webhook_sync.py returns for the case's `args` in
 worker-pure.inputs.json (a call the script raises on gets none).

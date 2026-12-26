@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `shell.exec`, `cli.exec` and `complete.path` act on the host, so only a connection holding
 //! the host-input capability reaches them: one that local mode's ticket opened. A token
 //! connection is refused before any parameter is read, whoever presents the token: a desktop

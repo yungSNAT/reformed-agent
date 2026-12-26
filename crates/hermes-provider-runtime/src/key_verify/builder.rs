@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Isolated provider construction for explicit API-key verification.
 
 use std::sync::Arc;

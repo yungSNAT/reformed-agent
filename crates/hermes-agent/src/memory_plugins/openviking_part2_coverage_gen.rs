@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn sync_turn_falls_back_when_server_errors() {
     let server = start_server(500, "{}");
@@ -39,11 +42,14 @@ fn on_session_end_commits_and_resets_turn_count() {
 #[test]
 fn on_session_end_keeps_turn_count_on_commit_failure() {
     let server = start_server(500, "{}");
-    let mut st = make_state(&server.endpoint, "s-end");
-    st.turn_count = 2;
-    let plugin = plugin_with_state(st);
-    plugin.on_session_end(&[]);
-    assert_eq!(turn_count(&plugin), 2);
+    let (unreachable, _reserved) = unreachable_endpoint();
+    for endpoint in [&server.endpoint, &unreachable] {
+        let mut st = make_state(endpoint, "s-end");
+        st.turn_count = 2;
+        let plugin = plugin_with_state(st);
+        plugin.on_session_end(&[]);
+        assert_eq!(turn_count(&plugin), 2);
+    }
 }
 
 #[test]

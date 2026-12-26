@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("gateway_state/session.rs");
 include!("gateway_state/message_models.rs");
 include!("gateway_state/adapter_struct.rs");

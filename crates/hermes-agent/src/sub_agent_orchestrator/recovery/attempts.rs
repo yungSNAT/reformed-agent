@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded recovery attempt tracking and symlink-safe marker persistence.
 
 use std::fs::{self, File, Metadata, OpenOptions};

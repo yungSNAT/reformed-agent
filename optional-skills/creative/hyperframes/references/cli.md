@@ -151,9 +151,9 @@ Run this **first** when a render fails. See `troubleshooting.md` for interpretin
 ## browser
 
 ```bash
-npx hyperframes browser --install      # install the bundled chrome-headless-shell
-npx hyperframes browser --path         # print the resolved browser binary path
-npx hyperframes browser --clean        # clear the bundled browser cache
+npx hyperframes browser ensure         # install the bundled chrome-headless-shell
+npx hyperframes browser path           # print the resolved browser binary path
+npx hyperframes browser clear          # clear the bundled browser cache
 ```
 
 ## info

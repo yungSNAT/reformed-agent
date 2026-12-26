@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cron scheduler engine.
 //!
 //! The `CronScheduler` manages the lifecycle of cron jobs: creation, listing,
@@ -529,7 +532,8 @@ impl CronScheduler {
                 }
                 None => {
                     if !rescheduled && completed.status == JobStatus::Active {
-                        completed.mark_failed();
+                        completed.mark_run_failed(scheduled_at);
+                        completed.last_output = None;
                     }
                 }
             }
@@ -1671,6 +1675,7 @@ mod tests {
             .await
             .expect("job still exists");
         assert_eq!(paused_after_fail.status, JobStatus::Paused);
+        assert_eq!(paused_after_fail.run_count, 0);
         let persisted_failed = FileJobPersistence::with_dir(fail_dir.path().to_path_buf())
             .load_jobs()
             .await

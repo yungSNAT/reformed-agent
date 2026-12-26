@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! ContextLattice memory provider plugin.
 //!
 //! Native integration with a ContextLattice orchestrator service using

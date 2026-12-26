@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded per-PTY output ring buffer, ownership identity and typed errors for PR M4.
 
 use std::collections::{HashMap, HashSet, VecDeque};

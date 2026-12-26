@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Crash-durable journal & checkpoint-index persistence, OS-backed exclusive session locking
 //! and ownership validation.
 //!

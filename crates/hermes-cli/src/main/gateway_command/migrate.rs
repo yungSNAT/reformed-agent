@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// `reformed gateway migrate --multiplex [--dry-run] [--json]` for this home: the read-only plan
 /// for serving every profile from the default profile's gateway.
 fn run_gateway_migrate_here(args: &GatewayArgs) -> ExitCode {

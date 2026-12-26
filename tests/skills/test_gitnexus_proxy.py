@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """The gitnexus-explorer proxy serves only its dist folder, on loopback only.
 
 Starts the skill's ``scripts/proxy.mjs``, and the copy its SKILL.md tells the

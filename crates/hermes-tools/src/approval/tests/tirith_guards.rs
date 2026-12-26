@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_combined_guards_container_backends_skip_all_checks() {
     for environment in ["docker", "singularity", "modal", "daytona"] {

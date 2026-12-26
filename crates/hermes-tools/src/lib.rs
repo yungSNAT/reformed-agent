@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-tools
 //!
 //! Tool registry, toolset system, and tool implementations for Hermes Agent.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn now_rfc3339() -> String {
     hermes_core::time::now_rfc3339()
 }

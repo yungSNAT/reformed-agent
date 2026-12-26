@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import {
   HISTORY_RENDER_MAX_CHARS,
   HISTORY_RENDER_MAX_LINES,

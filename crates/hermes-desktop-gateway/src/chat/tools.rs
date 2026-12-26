@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tools in desktop turns: each turn is offered the gateway's built-in tools for the `desktop`
 //! platform's toolsets that are in [`OFFERED`], with a terminal bound to this session's command
 //! approvals, and reports each call with `tool.start` and `tool.complete`.

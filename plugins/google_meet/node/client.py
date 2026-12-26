@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Gateway-side RPC client for a remote meet node.
 
 Each call opens a short-lived synchronous WebSocket to the node, sends

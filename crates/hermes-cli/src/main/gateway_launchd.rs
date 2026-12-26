@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // The gateway service's launchd labels and plist paths (macOS).
 
 #[cfg(any(target_os = "macos", test))]

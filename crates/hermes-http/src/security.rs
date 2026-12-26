@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Optional Bearer API key, IP allowlist, and per-IP rate limiting for `hermes-http`.
 //!
 //! Environment:

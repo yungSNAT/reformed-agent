@@ -244,6 +244,8 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-par
 
 本项目以 MIT 许可证发布。见 [LICENSE](./LICENSE)、[NOTICE](./NOTICE) 和 [UPSTREAM_ATTRIBUTION.md](./UPSTREAM_ATTRIBUTION.md)。
 
+依据 MIT 许可证，软件的所有副本或实质性部分都须包含 [LICENSE](./LICENSE) 中的版权声明和许可声明。复用文件时，请查阅适用的单独许可证。建议保留源码文件头和 [NOTICE](./NOTICE) 中的上游署名，方便读者追溯原作者。
+
 ---
 
 <p align="center"><sub>Post tenebras lux.<br>作者：<a href="https://github.com/yungSNAT">yungSNAT</a>。<i>Ad gloriam eius, non meam.</i></sub></p>
