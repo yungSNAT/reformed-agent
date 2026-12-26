@@ -109,7 +109,7 @@ impl TelegramAdapter {
         let mut slot = self
             .media_cache
             .lock()
-            .expect("telegram media cache mutex poisoned");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((dir, cache)) = slot.as_ref() {
             if *dir == self.media_cache_dir {
                 return Ok(Arc::clone(cache));
