@@ -27,8 +27,6 @@ const MAX_TOOL_NAME_BYTES: usize = 64;
 const MAX_TOOL_CONTEXT_BYTES: usize = 800;
 const MAX_TOOL_RESULT_BYTES: usize = 1600;
 const MAX_STATUS_BYTES: usize = 200;
-/// What the agent streams before it sends a part of its reply again from the start.
-const RECONNECT_NOTICE: &str = "[connection dropped mid tool-call; reconnecting...]";
 
 /// Summary row for one stored session returned by `session.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,8 +477,7 @@ fn on_status(note: &GatewayNotification) -> Option<StreamEvent> {
 /// Whether the text streamed for a reply can stand as the whole reply. The gateway completes a
 /// reply with `last_part`, which leaves out what the model wrote before its last tool call.
 fn holds_whole_reply(streamed: &str, last_part: &str) -> bool {
-    let tail = last_part.trim();
-    streamed.trim_end().ends_with(tail) && !streamed.contains(RECONNECT_NOTICE)
+    streamed.trim_end().ends_with(last_part.trim())
 }
 
 /// Whether the result of a finished tool call says that the tool failed, for a gateway that does

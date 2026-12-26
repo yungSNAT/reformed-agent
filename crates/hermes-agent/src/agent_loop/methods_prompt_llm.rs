@@ -1181,6 +1181,7 @@ impl AgentLoop {
             let mut tool_calls: Vec<ToolCall> = Vec::new();
             let mut last_usage: Option<UsageStats> = None;
             let mut finish_reason: Option<String> = None;
+            let mut usage_lost = false;
             let mut deltas_were_sent = false;
             // Any chunk, thinking and tool-call deltas included, may already
             // have reached the caller: after one, a 401 is not replayed.
@@ -1272,6 +1273,7 @@ impl AgentLoop {
                         if dropped && finish_reason.as_deref().is_some_and(|r| !r.is_empty()) {
                             // The reply is whole. Another request would only be charged again.
                             tracing::warn!("connection dropped after the reply ended: {err}");
+                            usage_lost = last_usage.is_none();
                             break;
                         }
                         // No call of this reply has started: calls run only once a reply is whole.
@@ -1442,11 +1444,15 @@ impl AgentLoop {
                 last_usage.as_ref(),
                 sent_at,
             );
-            let cost = last_usage
-                .as_ref()
-                .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
-                .unwrap_or(0.0);
-            reservation.settle(cost)?;
+            if usage_lost {
+                reservation.settle_estimate()?;
+            } else {
+                let cost = last_usage
+                    .as_ref()
+                    .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
+                    .unwrap_or(0.0);
+                reservation.settle(cost)?;
+            }
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,

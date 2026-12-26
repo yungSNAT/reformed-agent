@@ -42,6 +42,28 @@ test("a background completion refreshes recovery and the list without changing a
   assert.equal(get("chat-input").value, "new draft");
 });
 
+test("a notice about the connection leaves the badge once the reply goes on", async (t) => {
+  const { emit, get } = await openDesktop(t, { list_sessions: list });
+  attach(emit);
+  const badge = () => get("chat-stream-badge").textContent;
+  const notice = "Connection dropped part-way through the reply; starting it again (attempt 2/3)";
+  const next = [
+    event("tool_call", { tool_id: "t1", name: "todo", context: "", state: "running", result: "" }),
+    event("message_delta", { delta: "Go" }),
+  ];
+  emit(stream, event("message_start"));
+  for (const goesOn of next) {
+    emit(stream, event("status", { text: notice }));
+    assert.equal(badge(), notice);
+    emit(stream, goesOn);
+    assert.equal(badge(), "Replying");
+  }
+  // A call that is closed after the reply has ended does not start a new one.
+  emit(stream, completed());
+  emit(stream, { ...next[0], state: "failed", result: "stopped" });
+  assert.equal(badge(), "Connected");
+});
+
 test("a late recovery read cannot restore a dismissed notice", async (t) => {
   const delayed = Promise.withResolvers();
   let stale = false;

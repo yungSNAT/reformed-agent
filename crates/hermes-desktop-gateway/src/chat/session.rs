@@ -504,6 +504,19 @@ impl LiveSession {
         self.hub().streamed.clone()
     }
 
+    /// Removes the last `chars` characters from the running reply's text.
+    pub(super) fn withdraw_text(&self, chars: u64) {
+        let mut hub = self.hub();
+        for _ in 0..chars {
+            hub.streamed.pop();
+        }
+    }
+
+    /// Adds `text` to the running reply without sending it.
+    pub(super) fn add_unsent_text(&self, text: &str) {
+        self.hub().streamed.push_str(text);
+    }
+
     pub(super) fn resume_status(
         &self,
         session_id: &str,

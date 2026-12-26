@@ -1228,11 +1228,13 @@ function applyMessageStreamEvent(event, options = {}) {
       } else if (starts && !known && (target.toolCalls?.length ?? 0) < MAX_TOOL_CALLS) {
         target.toolCalls = [...(target.toolCalls ?? []), { ...event }];
       }
+      // The reply went on, so a notice about the connection is over.
+      updateStreamingControls(appState.streaming);
       renderTranscript();
       break;
     }
     case "status": {
-      // The next text or the end of the reply writes over it.
+      // The next text, tool call or the end of the reply writes over it.
       setBadge(document.getElementById("chat-stream-badge"), event.text, "badge-external");
       break;
     }

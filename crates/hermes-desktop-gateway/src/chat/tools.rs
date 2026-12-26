@@ -266,8 +266,8 @@ fn callbacks(turn: &Turn, session: &Arc<LiveSession>, unfinished: &Unfinished) -
     let (end_turn, end_session) = (unslotted(turn), Arc::clone(session));
     let (status_turn, status_session) = (unslotted(turn), Arc::clone(session));
     AgentCallbacks {
-        // `message.complete` carries the finished reply, which replaces a preview it does not end.
-        streamed_text: hermes_agent::StreamedText::RepeatedAtEnd,
+        // `DeltaSink` takes a dropped reply back from the text that a failed turn saves.
+        streamed_text: hermes_agent::StreamedText::CanWithdraw,
         status_callback: Some(Arc::new(move |kind: &str, text: &str| {
             if kind != hermes_agent::CONNECTION_STATUS {
                 return;

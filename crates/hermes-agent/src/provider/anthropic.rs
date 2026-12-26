@@ -958,6 +958,7 @@ impl LlmProvider for AnthropicProvider {
             let mut current_tool_index: u32 = 0;
             // The prompt's counts, which `message_start` carries.
             let mut start_usage = UsageStats::default();
+            let mut calls = StreamedCalls::default();
 
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
@@ -997,7 +998,7 @@ impl LlmProvider for AnthropicProvider {
                             let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
                             let idx = json.get("index").and_then(|i| i.as_u64()).unwrap_or(current_tool_index as u64) as u32;
                             current_tool_index = idx;
-                            yield Ok(StreamChunk {
+                            let chunk = StreamChunk {
                                 delta: Some(StreamDelta {
                                     content: None,
                                     tool_calls: Some(vec![ToolCallDelta {
@@ -1012,7 +1013,9 @@ impl LlmProvider for AnthropicProvider {
                                 }),
                                 finish_reason: None,
                                 usage: None,
-                            });
+                            };
+                            calls.note(&chunk);
+                            yield Ok(chunk);
                         }
                     }
                     "content_block_delta" => {
@@ -1033,7 +1036,7 @@ impl LlmProvider for AnthropicProvider {
                             }
                             "input_json_delta" => {
                                 let partial = delta.get("partial_json").and_then(|p| p.as_str()).unwrap_or("").to_string();
-                                yield Ok(StreamChunk {
+                                let chunk = StreamChunk {
                                     delta: Some(StreamDelta {
                                         content: None,
                                         tool_calls: Some(vec![ToolCallDelta {
@@ -1048,7 +1051,9 @@ impl LlmProvider for AnthropicProvider {
                                     }),
                                     finish_reason: None,
                                     usage: None,
-                                });
+                                };
+                                calls.note(&chunk);
+                                yield Ok(chunk);
                             }
                             "thinking_delta" => {
                                 if let Some(thinking) =
@@ -1084,11 +1089,13 @@ impl LlmProvider for AnthropicProvider {
                         let usage = json
                             .get("usage")
                             .map(|u| anthropic_final_usage(&start_usage, u));
-                        yield Ok(StreamChunk {
+                        let chunk = StreamChunk {
                             delta: None,
                             finish_reason: stop_reason,
                             usage,
-                        });
+                        };
+                        calls.note(&chunk);
+                        yield Ok(chunk);
                     }
                     "message_start" => {
                         // Extract usage from the initial message
@@ -1110,6 +1117,9 @@ impl LlmProvider for AnthropicProvider {
                     }
                     _ => {}
                 }
+            }
+            if let Err(err) = calls.cut_off() {
+                yield Err(err);
             }
         }
         .boxed()

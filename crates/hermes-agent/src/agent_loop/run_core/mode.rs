@@ -118,6 +118,7 @@ impl StreamDriver {
 
     /// Takes back the text of the request that has just been dropped, before it is sent again.
     fn withdraw_text(&self) {
+        // It can still hold text that looked like the start of a tag.
         *self
             .stream_scrubber
             .lock()

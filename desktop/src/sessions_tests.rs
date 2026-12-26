@@ -235,7 +235,6 @@ fn streams_start_delta_and_complete_events() {
 
 #[test]
 fn a_finished_reply_keeps_what_the_model_wrote_before_its_tool_calls() {
-    let resent = "Chec\n\n[connection dropped mid tool-call; reconnecting...]\n\nChecking.";
     for (deltas, last_part, expected) in [
         (
             ["Checking.", "\n\nFound it.\n"],
@@ -248,7 +247,6 @@ fn a_finished_reply_keeps_what_the_model_wrote_before_its_tool_calls() {
             "   ",
             "Checking.\n\nFound it.",
         ),
-        ([resent, "\n\nFound it."], "Found it.", "Found it."),
     ] {
         let mut acc = StreamAccumulator::default();
         for text in deltas {

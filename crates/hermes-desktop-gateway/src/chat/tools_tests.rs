@@ -28,6 +28,12 @@ pub(super) enum Reply {
     Text(&'static str),
     /// Streams the text, then waits.
     Stall(&'static str),
+    /// Streams the text, then the connection drops.
+    Drop(&'static str),
+    /// Streams the text, then a call to `todo`.
+    Say(&'static str),
+    /// Refuses the request.
+    Refuse,
 }
 
 /// A scripted OpenAI-compatible model: connection `n` gets `script[n]` (text `done` after the
@@ -110,7 +116,17 @@ fn answer(mut stream: TcpStream, reply: Reply, requests: Arc<Mutex<Vec<Value>>>)
         .lock()
         .unwrap()
         .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    let head = match &reply {
+        // The connection closes before the body has its full length.
+        Reply::Drop(_) => {
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\
+             content-length: 9999\r\n\r\n"
+        }
+        Reply::Refuse => {
+            "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 2\r\n\r\n"
+        }
+        _ => "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+    };
     let body = match &reply {
         Reply::Tool(name, arguments) => tool_calls(&[(name.to_string(), arguments.clone())]),
         Reply::Batch(calls) => tool_calls(calls),
@@ -119,7 +135,11 @@ fn answer(mut stream: TcpStream, reply: Reply, requests: Arc<Mutex<Vec<Value>>>)
                 + &chunk(json!({}), Some("stop"))
                 + "data: [DONE]\n\n"
         }
-        Reply::Stall(text) => chunk(json!({"content": text}), None),
+        Reply::Stall(text) | Reply::Drop(text) => chunk(json!({"content": text}), None),
+        Reply::Say(text) => {
+            chunk(json!({"content": text}), None) + &tool_calls(&[("todo".into(), "{}".into())])
+        }
+        Reply::Refuse => "{}".to_string(),
     };
     let _ = stream.write_all(format!("{head}{body}").as_bytes());
     if matches!(reply, Reply::Stall(_)) {
@@ -467,18 +487,8 @@ impl ToolHandler for Slow {
     }
 }
 
-/// A stop whilst a tool that cannot be stopped runs ends the turn after the grace, and that
-/// call gets a closing `tool.complete` with an error.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stop_closes_a_call_that_has_not_finished() {
-    let home = tempfile::tempdir().unwrap();
-    let model = model(vec![
-        Reply::Tool("todo", "{}".to_string()),
-        Reply::Text("done"),
-    ]);
-    let chat = gateway(home.path(), &model.api);
-    let (conn, mut events) = canonical(1);
-    let session = create(&chat, &conn).await;
+/// Offers [`Slow`] in place of `todo`.
+fn offer_slow(chat: &Chat) {
     let registry = &chat.gateway_tools().registry;
     let toolset = registry.get_tool("todo").unwrap().toolset;
     registry.register(
@@ -493,6 +503,74 @@ async fn a_stop_closes_a_call_that_has_not_finished() {
         "",
         None,
     );
+}
+
+/// A reply that dropped and was sent again whole: the turn then fails, or a stop drops its agent.
+/// Either way the session keeps the whole reply, and nothing of the dropped one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_reply_is_never_kept_as_the_answer() {
+    const WHOLE: &str = "The whole first answer.";
+    for stopped in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let model = model(vec![
+            Reply::Drop("Half a thou"),
+            Reply::Say(WHOLE),
+            Reply::Refuse,
+        ]);
+        let chat = gateway(home.path(), &model.api);
+        if stopped {
+            offer_slow(&chat);
+        }
+        let (conn, mut events) = canonical(1);
+        let session = create(&chat, &conn).await;
+        submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+        let mut seen = Vec::new();
+        if stopped {
+            loop {
+                let frame = events.recv().await.expect("the session streams");
+                let event: Value = serde_json::from_str(&frame.text).unwrap();
+                seen.push(event["params"].clone());
+                if event["params"]["type"] == "tool.start" {
+                    break;
+                }
+            }
+            chat.call(&conn, "session.interrupt", json!({"session_id": session}))
+                .await
+                .unwrap();
+        }
+        seen.extend(turn_events(&mut events).await);
+
+        let shown: Vec<_> = seen
+            .iter()
+            .filter(|e| e["type"] == "message.delta")
+            .map(|e| e["payload"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(shown, ["Half a thou"], "the preview stops at the drop");
+        let end = &seen.last().unwrap()["payload"];
+        let status = if stopped { "interrupted" } else { "error" };
+        assert_eq!(end["status"], status, "{end}");
+        assert_eq!(end["text"], WHOLE, "{end}");
+        let rows = SessionPersistence::new(home.path())
+            .load_session(&session)
+            .unwrap();
+        let rows: Vec<_> = rows.iter().map(|m| m.content.as_deref()).collect();
+        assert_eq!(rows, [Some("U1"), Some(WHOLE)]);
+    }
+}
+
+/// A stop whilst a tool that cannot be stopped runs ends the turn after the grace, and that
+/// call gets a closing `tool.complete` with an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_closes_a_call_that_has_not_finished() {
+    let home = tempfile::tempdir().unwrap();
+    let model = model(vec![
+        Reply::Tool("todo", "{}".to_string()),
+        Reply::Text("done"),
+    ]);
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    offer_slow(&chat);
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     let start = super::admissions_tests::next_event(&mut events, "tool.start").await;
 

@@ -8,9 +8,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
-/// 1 connection of the server: the events it sends, and whether it then ends the reply properly.
+/// 1 connection of the server: the events it sends, and how the reply then ends.
 struct Served {
     events: Vec<Value>,
+    /// Sends `[DONE]`.
+    done: bool,
+    /// Ends the HTTP body properly.
     whole: bool,
 }
 
@@ -19,8 +22,12 @@ fn text(content: &str) -> Value {
 }
 
 fn call(arguments: &str) -> Value {
+    call_to("count", arguments)
+}
+
+fn call_to(tool: &str, arguments: &str) -> Value {
     json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call-1",
-        "function": {"name": "count", "arguments": arguments}}]}}]})
+        "function": {"name": tool, "arguments": arguments}}]}}]})
 }
 
 fn finish(reason: &str) -> Value {
@@ -31,6 +38,7 @@ fn whole(mut events: Vec<Value>, reason: &str) -> Served {
     events.push(finish(reason));
     Served {
         events,
+        done: true,
         whole: true,
     }
 }
@@ -38,7 +46,17 @@ fn whole(mut events: Vec<Value>, reason: &str) -> Served {
 fn dropped(events: Vec<Value>) -> Served {
     Served {
         events,
+        done: false,
         whole: false,
+    }
+}
+
+/// A reply whose early end is no HTTP error, as when the server's body has no length.
+fn cut_short(events: Vec<Value>) -> Served {
+    Served {
+        events,
+        done: false,
+        whole: true,
     }
 }
 
@@ -71,7 +89,7 @@ async fn server(script: Vec<Served>) -> (String, Arc<AtomicUsize>) {
                  connection: close\r\ntransfer-encoding: chunked\r\n\r\n"
                 .to_string();
             let mut events: Vec<_> = served.events.iter().map(Value::to_string).collect();
-            if served.whole {
+            if served.done {
                 events.push("[DONE]".into());
             }
             for event in events {
@@ -115,16 +133,18 @@ async fn run(streamed_text: StreamedText, script: Vec<Served>) -> Ran {
         ..AgentConfig::default()
     };
     let tool_runs = Arc::new(AtomicUsize::new(0));
-    let ran = tool_runs.clone();
     let mut registry = ToolRegistry::new();
-    registry.register(
-        "count",
-        ToolSchema::new("count", "Counts its runs", JsonSchema::new("object")),
-        Arc::new(move |_| {
-            ran.fetch_add(1, Ordering::SeqCst);
-            Ok("counted".into())
-        }),
-    );
+    for tool in ["count", "todo"] {
+        let ran = tool_runs.clone();
+        registry.register(
+            tool,
+            ToolSchema::new(tool, "Counts its runs", JsonSchema::new("object")),
+            Arc::new(move |_| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                Ok("counted".into())
+            }),
+        );
+    }
     let notices = Arc::new(Mutex::new(Vec::new()));
     let heard = notices.clone();
     let provider = Arc::new(GenericProvider::new(url, "fixture-key", "fixture-model"));
@@ -143,6 +163,7 @@ async fn run(streamed_text: StreamedText, script: Vec<Served>) -> Ran {
         let mut screen = sink.lock().unwrap();
         if let Some(chars) = delta.extra.as_ref().and_then(|e| e["chars"].as_u64()) {
             assert_eq!(streamed_text, StreamedText::CanWithdraw);
+            assert!(chars > 0, "nothing was shown");
             for _ in 0..chars {
                 screen.pop().expect("only shown text is withdrawn");
             }
@@ -239,4 +260,106 @@ async fn a_drop_after_the_reply_ended_is_not_paid_for_twice() {
     assert_eq!(ran.tool_runs, 1);
     assert_eq!(ran.requests, 2);
     assert_eq!(ran.screen, "Counting.\n\nDone.");
+}
+
+#[tokio::test]
+async fn a_tool_never_runs_on_arguments_that_were_cut_off() {
+    let script = vec![
+        cut_short(vec![text("Counting."), call("{\"a\": \"tru")]),
+        whole(
+            vec![text("Counting."), call("{\"a\": \"true\"}")],
+            "tool_calls",
+        ),
+        whole(vec![text("Done.")], "stop"),
+    ];
+    let ran = run(StreamedText::CanWithdraw, script).await;
+    assert_eq!(ran.reply(), Some("Done."), "{:?}", ran.result);
+    assert_eq!(ran.tool_runs, 1);
+    assert_eq!(ran.requests, 3);
+    assert_eq!(ran.screen, "Counting.\n\nDone.");
+}
+
+/// Some providers send neither a finish reason nor `[DONE]`.
+#[tokio::test]
+async fn a_reply_without_any_end_marker_stands_when_its_calls_are_whole() {
+    let script = vec![
+        cut_short(vec![text("Counting."), call("{}")]),
+        cut_short(vec![text("Done.")]),
+    ];
+    let ran = run(StreamedText::CanWithdraw, script).await;
+    assert_eq!(ran.reply(), Some("Done."), "{:?}", ran.result);
+    assert_eq!(ran.tool_runs, 1);
+    assert_eq!(ran.requests, 2);
+}
+
+/// Replies after a housekeeping call are muted, so a drop in one takes nothing back.
+#[tokio::test]
+async fn a_drop_in_a_muted_reply_withdraws_nothing() {
+    for streamed_text in [StreamedText::CanWithdraw, StreamedText::RepeatedAtEnd] {
+        let script = vec![
+            whole(vec![text("Noting."), call_to("todo", "{}")], "tool_calls"),
+            dropped(vec![text("Coun")]),
+            whole(vec![text("Counting."), call("{}")], "tool_calls"),
+            whole(vec![text("Done.")], "stop"),
+        ];
+        let ran = run(streamed_text, script).await;
+        assert_eq!(ran.reply(), Some("Done."), "{:?}", ran.result);
+        assert_eq!(ran.requests, 4);
+        assert_eq!(ran.screen, "Noting.\n\nDone.");
+    }
+}
+
+/// The caller's own scrubber still holds the tag's text when the connection drops, and would take
+/// it for the start of the next reply.
+#[tokio::test]
+async fn text_held_back_from_a_dropped_reply_does_not_reach_the_next_one() {
+    let script = vec![
+        dropped(vec![text("The tag `<memory-context>"), text("<")]),
+        whole(vec![text("\nWhole reply")], "stop"),
+    ];
+    let ran = run(StreamedText::CanWithdraw, script).await;
+    assert_eq!(ran.requests, 2);
+    assert_eq!(ran.screen, "\nWhole reply");
+}
+
+/// What a session with a spending limit is charged for 1 run.
+async fn spent(script: Vec<Served>) -> f64 {
+    let (url, _) = server(script).await;
+    let home = tempfile::tempdir().unwrap();
+    let config = AgentConfig {
+        hermes_home: Some(home.path().to_string_lossy().into_owned()),
+        isolated: true,
+        model: "anthropic:claude-haiku-5-5".into(),
+        session_id: Some("fixture".into()),
+        max_cost_usd: Some(1.0),
+        ..AgentConfig::default()
+    };
+    let provider = Arc::new(GenericProvider::new(url, "fixture-key", "claude-haiku-5-5"));
+    let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider)
+        .with_session_budget_root(home.path().into());
+    let messages = vec![Message::user("word ".repeat(4_000))];
+    let result = agent.run_stream(messages, None, Some(Box::new(|_| {})));
+    assert!(result.await.is_ok());
+    crate::SessionPersistence::new(home.path())
+        .session_spend_usd("fixture")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_reply_cut_off_before_its_usage_is_charged_an_estimate() {
+    let done = || vec![text("Done."), finish("stop")];
+    let usage = |prompt: u64| {
+        json!({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": 1,
+            "total_tokens": prompt + 1}})
+    };
+    // About 5,000 tokens were sent.
+    let estimate = spent(vec![dropped(done())]).await;
+    let few = spent(vec![dropped([done(), vec![usage(10)]].concat())]).await;
+    let many = spent(vec![dropped([done(), vec![usage(100_000)]].concat())]).await;
+    assert!(
+        0.0 < few && few < estimate && estimate < many,
+        "{few} {estimate} {many}"
+    );
+    // A provider that reports no usage is charged as before.
+    assert_eq!(spent(vec![whole(vec![text("Done.")], "stop")]).await, 0.0);
 }

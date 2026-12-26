@@ -23,7 +23,7 @@ use hermes_core::{
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
     build_provider_http_client_with_policy, cached_provider_http_client, codex_cloudflare_headers,
-    format_reqwest_error, is_openai_dynamic_model_alias, HttpTransportPolicy,
+    format_reqwest_error, is_openai_dynamic_model_alias, HttpTransportPolicy, StreamedCalls,
     OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::rate_limit::RateLimitTracker;
@@ -425,18 +425,12 @@ impl CodexProvider {
             .unwrap_or("unknown")
             .to_string();
 
-        let incomplete_reason = json
-            .pointer("/incomplete_details/reason")
-            .and_then(Value::as_str)
-            .unwrap_or("max_output_tokens");
         let stop_reason = json
             .get("status")
             .and_then(|s| s.as_str())
             .map(|s| match s {
                 "completed" => "stop",
-                "incomplete" if incomplete_reason == "max_output_tokens" => "length",
-                // Such as `content_filter`, which asking for the rest would not lift.
-                "incomplete" => incomplete_reason,
+                "incomplete" => Self::incomplete_reason(json),
                 other => other,
             })
             .map(str::to_string);
@@ -466,6 +460,17 @@ impl CodexProvider {
             model,
             finish_reason: stop_reason,
         })
+    }
+
+    fn incomplete_reason(response: &Value) -> &str {
+        match response
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+        {
+            None | Some("max_output_tokens") => "length",
+            // Such as `content_filter`, which asking for the rest would not lift.
+            Some(reason) => reason,
+        }
     }
 
     fn parse_sse_event_block(event_block: &str) -> Option<(String, Value)> {
@@ -694,6 +699,7 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
+            let mut calls = StreamedCalls::default();
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
                     Ok(block) => block,
@@ -724,7 +730,7 @@ impl LlmProvider for CodexProvider {
                         let call_id = json.get("call_id").and_then(|i| i.as_str()).map(|s| s.to_string());
                         let name = json.get("name").and_then(|n| n.as_str()).map(|s| s.to_string());
                         let args_delta = json.get("delta").and_then(|d| d.as_str()).map(|s| s.to_string());
-                        yield Ok(StreamChunk {
+                        let chunk = StreamChunk {
                             delta: Some(StreamDelta {
                                 content: None,
                                 tool_calls: Some(vec![ToolCallDelta {
@@ -739,13 +745,20 @@ impl LlmProvider for CodexProvider {
                             }),
                             finish_reason: None,
                             usage: None,
-                        });
+                        };
+                        calls.note(&chunk);
+                        yield Ok(chunk);
                     }
-                    "response.completed" => {
+                    "response.completed" | "response.incomplete" => {
                         let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
+                        let reason = if event_type == "response.completed" {
+                            "stop"
+                        } else {
+                            CodexProvider::incomplete_reason(&json["response"])
+                        };
                         yield Ok(StreamChunk {
                             delta: None,
-                            finish_reason: Some("stop".to_string()),
+                            finish_reason: Some(reason.to_string()),
                             usage,
                         });
                         return;
@@ -759,6 +772,9 @@ impl LlmProvider for CodexProvider {
                     }
                     _ => {}
                 }
+            }
+            if let Err(err) = calls.cut_off() {
+                yield Err(err);
             }
         }
         .boxed()

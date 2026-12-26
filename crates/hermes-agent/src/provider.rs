@@ -40,9 +40,13 @@ use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
+mod cut_off_calls;
+#[cfg(test)]
+mod cut_off_calls_tests;
 mod redirect_guard;
 mod strict_tool_call;
 mod think_scrubber;
+pub(crate) use cut_off_calls::StreamedCalls;
 pub(crate) use redirect_guard::{
     format_reconnect_error, format_reqwest_error, host_unreachable, never_sent,
     CROSS_ORIGIN_REDIRECT_ERR_LOWER, NO_CONNECTION, NO_REPLY_IN_TIME,

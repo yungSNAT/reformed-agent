@@ -257,17 +257,30 @@ async fn a_fallback_model_is_tried_before_any_wait() {
     assert_eq!(ask(&down).await.unwrap().model, "primary-model");
     assert_eq!(host.times().len(), 5);
 
-    // The backup answered with a refusal, so it is no outage.
-    let host = Host::new(|_, _, model: &str| {
-        Err(if model == "backup-model" {
-            AgentError::LlmApi("API error 401 Unauthorized: bad key".into())
-        } else {
-            unreachable()
-        })
-    });
-    let (refused, _) = agent(host.clone(), with_backup);
-    assert!(ask(&refused).await.is_err());
-    assert_eq!(host.times().len(), 2);
+    // One of the 2 servers answered, so it is no outage.
+    for answered in ["primary-model", "backup-model"] {
+        let host = Host::new(move |_, _, model: &str| {
+            Err(if model == answered {
+                AgentError::LlmApi("API error 500 Internal Server Error: fixture".into())
+            } else {
+                unreachable()
+            })
+        });
+        let (refused, _) = agent(host.clone(), with_backup);
+        assert!(ask(&refused).await.is_err());
+        let times = host.times();
+        assert!(
+            times.len() >= 2 && times.iter().all(Duration::is_zero),
+            "{answered}: {times:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_answers_at_once_is_not_said_to_be_back() {
+    let (agent, notices) = agent(Host::new(|_, _, _: &str| Ok(())), |_| {});
+    assert!(ask(&agent).await.is_ok());
+    assert!(notices.lock().unwrap().is_empty());
 }
 
 #[test]

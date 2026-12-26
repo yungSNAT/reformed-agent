@@ -527,6 +527,34 @@ fn finish_reason_after(event_type: &str, payload: &[u8]) -> Option<String> {
 }
 
 #[test]
+fn bedrock_stream_that_ends_inside_a_call_is_a_dropped_connection() {
+    let ends = |events: &[(&str, &[u8])]| {
+        let mut state = BedrockStreamState::new(ToolUseIdRemapper::new());
+        for (event_type, payload) in events {
+            state
+                .push_bytes(&event_frame(event_type, payload), &mut Vec::new())
+                .expect("stream chunks");
+        }
+        state.finish()
+    };
+    let cut: (&str, &[u8]) = (
+        "contentBlockDelta",
+        br#"{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"a\": \"tru"}}}}"#,
+    );
+    let error = ends(&[cut]).unwrap_err();
+    assert!(
+        crate::agent_loop::is_transient_stream_error(&error),
+        "{error}"
+    );
+    let stop: (&str, &[u8]) = (
+        "messageStop",
+        br#"{"messageStop":{"stopReason":"tool_use"}}"#,
+    );
+    assert!(ends(&[cut, stop]).is_ok());
+    assert!(ends(&[("contentBlockDelta", TEXT_HI_DELTA)]).is_ok());
+}
+
+#[test]
 fn bedrock_stream_keeps_stop_finish_reason_for_text_only_stream() {
     let reason = finish_reason_after("contentBlockDelta", TEXT_HI_DELTA);
     assert_eq!(reason.as_deref(), Some("stop"));

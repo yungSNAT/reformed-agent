@@ -21,6 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -1813,6 +1814,7 @@ impl Turn {
             turn_id: self.turn_id.clone(),
             session: Arc::clone(session),
             admission: self.admission.clone(),
+            preview_ended: AtomicBool::new(false),
         };
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
             Box::new(move |chunk| delta.send(chunk));
@@ -1838,22 +1840,34 @@ fn without_blank_reply(messages: &mut Vec<Message>) {
 
 /// Sends each streamed piece of the reply as `message.delta`, stamped with the turn, segment
 /// and UTF-16 offset the desktop uses to drop a piece it already has.
+///
+/// A client cannot take text back. Once a dropped reply is withdrawn, the text that follows is
+/// only kept with the session, and `message.complete` replaces what the client shows.
 struct DeltaSink {
     id: String,
     turn_id: String,
     session: Arc<LiveSession>,
     admission: Option<Admission>,
+    preview_ended: AtomicBool,
 }
 
 impl DeltaSink {
     fn send(&self, chunk: StreamChunk) {
-        let Some(text) = chunk
-            .delta
-            .and_then(|d| d.content)
-            .filter(|t| !t.is_empty())
-        else {
+        let Some(delta) = chunk.delta else {
             return;
         };
+        if let Some(extra) = delta.extra.filter(|e| e["control"] == "withdraw_text") {
+            let chars = extra["chars"].as_u64().unwrap_or_default();
+            self.session.withdraw_text(chars);
+            self.preview_ended.store(true, Ordering::Relaxed);
+        }
+        let Some(text) = delta.content.filter(|t| !t.is_empty()) else {
+            return;
+        };
+        if self.preview_ended.load(Ordering::Relaxed) {
+            self.session.add_unsent_text(&text);
+            return;
+        }
         let mut params = json!({
             "type": "message.delta",
             "session_id": self.id,

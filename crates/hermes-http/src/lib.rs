@@ -1363,6 +1363,76 @@ mod tests {
         );
     }
 
+    /// A chat's preview stops where the connection dropped, and the finished reply follows whole.
+    #[tokio::test]
+    async fn a_dropped_reply_is_asked_for_again_without_more_preview() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (text, length) in [("Half", 9_999), ("Whole reply", 0)] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 65_536]).await.unwrap();
+                let chunk = serde_json::json!({"choices": [{"delta": {"content": text}}]});
+                let mut body = format!("data: {chunk}\n\n");
+                if length == 0 {
+                    body.push_str("data: [DONE]\n\n");
+                }
+                // The first reply closes before it has the length it gave.
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\
+                     content-length: {}\r\n\r\n",
+                    body.len().max(length)
+                );
+                socket.write_all((head + &body).as_bytes()).await.unwrap();
+                socket.shutdown().await.unwrap();
+                // Closing with part of the request unread would reset the connection.
+                while socket
+                    .read(&mut [0u8; 65_536])
+                    .await
+                    .is_ok_and(|read| read > 0)
+                {}
+            }
+        });
+        let home = tempfile::tempdir().unwrap();
+        let config = GatewayConfig {
+            model: Some("local:m".into()),
+            home_dir: Some(home.path().to_string_lossy().into_owned()),
+            llm_providers: [(
+                "local".to_string(),
+                LlmProviderConfig {
+                    base_url: Some(api),
+                    api_key: Some("fixture".into()),
+                    ..LlmProviderConfig::default()
+                },
+            )]
+            .into(),
+            ..GatewayConfig::default()
+        };
+        let agent = build_agent_for_gateway_context(
+            &config,
+            &GatewayRuntimeContext::default(),
+            Arc::new(AgentToolRegistry::new()),
+        );
+        let shown = Arc::new(std::sync::Mutex::new(String::new()));
+        let sink = shown.clone();
+        let on_chunk = move |chunk: StreamChunk| {
+            let text = chunk.delta.and_then(|delta| delta.content);
+            sink.lock().unwrap().push_str(&text.unwrap_or_default());
+        };
+        let result = agent
+            .run_stream(vec![Message::user("hi")], None, Some(Box::new(on_chunk)))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            extract_last_assistant_reply(&result.messages),
+            "Whole reply"
+        );
+        assert_eq!(*shown.lock().unwrap(), "Half");
+    }
+
     #[tokio::test]
     async fn a_gateway_conversation_past_its_cap_gets_the_note_without_a_request() {
         let home = tempfile::tempdir().unwrap();

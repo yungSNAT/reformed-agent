@@ -129,13 +129,15 @@ Hermes supports a fallback chain: a list of models tried in order when the prima
 
 The agent loop requests the reply again, up to `HERMES_STREAM_RETRIES` times. Each request counts towards the session's spending limit, because the provider may charge for all of them. Tools run only once a reply is whole, so a tool call in a dropped reply never starts.
 
+A connection can also close without an error. If the stream ends with no end marker (a finish reason, `[DONE]` or the provider's own final event) and the arguments of a tool call are not complete JSON, the agent loop treats it as a dropped connection. A reply that holds only text is kept, because some providers send no end marker.
+
 `AgentCallbacks::streamed_text` says what happens to the text already shown:
 
 | Where the reply is shown | Setting | What the user sees |
 | --- | --- | --- |
 | Terminal UI | `CanWithdraw` | The partial text disappears, then the new reply streams. |
 | Chat platforms and the HTTP server | `RepeatedAtEnd` | The preview stops. The finished reply arrives as its own message. |
-| Desktop app | `RepeatedAtEnd` | The preview stops. The finished reply replaces it. |
+| Desktop app | `CanWithdraw` | The preview stops, because its window cannot take text back. The finished reply replaces it. If the turn fails or is stopped, the text of the new reply is saved, not the dropped part. |
 | Editors (ACP) and any caller that does not choose | `Stays` | The partial text stays and the turn ends with the error. The reply is not requested again, because the editor cannot take text back. |
 
 ### A host that cannot be reached

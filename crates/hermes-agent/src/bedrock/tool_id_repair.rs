@@ -14,6 +14,8 @@ use hermes_core::Message;
 use hermes_core::StreamChunk;
 use hermes_core::ToolCall;
 
+use crate::provider::StreamedCalls;
+
 /// Maximum length permitted by AWS Bedrock Converse `toolUseId` validation.
 pub const MAX_BEDROCK_TOOL_USE_ID_LEN: usize = 64;
 
@@ -295,6 +297,7 @@ pub(super) struct BedrockStreamState {
     saw_tool_delta: bool,
     remapper: ToolUseIdRemapper,
     stream_block_ids: HashMap<u32, String>,
+    calls: StreamedCalls,
 }
 
 impl BedrockStreamState {
@@ -304,6 +307,7 @@ impl BedrockStreamState {
             saw_tool_delta: false,
             remapper,
             stream_block_ids: HashMap::new(),
+            calls: StreamedCalls::default(),
         }
     }
 
@@ -328,6 +332,7 @@ impl BedrockStreamState {
 
     fn normalize_chunk(&mut self, mut chunk: StreamChunk) -> StreamChunk {
         normalize_stream_chunk_tool_ids(&mut chunk, &mut self.remapper, &mut self.stream_block_ids);
+        self.calls.note(&chunk);
         if chunk_has_tool_deltas(&chunk) {
             self.saw_tool_delta = true;
         }
@@ -344,7 +349,7 @@ impl BedrockStreamState {
                 self.buffer.len()
             )));
         }
-        Ok(())
+        self.calls.cut_off()
     }
 }
 
