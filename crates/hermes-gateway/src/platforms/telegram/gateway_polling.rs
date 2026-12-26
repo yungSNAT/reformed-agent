@@ -12,6 +12,9 @@ use crate::gateway::IncomingMessage as GatewayIncomingMessage;
 use crate::gateway::IncomingSender;
 use crate::Gateway;
 
+#[path = "attachments.rs"]
+mod attachments;
+
 #[path = "poll_checkpoint.rs"]
 pub(super) mod poll_checkpoint;
 
@@ -93,11 +96,15 @@ fn telegram_gateway_message(msg: IncomingMessage) -> GatewayIncomingMessage {
     }
 }
 
-async fn route_telegram_message(gateway: &Gateway, msg: IncomingMessage) {
-    let sender = IncomingSender {
+fn telegram_sender(msg: &IncomingMessage) -> IncomingSender {
+    IncomingSender {
         is_forwarded: msg.is_forwarded,
         ..IncomingSender::human()
-    };
+    }
+}
+
+async fn route_telegram_message(gateway: &Gateway, msg: IncomingMessage) {
+    let sender = telegram_sender(&msg);
     let incoming = telegram_gateway_message(msg);
     if let Err(err) = gateway.route_message_from_sender(&incoming, sender).await {
         tracing::warn!("Failed to route telegram message: {}", err);
@@ -156,7 +163,7 @@ impl TelegramAdapter {
             }
             return;
         }
-        let Some(msg) = self.parse_update_with_quote_trust(&update) else {
+        let Some(mut msg) = self.parse_update_with_quote_trust(&update) else {
             return;
         };
         // Joined to earlier text, a command such as `/stop` would reach the agent as words.
@@ -165,6 +172,8 @@ impl TelegramAdapter {
             if let Some(earlier) = text_batcher.take_from_sender_of(&msg) {
                 route_telegram_message(gateway, earlier).await;
             }
+        } else {
+            self.attach_sent_file(gateway, &update, &mut msg).await;
         }
         if is_command || batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
             route_telegram_message(gateway, msg).await;

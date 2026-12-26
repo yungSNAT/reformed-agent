@@ -72,7 +72,7 @@ async fn file_lookup_checks_download_metadata_and_api_errors() {
                 "ok": true,
                 "result": {"file_id": "journal", "file_path": "documents/journal.txt"}
             }),
-            Ok("https://api.telegram.org/file/botfake_token_12345/documents/journal.txt"),
+            Ok("/file/botfake_token_12345/documents/journal.txt"),
         ),
         (
             "missing-path",
@@ -101,7 +101,7 @@ async fn file_lookup_checks_download_metadata_and_api_errors() {
             .await;
         let result = adapter.get_file_url(file_id).await;
         match expected {
-            Ok(url) => assert_eq!(result.unwrap(), url),
+            Ok(address) => assert_eq!(result.unwrap(), format!("{}{address}", server.uri())),
             Err(message) => assert!(
                 matches!(&result, Err(GatewayError::ConnectionFailed(detail)) if detail == message),
                 "{result:?}"

@@ -589,15 +589,16 @@ impl MediaCache {
             })
             .unwrap_or_else(|| "application/octet-stream".to_string());
 
-        let kind = if mime.starts_with("image/") {
+        // The folders that media delivery trusts, so the agent can send a file back.
+        let (kind, folder) = if mime.starts_with("image/") {
             if !looks_like_image(data, &mime) {
                 return Ok(None);
             }
-            "image"
+            ("image", "images")
         } else if mime.starts_with("audio/") {
-            "audio"
+            ("audio", "audio")
         } else if mime.starts_with("video/") {
-            "video"
+            ("video", "videos")
         } else if document_mime_supported(&mime)
             || ext
                 .as_deref()
@@ -605,12 +606,14 @@ impl MediaCache {
                 .map(document_mime_supported)
                 .unwrap_or(false)
         {
-            "document"
+            ("document", "documents")
         } else {
             return Ok(None);
         };
 
-        let path = self.write_bytes_to_cache(kind, data, &display_name).await?;
+        let path = self
+            .write_bytes_to_cache(folder, data, &display_name)
+            .await?;
         Ok(Some(CachedMedia {
             kind: kind.to_string(),
             media_type: mime,
@@ -995,11 +998,18 @@ fn document_mime_supported(mime: &str) -> bool {
 }
 
 fn looks_like_image(data: &[u8], mime: &str) -> bool {
-    match mime {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
         "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
         "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
         "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"),
+        other if other.starts_with("image/svg") => false,
         _ => !data.is_empty(),
     }
 }

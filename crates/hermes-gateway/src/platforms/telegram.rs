@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -53,6 +54,9 @@ const TELEGRAM_MAX_DOCUMENT_SIZE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Maximum supported Telegram video size for processing (20 MB).
 const TELEGRAM_MAX_VIDEO_SIZE_BYTES: u64 = TELEGRAM_MAX_DOCUMENT_SIZE_BYTES;
+
+/// Later messages wait for a file download, so one that stalls is given up.
+const TELEGRAM_FILE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Supported document extensions for Telegram document processing.
 const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &[
@@ -848,6 +852,10 @@ pub struct TelegramAdapter {
     client: Client,
     /// Base URL for Telegram Bot API calls.
     api_base: String,
+    /// Where files that users send are kept.
+    media_cache_dir: PathBuf,
+    /// Shared media cache reused across downloaded attachments.
+    media_cache: Mutex<Option<(PathBuf, Arc<crate::media::MediaCache>)>>,
     /// Current offset for long polling (tracks last processed update).
     poll_offset: AtomicI64,
     /// Notify handle to signal the polling loop to stop.

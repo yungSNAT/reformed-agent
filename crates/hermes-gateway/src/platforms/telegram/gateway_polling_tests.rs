@@ -418,7 +418,10 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
         "ok": true, "result": {"message_id": 99}
     }));
     for (reply, response) in [
-        ("Received [photo message]", unavailable),
+        (
+            "Received [The user sent a photo, but it could not be downloaded.]",
+            unavailable,
+        ),
         ("Received First update\nSecond update", delivered.clone()),
         ("Received Show details", delivered),
     ] {
