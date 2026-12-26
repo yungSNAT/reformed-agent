@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Whole-session IRC tests against a scripted loopback server.
 
 use std::sync::Arc;

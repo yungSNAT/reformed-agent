@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use serde_json::{json, Value};
 
 use crate::multiplex::{match_profile_route, parse_profile_routes, ProfileRoute};

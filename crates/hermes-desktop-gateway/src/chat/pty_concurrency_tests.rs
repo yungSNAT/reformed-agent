@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Concurrency, revocation-fencing and startup-failure regression tests for `PtyManager` (PR M4).
 
 use std::sync::atomic::{AtomicBool, Ordering};

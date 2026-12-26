@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Durable two-phase Inbox delivery wiring for scheduled cron jobs.
 
 use std::path::{Path, PathBuf};

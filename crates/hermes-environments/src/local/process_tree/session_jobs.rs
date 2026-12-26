@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Clean up tool groups in a supervised gateway's private macOS session.
 use super::ProcessTree;
 use rustix::process::Pid;

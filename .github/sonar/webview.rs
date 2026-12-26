@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Validate the WebView's Node LCOV before passing it to the scanner.
 use std::fs;
 use std::io::{BufRead, Write};

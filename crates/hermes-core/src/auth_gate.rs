@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared OAuth runtime gate helpers.
 //!
 //! CLI slash commands and agent-callable tools use these primitives so provider

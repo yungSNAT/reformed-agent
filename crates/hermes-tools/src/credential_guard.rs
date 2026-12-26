@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Credential file protection — prevents tools from reading or writing
 //! sensitive credential files, and scans content for leaked secrets.
 //!

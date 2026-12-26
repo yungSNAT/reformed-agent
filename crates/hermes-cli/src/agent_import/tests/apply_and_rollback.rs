@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn a_failed_config_save_leaves_both_files_as_they_were() {
     let root = claude_fixture();

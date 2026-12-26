@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded I/O, accept concurrency, and loopback origin guards for local mode.
 
 #[cfg(unix)]

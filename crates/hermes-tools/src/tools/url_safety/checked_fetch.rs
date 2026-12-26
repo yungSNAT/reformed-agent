@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared checked HTTP GET with manual redirects, single monotonic deadline,
 //! bounded body streaming, and secret-free diagnostics.
 

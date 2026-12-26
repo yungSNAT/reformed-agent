@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Parity contract tests for terminal null/missing command guards and
 //! Google Workspace skill credential file mounts.
 

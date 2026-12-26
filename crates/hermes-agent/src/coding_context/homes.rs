@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::path::PathBuf;
 
 /// The login home and the home the environment selects, which can differ on

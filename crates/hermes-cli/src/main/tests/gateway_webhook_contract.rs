@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn gateway_webhook_routes_explicit_and_default_senders_to_their_chats() {
     if !crate::isolated_test_profile::enter(

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Opt-in OSC 21337 indicators. Only fixed labels reach the terminal.
 use std::io::Write;
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local terminal backend – executes commands on the same host.
 
 use std::collections::{BTreeSet, HashMap};
@@ -16,7 +19,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
 use hermes_config::{paths::env_home_dir, TerminalConfig, TerminalHomeMode};
-use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
+use hermes_core::{
+    subprocess::CommandNoWindowExt, windows_shell::posix_shell, AgentError, CommandOutput,
+    TerminalBackend,
+};
 
 #[cfg(target_os = "macos")]
 mod macos_pty;

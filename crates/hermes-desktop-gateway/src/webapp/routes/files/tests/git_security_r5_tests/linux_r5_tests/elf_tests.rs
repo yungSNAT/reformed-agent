@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The runtime files and ELF dependencies git is granted.
 
 use super::super::super::super::git_sandbox_elf::{

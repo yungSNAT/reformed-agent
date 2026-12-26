@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The login must never cross the network unencrypted, or reach a server that cannot prove its name.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};

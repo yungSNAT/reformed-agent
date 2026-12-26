@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! ContextLattice panel of the integrations snapshot.
 
 use std::time::Duration;

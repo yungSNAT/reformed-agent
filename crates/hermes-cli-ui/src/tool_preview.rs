@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use serde_json::{Map, Value};
 
 fn truncate_chars(input: &str, max_len: usize) -> String {

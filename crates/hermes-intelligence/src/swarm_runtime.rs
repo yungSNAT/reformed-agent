@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Swarm runtime planning primitives for Hermes.
 //!
 //! Keeps orchestration metadata and capability checks isolated from the

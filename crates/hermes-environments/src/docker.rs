@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Docker terminal backend – executes commands inside Docker containers.
 
 use std::path::Path;

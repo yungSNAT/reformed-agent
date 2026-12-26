@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! End-to-end loopback WebSocket JSON-RPC client tests.
 
 use std::net::IpAddr;

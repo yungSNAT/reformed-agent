@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Hermes home resolution for the Google Meet plugin.
 
 This plugin can be imported in Reformed Agent where the upstream

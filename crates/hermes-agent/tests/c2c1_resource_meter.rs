@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! C2C-1 TurnResourceMeter accounting, formatting and runtime integration tests.
 
 use std::sync::{Arc, Mutex};

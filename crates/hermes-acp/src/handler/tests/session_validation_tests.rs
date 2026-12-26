@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn test_rejected_session_meta_is_invalid_params_and_changes_no_session() {
     let handler = make_handler();

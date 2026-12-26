@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn cli_parse_storage_command_defaults_and_json_flag() {
     use clap::Parser;

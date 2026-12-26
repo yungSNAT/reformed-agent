@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn honcho_empty_profile_hint(peer: &str) -> String {
     let peer = peer.trim();
     let label = if peer.is_empty() { "this peer" } else { peer };

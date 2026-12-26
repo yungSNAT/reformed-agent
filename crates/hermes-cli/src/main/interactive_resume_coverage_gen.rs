@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 fn write_json(dir: &std::path::Path, name: &str, value: serde_json::Value) -> std::path::PathBuf {

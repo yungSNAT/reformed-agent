@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unix native PTY backend using stdlib `Command` + `OwnedFd` + `std::io::pipe`
 //! with coordinated child reaping, non-blocking writes and deterministic reader teardown (PR M4).
 

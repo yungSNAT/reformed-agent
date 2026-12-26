@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Security and bounds tests for SQLite pre-open hardening and `/backup` subprocess guards.
 
 use std::ffi::OsString;

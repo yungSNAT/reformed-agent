@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Run the local release scanner, SBOM inventory and security regression checks.
 
 use std::path::Path;

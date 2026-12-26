@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! More safety properties of running commands, each with its own test (the
 //! rest are in `worker_git_tests`, whose fixtures and fakes these reuse).
 

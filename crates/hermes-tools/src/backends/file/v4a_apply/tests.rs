@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::tools::file::PatchHandler;
 use hermes_core::ToolHandler;
@@ -259,6 +262,16 @@ fn hunks_follow_upstreams_matching_rules() {
         ("x\n", vec![" x"], "Patch contains no changes"),
         ("dup\ndup\n", vec!["-dup", "+one"], "matches 2 places"),
         (
+            "a\r\nb\r\na\r\nb\r\n",
+            vec!["-a", "-b", "+one"],
+            "matches 2 places",
+        ),
+        (
+            "  a = 1\n    a = 1\n",
+            vec!["-\ta = 1", "+one"],
+            "matches 2 places",
+        ),
+        (
             "def main\ndef main\n",
             vec!["@@ def main @@", "+helper"],
             "is ambiguous (2 occurrences)",
@@ -308,6 +321,17 @@ fn hunks_follow_upstreams_matching_rules() {
             "one\r\ntwo\r\nthree\r\nfour\r\n",
         ),
         ("first\nlast\r", vec!["+new"], "first\nlast\r\nnew\n"),
+        (
+            "one\r\ntwo\r\nthree\r\n",
+            vec![" one", "-two", "+2", "+2.5"],
+            "one\r\n2\r\n2.5\r\nthree\r\n",
+        ),
+        // Sent again: in place already, also in a CRLF file.
+        (
+            "new one\r\nnew two\r\n",
+            vec!["-old", "+new one", "+new two"],
+            "new one\r\nnew two\r\n",
+        ),
         ("", vec!["+first line"], "first line\n"),
     ] {
         reset(text);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Build a size-limited tar stream from a skills directory.
 
 use std::ffi::OsString;

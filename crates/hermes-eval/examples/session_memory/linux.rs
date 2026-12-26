@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use clap::Parser;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

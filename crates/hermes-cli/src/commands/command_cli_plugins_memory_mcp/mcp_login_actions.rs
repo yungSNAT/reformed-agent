@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct PreparedMcpLogin {
     server_url: Option<String>,
     ambiguous_env_key: bool,

@@ -2,6 +2,7 @@
 title: "Blogwatcher — Monitor blogs and RSS/Atom feeds via blogwatcher-cli tool"
 sidebar_label: "Blogwatcher"
 description: "Monitor blogs and RSS/Atom feeds via blogwatcher-cli tool"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Monitor blogs and RSS/Atom feeds via blogwatcher-cli tool.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/blogwatcher` |

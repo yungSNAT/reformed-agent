@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Telegram under the shared adapter conformance suite: a long-poll adapter
 //! that splits long text, edits, deletes and reacts.
 

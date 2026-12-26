@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Platform adapter modules.
 //!
 //! Each platform is feature-gated so that only the adapters you need

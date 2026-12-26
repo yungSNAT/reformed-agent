@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { lineWidth } from './line-width-cache.js'
 
 export function widestLine(string: string): number {

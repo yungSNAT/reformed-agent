@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Linux only: `/proc` shows which port and address the server listens on.
 #![cfg(all(target_os = "linux", feature = "gateway-api-server"))]
 //! `serve` and `gateway run` in a home where no variable selects a profile.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(feature = "gateway-telegram")]
 #[tokio::test]
 async fn telegram_registration_keeps_the_stopped_polling_sidecar_alive_until_cancelled() {

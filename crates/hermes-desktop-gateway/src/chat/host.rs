@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Methods that act on the host: `shell.exec`, `cli.exec` and `complete.path` (upstream
 //! tui_gateway/methods_tools.py and methods_complete.py).
 //!

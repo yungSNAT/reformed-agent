@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl SessionPersistence {
     /// Persist a session's messages to SQLite.
     pub fn persist_session(

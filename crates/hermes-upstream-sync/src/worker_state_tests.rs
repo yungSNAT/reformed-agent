@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The worker's upkeep issues and global parity check against
 //! `tests/fixtures/worker-state.json`: for each case, the value the script
 //! returned (or that it raised), every command it ran and every file it

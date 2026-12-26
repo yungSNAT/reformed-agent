@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{KanbanLane, KanbanTask};
 
 const DEFAULT_GOAL_MAX_TURNS: u32 = 20;

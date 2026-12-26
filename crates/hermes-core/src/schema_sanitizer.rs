@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use serde_json::{Map, Value};
 
 const TOP_LEVEL_FORBIDDEN_KEYS: &[&str] = &["allOf", "oneOf", "anyOf", "enum", "not"];

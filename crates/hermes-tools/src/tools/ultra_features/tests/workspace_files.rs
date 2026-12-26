@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn subagent_workspace_artifacts_are_addressable() {
     let tmp = tempfile::tempdir().unwrap();
