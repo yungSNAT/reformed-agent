@@ -12,10 +12,23 @@ use tokio::sync::mpsc::UnboundedSender;
 #[derive(Default)]
 pub(super) struct Client {
     send: Option<UnboundedSender<String>>,
-    pending: HashMap<String, mpsc::Sender<bool>>,
+    draining: bool,
+    // Keep the entry after the first reply until its waiter checks the same connection.
+    pending: HashMap<String, Option<mpsc::Sender<bool>>>,
 }
 
 pub(crate) struct Connection<'a>(&'a Mutex<Client>);
+
+impl Connection<'_> {
+    // Refuse new permission requests and keep the profile reserved until the
+    // server finishes the prompts already running on this transport.
+    pub(crate) fn stop_reading(&self) {
+        *self.0.lock_or_recover() = Client {
+            draining: true,
+            ..Client::default()
+        };
+    }
+}
 
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
@@ -29,12 +42,22 @@ impl SessionManager {
         self.checkpoints.is_some()
     }
 
-    pub(crate) fn connect_editor(&self, send: UnboundedSender<String>) -> Option<Connection<'_>> {
+    pub(crate) fn connect_editor(
+        &self,
+        send: UnboundedSender<String>,
+    ) -> std::io::Result<Option<Connection<'_>>> {
         if !self.editor_permissions() {
-            return None;
+            return Ok(None);
         }
-        self.client.lock_or_recover().send = Some(send);
-        Some(Connection(&self.client))
+        let mut client = self.client.lock_or_recover();
+        if client.draining || client.send.is_some() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "An editor is already connected to this recovery profile",
+            ));
+        }
+        client.send = Some(send);
+        Ok(Some(Connection(&self.client)))
     }
 
     pub(crate) fn permission_reply(&self, line: &str) -> bool {
@@ -47,7 +70,8 @@ impl SessionManager {
         if !id.starts_with("permission-") {
             return false;
         }
-        if let Some(decision) = self.client.lock_or_recover().pending.remove(&id) {
+        let mut client = self.client.lock_or_recover();
+        if let Some(decision) = client.pending.get_mut(&id).and_then(Option::take) {
             let approved = reply.jsonrpc == "2.0"
                 && reply.error.is_none()
                 && reply
@@ -86,7 +110,12 @@ impl SessionManager {
         let request = json!({
             "jsonrpc":"2.0", "id":id, "method":"session/request_permission",
             "params":{"sessionId":session,
-                "toolCall":{"toolCallId":id, "title":format!("{name} {input}"), "rawInput":input, "status":"pending"},
+                "toolCall":{
+                    "toolCallId":id,
+                    "title":format!("{name} {input}"),
+                    "rawInput":input,
+                    "status":"pending"
+                },
                 "options":[
                     {"optionId":"allow-once","kind":"allow_once","name":"Allow once"},
                     {"optionId":"reject-once","kind":"reject_once","name":"Reject once"}
@@ -102,7 +131,7 @@ impl SessionManager {
             if send.send(request.to_string()).is_err() {
                 return false;
             }
-            client.pending.insert(id.clone(), tx);
+            client.pending.insert(id.clone(), Some(tx));
         }
         let start = Instant::now();
         self.await_decision(session, seq, &id, rx, || {
@@ -134,8 +163,8 @@ impl SessionManager {
         });
         let connected = {
             let mut client = self.client.lock_or_recover();
-            client.pending.remove(id);
-            client.send.as_ref().is_some_and(|s| !s.is_closed())
+            matches!(client.pending.remove(id), Some(None))
+                && client.send.as_ref().is_some_and(|s| !s.is_closed())
         };
         approved
             && connected

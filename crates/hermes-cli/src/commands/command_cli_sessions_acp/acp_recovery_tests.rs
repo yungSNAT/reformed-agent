@@ -26,6 +26,14 @@ async fn restart_replays_once_on_load_and_resume_preserves_the_conversation() {
         let sessions = Arc::new(open(home, "test-model").unwrap());
         assert!(open(home, "test-model").is_err());
         let server = handler(sessions.clone(), Arc::default());
+        for method in ["session/resume", "resume_session", "session/load"] {
+            let unknown = server
+                .handle_request(request(method, json!({"sessionId":"absent"})))
+                .await;
+            assert_eq!(unknown.error.unwrap().code, -32602);
+            assert!(unknown.result.is_none());
+            assert!(sessions.list_sessions().is_empty());
+        }
         let created = server
             .handle_request(request("session/new", json!({"cwd":"/test"})))
             .await;

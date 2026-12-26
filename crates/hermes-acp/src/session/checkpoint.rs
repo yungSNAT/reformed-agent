@@ -17,6 +17,22 @@ pub(super) struct Checkpoints {
     failed: AtomicBool,
 }
 
+impl SessionState {
+    // A host can store snapshots in memory without going through serde.
+    fn clear_transient(&mut self) {
+        self.phase = super::SessionPhase::Idle;
+        self.home = None;
+        self.base_url = None;
+        self.pending_input = None;
+        self.after_cancel = None;
+        self.turn_seq = None;
+        self.cancel_through = 0;
+        self.prompts_received = 0;
+        self.queued_prompts.clear();
+        self.interrupted_prompt_text = None;
+    }
+}
+
 impl SessionManager {
     pub fn with_checkpoints(
         store: impl CheckpointStore + 'static,
@@ -48,7 +64,8 @@ impl SessionManager {
         let Some(mut state) = self.get_session(id) else {
             return;
         };
-        // A metadata update can arrive between a prompt and its reply.
+        state.clear_transient();
+        // Older hosts may also supply a history ending in an unanswered prompt.
         if state.history.last().is_some_and(|m| m["role"] == "user") {
             state.history.pop();
         }
@@ -83,7 +100,7 @@ impl SessionManager {
             None
         } else {
             store.read(Some(id))?.pop().map(|mut state| {
-                state.phase = super::SessionPhase::Idle;
+                state.clear_transient();
                 state
             })
         };
@@ -235,48 +252,101 @@ mod tests {
     }
 
     #[test]
-    fn checkpoints_keep_only_completed_messages_and_respect_intervening_edits() {
+    fn compaction_preserves_successful_turns_and_discards_cancelled_input() {
+        use crate::{SessionPhase, TurnStart};
         use serde_json::json;
         let manager = SessionManager::with_checkpoints(Store::default(), None);
         let id = manager.create_session("/fixture").session_id;
         let user = json!({"role":"user","content":"question"});
         let reply = json!({"role":"assistant","content":"reply"});
-        let prompt = manager.start_prompt(&id, user.clone()).unwrap();
-        manager.finish_prompt(&prompt, Some(reply.clone()));
-        let completed = vec![user.clone(), reply.clone()];
+        let summary = json!({"role":"system","content":"summary"});
+        manager.set_history(&id, vec![user.clone(), reply.clone()]);
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        let cancelled = json!({"role":"user","content":"cancelled"});
+        let pending = manager.start_prompt(&id, cancelled.clone()).unwrap();
+        assert_eq!(pending.history.last(), Some(&cancelled));
+        assert_eq!(manager.get_session(&id).unwrap().history.len(), 2);
+        manager.set_history(&id, vec![summary.clone()]);
+        manager.save_session(&id);
+        let before = manager.request_cancel(&id).unwrap();
+        assert_eq!(before.history, vec![summary.clone(), cancelled]);
+        assert!(!manager.commit_prompt(&id, reply.clone()));
+        assert!(manager.finish_turn(&id, 1, SessionPhase::Idle));
+        assert_eq!(
+            manager.get_session(&id).unwrap().history,
+            vec![summary.clone()]
+        );
+
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(2));
+        manager.start_prompt(&id, user.clone()).unwrap();
+        manager.set_history(&id, vec![reply.clone(), summary.clone()]);
+        assert!(manager.commit_prompt(&id, reply.clone()));
+        assert!(!manager.commit_prompt(&id, reply.clone()));
+        assert!(!manager.finish_turn(&id, 2, SessionPhase::Idle));
         manager.save_session(&id);
         manager.remove_session(&id);
-        assert_eq!(
-            manager
-                .reconnect(&id, Default::default())
-                .unwrap()
-                .unwrap()
-                .history,
-            completed
-        );
-        let pending = manager.start_prompt(&id, user.clone()).unwrap();
-        manager.save_session(&id);
-        manager.finish_prompt(&pending, None);
-        assert_eq!(manager.get_session(&id).unwrap().history, completed);
-        manager.remove_session(&id);
-        assert_eq!(
-            manager
-                .reconnect(&id, Default::default())
-                .unwrap()
-                .unwrap()
-                .history,
-            completed
-        );
-        for result in [None, Some(reply)] {
-            let prompt = manager.start_prompt(&id, user.clone()).unwrap();
-            manager.set_history(&id, vec![]);
-            manager.finish_prompt(&prompt, result);
-            assert!(manager.get_session(&id).unwrap().history.is_empty());
-        }
+        let saved = manager.reconnect(&id, Default::default()).unwrap().unwrap();
+        assert_eq!(saved.history, vec![reply.clone(), summary, user, reply]);
+    }
+
+    #[test]
+    fn reset_failure_and_close_discard_pending_input() {
+        use serde_json::json;
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
+        let id = manager.create_session("/fixture").session_id;
+        let user = json!({"role":"user","content":"question"});
+        let reply = json!({"role":"assistant","content":"reply"});
+        manager.start_prompt(&id, user.clone()).unwrap();
+        manager.set_history(&id, vec![]);
+        assert!(!manager.commit_prompt(&id, reply.clone()));
+        assert_eq!(manager.begin_turn(&id, None), crate::TurnStart::Started(1));
+        manager.start_prompt(&id, user.clone()).unwrap();
+        assert!(!manager.finish_turn(&id, 1, crate::SessionPhase::Failed));
+        assert!(!manager.commit_prompt(&id, reply.clone()));
+        assert!(manager.get_session(&id).unwrap().history.is_empty());
         manager.remove_session(&id);
         assert!(manager.start_prompt(&id, user).is_none());
-        manager.finish_prompt(&pending, None);
+        assert!(!manager.commit_prompt(&id, reply));
         assert!(manager.get_session(&id).is_none());
+    }
+
+    #[test]
+    fn even_in_memory_checkpoints_exclude_runtime_state_in_both_directions() {
+        use crate::{SessionPhase, TurnStart};
+        let manager = SessionManager::with_checkpoints(Store::default(), None);
+        let id = manager.create_session("/fixture").session_id;
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
+        manager
+            .start_prompt(&id, serde_json::json!({"role":"user"}))
+            .unwrap();
+        manager.request_cancel(&id);
+        manager.push_queued_prompt(&id, "later");
+        manager.set_interrupted_prompt_text(&id, Some("interrupted".into()));
+        {
+            let mut sessions = manager.sessions.lock_or_recover();
+            let state = sessions.get_mut(&id).unwrap();
+            state.home = Some("/private".into());
+            state.base_url = Some("https://example.invalid".into());
+            state.after_cancel = Some(2);
+        }
+        let running = manager.get_session(&id).unwrap();
+        manager.save_session(&id);
+        assert_eq!(manager.get_session(&id).unwrap().turn_seq, Some(1));
+        manager.close_session(&id).unwrap();
+        assert!(manager.finish_turn(&id, 1, SessionPhase::Idle));
+        let check = |state: &SessionState| {
+            assert_eq!(state.phase, SessionPhase::Idle);
+            assert!(state.base_url.is_none() && state.home.is_none());
+            assert!(state.history.is_empty() && state.pending_input.is_none());
+            assert!(state.turn_seq.is_none() && state.after_cancel.is_none());
+            assert_eq!((state.cancel_through, state.prompts_received), (0, 0));
+            assert!(state.queued_prompts.is_empty() && state.interrupted_prompt_text.is_none());
+        };
+        let store = &manager.checkpoints.as_ref().unwrap().store;
+        check(&store.lock_or_recover().read(Some(&id)).unwrap()[0]);
+        store.lock_or_recover().save(running).unwrap();
+        check(&manager.reconnect(&id, Default::default()).unwrap().unwrap());
+        assert_eq!(manager.begin_turn(&id, None), TurnStart::Started(1));
     }
 
     #[test]

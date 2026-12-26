@@ -128,7 +128,10 @@ async fn a_closed_transport_or_cancelled_turn_never_grants_permission() {
         .unwrap();
     let req: Value = serde_json::from_str(&line).unwrap();
     drop(client);
-    let stale = json!({"jsonrpc":"2.0","id":req["id"],"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}});
+    let stale = json!({
+        "jsonrpc":"2.0", "id":req["id"],
+        "result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}
+    });
     assert!(m.permission_reply(&stale.to_string()));
     assert!(m.client.lock_or_recover().send.is_none());
     assert!(!dropped.await.unwrap());
@@ -142,7 +145,10 @@ async fn a_closed_transport_or_cancelled_turn_never_grants_permission() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!waiting.is_finished());
     m.request_cancel(&id);
-    let late = json!({"jsonrpc":"2.0","id":req["id"],"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}});
+    let late = json!({
+        "jsonrpc":"2.0", "id":req["id"],
+        "result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}
+    });
     assert!(m.permission_reply(&late.to_string()));
     assert!(!m.current_turn(&id, seq));
     assert!(!waiting.await.unwrap());
@@ -169,15 +175,54 @@ fn a_queued_approval_expires_even_if_it_arrives_during_the_final_receive() {
         let (tx, rx) = mpsc::channel();
         tx.send(true).unwrap();
         let remaining = std::cell::Cell::new(initial);
+        m.client
+            .lock_or_recover()
+            .pending
+            .insert("permission-expired".into(), None);
         assert!(!m.await_decision(&id, seq, "permission-expired", rx, || remaining.take()));
+        assert!(m.client.lock_or_recover().pending.is_empty());
     }
+}
+
+#[test]
+fn an_approval_cannot_cross_editor_connections() {
+    let (m, id, seq) = setup();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let first = m.connect_editor(tx.clone()).unwrap().unwrap();
+    assert!(m.connect_editor(tx.clone()).is_err());
+    let (decision, rx) = mpsc::channel();
+    let key = "permission-first";
+    m.client
+        .lock_or_recover()
+        .pending
+        .insert(key.into(), Some(decision));
+    let reply = json!({
+        "jsonrpc":"2.0", "id":key,
+        "result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}
+    });
+    assert!(m.permission_reply(&reply.to_string()));
+    assert!(matches!(
+        m.client.lock_or_recover().pending.get(key),
+        Some(None)
+    ));
+    first.stop_reading();
+    assert!(m.connect_editor(tx.clone()).is_err());
+    assert!(m.client.lock_or_recover().send.is_none());
+    assert!(m.client.lock_or_recover().pending.is_empty());
+    assert!(!m.approve_tool(&id, seq, "read", &Value::Null));
+    drop(first);
+    let _second = m.connect_editor(tx).unwrap().unwrap();
+    assert!(!m.await_decision(&id, seq, key, rx, || Duration::from_secs(1)));
 }
 
 #[tokio::test]
 async fn a_single_threaded_host_cannot_block_its_own_transport() {
     let (m, id, seq) = setup();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    assert!(SessionManager::new().connect_editor(tx.clone()).is_none());
+    assert!(SessionManager::new()
+        .connect_editor(tx.clone())
+        .unwrap()
+        .is_none());
     let _client = m.connect_editor(tx).unwrap();
     assert!(!m.approve_tool(&id, seq, "read", &Value::Null));
     assert_eq!(

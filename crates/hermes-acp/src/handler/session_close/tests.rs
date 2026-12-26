@@ -233,29 +233,8 @@ async fn close_of_an_idle_session_answers_empty_and_later_prompts_are_refused() 
     let resumed = handler
         .handle_request(request("session/resume", params))
         .await;
-    assert_eq!(resumed.error.expect("closed session").code, -32602);
-    assert!(
-        manager.list_sessions().is_empty(),
-        "resume created a session"
-    );
-}
-
-#[tokio::test]
-async fn resume_after_restart_never_creates_a_replacement_session() {
-    let before = handler_with(Arc::new(SessionManager::new()), None);
-    let id = new_session(&before).await;
-    drop(before);
-    let manager = Arc::new(SessionManager::new());
-    let after = handler_with(manager.clone(), None);
-    let other = new_session(&after).await;
-    for method in ["session/resume", "resume_session"] {
-        let params = Some(json!({"sessionId": id, "cwd": "/tmp"}));
-        let response = after.handle_request(request(method, params)).await;
-        assert_eq!(response.error.expect("unknown session").code, -32602);
-        assert!(response.result.is_none());
-        assert_eq!(manager.list_sessions().len(), 1);
-        assert!(manager.get_session(&other).is_some());
-    }
+    let new_id = &resumed.result.unwrap()["sessionId"];
+    assert!(new_id.is_string() && *new_id != json!(id), "{new_id}");
 }
 
 #[tokio::test]

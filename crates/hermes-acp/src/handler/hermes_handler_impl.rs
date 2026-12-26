@@ -391,15 +391,6 @@ impl HermesAcpHandler {
             })
         };
 
-        // An interrupted executor can return the conversation up to the previous
-        // reply. Never pair that reply with a new, unfinished user message.
-        if self.session_manager.editor_permissions()
-            && (prompt_result.is_err() || self.session_manager.cancel_pending(session_id))
-        {
-            self.session_manager.finish_prompt(&session_snapshot, None);
-            return prompt_result.map(|_| None);
-        }
-
         let PromptExecutionOutput {
             response_text,
             usage,
@@ -407,6 +398,12 @@ impl HermesAcpHandler {
             events,
             streamed_text,
         } = prompt_result?;
+
+        let response_text = response_text.trim();
+        let reply = json!({"role": "assistant", "content": response_text});
+        if !self.session_manager.commit_prompt(session_id, reply) {
+            return Ok(None);
+        }
 
         let streamed_message = streamed_text
             || events.iter().any(|event| {
@@ -419,21 +416,16 @@ impl HermesAcpHandler {
             self.event_sink.push(event);
         }
 
-        let response_text = response_text.trim().to_string();
         if !response_text.is_empty() && !streamed_message {
             // One event: a delta and a completion would each reach the
             // client as an agent_message_chunk and show the reply twice.
             self.event_sink
-                .push(AcpEvent::message_complete(session_id, &response_text));
+                .push(AcpEvent::message_complete(session_id, response_text));
         }
         self.event_sink.push(AcpEvent::step_complete(
             session_id,
             total_turns.unwrap_or(1),
         ));
-
-        let reply = json!({"role": "assistant", "content": response_text});
-        self.session_manager
-            .finish_prompt(&session_snapshot, Some(reply));
 
         if let Some(usage) = usage.as_ref() {
             self.session_manager

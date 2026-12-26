@@ -113,19 +113,36 @@ impl HermesAcpHandler {
                     Ok(meta) => meta,
                     Err(err) => return AcpResponse::error(request.id, -32602, err),
                 };
-                meta.cwd = param_str(p, "cwd").map(str::to_owned);
+                let resume = method == AcpMethod::ResumeSession;
+                let recovery = self.session_manager.editor_permissions();
+                let cwd = param_str(p, "cwd");
+                meta.cwd = if recovery {
+                    cwd.map(str::to_owned)
+                } else {
+                    Some(cwd.unwrap_or(".").to_owned())
+                };
 
-                match self.session_manager.reconnect(session_id, meta) {
+                match self.session_manager.reconnect(session_id, meta.clone()) {
                     Ok(Some(state)) => {
                         self.register_session_mcp_servers(&state, mcp_servers).await;
-                        if method == AcpMethod::ResumeSession {
+                        if resume {
                             self.emit_session_info_update(session_id);
-                        } else {
+                        }
+                        if !resume || !recovery {
                             self.replay_session_history(&state);
                         }
                         self.advertise_available_commands(session_id);
                         self.emit_usage_update(session_id);
                         AcpResponse::success(request.id, json!({}))
+                    }
+                    Ok(None) if resume && !recovery => {
+                        let state = self
+                            .session_manager
+                            .create_session_with_meta(cwd.unwrap_or("."), meta);
+                        self.register_session_mcp_servers(&state, mcp_servers).await;
+                        self.advertise_available_commands(&state.session_id);
+                        self.emit_usage_update(&state.session_id);
+                        AcpResponse::success(request.id, session_id_response(&state.session_id))
                     }
                     Ok(None) => AcpResponse::error(
                         request.id,

@@ -125,6 +125,9 @@ pub struct SessionState {
     /// turn still runs: it waits for that turn to end, then starts its own.
     #[serde(skip)]
     after_cancel: Option<u64>,
+    /// Recovery only. Keep the running input out of history until its reply commits.
+    #[serde(skip)]
+    pending_input: Option<Value>,
     pub created_at: u64,
     pub updated_at: u64,
     /// Total prompt tokens across all turns.
@@ -177,6 +180,7 @@ impl SessionState {
             cancel_through: 0,
             turn_seq: None,
             after_cancel: None,
+            pending_input: None,
             created_at: now,
             updated_at: now,
             total_prompt_tokens: 0,
@@ -191,11 +195,20 @@ impl SessionState {
             .as_secs();
     }
 
+    fn prompt_snapshot(&self) -> Self {
+        let mut snapshot = self.clone();
+        if let Some(input) = snapshot.pending_input.take() {
+            snapshot.history.push(input);
+        }
+        snapshot
+    }
+
     /// Finish the turn numbered `seq`, if it is the running one; whether a
     /// cancel covers it.
     fn finish_turn(&mut self, seq: u64, phase: SessionPhase) -> bool {
         if self.turn_seq == Some(seq) {
             self.turn_seq = None;
+            self.pending_input = None;
             self.phase = phase;
             self.touch();
         }
@@ -553,7 +566,7 @@ impl SessionManager {
     pub fn request_cancel(&self, session_id: &str) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(session_id)?;
-        let before = state.clone();
+        let before = state.prompt_snapshot();
         state.phase = SessionPhase::Cancelled;
         state.cancel_through = state.prompts_received;
         state.queued_prompts.clear();
@@ -577,31 +590,45 @@ impl SessionManager {
     pub(crate) fn start_prompt(&self, id: &str, message: Value) -> Option<SessionState> {
         let mut sessions = self.sessions.lock_or_recover();
         let state = sessions.get_mut(id)?;
-        state.history.push(message);
+        if self.editor_permissions() {
+            state.pending_input = Some(message);
+        } else {
+            state.history.push(message);
+        }
         state.touch();
-        Some(state.clone())
+        Some(state.prompt_snapshot())
     }
 
-    /// A reset, compaction or other edit during execution owns the newer history.
-    pub(crate) fn finish_prompt(&self, prompt: &SessionState, reply: Option<Value>) {
+    /// Check cancellation and append the complete turn under the same lock.
+    pub(crate) fn commit_prompt(&self, id: &str, reply: Value) -> bool {
         let mut sessions = self.sessions.lock_or_recover();
-        if let Some(state) = sessions.get_mut(&prompt.session_id) {
-            if state.history != prompt.history {
-                return;
+        let Some(state) = sessions.get_mut(id) else {
+            return false;
+        };
+        if self.editor_permissions() {
+            let Some(input) = state.pending_input.take() else {
+                return false;
+            };
+            if state
+                .turn_seq
+                .is_some_and(|seq| seq <= state.cancel_through)
+            {
+                return false;
             }
-            if let Some(message) = reply {
-                state.history.push(message);
-            } else {
-                state.history.pop();
-            }
-            state.touch();
+            state.history.push(input);
         }
+        state.history.push(reply);
+        state.touch();
+        true
     }
 
     /// Update session history.
     pub fn set_history(&self, session_id: &str, history: Vec<Value>) {
         let mut sessions = self.sessions.lock_or_recover();
         if let Some(state) = sessions.get_mut(session_id) {
+            if history.is_empty() {
+                state.pending_input = None;
+            }
             state.history = history;
             state.touch();
         }
@@ -723,7 +750,10 @@ impl SessionManager {
 
     /// Persist a session state via the registered callback.
     pub fn save_session(&self, session_id: &str) {
-        if let Some(state) = self.get_session(session_id) {
+        if self.on_persist.is_none() {
+            // The checkpoint writer takes its own snapshot under the writer lock.
+            self.checkpoint(session_id);
+        } else if let Some(state) = self.get_session(session_id) {
             self.persist(&state);
         }
     }
