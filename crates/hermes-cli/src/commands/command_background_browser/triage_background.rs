@@ -1102,7 +1102,7 @@ fn handle_background_command(app: &mut App, args: &[&str]) -> Result<CommandResu
     emit_command_output(
         app,
         format!(
-            "[Background task queued: \"{}\"]\nJob ID: {}\nStatus: {}\nLogs:   {}\nThis task runs in a detached `hermes chat --query ...` process.",
+            "[Background task queued: \"{}\"]\nJob ID: {}\nStatus: {}\nLogs:   {}\nThis task runs in a detached `reformed chat --query ...` process.",
             job.task,
             job.id,
             job.status_path.display(),
@@ -1449,12 +1449,12 @@ fn handle_verbose_command(app: &mut App) -> Result<CommandResult, AgentError> {
     if current {
         emit_command_output(
             app,
-            "Verbose mode: OFF (switching to info level)\n(Runtime log level changes require restart — use `hermes -v` for verbose)",
+            "Verbose mode: OFF (switching to info level)\n(Runtime log level changes require restart — use `reformed -v` for verbose)",
         );
     } else {
         emit_command_output(
             app,
-            "Verbose mode: ON (switching to debug level)\n(Runtime log level changes require restart — use `hermes -v` for verbose)",
+            "Verbose mode: ON (switching to debug level)\n(Runtime log level changes require restart — use `reformed -v` for verbose)",
         );
     }
     Ok(CommandResult::Handled)

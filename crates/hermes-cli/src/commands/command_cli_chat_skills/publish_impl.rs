@@ -82,7 +82,7 @@ fn write_publish_response(
         );
     } else if status == reqwest::StatusCode::UNAUTHORIZED {
         let _ = writeln!(out, "  ✗ Unauthorized. Hub token may be expired.");
-        let _ = writeln!(out, "    Run `hermes login hub` to re-authenticate.");
+        let _ = writeln!(out, "    Save a new token in the hub_token file.");
     } else if status.is_redirection() {
         let _ = writeln!(
             out,
@@ -200,10 +200,7 @@ async fn load_hub_token(
     let token_path = hub_home.join("hub_token");
     if !tokio::fs::try_exists(&token_path).await.unwrap_or(false) {
         let _ = writeln!(out, "  ✗ No hub token found at {}", token_path.display());
-        let _ = writeln!(
-            out,
-            "    Run `hermes login hub` to authenticate with Skills Hub."
-        );
+        let _ = writeln!(out, "    Save your Skills Hub token in that file.");
         return Ok(None);
     }
     let token = tokio::fs::read_to_string(&token_path)
@@ -227,7 +224,7 @@ where
 {
     let skill_name = name.ok_or_else(|| {
         hermes_core::AgentError::Config(
-            "Missing skill name. Usage: hermes skills publish <name>".into(),
+            "Missing skill name. Usage: reformed skills publish <name>".into(),
         )
     })?;
     let Some((meta, tar_buf)) =

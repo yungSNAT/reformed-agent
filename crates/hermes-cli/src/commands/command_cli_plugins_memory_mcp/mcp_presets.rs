@@ -79,7 +79,7 @@ fn print_sentrux_configured(sentrux_present: bool, mcp_config_path: &Path, confi
             SENTRUX_MCP_COMMAND
         );
         println!(
-            "Install sentrux, then run `hermes mcp test {}` to verify transport reachability.",
+            "Install sentrux, then run `reformed mcp test {}` to verify transport reachability.",
             SENTRUX_MCP_SERVER_NAME
         );
     }
@@ -90,7 +90,7 @@ fn print_sentrux_configured(sentrux_present: bool, mcp_config_path: &Path, confi
         config_dir.join("config.yaml").display()
     );
     println!(
-        "Runtime hint: use `/mcp` in-session to confirm, and `hermes mcp test {}` for transport checks.",
+        "Runtime hint: use `/mcp` in-session to confirm, and `reformed mcp test {}` for transport checks.",
         SENTRUX_MCP_SERVER_NAME
     );
 }
@@ -158,7 +158,7 @@ fn print_reliquary_configured(
             RELIQUARY_MCP_COMMAND
         );
         println!(
-            "Install the standalone reliquary executable, run `reliquary setup`, then run `hermes mcp test {}`.",
+            "Install the standalone reliquary executable, run `reliquary setup`, then run `reformed mcp test {}`.",
             RELIQUARY_MCP_SERVER_NAME
         );
     }
@@ -174,7 +174,7 @@ fn print_reliquary_configured(
         cfg_path.display()
     );
     println!(
-        "Runtime hint: use `/mcp` in-session to confirm, and `hermes mcp test {}` for transport checks.",
+        "Runtime hint: use `/mcp` in-session to confirm, and `reformed mcp test {}` for transport checks.",
         RELIQUARY_MCP_SERVER_NAME
     );
 }
@@ -218,7 +218,7 @@ fn handle_mcp_unreal_action(
                 UNREAL_MCP_URL
             );
             println!(
-                "Runtime hint: use `/mcp` in-session to confirm, and `hermes mcp test {}` after the editor server is running.",
+                "Runtime hint: use `/mcp` in-session to confirm, and `reformed mcp test {}` after the editor server is running.",
                 UNREAL_MCP_SERVER_NAME
             );
         }

@@ -133,7 +133,7 @@ fn maybe_nous_401_diagnostic(
          Response: {response_snippet}\n\
          Most likely: Portal OAuth expired, account out of credits, or agent key revoked.\n\
          Troubleshooting:\n\
-          - Re-authenticate: hermes auth add nous\n\
+          - Re-authenticate: reformed auth add nous\n\
            - Check credits / billing: https://portal.nousresearch.com\n\
            - Verify stored credentials: {}\n\
            - Switch providers temporarily: /model <model> --provider openrouter",

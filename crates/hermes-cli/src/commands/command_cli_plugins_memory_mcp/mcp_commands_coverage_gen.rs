@@ -175,7 +175,7 @@ fn mcp_missing_arguments_and_missing_config() {
     for action in ["remove", "test", "configure", "login"] {
         expect_error(
             &mut sandbox.cli(Some(action)),
-            &format!("config: Missing server name. Usage: hermes mcp {action} <name>"),
+            &format!("config: Missing server name. Usage: reformed mcp {action} <name>"),
         );
     }
 

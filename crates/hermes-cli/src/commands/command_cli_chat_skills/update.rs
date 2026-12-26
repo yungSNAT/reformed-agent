@@ -11,7 +11,7 @@
                     "No hub-installed skills tracked in {}.",
                     skills_hub_lock_path(&skills_dir).display()
                 );
-                println!("Install skills with `hermes skills install <identifier>` to enable source-aware updates.");
+                println!("Install skills with `reformed skills install <identifier>` to enable source-aware updates.");
                 return Ok(());
             }
 

@@ -834,7 +834,7 @@ impl Chat {
         match self.readiness() {
             Ok((provider, model)) => json!({"ok": true, "provider": provider, "model": model}),
             Err(Unready::NoModel) => {
-                json!({"ok": false, "error": "No model is configured: run `hermes model`."})
+                json!({"ok": false, "error": "No model is configured: run `reformed model`."})
             }
             Err(Unready::KeyRemoved(error) | Unready::Refused((_, error))) => {
                 json!({"ok": false, "error": error})
@@ -1618,7 +1618,7 @@ impl Turn {
             .model
             .clone()
             .or_else(|| self.chat.model().map(str::to_string))
-            .ok_or("no model is configured: run `hermes model`")?;
+            .ok_or("no model is configured: run `reformed model`")?;
         let sent_images = !images.is_empty();
         let text = if sent_images {
             with_markers(text, &images)

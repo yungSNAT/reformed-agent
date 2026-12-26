@@ -188,7 +188,7 @@ async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         emit_command_output(
             app,
             format!(
-                "No skills directory found at {}. Run `hermes setup` first.",
+                "No skills directory found at {}. Run `reformed setup` first.",
                 skills_dir.display()
             ),
         );
@@ -201,7 +201,7 @@ async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         emit_command_output(
             app,
             format!(
-                "No installed skills found in {}.\nInstall skills with `hermes skills install <name>`.",
+                "No installed skills found in {}.\nInstall skills with `reformed skills install <name>`.",
                 skills_dir.display()
             ),
         );
@@ -214,7 +214,7 @@ async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 summary.title
             ));
         }
-        out.push_str("\nUse `hermes skills inspect <name>` for details.");
+        out.push_str("\nUse `reformed skills inspect <name>` for details.");
         out.push_str("\nUse `/skills quality` for score + fallback recommendations.");
         emit_command_output(app, out.trim_end());
     }

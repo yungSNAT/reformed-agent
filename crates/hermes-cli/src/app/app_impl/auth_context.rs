@@ -181,6 +181,7 @@ impl App {
     fn auth_error_requires_nous_login(err: &AgentError) -> bool {
         let text = err.to_string().to_ascii_lowercase();
         text.contains("not logged into nous portal")
+            || text.contains("run `reformed portal`")
             || text.contains("run `hermes portal`")
             || text.contains("re-run `hermes auth nous`")
             || text.contains("stored nous auth state is invalid")

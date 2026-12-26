@@ -1108,7 +1108,7 @@ pub fn nous_auth_state_from_runtime_token(
         .is_some_and(|exp| timestamp_is_expiring(Some(exp), NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS))
     {
         return Err(AgentError::AuthFailed(
-            "Nous Portal access token is not a usable inference JWT (invoke_jwt_expiring). Re-authenticate with: hermes auth add nous"
+            "Nous Portal access token is not a usable inference JWT (invoke_jwt_expiring). Re-authenticate with: reformed auth add nous"
                 .into(),
         ));
     }
@@ -1165,7 +1165,7 @@ fn assert_nous_invoke_jwt_usable(
     };
     if let Some(reason) = reason {
         return Err(AgentError::AuthFailed(format!(
-            "Nous Portal access token is not a usable inference JWT ({reason}). Re-authenticate with: hermes auth add nous"
+            "Nous Portal access token is not a usable inference JWT ({reason}). Re-authenticate with: reformed auth add nous"
         )));
     }
     Ok(())
@@ -1291,7 +1291,7 @@ async fn refresh_nous_access_token_in(
 fn require_nous_runtime_api_key(state: &NousAuthState) -> Result<String, AgentError> {
     state.runtime_api_key().ok_or_else(|| {
         AgentError::AuthFailed(
-            "Failed to resolve a Nous runtime API key. Re-run `hermes portal`.".into(),
+            "Failed to resolve a Nous runtime API key. Re-run `reformed portal`.".into(),
         )
     })
 }
@@ -1308,7 +1308,9 @@ pub async fn resolve_nous_runtime_credentials(
     let store = auth_json_path();
     let refresh_lock = std::sync::Arc::new(acquire_nous_refresh_lock_async(&store).await?);
     let mut state = read_nous_auth_state()?.ok_or_else(|| {
-        AgentError::AuthFailed("Hermes is not logged into Nous Portal. Run `hermes portal`.".into())
+        AgentError::AuthFailed(
+            "Hermes is not logged into Nous Portal. Run `reformed portal`.".into(),
+        )
     })?;
 
     if state.client_id.trim().is_empty() {
@@ -1352,7 +1354,7 @@ pub async fn resolve_nous_runtime_credentials(
                 invoke_jwt_status.unwrap_or("access_unusable")
             };
             return Err(AgentError::AuthFailed(format!(
-                "Nous Portal access token is not a usable inference JWT ({reason}) and no refresh token is available. Re-authenticate with: hermes auth add nous"
+                "Nous Portal access token is not a usable inference JWT ({reason}) and no refresh token is available. Re-authenticate with: reformed auth add nous"
             )));
         }
         refresh_nous_access_token_in(&mut state, &client, &store, Some(&refresh_lock)).await?;

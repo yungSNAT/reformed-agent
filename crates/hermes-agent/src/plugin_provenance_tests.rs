@@ -464,7 +464,7 @@ fn descriptions_name_the_state_source_and_next_command() {
     );
     assert_eq!(
         with(PluginState::Changed, Some(&entry)),
-        "changed; from https://github.com/example/p.git @ 01234567; files differ from the record, not loaded; review them, then run `hermes plugins record p`"
+        "changed; from https://github.com/example/p.git @ 01234567; files differ from the record, not loaded; review them, then run `reformed plugins record p`"
     );
     assert_eq!(
         with(PluginState::Local, Some(&local)),
@@ -472,11 +472,11 @@ fn descriptions_name_the_state_source_and_next_command() {
     );
     assert_eq!(
         with(PluginState::LocalEdited, Some(&local)),
-        "local-edited; from /home/me/p; files changed since they were recorded; review them, then run `hermes plugins record p --local`, or reinstall the plugin"
+        "local-edited; from /home/me/p; files changed since they were recorded; review them, then run `reformed plugins record p --local`, or reinstall the plugin"
     );
     assert_eq!(
         with(PluginState::Unrecorded, None),
-        "unrecorded; not verified; run `hermes plugins record p` to record it"
+        "unrecorded; not verified; run `reformed plugins record p` to record it"
     );
     assert_eq!(
         with(PluginState::RecordUnreadable("bad".into()), None),
@@ -484,7 +484,7 @@ fn descriptions_name_the_state_source_and_next_command() {
     );
     assert_eq!(
         with(PluginState::Missing, Some(&entry)),
-        "missing; from https://github.com/example/p.git @ 01234567; the recorded folder is gone; reinstall it, or run `hermes plugins remove p` to drop its record; that run removes no installed plugin"
+        "missing; from https://github.com/example/p.git @ 01234567; the recorded folder is gone; reinstall it, or run `reformed plugins remove p` to drop its record; that run removes no installed plugin"
     );
     // A name that is not one plain word is never put in a command.
     assert_eq!(
@@ -493,7 +493,7 @@ fn descriptions_name_the_state_source_and_next_command() {
             entry: None,
         }
         .describe("Mock fixture\n--local", Path::new("/plugins/p")),
-        "unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"/plugins/p\" to record it"
+        "unrecorded; not verified; run `reformed plugins record <name>` for the plugin whose folder is \"/plugins/p\" to record it"
     );
 
     // (state, loads with the strict setting off, loads with it on)

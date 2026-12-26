@@ -146,7 +146,7 @@ fn the_approvals_reply_names_the_saved_mode_and_this_session_apart() {
 }
 
 const AUTOPRUNE_USAGE: &str = "Usage: /autoprune [on|off|status]";
-const AUTOPRUNE_OFF: &str = "Auto-prune is off. `hermes sessions prune` still works any time.";
+const AUTOPRUNE_OFF: &str = "Auto-prune is off. `reformed sessions prune` still works any time.";
 
 #[tokio::test]
 async fn autoprune_shows_and_saves_the_start_up_prune() {

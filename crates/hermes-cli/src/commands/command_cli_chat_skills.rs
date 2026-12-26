@@ -819,7 +819,7 @@ pub async fn handle_cli_skills(
         "list" => {
             if !skills_dir.exists() {
                 println!(
-                    "No skills directory found at {}. Run `hermes setup` first.",
+                    "No skills directory found at {}. Run `reformed setup` first.",
                     skills_dir.display()
                 );
                 return Ok(());
@@ -985,7 +985,7 @@ pub async fn handle_cli_skills(
         "reset" => {
             let skill_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing skill name. Usage: hermes skills reset <name>".into(),
+                    "Missing skill name. Usage: reformed skills reset <name>".into(),
                 )
             })?;
             let target = skill_dir_to_remove(&skills_dir, &skill_name)?;
@@ -1016,7 +1016,7 @@ pub async fn handle_cli_skills(
         "subscribe" => {
             let source = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing source. Usage: hermes skills subscribe <name-or-url>".into(),
+                    "Missing source. Usage: reformed skills subscribe <name-or-url>".into(),
                 )
             })?;
             skill_sources::check_source(&source)?;
@@ -1084,7 +1084,7 @@ pub async fn handle_cli_skills(
         "uninstall" => {
             let skill_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing skill name. Usage: hermes skills uninstall <name>".into(),
+                    "Missing skill name. Usage: reformed skills uninstall <name>".into(),
                 )
             })?;
             println!("{}", uninstall_skill(&skills_dir, &skill_name, yes)?);

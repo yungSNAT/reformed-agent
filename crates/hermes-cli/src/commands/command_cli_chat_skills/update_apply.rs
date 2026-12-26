@@ -110,7 +110,7 @@ pub(super) async fn finish_updates(
     show(&format!("{} update(s) available.", pending.len()));
     let replace_edits = skills_extra_has_flag(extra, "--force");
     if !replace_edits && !skills_extra_has_flag(extra, "--apply") {
-        show("Run `hermes skills update --apply` to install updates.");
+        show("Run `reformed skills update --apply` to install updates.");
         return Ok(());
     }
 
@@ -148,7 +148,7 @@ pub(super) async fn finish_updates(
             let safe_install_path =
                 sanitize_display_text(&entry.install_path).replace(['\n', '\t'], " ");
             show(&format!(
-                "  - {safe_name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `hermes skills update {safe_install_path} --force`.",
+                "  - {safe_name} kept, because {} holds files that you wrote or edited. {} file(s) differ from the new version: {names}\n    To install the update over everything in that folder, run `reformed skills update {safe_install_path} --force`.",
                 sanitize_display_text(&dir.display().to_string()).replace(['\n', '\t'], " "),
                 differing.len(),
             ));
