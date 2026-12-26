@@ -61,6 +61,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -68,11 +69,27 @@ ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
 
 def load_template(name: str) -> str:
-    return (ASSETS_DIR / name).read_text()
+    return (ASSETS_DIR / name).read_text(encoding="utf-8")
 
 
-PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]+$")
+PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]+\Z")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+PLACEHOLDER_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+
+
+def _substitute(template: str, mapping: dict[str, str]) -> str:
+    return PLACEHOLDER_RE.sub(lambda m: mapping.get(m.group(1), m.group(0)), template)
+
+
+def _heredoc(body: str, prefix: str) -> str:
+    existing = set(body.splitlines())
+    marker = f"{prefix}_EOF"
+    suffix = 1
+    while marker in existing:
+        marker = f"{prefix}_EOF_{suffix}"
+        suffix += 1
+    return f"<<'{marker}'\n{body}\n{marker}"
 
 
 def validate_plan(plan: dict) -> list[str]:
@@ -121,10 +138,31 @@ def validate_plan(plan: dict) -> list[str]:
                         f"team[{i}].skills must be a list of strings"
                     )
 
-    if "slug" in plan:
-        if not SLUG_RE.match(plan["slug"]):
-            errors.append("slug must be lowercase, hyphenated, "
-                          "starting with [a-z0-9]")
+    if "slug" in plan and (
+        not isinstance(plan["slug"], str) or not SLUG_RE.fullmatch(plan["slug"])
+    ):
+        errors.append("slug must be lowercase, hyphenated, "
+                      "starting with [a-z0-9]")
+
+    if "tenant" in plan and (
+        not isinstance(plan["tenant"], str) or not SLUG_RE.fullmatch(plan["tenant"])
+    ):
+        errors.append("tenant must be lowercase, hyphenated, "
+                      "starting with [a-z0-9]")
+
+    if "api_keys_required" in plan:
+        keys = plan["api_keys_required"]
+        if not isinstance(keys, list) or not all(
+            isinstance(k, str) and ENV_KEY_RE.fullmatch(k) for k in keys
+        ):
+            errors.append("api_keys_required must be a list of valid env var names")
+
+    if "scenes" in plan and isinstance(plan["scenes"], list):
+        for i, s in enumerate(plan["scenes"]):
+            if not isinstance(s, dict):
+                errors.append(f"scenes[{i}] must be an object")
+            elif not isinstance(s.get("n"), int) or isinstance(s.get("n"), bool):
+                errors.append(f"scenes[{i}].n must be an integer")
 
     return errors
 
@@ -188,9 +226,7 @@ def render_brief(plan: dict) -> str:
         "EXT_DEPS": extra.get("ext_deps", "ffmpeg, Python 3.11+"),
         "SOURCE_ASSETS": extra.get("source_assets", "_(none)_"),
     }
-    out = tmpl
-    for k, v in replacements.items():
-        out = out.replace("{{" + k + "}}", str(v))
+    out = _substitute(tmpl, {k: str(v) for k, v in replacements.items()})
 
     # Scene + deliv tables: replace the placeholder row in the template
     out = re.sub(
@@ -328,13 +364,14 @@ def render_setup_sh(plan: dict, brief_md: str, team_md: str) -> str:
     # API key checks
     key_checks = []
     for key in plan.get("api_keys_required", []):
-        key_checks.append(f'check_key {key} hermes {key} || exit 1')
+        qkey = shlex.quote(key)
+        key_checks.append(f"check_key {qkey} hermes {qkey} || exit 1")
     key_checks_str = "\n".join(key_checks) if key_checks else "# (no API keys required)"
 
     # Scene dirs
     scene_dir_lines = []
     for s in plan["scenes"]:
-        n = s.get("n", "?")
+        n = int(s["n"])
         scene_dir_lines.append(f'mkdir -p "$WORKSPACE/scenes/scene-{n:02d}"/checkpoints')
     scene_dirs = "\n".join(scene_dir_lines) if scene_dir_lines else ""
 
@@ -342,29 +379,26 @@ def render_setup_sh(plan: dict, brief_md: str, team_md: str) -> str:
     profile_creates = []
     for t in plan["team"]:
         profile_creates.append(
-            f'hermes profile create {t["profile"]} --clone 2>/dev/null || true'
+            f"hermes profile create {shlex.quote(t['profile'])} --clone 2>/dev/null || true"
         )
 
-    # Profile config — emit JSON arrays so the bash function can pass them
-    # safely through to the Python YAML patcher.
+    # Profile config — emit POSIX shell-quoted JSON arrays.
     profile_configs = []
     for t in plan["team"]:
         ts_json = json.dumps(t["toolsets"])
         sk_json = json.dumps(t["skills"])
-        # Use single-quoted bash strings; JSON only contains "/[/], no single
-        # quotes, so this is safe.
         profile_configs.append(
-            f"configure_profile {t['profile']!r} {ts_json!r} {sk_json!r}"
+            f"configure_profile {shlex.quote(t['profile'])} {shlex.quote(ts_json)} {shlex.quote(sk_json)}"
         )
 
-    # SOUL writes — uses heredocs per profile
+    # SOUL writes — collision-free quoted heredocs per profile
     soul_writes = []
     for t in plan["team"]:
+        profile_q = shlex.quote(t["profile"])
+        doc = _heredoc(render_soul_md(t, plan), "SOUL")
         soul_writes.append(
-            f'cat > "$HOME/.hermes/profiles/{t["profile"]}/SOUL.md" <<\'SOUL_EOF\'\n'
-            f"{render_soul_md(t, plan)}\n"
-            f"SOUL_EOF\n"
-            f'echo "  ✓ SOUL.md for {t["profile"]}"'
+            f'cat > "$HOME/.hermes/profiles/"{profile_q}"/SOUL.md" {doc}\n'
+            f'echo "  ✓ SOUL.md for "{profile_q}'
         )
 
     # Taste writes (placeholder; real content optional)
@@ -382,20 +416,26 @@ def render_setup_sh(plan: dict, brief_md: str, team_md: str) -> str:
     # Asset copies — leave empty by default; user fills in
     asset_copies = "# Add cp/rsync commands here for any provided assets"
 
-    out = tmpl
-    out = out.replace("{{TITLE}}", plan["title"])
-    out = out.replace("{{SLUG}}", plan["slug"])
-    out = out.replace("{{TENANT}}", plan["tenant"])
-    out = out.replace("{{WORKSPACE}}", f"~/projects/video-pipeline/{plan['slug']}")
-    out = out.replace("{{KEY_CHECKS}}", key_checks_str)
-    out = out.replace("{{SCENE_DIRS}}", scene_dirs)
-    out = out.replace("{{PROFILE_CREATE_COMMANDS}}", "\n".join(profile_creates))
-    out = out.replace("{{PROFILE_CONFIG_COMMANDS}}", "\n".join(profile_configs))
-    out = out.replace("{{SOUL_WRITES}}", "\n".join(soul_writes))
-    out = out.replace("{{BRIEF_CONTENTS}}", brief_md)
-    out = out.replace("{{TEAM_CONTENTS}}", team_md)
-    out = out.replace("{{TASTE_WRITES}}", taste_writes)
-    out = out.replace("{{ASSET_COPIES}}", asset_copies)
+    safe_title_comment = str(plan["title"]).replace("\r", " ").replace("\n", " ")
+    out = _substitute(
+        tmpl,
+        {
+            "TITLE_COMMENT": safe_title_comment,
+            "INITIAL_TASK_TITLE": shlex.quote(f"Direct production of {plan['title']}"),
+            "SLUG": plan["slug"],
+            "TENANT": plan["tenant"],
+            "WORKSPACE": f"~/projects/video-pipeline/{plan['slug']}",
+            "KEY_CHECKS": key_checks_str,
+            "SCENE_DIRS": scene_dirs,
+            "PROFILE_CREATE_COMMANDS": "\n".join(profile_creates),
+            "PROFILE_CONFIG_COMMANDS": "\n".join(profile_configs),
+            "SOUL_WRITES": "\n".join(soul_writes),
+            "BRIEF_WRITE": f'cat > "$WORKSPACE/brief.md" {_heredoc(brief_md, "BRIEF")}',
+            "TEAM_WRITE": f'cat > "$WORKSPACE/TEAM.md" {_heredoc(team_md, "TEAM")}',
+            "TASTE_WRITES": taste_writes,
+            "ASSET_COPIES": asset_copies,
+        },
+    )
 
     return out
 
@@ -438,26 +478,21 @@ def render_soul_md(team_member: dict, plan: dict) -> str:
         "```"
     )
 
-    out = tmpl
-    out = out.replace("{{ROLE_NAME}}", role)
-    out = out.replace("{{ROLE_RESPONSIBILITIES}}", team_member["responsibilities"])
-    out = out.replace("{{INPUTS_READ}}", team_member.get("inputs", "_(see brief)_"))
-    out = out.replace("{{OUTPUTS_PRODUCED}}", team_member.get("outputs", "_(see brief)_"))
-    out = out.replace("{{TOOLSETS}}", ", ".join(team_member["toolsets"]))
-    out = out.replace(
-        "{{SKILLS}}",
-        ", ".join(team_member["skills"]) if team_member["skills"] else "(none)"
+    out = _substitute(
+        tmpl,
+        {
+            "ROLE_NAME": role,
+            "ROLE_RESPONSIBILITIES": team_member["responsibilities"],
+            "INPUTS_READ": team_member.get("inputs", "_(see brief)_"),
+            "OUTPUTS_PRODUCED": team_member.get("outputs", "_(see brief)_"),
+            "TOOLSETS": ", ".join(team_member["toolsets"]),
+            "SKILLS": ", ".join(team_member["skills"]) if team_member["skills"] else "(none)",
+            "EXTERNAL_TOOLS": team_member.get("external_tools", "ffmpeg, ffprobe (via terminal)"),
+            "ROLE_RULES": team_member.get("role_rules", "_(see TEAM.md and brief.md)_"),
+            "COMMON_RULES": common_rules,
+            "COMMON_COMMANDS": common_commands,
+        },
     )
-    out = out.replace(
-        "{{EXTERNAL_TOOLS}}",
-        team_member.get("external_tools", "ffmpeg, ffprobe (via terminal)")
-    )
-    out = out.replace(
-        "{{ROLE_RULES}}",
-        team_member.get("role_rules", "_(see TEAM.md and brief.md)_")
-    )
-    out = out.replace("{{COMMON_RULES}}", common_rules)
-    out = out.replace("{{COMMON_COMMANDS}}", common_commands)
     return out
 
 
@@ -473,7 +508,7 @@ def main():
                     help="Write TEAM.md alongside (default: skipped)")
     args = ap.parse_args()
 
-    plan = json.loads(Path(args.plan_json).read_text())
+    plan = json.loads(Path(args.plan_json).read_text(encoding="utf-8"))
     errors = validate_plan(plan)
     if errors:
         print("Plan validation failed:", file=sys.stderr)
@@ -485,15 +520,15 @@ def main():
     team = render_team_md(plan)
     setup = render_setup_sh(plan, brief, team)
 
-    Path(args.out).write_text(setup)
+    Path(args.out).write_text(setup, encoding="utf-8")
     os.chmod(args.out, 0o755)
     print(f"Wrote {args.out}")
 
     if args.brief_out:
-        Path(args.brief_out).write_text(brief)
+        Path(args.brief_out).write_text(brief, encoding="utf-8")
         print(f"Wrote {args.brief_out}")
     if args.team_out:
-        Path(args.team_out).write_text(team)
+        Path(args.team_out).write_text(team, encoding="utf-8")
         print(f"Wrote {args.team_out}")
 
 
