@@ -155,6 +155,32 @@ events WebSocket is pinned to a board at connection time; switching in
 the UI opens a fresh WS against the new board.
 
 
+### Read-only terminal board viewer (`reformed kanban view`)
+
+Inspect Reformed Agent's local Kanban store (`alpha/kanban/boards.json`) or SQLite Kanban boards (`kanban.db` and `kanban/boards/*/kanban.db`) directly in the terminal without creating JSON stores, taking `boards.lock` or blocking active workers (SQLite opens with `?mode=ro`, `PRAGMA query_only = ON` and a short `BEGIN DEFERRED` / `ROLLBACK` snapshot that closes after every refresh, falling back to `?mode=ro&immutable=1` on unwritable WAL directories where uncheckpointed `-wal` frames are ignored; in a writable WAL directory without `-shm`, SQLite itself may still create a transient `-shm` index):
+
+```bash
+# Live refresh on the current board (auto-switches to a snapshot when piped)
+reformed kanban view
+
+# One-shot snapshot or board summary with status counts
+reformed kanban view --once
+reformed kanban view ops --once
+reformed kanban view --list
+
+# Merge all boards, filter columns/assignee/tenant, set snapshot width or point at a SQLite kanban.db
+reformed kanban view --all-boards --once
+reformed kanban view --all-columns --once
+reformed kanban view --non-empty --once
+reformed kanban view --columns todo,ready,running,blocked,done --once
+reformed kanban view --archived --once
+reformed kanban view --assignee ops --tenant acme --once
+reformed kanban view --width 140 --once
+reformed kanban view --db /path/to/kanban.db --once
+```
+
+When no board argument or `--all-boards` flag is passed, `HERMES_KANBAN_BOARD` selects the default board if present. Live mode skips re-parsing unchanged files on idle ticks (manual `r` always reloads). Live mode keys: `q` / `Esc` / `Ctrl-C` quit, `r` refresh, `j`/`k` or `↓`/`↑` scroll (`g` top), `h`/`l` or `←`/`→` pan columns, `Tab` / `]` / `[` cycle boards (including All boards), `a` toggle `archived` and `e` cycle column filter (`core` / `all` / `non-empty`).
+
 ## Quick start
 
 The commands below are **you** (the human) setting up the board and creating tasks. Once a task is assigned, the dispatcher spawns the assigned profile as a worker, and from there **the model drives the task through `kanban_*` tool calls, not CLI commands** — see [How workers interact with the board](#how-workers-interact-with-the-board).

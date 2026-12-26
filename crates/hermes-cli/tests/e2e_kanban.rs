@@ -588,3 +588,180 @@ async fn a_worker_terminal_cannot_reach_its_task_id_on_another_board() {
     }
     assert_eq!(std::fs::read(&store).unwrap(), before);
 }
+
+#[tokio::test]
+async fn kanban_view_once_list_and_sqlite_db_are_strictly_read_only() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+
+    // Empty home creates neither boards.json nor boards.lock.
+    assert_kanban(home, &["view", "--once"], "No Kanban boards found").await;
+    assert!(!home.join("hermes/alpha/kanban/boards.json").exists());
+    assert!(!home.join("hermes/alpha/kanban/boards.lock").exists());
+
+    // Populate a native JSON board and view it via CLI (piped auto-once) and --list.
+    assert_kanban(home, &["init", "Release"], "Board selected").await;
+    assert_kanban(
+        home,
+        &["add", "Ship viewer", "--lane", "doing", "-p", "1"],
+        "Added task K-0001",
+    )
+    .await;
+    assert_kanban(home, &["view"], "Ship viewer").await;
+    assert_kanban(home, &["view", "--list"], "* Release (release) [json]").await;
+    assert_kanban(home, &["help"], "reformed kanban view").await;
+
+    // External SQLite Kanban DB opens strictly read-only via --db.
+    let db_path = home.join("ext_board").join("kanban.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE tasks (id TEXT, title TEXT, status TEXT, priority INTEGER);
+         INSERT INTO tasks VALUES ('t_9', 'SQLite card', 'ready', 2);",
+    )
+    .unwrap();
+    drop(conn);
+    assert_kanban(
+        home,
+        &["view", "--db", db_path.to_str().unwrap(), "--once"],
+        "SQLite card",
+    )
+    .await;
+}
+
+#[cfg(unix)]
+fn open_nonblocking_pty() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let (mut master_fd, mut slave_fd) = (-1, -1);
+    let ws = libc::winsize {
+        ws_row: 24,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: openpty initialises both descriptors on success.
+    let rc = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            &ws,
+        )
+    };
+    assert_eq!(rc, 0);
+    // SAFETY: master_fd and slave_fd are freshly created owned file descriptors.
+    let (master, slave) = unsafe {
+        (
+            std::fs::File::from_raw_fd(master_fd),
+            std::fs::File::from_raw_fd(slave_fd),
+        )
+    };
+    // SAFETY: reading flags on our owned PTY master descriptor.
+    let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
+    assert_ne!(flags, -1, "{}", std::io::Error::last_os_error());
+    // SAFETY: enabling O_NONBLOCK on our owned PTY master descriptor.
+    let set_rc =
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    assert_ne!(set_rc, -1, "{}", std::io::Error::last_os_error());
+    (master, slave)
+}
+
+#[cfg(unix)]
+fn spawn_kanban_pty(home: &Path, args: &[&str]) -> (tokio::process::Child, std::fs::File) {
+    let (master, slave) = open_nonblocking_pty();
+    let mut cmd = support::isolated_hermes(home);
+    cmd.env("TERM", "xterm-256color")
+        .args(args)
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave);
+    // SAFETY: pre_exec runs async-signal-safe setsid/ioctl in the child before exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    (cmd.spawn().unwrap(), master)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kanban_view_live_tui_renders_and_restores_pty() {
+    use std::io::{Read, Write};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    assert_kanban(home, &["init", "LiveBoard"], "Board selected").await;
+    assert_kanban(home, &["add", "Check PTY", "--lane", "todo"], "K-0001").await;
+
+    let (mut child, mut master) = spawn_kanban_pty(home, &["kanban", "view", "--interval", "0.5"]);
+    let mut captured = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let mut sent_keys = false;
+    let mut buf = [0u8; 4096];
+    while std::time::Instant::now() < deadline {
+        if let Ok(n @ 1..) = master.read(&mut buf) {
+            captured.extend_from_slice(&buf[..n]);
+        }
+        if !sent_keys && String::from_utf8_lossy(&captured).contains("Check PTY") {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let _ = master.write_all(b"jklaerq");
+            let _ = master.flush();
+            sent_keys = true;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "live viewer exited with {status}");
+            assert!(sent_keys, "never observed live board render");
+            while let Ok(n @ 1..) = master.read(&mut buf) {
+                captured.extend_from_slice(&buf[..n]);
+            }
+            let raw = String::from_utf8_lossy(&captured);
+            assert!(raw.contains("\x1b[?1049l"), "alt screen was not restored");
+            assert!(raw.contains("\x1b[?25h"), "cursor was not restored");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let _ = child.kill().await;
+    panic!(
+        "timed out waiting for live viewer; captured: {}",
+        String::from_utf8_lossy(&captured)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn kanban_view_non_live_flags_skip_alt_screen_on_pty() {
+    use std::io::Read;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    assert_kanban(home, &["init", "PtySnap"], "Board selected").await;
+    assert_kanban(home, &["add", "Snapshot task", "--lane", "todo"], "K-0001").await;
+
+    for (args, needle) in [
+        (&["kanban", "view", "--once"][..], "Snapshot task"),
+        (&["kanban", "view", "--list"][..], "PtySnap"),
+        (&["kanban", "view", "--help"][..], "reformed kanban view"),
+    ] {
+        let (mut child, mut master) = spawn_kanban_pty(home, args);
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect("non-live view on PTY must exit promptly")
+            .unwrap();
+        assert!(status.success(), "{args:?} failed with {status}");
+        let mut captured = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = master.read(&mut buf) {
+            captured.extend_from_slice(&buf[..n]);
+        }
+        let raw = String::from_utf8_lossy(&captured);
+        assert!(raw.contains(needle), "{args:?} missing `{needle}`: {raw}");
+        assert!(!raw.contains("\x1b[?1049h"), "{args:?} entered alt screen");
+    }
+}
