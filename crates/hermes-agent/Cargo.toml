@@ -42,6 +42,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "10.0.2", default-features = false, features = ["std", "job-object", "creation-flags"] }
+windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 # Commit hooks let tests refuse a commit.
