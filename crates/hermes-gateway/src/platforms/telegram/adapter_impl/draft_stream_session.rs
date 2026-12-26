@@ -236,7 +236,7 @@ impl<'a> TelegramDraftStreamSession<'a> {
     }
 
     #[must_use]
-    fn effective_chunk_parse_mode<'b>(
+    pub(super) fn effective_chunk_parse_mode<'b>(
         &self,
         text: &str,
         parse_mode: Option<&'b str>,
