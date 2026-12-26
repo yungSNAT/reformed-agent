@@ -448,21 +448,18 @@ fn content_chars(message: &Message) -> usize {
         return content.len();
     };
     let part_chars = |part: &serde_json::Value| {
-        let Some(obj) = part.as_object() else {
-            return part.to_string().len();
-        };
-        if is_valid_image_part(obj) {
-            return IMAGE_CHARS;
-        }
-        let is_plain_text =
-            obj.len() == 2 && obj.get("type").and_then(|v| v.as_str()) == Some("text");
-        if let Some(text) = is_plain_text
-            .then(|| obj.get("text").and_then(|v| v.as_str()))
-            .flatten()
-        {
-            return text.len();
-        }
-        part.to_string().len()
+        part.as_object()
+            .and_then(|obj| {
+                if is_valid_image_part(obj) {
+                    Some(IMAGE_CHARS)
+                } else if obj.len() == 2 && obj.get("type").and_then(|v| v.as_str()) == Some("text")
+                {
+                    obj.get("text").and_then(|v| v.as_str()).map(str::len)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| part.to_string().len())
     };
     parts.iter().map(part_chars).sum()
 }
