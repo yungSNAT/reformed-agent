@@ -56,10 +56,10 @@ jobs:
             [ -n "$f" ] || continue
             case "$f" in
               # Rust tests read these files or embed them at compile time.
-              README.md|crates/*.md|skills/productivity/google-workspace/SKILL.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|*/rust-toolchain*|.cargo/*|*/.cargo/*|README.md|crates/*.md|skills/productivity/google-workspace/SKILL.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
                 rust_changed=true
                 ;;
-              *.md|docs/*|website/*|ui-tui/*|desktop/ui/*|tests/desktop-ui/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+              *.md|docs/*|website/*|ui-tui/*|desktop/ui/*|tests/desktop-ui/*|optional-skills/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
               *)
                 rust_changed=true

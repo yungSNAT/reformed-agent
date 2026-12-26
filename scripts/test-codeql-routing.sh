@@ -52,7 +52,15 @@ check python python scripts/publish.py
 check type-stub python file.pyi
 check windowed python file.pyw
 check docs '' README.md docs/guide.md
+check website-doc '' website/docs/user-guide/features/kanban.md
+check website-ts js_ts website/sidebars.ts
+check skill-shell '' optional-skills/productivity/here-now/scripts/drive.sh optional-skills/creative/kanban-video-orchestrator/assets/setup.sh.tmpl skills/foo/setup.sh skills/foo/setup.sh.tmpl
+check skill-py python optional-skills/mcp/foo/diagnose.py
+check skill-rs rust optional-skills/foo/helper.rs
+check skill-unknown "$all" optional-skills/foo/unknown.bin
 check under-docs python docs/example.py
+check docs-rs rust docs/foo.rs
+check docs-js js_ts docs/foo.js
 check whitespace python $'plugins/test name\nfile.py'
 check mixed rust,js_ts,python lib/main.rs index.ts script.py
 check root-build rust build.rs
