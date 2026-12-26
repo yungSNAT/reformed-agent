@@ -7,6 +7,7 @@ use crate::local::tests::{
 };
 use crate::LocalBackend;
 use hermes_core::{AgentError, TerminalBackend};
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 fn spawn_stty_sync_child(slave: OwnedFd, script: &str) -> std::process::Child {
@@ -19,32 +20,42 @@ fn spawn_stty_sync_child(slave: OwnedFd, script: &str) -> std::process::Child {
     cmd.spawn().unwrap()
 }
 
-fn wait_for_file(path: &std::path::Path) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !path.exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {path:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
+fn wait_until(timeout: Duration, interval: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !ready() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(interval);
     }
+    true
+}
+
+#[test]
+fn wait_retries_until_ready_and_stops_at_the_deadline() {
+    let mut probes = [false, true].into_iter();
+    assert!(wait_until(Duration::from_secs(2), Duration::ZERO, || {
+        probes.next().unwrap()
+    }));
+    assert!(probes.next().is_none());
+    assert!(!wait_until(Duration::ZERO, Duration::ZERO, || false));
+}
+
+fn wait_for_file(path: &std::path::Path) {
+    let ready = || path.exists();
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(10), ready),
+        "timed out waiting for {path:?}"
+    );
 }
 
 fn assert_pid_gone(pid: libc::pid_t, context: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
+    let gone = wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
         // SAFETY: signal 0 probes process existence without delivering a signal.
-        if unsafe { libc::kill(pid, 0) } == -1
+        (unsafe { libc::kill(pid, 0) }) == -1
             && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{context} (pid {pid} still exists)"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    });
+    assert!(gone, "{context} (pid {pid} still exists)");
 }
 
 fn run_sync_stty_case(dir: &std::path::Path, suffix: &str, stty_args: &str) -> libc::termios {
