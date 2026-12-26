@@ -212,6 +212,37 @@ fn config_only_earlier_installation_is_discovered_without_blocking_reads() {
 }
 
 #[test]
+fn write_deny_discovers_earlier_homes_holding_only_webhooks_or_cron_without_blocking_reads() {
+    let fx = fixture();
+    let webhooks_only = fx.home.join(".hermes-webhooks");
+    let cron_only = fx.home.join(".reformed-agent-cron");
+    touch(&webhooks_only.join("webhooks.json"));
+    touch(&cron_only.join("cron/jobs.json"));
+    let cred_homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
+    assert!(!cred_homes.contains(&webhooks_only), "{cred_homes:?}");
+    assert!(!cred_homes.contains(&cron_only), "{cred_homes:?}");
+    let cfg_homes = crate::paths::protected_agent_config_homes(&fx.home).unwrap();
+    assert!(!cfg_homes.contains(&webhooks_only), "{cfg_homes:?}");
+    assert!(!cfg_homes.contains(&cron_only), "{cfg_homes:?}");
+    let write_homes = crate::paths::protected_agent_write_deny_homes(&fx.home).unwrap();
+    assert!(write_homes.contains(&webhooks_only), "{write_homes:?}");
+    assert!(write_homes.contains(&cron_only), "{write_homes:?}");
+    let guard = ReadSafetyGuard::for_installations(
+        &fx.outside,
+        Ok(cred_homes),
+        cfg!(windows),
+        FOLD_CASE,
+        &mut DefaultInstallFs,
+    );
+    assert!(guard
+        .read_block_error(&webhooks_only.join("webhooks.json"))
+        .is_none());
+    assert!(guard
+        .read_block_error(&cron_only.join("cron/jobs.json"))
+        .is_none());
+}
+
+#[test]
 fn an_earlier_installation_is_found_by_a_store_nested_in_a_folder() {
     let fx = fixture();
     let nested = fx.home.join(".hermes-previous");

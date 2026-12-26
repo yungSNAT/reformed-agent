@@ -13,17 +13,22 @@ const UPSTREAM_HOME_DIR: &str = ".hermes";
 
 /// Protect the canonical profile even when a different one is active, plus earlier installations.
 pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
-    protected_agent_homes_matching(user_home, false)
+    protected_agent_homes_matching(user_home, &[])
 }
 
 /// As [`protected_agent_homes`], also including earlier installations that hold only `config.yaml`.
 pub fn protected_agent_config_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
-    protected_agent_homes_matching(user_home, true)
+    protected_agent_homes_matching(user_home, &["config.yaml"])
+}
+
+/// As [`protected_agent_homes`], also including earlier installations that hold only `webhooks.json` or `cron/`.
+pub fn protected_agent_write_deny_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    protected_agent_homes_matching(user_home, &["webhooks.json", "cron"])
 }
 
 fn protected_agent_homes_matching(
     user_home: &Path,
-    include_config_yaml: bool,
+    extra_markers: &[&str],
 ) -> std::io::Result<Vec<PathBuf>> {
     let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
     let mut budget = crate::file_safety::ReadChainBudget::default();
@@ -40,7 +45,7 @@ fn protected_agent_homes_matching(
         // Charged only for candidates, so a crowded home folder is still listed.
         budget.visit_profile_entry()?;
         let path = entry.path();
-        if crate::file_safety::contains_profile_data(&path, include_config_yaml, &mut budget)? {
+        if crate::file_safety::contains_profile_data(&path, extra_markers, &mut budget)? {
             homes.push(user_home.join(entry.file_name()));
         }
     }
@@ -243,8 +248,9 @@ pub const HOME_CREDENTIAL_FOLDERS: &[&str] = &[
 
 /// Under an agent home, each blocked with everything below it: the
 /// credential stores hermes-tools' write guard denies
-/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record, which
-/// is not secret) and the skills hub's internal folder.
+/// (`WRITE_DENY_HERMES_HOME_PREFIX`, less the plugin provenance record,
+/// `webhooks.json`, `webhook_subscriptions.json` and `cron`) and the skills
+/// hub's internal folder.
 pub const SENSITIVE_HERMES_PATHS: &[&str] = &[
     ".env",
     "auth.json",

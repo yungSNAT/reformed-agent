@@ -274,12 +274,14 @@ impl DiskCleanup {
             self.audit_log(&format!("SKIP: {} (does not exist)", path.display()));
             return Ok(false);
         }
+        let allow_cron = (category == "cron-output" && self.is_cleanable_cron_output_file(path))
+            .then_some(self.hermes_home.as_path());
         let path = fs::canonicalize(path).map_err(io_error)?;
         if !self.is_safe_path(&path) {
             self.audit_log(&format!("REJECT: {} (outside HERMES_HOME)", path.display()));
             return Ok(false);
         }
-        if self.holds_credential_path(&path) {
+        if self.holds_credential_path_for(&path, allow_cron) {
             self.audit_log(&format!("REJECT: {} (credential path)", path.display()));
             return Ok(false);
         }
@@ -332,7 +334,10 @@ impl DiskCleanup {
             if item.category == "cron-output" && self.guess_category(path) != Some("cron-output") {
                 continue;
             }
-            if self.is_protected_cron_path(path) {
+            let allow_cron = (item.category == "cron-output"
+                && self.is_cleanable_cron_output_file(path))
+            .then_some(self.hermes_home.as_path());
+            if self.is_protected_cron_path(path) || self.is_credential_path_for(path, allow_cron) {
                 continue;
             }
             let age_days = age_days(&item.timestamp, now).unwrap_or(0);
@@ -378,7 +383,13 @@ impl DiskCleanup {
             }
             // The tracked list is a file a model can write, so judge each
             // entry again before deleting it.
-            if !self.is_safe_path(path) || self.is_home(path) || self.is_credential_path(path) {
+            let allow_cron = (item.category == "cron-output"
+                && self.is_cleanable_cron_output_file(path))
+            .then_some(self.hermes_home.as_path());
+            if !self.is_safe_path(path)
+                || self.is_home(path)
+                || self.is_credential_path_for(path, allow_cron)
+            {
                 self.audit_log(&format!("SKIP unsafe entry: {}", path.display()));
                 continue;
             }
@@ -387,7 +398,12 @@ impl DiskCleanup {
                 || (item.category == "cron-output" && age_days > 14);
 
             if should_delete {
-                match self.remove_unguarded(path, &protected) {
+                let result = if allow_cron.is_some() {
+                    self.remove_unguarded(path, &self.protected_paths_for(allow_cron))
+                } else {
+                    self.remove_unguarded(path, &protected)
+                };
+                match result {
                     Ok(()) => {
                         freed = freed.saturating_add(item.size);
                         deleted += 1;
@@ -462,26 +478,41 @@ impl DiskCleanup {
     }
 
     /// A path the file tools may not write, which cleanup may not delete.
-    fn is_credential_path(&self, path: &Path) -> bool {
-        crate::credential_guard::is_link_target_write_denied(path)
-            || crate::credential_guard::is_write_denied_with_roots(
-                path,
-                dirs::home_dir().as_deref(),
-                Some(&self.hermes_home),
-            )
+    fn is_credential_path_for(&self, path: &Path, allow_cron_output_under: Option<&Path>) -> bool {
+        crate::credential_guard::is_link_target_write_denied_allowing_cron_output(
+            path,
+            allow_cron_output_under,
+        ) || crate::credential_guard::is_write_denied_with_roots_allowing_cron_output(
+            path,
+            dirs::home_dir().as_deref(),
+            Some(&self.hermes_home),
+            allow_cron_output_under,
+        )
     }
 
     /// The paths cleanup keeps: those the file tools protect, and the stores
     /// of this cleaner's Hermes home.
     fn protected_paths(&self) -> ProtectedPaths {
-        ProtectedPaths::current().and_hermes_home(&self.hermes_home)
+        self.protected_paths_for(None)
+    }
+
+    fn protected_paths_for(&self, allow_cron_output_under: Option<&Path>) -> ProtectedPaths {
+        ProtectedPaths::current_allowing_cron_output(allow_cron_output_under)
+            .and_hermes_home_allowing_cron_output(&self.hermes_home, allow_cron_output_under)
     }
 
     /// The Hermes home itself, a credential path, or a folder holding one.
-    fn holds_credential_path(&self, path: &Path) -> bool {
+    fn holds_credential_path_for(
+        &self,
+        path: &Path,
+        allow_cron_output_under: Option<&Path>,
+    ) -> bool {
         self.is_home(path)
-            || self.is_credential_path(path)
-            || self.protected_paths().removed_by(path).is_some()
+            || self.is_credential_path_for(path, allow_cron_output_under)
+            || self
+                .protected_paths_for(allow_cron_output_under)
+                .removed_by(path)
+                .is_some()
     }
 
     fn is_home(&self, path: &Path) -> bool {
@@ -508,6 +539,48 @@ impl DiskCleanup {
             Err(_) if fs::read_dir(path).is_ok_and(|mut rest| rest.next().is_some()) => Ok(()),
             result => result,
         }
+    }
+
+    fn is_cleanable_cron_output_file(&self, path: &Path) -> bool {
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !is_reparse_or_symlink(&m)) {
+            return false;
+        }
+        let (Ok(home), Ok(raw), Ok(canon)) = (
+            fs::canonicalize(&self.hermes_home),
+            absolute_path(path),
+            fs::canonicalize(path),
+        ) else {
+            return false;
+        };
+        let output = home.join("cron").join("output");
+        if !canon
+            .strip_prefix(&output)
+            .is_ok_and(|rel| !rel.as_os_str().is_empty())
+        {
+            return false;
+        }
+        let raw_home = absolute_path(&self.hermes_home).ok();
+        let Some(rel) = raw
+            .strip_prefix(&home)
+            .ok()
+            .or_else(|| raw_home.as_deref().and_then(|h| raw.strip_prefix(h).ok()))
+        else {
+            return false;
+        };
+        let mut cur = home;
+        for comp in rel.components() {
+            let std::path::Component::Normal(name) = comp else {
+                return false;
+            };
+            cur.push(name);
+            let Ok(meta) = fs::symlink_metadata(&cur) else {
+                return false;
+            };
+            if is_reparse_or_symlink(&meta) {
+                return false;
+            }
+        }
+        true
     }
 
     fn is_protected_cron_path(&self, path: &Path) -> bool {
@@ -964,6 +1037,24 @@ fn absolute_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn is_windows_link(symlink: bool, attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    symlink || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        is_windows_link(meta.file_type().is_symlink(), meta.file_attributes())
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn normalized_path(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path).or_else(|_| absolute_path(path))
 }
@@ -1345,6 +1436,7 @@ mod tests {
         fs::create_dir_all(&output_dir).unwrap();
         let run_md = output_dir.join("run.md");
         fs::write(&run_md, "x").unwrap();
+        assert!(cleaner.track(&run_md, "cron-output").unwrap());
         cleaner
             .save_tracked(&[stale_item(&run_md, "cron-output", 10)])
             .unwrap();
@@ -1353,6 +1445,69 @@ mod tests {
 
         assert_eq!(summary.deleted, 1);
         assert!(!run_md.exists());
+    }
+
+    #[test]
+    fn cron_output_exception_stays_limited_to_regular_files_under_output() {
+        let tmp = TempDir::new().unwrap();
+        let cleaner = cleaner(&tmp);
+        let output_dir = cleaner.hermes_home().join("cron/output/job-1");
+        fs::create_dir_all(&output_dir).unwrap();
+        let run_md = output_dir.join("run.md");
+        fs::write(&run_md, "x").unwrap();
+        let jobs = cleaner.hermes_home().join("cron/jobs.json");
+        fs::write(&jobs, "[]").unwrap();
+        let outside = tmp.path().join("outside.md");
+        fs::write(&outside, "x").unwrap();
+
+        assert!(!cleaner.track(&output_dir, "cron-output").unwrap());
+        assert!(!cleaner.track(&jobs, "cron-output").unwrap());
+        assert!(!cleaner.is_cleanable_cron_output_file(&outside));
+        assert!(!cleaner.is_cleanable_cron_output_file(&output_dir.join("../job-1/run.md")));
+        assert!(!cleaner
+            .is_cleanable_cron_output_file(&cleaner.hermes_home().join("cron/output/missing.md")));
+        assert!(!DiskCleanup::new(tmp.path().join("missing-home"))
+            .is_cleanable_cron_output_file(&outside));
+        assert!(!is_windows_link(false, 0));
+        assert!(!is_windows_link(false, 0x0080));
+        assert!(is_windows_link(true, 0));
+        assert!(is_windows_link(false, 0x0400));
+        // Non-cron-output categories stay blocked under cron/.
+        cleaner
+            .save_tracked(&[stale_item(&run_md, "test", 10)])
+            .unwrap();
+        let (auto, prompt) = cleaner.dry_run();
+        assert!(auto.is_empty() && prompt.is_empty());
+        assert_eq!(cleaner.quick().deleted, 0);
+        assert!(run_md.exists());
+
+        #[cfg(unix)]
+        {
+            let link_file = output_dir.join("link.md");
+            std::os::unix::fs::symlink(&outside, &link_file).unwrap();
+            assert!(!cleaner.is_cleanable_cron_output_file(&link_file));
+            let link_dir = cleaner.hermes_home().join("cron/output/link-dir");
+            std::os::unix::fs::symlink(&output_dir, &link_dir).unwrap();
+            assert!(!cleaner.is_cleanable_cron_output_file(&link_dir.join("run.md")));
+            let outside_link = tmp.path().join("via-outside.md");
+            std::os::unix::fs::symlink(&run_md, &outside_link).unwrap();
+            assert!(!cleaner.is_cleanable_cron_output_file(&outside_link));
+            let outside_dir_link = tmp.path().join("via-outside-dir");
+            std::os::unix::fs::symlink(&output_dir, &outside_dir_link).unwrap();
+            assert!(!cleaner.is_cleanable_cron_output_file(&outside_dir_link.join("run.md")));
+            // A credential store symlinked to a regular file under cron/output must remain protected.
+            let auth_link = cleaner.hermes_home().join("auth.json");
+            std::os::unix::fs::symlink(&run_md, &auth_link).unwrap();
+            assert!(!cleaner.track(&run_md, "cron-output").unwrap());
+            cleaner
+                .save_tracked(&[stale_item(&run_md, "cron-output", 10)])
+                .unwrap();
+            let (auto, prompt) = cleaner.dry_run();
+            assert!(auto.is_empty() && prompt.is_empty());
+            assert_eq!(cleaner.quick().deleted, 0);
+            assert!(run_md.exists());
+            fs::remove_file(&auth_link).unwrap();
+        }
     }
 
     #[test]

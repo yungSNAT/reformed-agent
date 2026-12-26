@@ -357,6 +357,16 @@ fn write_deny_covers_every_profile_home_beside_the_active_one() {
                 "auth/tokens.json",
                 "mem0.json",
                 "honcho.json",
+                "webhooks.json",
+                "WEBHOOKS.JSON",
+                "webhooks.json::$DATA",
+                "webhook_subscriptions.json",
+                "cron/jobs.json",
+                "CRON/jobs.json",
+                "cron::$DATA/jobs.json",
+                "cron/cron_jobs.db",
+                "cron/inbox.db",
+                "cron/.tick.lock",
             ] {
                 let path = profile.join(store);
                 let (p_disp, a_disp) = (path.display(), active.display());
@@ -369,8 +379,78 @@ fn write_deny_covers_every_profile_home_beside_the_active_one() {
         let protected = ProtectedPaths::with_roots(Some(&home), Some(active));
         assert!(protected.removed_by(&root.join("profiles")).is_some());
         assert!(protected.contains(&play.join(".env")));
+        assert!(protected.contains(&play.join("webhooks.json")));
+        assert!(protected.contains(&play.join("webhook_subscriptions.json")));
+        assert!(protected.removed_by(&play.join("cron")).is_some());
         assert_eq!(protected.removed_by(&play.join("cache")), None);
     }
+}
+
+#[test]
+fn write_deny_covers_earlier_homes_with_only_webhooks_or_cron() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let active = tmp.path().join("active");
+    let webhooks_home = home.join(".hermes-webhooks");
+    let cron_home = home.join(".reformed-agent-cron");
+    std::fs::create_dir_all(&active).unwrap();
+    std::fs::create_dir_all(&webhooks_home).unwrap();
+    std::fs::write(webhooks_home.join("webhooks.json"), "{}").unwrap();
+    std::fs::create_dir_all(cron_home.join("cron")).unwrap();
+    std::fs::write(cron_home.join("cron/jobs.json"), "[]").unwrap();
+
+    let denied = |path: &Path| is_write_denied_with_roots(path, Some(&home), Some(&active));
+    assert!(denied(&webhooks_home.join("webhooks.json")));
+    assert!(!denied(&webhooks_home.join("notes.txt")));
+    assert!(denied(&cron_home.join("cron/cron_jobs.db")));
+    assert!(denied(&cron_home.join("cron/inbox.db")));
+    assert!(denied(&cron_home.join("cron/.tick.lock")));
+    assert!(!denied(&cron_home.join("notes.txt")));
+
+    let protected = ProtectedPaths::with_roots(Some(&home), Some(&active));
+    assert!(protected.contains(&webhooks_home.join("webhooks.json")));
+    assert!(protected.removed_by(&cron_home.join("cron")).is_some());
+}
+
+#[test]
+fn cron_output_allow_omits_only_named_homes_cron_prefix() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let active = tmp.path().join("active");
+    let sibling = home.join(".reformed-agent-other");
+    let run_md = active.join("cron/output/job-1/run.md");
+    std::fs::create_dir_all(run_md.parent().unwrap()).unwrap();
+    std::fs::write(&run_md, "x").unwrap();
+    std::fs::create_dir_all(sibling.join("cron")).unwrap();
+
+    assert!(!is_write_denied_with_roots_allowing_cron_output(
+        &run_md,
+        Some(&home),
+        Some(&active),
+        Some(&active),
+    ));
+    // Auth override pointing inside cron/output stays denied.
+    assert!(is_expanded_write_denied(
+        &run_md,
+        Some(&home),
+        Some(&active),
+        Some(&run_md),
+        None,
+        Some(&active),
+    ));
+    // Another home's cron/ prefix stays denied.
+    assert!(is_write_denied_with_roots_allowing_cron_output(
+        &sibling.join("cron/output/job-1/run.md"),
+        Some(&home),
+        Some(&active),
+        Some(&active),
+    ));
+    assert!(is_write_denied_with_roots_allowing_cron_output(
+        Path::new("~nobody/test.txt"),
+        Some(&home),
+        Some(&active),
+        Some(&active),
+    ));
 }
 
 #[cfg(unix)]
