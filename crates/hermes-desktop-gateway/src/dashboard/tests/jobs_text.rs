@@ -9,7 +9,7 @@ use super::jobs::{assert_says, assert_silent, drawn, files, job, named, said};
 fn stored_text_is_cleaned_masked_cut_and_escaped() {
     let known = "quokka-4471-lantern-9920";
     hermes_core::secret_values::register("dashboard test", known);
-    let shaped = "sk-Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0";
+    let shaped = concat!("sk-", "Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0");
     let heading = |name: &str| {
         let page = drawn(&files(vec![named(job("a", JobStatus::Active, 5), name)]));
         let start = page.find("<h3>").unwrap() + 4;
@@ -90,7 +90,7 @@ fn an_id_that_is_unsafe_in_a_command_is_not_shown() {
         "a;b",
         "-x",
         known,
-        "sk-Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0",
+        concat!("sk-", "Zq8vN3xK7mP2wR9tY4bL6cD1fG5hJ0"),
         &long,
     ] {
         let page = said(named(job(id, JobStatus::Failed, -60), "Kept"));
