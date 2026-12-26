@@ -34,12 +34,13 @@ fn cleaning_keeps_blocks_and_line_endings_and_a_copy_of_the_original() {
 
         let found = find_openclaw_shell_refs(&[home.path().to_path_buf()]);
         assert_eq!(found, std::slice::from_ref(&path));
-        clean_openclaw_shell_refs(&found);
+        clean_openclaw_shell_refs(&[home.path().join("missing"), path.clone()]);
 
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             CLEANED.replace('\n', ending)
         );
+        assert!(clean_file(&path).unwrap().0.is_none(), "cleaned twice");
         let kept = backups(home.path());
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), original);

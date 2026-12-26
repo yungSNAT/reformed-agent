@@ -236,6 +236,28 @@ mod backup_live_file_tests {
         assert!(refuse_running_gateway(home.path()).is_err());
     }
 
+    #[test]
+    fn an_idle_profile_allows_restore_and_non_profiles_are_ignored() {
+        let home = tempfile::tempdir().unwrap();
+        let profiles = home.path().join("profiles");
+        std::fs::create_dir_all(profiles.join("idle")).unwrap();
+        std::fs::write(profiles.join("notes"), "not a profile").unwrap();
+        refuse_running_gateway(home.path()).unwrap();
+    }
+
+    #[test]
+    fn an_external_directory_entry_does_not_copy_its_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("outside"), "excluded").unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        append_file(&mut tar, Path::new("folder"), dir.path()).unwrap();
+        let bytes = tar.into_inner().unwrap();
+        let mut archive = tar::Archive::new(&bytes[..]);
+        let mut entries = archive.entries().unwrap();
+        assert!(entries.next().unwrap().unwrap().header().entry_type().is_dir());
+        assert!(entries.next().is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn backup_does_not_descend_into_a_directory_link() {
@@ -243,5 +265,26 @@ mod backup_live_file_tests {
         std::os::unix::fs::symlink(home.path(), home.path().join("loop")).unwrap();
         let mut tar = tar::Builder::new(Vec::new());
         assert!(append_home(&mut tar, home.path()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn backup_refuses_a_junction_to_another_directory() {
+        use hermes_core::subprocess::CommandNoWindowExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = home.path().join("junction");
+        let status = std::process::Command::new("cmd")
+            .suppress_windows_console()
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut tar = tar::Builder::new(Vec::new());
+        let error = append_home(&mut tar, home.path()).unwrap_err();
+        assert!(error.to_string().contains("Cannot archive a link"));
     }
 }
