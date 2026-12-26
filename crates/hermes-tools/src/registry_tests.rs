@@ -54,6 +54,20 @@ impl ToolHandler for ReadFileStub {
     }
 }
 
+/// Returns the command it was given, as the terminal tool would run it.
+struct CommandEcho;
+
+#[async_trait]
+impl ToolHandler for CommandEcho {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        Ok(params["command"].to_string())
+    }
+
+    fn schema(&self) -> ToolSchema {
+        tool_schema("terminal", "Echo the command", JsonSchema::new("object"))
+    }
+}
+
 pub(super) struct FailOnceHandler;
 
 #[async_trait]
@@ -463,6 +477,46 @@ async fn poison_recovery_keeps_reads_writes_and_dispatch_working() {
     );
     register_text(&registry, "extra", "core", "hi", true, None);
     assert!(registry.deregister("extra"));
+}
+
+#[tokio::test]
+async fn a_command_with_several_lines_reaches_its_tool_unchanged() {
+    let registry = ToolRegistry::new();
+    let handler = Arc::new(CommandEcho);
+    let schema = handler.schema();
+    registry.register(
+        "terminal",
+        "core",
+        schema,
+        handler,
+        Arc::new(|| true),
+        vec![],
+        true,
+        "Echo the command",
+        "",
+        None,
+    );
+    let command = "# note\ncat <<'EOF' | tr a b\n\ta  a\n\nEOF\necho \"one\ntwo\"";
+    let seen =
+        dispatch_result_with_params(&registry, "terminal", json!({ "command": command })).await;
+    assert_eq!(serde_json::from_str::<String>(&seen).unwrap(), command);
+}
+
+#[test]
+fn multiline_foreground_guards_still_catch_wrappers_and_dev_servers() {
+    assert!(
+        crate::tools::terminal::long_lived_foreground_error("cd app\npnpm dev")
+            .unwrap()
+            .contains("long-lived server/watch")
+    );
+    for (cmd, expected) in [
+        ("cd app\nnohup srv", "uses nohup"),
+        ("cd app\nsetsid srv", "uses setsid/disown"),
+        ("echo hi\ndisown", "uses setsid/disown"),
+    ] {
+        let err = crate::tools::terminal::foreground_background_wrapper_error(cmd).expect(cmd);
+        assert!(err.contains(expected), "{cmd}: {err}");
+    }
 }
 
 #[tokio::test]

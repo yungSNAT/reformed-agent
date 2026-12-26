@@ -243,16 +243,16 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
     Ok(PathBuf::from(input))
 }
 
-use hermes_core::subprocess_env::{
-    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
-    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, warn_withheld_by_pattern,
-    SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
-};
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
     is_always_strip_env_key, normalize_subprocess_path, CREDENTIAL_PATTERN_EXCEPTIONS,
     OP_SESSION_ENV_PREFIX, SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
     SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
+};
+use hermes_core::subprocess_env::{
+    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
+    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, warn_withheld_by_pattern,
+    SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 
 fn should_strip_subprocess_env(key: &str) -> bool {
@@ -730,15 +730,137 @@ fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPat
 
 fn rewrite_compound_background(command: &str) -> String {
     let mut out = String::with_capacity(command.len());
+    let mut pending_heredocs: std::collections::VecDeque<(String, bool)> =
+        std::collections::VecDeque::new();
     for line in command.split_inclusive('\n') {
         let (body, newline) = line
             .strip_suffix('\n')
             .map(|body| (body, "\n"))
             .unwrap_or((line, ""));
+        if let Some((delim, strip_tabs)) = pending_heredocs.front() {
+            let trimmed = body.trim_end_matches('\r');
+            let candidate = if *strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if candidate == delim {
+                pending_heredocs.pop_front();
+            }
+            out.push_str(body);
+            out.push_str(newline);
+            continue;
+        }
+        collect_heredoc_delimiters(body, &mut pending_heredocs);
         out.push_str(&rewrite_compound_background_line(body));
         out.push_str(newline);
     }
     out
+}
+
+fn parse_heredoc_operator(
+    bytes: &[u8],
+    mut i: usize,
+    pending: &mut std::collections::VecDeque<(String, bool)>,
+) -> usize {
+    if bytes.get(i + 2) == Some(&b'<') {
+        return i + 3;
+    }
+    i += 2;
+    let strip_tabs = bytes.get(i) == Some(&b'-');
+    i += usize::from(strip_tabs);
+    while bytes.get(i).is_some_and(|c| matches!(c, b' ' | b'\t')) {
+        i += 1;
+    }
+    let (delim, next_i) = parse_heredoc_word(bytes, i);
+    if !delim.is_empty() {
+        pending.push_back((delim, strip_tabs));
+    }
+    next_i
+}
+
+fn collect_heredoc_delimiters(
+    line: &str,
+    pending: &mut std::collections::VecDeque<(String, bool)>,
+) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut quote = None;
+    let mut arith_depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        if b == b'(' && bytes.get(i + 1) == Some(&b'(') {
+            arith_depth += 1;
+            i += 2;
+            continue;
+        }
+        if arith_depth > 0 && b == b')' && bytes.get(i + 1) == Some(&b')') {
+            arith_depth -= 1;
+            i += 2;
+            continue;
+        }
+        if arith_depth == 0 && b == b'<' && bytes.get(i + 1) == Some(&b'<') {
+            i = parse_heredoc_operator(bytes, i, pending);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn parse_heredoc_word(bytes: &[u8], mut i: usize) -> (String, usize) {
+    let mut word = Vec::new();
+    let mut quote = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            } else {
+                word.push(b);
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            word.push(bytes[i + 1]);
+            i += 2;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() || matches!(b, b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')') {
+            break;
+        }
+        word.push(b);
+        i += 1;
+    }
+    (String::from_utf8_lossy(&word).into_owned(), i)
 }
 
 fn rewrite_compound_background_line(line: &str) -> String {

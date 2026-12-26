@@ -495,6 +495,50 @@ fn compound_background_rewrite_only_wraps_top_level_chain_tails() {
     ] {
         assert_eq!(rewrite_compound_background(input), input);
     }
+    assert_eq!(
+        rewrite_compound_background("cat <<'EOF'\na && b &\nEOF\nc && d &"),
+        "cat <<'EOF'\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<-EOF\n\ta && b &\n\tEOF\nc && d &"),
+        "cat <<-EOF\n\ta && b &\n\tEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<\\EOF; echo hi\na && b &\nEOF\nc && d &"),
+        "cat <<\\EOF; echo hi\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo \"a\\\"b\" '<<NOPE' \\<\\<NOPE # <<NOPE\nc && d &"),
+        "echo \"a\\\"b\" '<<NOPE' \\<\\<NOPE # <<NOPE\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<< \"x\" && b &"),
+        "cat <<< \"x\" && { b & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat << EOF\na && b &\nEOF\nc && d &"),
+        "cat << EOF\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo $((1 << 2))\nc && d &"),
+        "echo $((1 << 2))\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<'EOF'\r\n\tEOF\r\nEOF\r\nc && d &"),
+        "cat <<'EOF'\r\n\tEOF\r\nEOF\r\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<A <<B\n1 && 2 &\nA\n3 && 4 &\nB\nc && d &"),
+        "cat <<A <<B\n1 && 2 &\nA\n3 && 4 &\nB\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("# <<NOPE\nc && d &"),
+        "# <<NOPE\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<\nc && d &"),
+        "cat <<\nc && { d & }"
+    );
 }
 
 #[cfg(unix)]

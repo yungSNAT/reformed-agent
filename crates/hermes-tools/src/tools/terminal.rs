@@ -50,8 +50,16 @@ fn has_unquoted_trailing_background_operator(command: &str) -> bool {
     slash_count.is_multiple_of(2)
 }
 
-fn foreground_background_wrapper_error(command: &str) -> Option<String> {
-    let lower = command.trim().to_ascii_lowercase();
+fn collapsed_lower_words(command: &str) -> String {
+    command
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn foreground_background_wrapper_error(command: &str) -> Option<String> {
+    let lower = collapsed_lower_words(command);
     let padded = format!(" {lower} ");
     if has_unquoted_trailing_background_operator(command) {
         return Some(
@@ -77,11 +85,11 @@ fn is_help_variant(command: &str) -> bool {
         .any(|part| matches!(part, "--help" | "-h" | "help"))
 }
 
-fn long_lived_foreground_error(command: &str) -> Option<String> {
+pub(crate) fn long_lived_foreground_error(command: &str) -> Option<String> {
     if is_help_variant(command) {
         return None;
     }
-    let lower = command.trim().to_ascii_lowercase();
+    let lower = collapsed_lower_words(command);
     let padded = format!(" {lower} ");
     let long_lived = [
         " pnpm dev ",
