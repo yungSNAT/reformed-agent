@@ -17,11 +17,15 @@ use hermes_core::AgentError;
 
 mod live;
 mod render;
+mod snapshot;
 mod source;
+mod sqlite;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_extra;
+#[cfg(test)]
+mod tests_sqlite;
 
 const DEFAULT_INTERVAL_MS: u64 = 2_000;
 const DEFAULT_SNAPSHOT_WIDTH: u16 = 120;
