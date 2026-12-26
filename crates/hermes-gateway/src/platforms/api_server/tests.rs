@@ -1170,8 +1170,7 @@ async fn chat_completion_returns_final_reply_when_gateway_streams() {
         .set_streaming_handler_with_context(Arc::new(|_messages, _ctx, on_chunk| {
             Box::pin(async move {
                 on_chunk("partial preview text long enough to flush the stream buffer".to_string());
-                // Let the spawned preview send reach the adapter before the
-                // turn ends, as it would during a real streamed turn.
+                // A partial text sent by mistake would reach the adapter in this time.
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 Ok("final assistant reply".to_string())
             })

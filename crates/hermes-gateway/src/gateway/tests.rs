@@ -1578,7 +1578,7 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             .unwrap_err();
     assert!(exec_err.to_string().contains("quick command `bad` failed"));
 
-    // An adapter can disappear after the anchor was delivered but before preview delivery.
+    // An adapter can disappear while a streamed turn runs.
     let mut stream_dm = DmManager::with_pair_behavior();
     stream_dm.authorize_user("user1");
     let streaming = Arc::new(Gateway::new(
@@ -1592,26 +1592,17 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
     streaming
         .register_adapter(
             "test",
-            Arc::new(SelfRemovingAdapter {
-                gw: Arc::new(tokio::sync::RwLock::new(Some(streaming.clone()))),
-                platform: "test".into(),
+            Arc::new(TestAdapter {
+                messages: Arc::default(),
             }),
         )
         .await;
-    let manager = streaming.stream_manager().clone();
+    let running = Arc::downgrade(&streaming);
     streaming
-        .set_streaming_handler(Arc::new(move |_, on_chunk| {
-            let manager = manager.clone();
+        .set_streaming_handler(Arc::new(move |_, _| {
+            let gateway = running.upgrade().expect("the turn holds the gateway");
             Box::pin(async move {
-                let preview = "x".repeat(4096);
-                on_chunk(preview.clone());
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !manager.has_buffered_preview(&preview).await {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .expect("chunk callback buffered the preview");
+                gateway.adapters.write().await.remove("test");
                 Ok("final".into())
             })
         }))

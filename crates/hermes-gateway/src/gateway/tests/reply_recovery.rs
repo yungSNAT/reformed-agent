@@ -104,7 +104,11 @@ async fn a_turn_is_recorded_while_it_runs_and_forgotten_once_answered_or_failed(
     .await;
 
     gw.route_message(&incoming("hello")).await.expect("route");
-    assert_eq!(*during.lock().unwrap(), vec![1], "one record during the turn");
+    assert_eq!(
+        *during.lock().unwrap(),
+        vec![1],
+        "one record during the turn"
+    );
     assert!(record_files(tmp.path()).is_empty(), "none after the reply");
     assert_eq!(
         sent.lock().unwrap().as_slice(),
@@ -112,8 +116,15 @@ async fn a_turn_is_recorded_while_it_runs_and_forgotten_once_answered_or_failed(
     );
 
     let _ = gw.route_message(&incoming("please fail")).await;
-    assert!(record_files(tmp.path()).is_empty(), "none after a failed turn");
-    assert_eq!(gw.recover_pending_replies().await, 0, "its own turns are not recovered");
+    assert!(
+        record_files(tmp.path()).is_empty(),
+        "none after a failed turn"
+    );
+    assert_eq!(
+        gw.recover_pending_replies().await,
+        0,
+        "its own turns are not recovered"
+    );
 }
 
 #[tokio::test]
@@ -176,7 +187,10 @@ async fn a_turn_during_recovery_keeps_its_own_record_and_the_lost_reply_is_sent(
             })
         }))
         .await;
-    first.route_message(&incoming("hello")).await.expect("route");
+    first
+        .route_message(&incoming("hello"))
+        .await
+        .expect("route");
     let key = key.lock().unwrap().clone();
     assert!(!key.is_empty());
 
@@ -196,15 +210,23 @@ async fn a_turn_during_recovery_keeps_its_own_record_and_the_lost_reply_is_sent(
     .await;
     // The turn routes before recovery runs.
     gw.route_message(&incoming("hello?")).await.expect("route");
-    assert_eq!(*during.lock().unwrap(), 2, "its own record beside the taken-over one");
+    assert_eq!(
+        *during.lock().unwrap(),
+        2,
+        "its own record beside the taken-over one"
+    );
     assert_eq!(gw.recover_pending_replies().await, 1);
     assert!(record_files(tmp.path()).is_empty());
     let sent = sent.lock().unwrap().clone();
     assert!(
-        sent.iter().any(|(_, text)| text.ends_with("the lost answer")),
+        sent.iter()
+            .any(|(_, text)| text.ends_with("the lost answer")),
         "{sent:?}"
     );
-    assert!(sent.iter().any(|(_, text)| text == "new answer"), "{sent:?}");
+    assert!(
+        sent.iter().any(|(_, text)| text == "new answer"),
+        "{sent:?}"
+    );
 }
 
 #[tokio::test]
@@ -425,7 +447,10 @@ async fn learn_session_key(adapter: Arc<dyn PlatformAdapter>) -> String {
             })
         }))
         .await;
-    first.route_message(&incoming("probe")).await.expect("probe");
+    first
+        .route_message(&incoming("probe"))
+        .await
+        .expect("probe");
     let session_key = key.lock().unwrap().clone();
     assert!(!session_key.is_empty());
     session_key
@@ -439,7 +464,9 @@ fn simulate_restart(home: &Path) -> usize {
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
-        if let Ok(mut record) = serde_json::from_slice::<crate::reply_recovery::PendingReply>(&bytes) {
+        if let Ok(mut record) =
+            serde_json::from_slice::<crate::reply_recovery::PendingReply>(&bytes)
+        {
             record.process = "4242-1".to_string();
             let body = serde_json::to_vec_pretty(&record).expect("serialize");
             std::fs::write(&path, body).expect("rewrite");
@@ -465,19 +492,27 @@ async fn a_turn_preserves_an_unmoved_record_when_recovering_dir_is_blocked() {
     std::fs::write(&recovering, b"blocking recovering dir").expect("block");
 
     let gw = recovery_gateway(tmp.path(), adapter.clone()).await;
-    gw.set_message_handler(Arc::new(|_| Box::pin(async { Ok("new answer".to_string()) })))
-        .await;
-    gw.route_message(&incoming("hello again")).await.expect("route");
+    gw.set_message_handler(Arc::new(|_| {
+        Box::pin(async { Ok("new answer".to_string()) })
+    }))
+    .await;
+    gw.route_message(&incoming("hello again"))
+        .await
+        .expect("route");
 
     std::fs::remove_file(&recovering).expect("unblock");
     let gw_next = recovery_gateway(tmp.path(), adapter).await;
     assert_eq!(gw_next.recover_pending_replies().await, 1);
     let sent = sent.lock().unwrap().clone();
     assert!(
-        sent.iter().any(|(_, text)| text.ends_with("old lost answer")),
+        sent.iter()
+            .any(|(_, text)| text.ends_with("old lost answer")),
         "blocked old record must survive a subsequent turn in the same session: {sent:?}"
     );
-    assert!(sent.iter().any(|(_, text)| text == "new answer"), "{sent:?}");
+    assert!(
+        sent.iter().any(|(_, text)| text == "new answer"),
+        "{sent:?}"
+    );
 }
 
 #[tokio::test]
@@ -501,8 +536,14 @@ async fn a_subsequent_turn_keeps_an_earlier_failed_live_send_record() {
     .await;
 
     assert!(gw.route_message(&incoming("first")).await.is_err());
-    gw.route_message(&incoming("second")).await.expect("second succeeds");
-    assert_eq!(simulate_restart(tmp.path()), 1, "failed live send record survived turn 2");
+    gw.route_message(&incoming("second"))
+        .await
+        .expect("second succeeds");
+    assert_eq!(
+        simulate_restart(tmp.path()),
+        1,
+        "failed live send record survived turn 2"
+    );
 
     let recovered_sent = Arc::new(Mutex::new(Vec::new()));
     let gw_next = recovery_gateway(
@@ -535,8 +576,10 @@ async fn an_original_live_send_is_counted_toward_the_three_attempt_cap() {
         error: "platform offline",
     });
     let gw1 = recovery_gateway(tmp.path(), adapter.clone()).await;
-    gw1.set_message_handler(Arc::new(|_| Box::pin(async { Ok("live reply".to_string()) })))
-        .await;
+    gw1.set_message_handler(Arc::new(|_| {
+        Box::pin(async { Ok("live reply".to_string()) })
+    }))
+    .await;
     assert!(gw1.route_message(&incoming("hello")).await.is_err());
     let live_calls = attempts
         .lock()
@@ -545,7 +588,11 @@ async fn an_original_live_send_is_counted_toward_the_three_attempt_cap() {
         .filter(|(_, text)| text.ends_with("live reply"))
         .count();
     assert_eq!(live_calls, 1, "original send attempted once");
-    assert_eq!(simulate_restart(tmp.path()), 1, "live failed record kept on disk");
+    assert_eq!(
+        simulate_restart(tmp.path()),
+        1,
+        "live failed record kept on disk"
+    );
 
     let gw2 = recovery_gateway(tmp.path(), adapter).await;
     let recovered = recover_with_retries(&gw2).await;
@@ -710,7 +757,10 @@ async fn three_recorded_attempts_without_sends_exhaust_record() {
     )
     .await;
     assert_eq!(gw.recover_pending_replies().await, 0);
-    assert!(calls.lock().unwrap().is_empty(), "exhausted without 3 adapter sends");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "exhausted without 3 adapter sends"
+    );
     assert!(record_files(tmp.path()).is_empty());
 }
 
@@ -744,7 +794,10 @@ async fn a_writer_stopping_on_the_old_final_pass_is_still_retried_until_delivery
     gw.enable_reply_recovery(tmp.path(), alive);
 
     let recovered = recover_with_retries(&gw).await;
-    assert_eq!(recovered, 1, "must retry past the old pass cap until delivered");
+    assert_eq!(
+        recovered, 1,
+        "must retry past the old pass cap until delivered"
+    );
     assert_eq!(
         attempts.lock().unwrap().len(),
         crate::reply_recovery::MAX_SEND_ATTEMPTS as usize
@@ -804,7 +857,7 @@ async fn a_failed_deferred_notice_does_not_lose_the_next_notice_or_the_reply() {
 }
 
 #[tokio::test]
-async fn failed_stream_anchor_clears_pending_reply_before_retry() {
+async fn failed_streaming_turn_clears_pending_reply_before_retry() {
     let home = tempfile::tempdir().unwrap();
     let sends = Arc::new(Mutex::new(Vec::new()));
     let mut dm_manager = DmManager::with_pair_behavior();
@@ -817,32 +870,41 @@ async fn failed_stream_anchor_clears_pending_reply_before_retry() {
             ..GatewayConfig::default()
         },
     );
-    gateway
-        .register_adapter(
-            "test",
-            Arc::new(FailThenOkAdapter {
-                succeed_first: Mutex::new(0),
-                fail_remaining: Mutex::new(1),
-                messages: sends.clone(),
-            }),
-        )
-        .await;
     gateway.enable_reply_recovery(home.path(), |_| false);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = calls.clone();
     gateway
         .set_streaming_handler(Arc::new(move |_, _| {
-            observed.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async { Ok("The workshop outline is ready.".into()) })
+            let first = observed.fetch_add(1, Ordering::Relaxed) == 0;
+            Box::pin(async move {
+                if first {
+                    return Err(GatewayError::Platform("model offline".into()));
+                }
+                Ok("The workshop outline is ready.".into())
+            })
         }))
         .await;
 
     assert!(matches!(
-        gateway.route_message(&incoming("Prepare the outline")).await,
-        Err(GatewayError::Platform(message)) if message == "platform offline"
+        gateway.route_message(&incoming("Before adapter")).await,
+        Err(GatewayError::Platform(message)) if message.contains("No adapter registered")
     ));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
+    assert!(record_files(home.path()).is_empty());
+
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: sends.clone(),
+            }),
+        )
+        .await;
+
+    assert!(matches!(
+        gateway.route_message(&incoming("Prepare the outline")).await,
+        Err(GatewayError::Platform(message)) if message == "model offline"
+    ));
     assert!(record_files(home.path()).is_empty());
 
     gateway
@@ -850,17 +912,14 @@ async fn failed_stream_anchor_clears_pending_reply_before_retry() {
         .await
         .unwrap();
 
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
     assert!(record_files(home.path()).is_empty());
     let sends = sends.lock().unwrap();
-    assert_eq!(sends.len(), 4);
-    assert_eq!(sends[0], ("chat1".into(), "...".into()));
-    assert_eq!(sends[1].0, "chat1");
-    assert!(sends[1].1.contains("Platform error: platform offline"));
-    assert_eq!(sends[2], ("chat1".into(), "...".into()));
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].0, "chat1");
+    assert!(sends[0].1.contains("Platform error: model offline"));
     assert_eq!(
-        sends[3],
+        sends[1],
         ("chat1".into(), "The workshop outline is ready.".into())
     );
 }
@@ -901,21 +960,26 @@ async fn streaming_turns_record_recover_and_count_live_sends() {
     gw.route_message(&incoming("stream please"))
         .await
         .expect("stream route");
-    assert_eq!(*seen.lock().unwrap(), 1, "streaming turn must record while active");
-    assert!(record_files(tmp.path()).is_empty(), "cleared after stream send");
-    assert!(
-        attempts
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, text)| text == "streamed reply")
+    assert_eq!(
+        *seen.lock().unwrap(),
+        1,
+        "streaming turn must record while active"
     );
+    assert!(
+        record_files(tmp.path()).is_empty(),
+        "cleared after stream send"
+    );
+    assert!(attempts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, text)| text == "streamed reply"));
 
     // Failed live send on streaming path must also count toward MAX_SEND_ATTEMPTS.
     let fail_home = tempfile::tempdir().expect("tempdir");
     let fail_calls = Arc::new(Mutex::new(Vec::new()));
     let fail_adapter = Arc::new(FailThenOkAdapter {
-        succeed_first: Mutex::new(1),
+        succeed_first: Mutex::new(0),
         fail_remaining: Mutex::new(10),
         messages: fail_calls.clone(),
     });
@@ -936,8 +1000,15 @@ async fn streaming_turns_record_recover_and_count_live_sends() {
             Box::pin(async move { Ok("failed stream reply".to_string()) })
         }))
         .await;
-    assert!(gw_fail.route_message(&incoming("stream fail")).await.is_err());
-    assert_eq!(simulate_restart(fail_home.path()), 1, "failed streaming send kept on disk");
+    assert!(gw_fail
+        .route_message(&incoming("stream fail"))
+        .await
+        .is_err());
+    assert_eq!(
+        simulate_restart(fail_home.path()),
+        1,
+        "failed streaming send kept on disk"
+    );
 
     let gw_recover = recovery_gateway(fail_home.path(), fail_adapter).await;
     assert_eq!(recover_with_retries(&gw_recover).await, 0);
@@ -1051,8 +1122,9 @@ async fn retry_loop_terminates_when_recovered_record_is_readonly() {
         }),
     )
     .await;
-    let (path, _) = crate::reply_recovery::recovering(&crate::reply_recovery::records_dir(tmp.path()))
-        .remove(0);
+    let (path, _) =
+        crate::reply_recovery::recovering(&crate::reply_recovery::records_dir(tmp.path()))
+            .remove(0);
     let mut perms = std::fs::metadata(&path).expect("meta").permissions();
     perms.set_readonly(true);
     std::fs::set_permissions(&path, perms).expect("readonly");
@@ -1120,7 +1192,10 @@ async fn enabled_turns_refuse_to_run_or_send_when_reply_begin_fails() {
         }
 
         let res = gw.route_message(&incoming("hello")).await;
-        assert!(res.is_err(), "streaming={streaming} must fail closed when reply_begin fails");
+        assert!(
+            res.is_err(),
+            "streaming={streaming} must fail closed when reply_begin fails"
+        );
         assert!(
             !ran.load(std::sync::atomic::Ordering::SeqCst),
             "streaming={streaming} must not run handler without durable record"
@@ -1181,7 +1256,10 @@ async fn enabled_turns_refuse_to_send_and_keep_record_when_begin_send_fails() {
         }
 
         let res = gw.route_message(&incoming("hello")).await;
-        assert!(res.is_err(), "streaming={streaming} must fail when begin_send fails");
+        assert!(
+            res.is_err(),
+            "streaming={streaming} must fail when begin_send fails"
+        );
         let messages = sent.lock().unwrap().clone();
         assert!(
             !messages.iter().any(|(_, t)| t.contains("unreserved")),
