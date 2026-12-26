@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Direct unit tests for Unix native PTY helpers, classification branches and reader teardown.
 
 use std::io::{self, ErrorKind, Write};

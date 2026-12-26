@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool dispatch with parallel execution and crash-recovery write receipt fencing.
 //!
 //! Dispatches a batch of tool calls through the registry using `tokio::JoinSet`

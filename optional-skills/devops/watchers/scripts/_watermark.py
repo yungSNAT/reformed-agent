@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Shared watermark helper used by the three watcher scripts.
 
 A watermark is just a JSON file that records the IDs we've seen on previous

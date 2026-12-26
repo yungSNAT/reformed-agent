@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Fail when required upstream surface files are missing locally. Port of
 //! `scripts/run-upstream-surface-coverage-gate.py`.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! LINE Messaging API webhook verification, Markdown stripping and event parsing.
 
 use std::sync::OnceLock;

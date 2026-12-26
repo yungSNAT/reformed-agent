@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real-engine turns: a message from the window to the real gateway, closed whilst the reply
 //! streams and opened again. The model's requests and the tool's effects are counted, so a
 //! message sent twice fails here.
@@ -238,6 +241,13 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
     let rejoined = second.active_session.expect("the chat that still runs");
     assert_eq!(rejoined.session_id, ack.session_id);
     assert!(rejoined.running, "{rejoined:?}");
+    let [message] = rejoined.messages.as_slice() else {
+        panic!("only the message that waits for its reply: {rejoined:?}");
+    };
+    assert_eq!(
+        (message.role, message.content.as_str()),
+        (MessageRole::User, PROMPT)
+    );
     assert_waiting_for_the_reply(&webview);
     assert_sending_is_held(&webview, &ack.session_id);
 

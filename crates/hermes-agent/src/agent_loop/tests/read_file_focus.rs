@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{finalizer_task_focus_requires_retry, Message, ToolCall};
 use hermes_core::FunctionCall;
 use serde_json::json;

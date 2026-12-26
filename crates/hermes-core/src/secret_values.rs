@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The secret values this process holds, matched exactly.
 //!
 //! Pattern redaction finds text shaped like a credential, so a secret with no

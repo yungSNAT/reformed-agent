@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill utility functions for parsing, discovering, and managing skills.
 //!
 //! Provides helpers for YAML frontmatter extraction, skill directory scanning,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { DetailsMode, SectionName, SectionVisibility } from '../types.js'
 
 const MODES = ['hidden', 'collapsed', 'expanded'] as const

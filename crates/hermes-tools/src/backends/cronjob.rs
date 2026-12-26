@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real cronjob backend: delegates to hermes-cron scheduler.
 //!
 //! This backend provides the interface for cron job management.

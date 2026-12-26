@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Error classifier — maps LLM API errors to categories and recommends retry strategies.
 //!
 //! Requirement 16.2

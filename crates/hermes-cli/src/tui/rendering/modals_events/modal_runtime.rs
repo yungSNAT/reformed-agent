@@ -1,9 +1,29 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn is_ctrl_c(key: &KeyEvent) -> bool {
     matches!(key.code, crossterm::event::KeyCode::Char('\u{3}'))
         || (key
             .modifiers
             .contains(crossterm::event::KeyModifiers::CONTROL)
             && matches!(key.code, crossterm::event::KeyCode::Char('c' | 'C')))
+}
+
+/// The character a key types, or `None` for a shortcut. Windows reports AltGr,
+/// which types `@`, `{` or `ę` on many keyboards, as Ctrl+Alt. AltGr types no
+/// plain letter or digit, so Ctrl+Alt with one is still a shortcut.
+fn typed_char(key: &KeyEvent) -> Option<char> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let KeyCode::Char(ch) = key.code else {
+        return None;
+    };
+    if ch.is_control() {
+        return None;
+    }
+    let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let held = key.modifiers & !KeyModifiers::SHIFT;
+    let typed = held.is_empty() || (held == alt_gr && !ch.is_ascii_alphanumeric());
+    typed.then_some(ch)
 }
 
 fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-mcp
 //!
 //! MCP (Model Context Protocol) integration for Hermes Agent.
@@ -20,6 +23,10 @@ mod http_security_tests;
 #[cfg(test)]
 mod http_security_transport_tests;
 pub mod http_store;
+#[cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 pub mod serve;
 pub mod server;
 #[cfg(test)]

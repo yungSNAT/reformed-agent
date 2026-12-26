@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { formatBytes, performHeapDump } from '../../../lib/memory.js'
 import type { SlashCommand } from '../types.js'
 

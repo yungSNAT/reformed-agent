@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `session/close`: the editor is done with one session but keeps running.
 //!
 //! The session leaves the manager, so later prompts for it are refused, its

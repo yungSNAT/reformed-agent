@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Top-level resolver entry-point: combine the URL builder, token reader,
 //! and feature-flag check into a single `Option<ManagedToolGatewayConfig>`.
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -44,7 +47,7 @@ fn build_gateway_cron_scheduler(
     let default_model = config
         .model
         .clone()
-        .unwrap_or_else(|| "gpt-5.5".to_string());
+        .unwrap_or_else(|| hermes_provider_runtime::DEFAULT_GATEWAY_MODEL.to_string());
     let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
     let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
     let cron_llm = build_provider(config, &default_model);
@@ -1395,8 +1398,13 @@ async fn prepare_gateway_agent_turn(
         &tool_schemas,
         gateway_turn_tool_overrides(terminal_backend, gateway, ctx),
     ));
-    let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
+    let effective_model = resolve_model_for_gateway(
+        config
+            .model
+            .as_deref()
+            .unwrap_or(hermes_provider_runtime::DEFAULT_GATEWAY_MODEL),
+        ctx,
+    );
     let tool_defs = tool_definition_summary(&tool_schemas);
     gateway
         .emit_hook_event(

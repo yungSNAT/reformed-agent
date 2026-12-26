@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rapid-refill guard: stop electing compactions that buy only a few tool turns of headroom.
 //!
 //! A compaction that lands barely under the threshold passes as effective,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded regular-file loaders for website policy config and shared
 //! blocklist/allowlist files. A symlinked file is followed to its target,
 //! which must then be a regular file within the size cap.

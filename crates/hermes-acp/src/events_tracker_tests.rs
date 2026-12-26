@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn tool_call_id_tracker_wraps_counter_and_bounds_queue() {
     let mut tracker = ToolCallIdTracker {

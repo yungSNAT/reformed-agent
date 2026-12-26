@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Publish automation summaries with ContextLattice-first sink fallback.
 //! Port of `scripts/publish_automation_summary.py`.
 

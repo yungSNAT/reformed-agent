@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn canonical_mime(mime: Option<&str>) -> Option<String> {
     mime.map(|m| {
         m.split(';')

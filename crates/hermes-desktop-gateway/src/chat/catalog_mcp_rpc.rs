@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded read-only RPCs for plugin catalog lookup (`plugins.catalog.lookup`),
 //! connector inventory (`connectors.catalog`, `connectors.list`), MCP server
 //! status (`mcp.servers.status`).

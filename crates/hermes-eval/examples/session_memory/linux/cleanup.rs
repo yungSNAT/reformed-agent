@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cleanup: stopping and killing what the sessions left, through pidfds.
 
 use super::{members, read_procs, same};

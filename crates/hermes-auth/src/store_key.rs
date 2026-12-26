@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Where a token store's sealing key lives: in the operating system's credential store
 //! (Credential Manager, or Keychain when the setting turns it on) where one is usable, otherwise
 //! in an owner-only key file beside the store.

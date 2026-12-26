@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `worker` flags against `tests/fixtures/worker-cli.json`: for each
 //! case, what the script's argument parser made of the command line and
 //! environment, rebuilt by `gen_worker_cli.py` (checked by

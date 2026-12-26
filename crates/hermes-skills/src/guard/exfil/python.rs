@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Python-specific lookaround helpers for exfiltration rules (`py_read_secrets_file` and
 //! `python_os_environ`).
 

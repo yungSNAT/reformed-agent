@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-platform message format conversion.
 //!
 //! Re-exports the format conversion functions from `markdown_split` for

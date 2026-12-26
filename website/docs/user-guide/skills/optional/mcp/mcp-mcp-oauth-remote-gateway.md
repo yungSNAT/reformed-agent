@@ -1,18 +1,19 @@
 ---
-title: "Mcp Oauth Remote Gateway — Manual OAuth for remote MCP servers on headless gateways"
-sidebar_label: "Mcp Oauth Remote Gateway"
+title: "MCP OAuth Remote Gateway — Manual OAuth for remote MCP servers on headless gateways"
+sidebar_label: "MCP OAuth Remote Gateway"
 description: "Manual OAuth for remote MCP servers on headless gateways"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Mcp Oauth Remote Gateway
+# MCP OAuth Remote Gateway
 
 Manual OAuth for remote MCP servers on headless gateways.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mcp/mcp-oauth-remote-gateway` |
 | Path | `optional-skills/mcp/mcp-oauth-remote-gateway` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# MCP OAuth on a Remote Hermes Gateway
+## MCP OAuth on a Remote Hermes Gateway
 
 ## Overview
 
@@ -369,7 +370,7 @@ the CLI on the gateway host and check that the `mcp_<name>_*` tools appear.
 
 14. **Write what the token endpoint actually returned.** The AS may grant a narrower (or wider) scope than requested. Write the `scope` from the token-exchange response to `<server>.json`, not what you asked for in step 5. When `scopes_supported: []`, the explicit scope list you send IS authoritative both ways: some servers grant exactly what you list (pass narrow scopes for least-privilege, or enumerate the full set if the user needs everything), and some won't echo the granted scope back at registration time — only the token-exchange response is authoritative.
 
-15. **OAuth tokens often double as Bearer tokens against the provider's public REST API.** The access_token in `<server>.json` is frequently not "MCP-only" — `Authorization: Bearer <token>` against the provider's documented REST API succeeds whenever the corresponding resource scope was granted. This is the OAuth 2.0 spec, not a provider quirk. When the MCP server is read-only but you need a write operation, check whether the OAuth token can hit the provider's REST API directly before suggesting a separate API key.
+15. **Do not automatically reuse an MCP OAuth token for REST writes.** Even when a token's scope permits REST calls, get explicit user approval before using it for writes outside the MCP tool surface, or prefer a separate least-privilege API key scoped to that operation.
 
 16. **Secret redaction can mask tokens in tool output.** If secret redaction is enabled, tokens and long opaque strings render as `***` in tool-result output, so you cannot `print(response)` to keep the access_token visible across turns. Combined with single-use `code` values from authorization_code grants: if you print the token-exchange response, you may lose the token AND consume the code, forcing a restart with a fresh authorize URL. **Always write the access_token directly to its final destination file in the SAME code block that performs the token exchange.** If you must print for debugging, print only `len(access_token)`, `token_type`, `scope`, `expires_in` — never the secret.
 

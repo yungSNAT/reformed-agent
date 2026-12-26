@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider-aware model identifier normalization.
 //!
 //! The CLI accepts user-facing model names, catalog slugs, and provider-prefixed

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // `gateway.multiplex_profiles`: the default profile's gateway supervising one child gateway for
 // each other served profile, and the per-profile lifecycle commands that reach it.
 

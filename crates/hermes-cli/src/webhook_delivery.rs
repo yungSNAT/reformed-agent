@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cron completion → `webhooks.json` HTTP delivery (shared by gateway sidecar and tests).
 
 use std::path::Path;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::agent_loop::{classify_error, is_transient_stream_error, ErrorClass};
 use crate::provider::redirect_guard::CROSS_ORIGIN_REDIRECT_ERR_PREFIX;

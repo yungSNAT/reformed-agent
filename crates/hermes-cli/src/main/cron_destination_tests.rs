@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Google Chat, LINE, WhatsApp Cloud and IRC destinations, from `cron create` to delivery.
 
 use super::*;

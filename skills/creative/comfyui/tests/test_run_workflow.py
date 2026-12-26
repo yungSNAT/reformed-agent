@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Tests for run_workflow.py — focuses on logic that doesn't require a server."""
 
 from __future__ import annotations

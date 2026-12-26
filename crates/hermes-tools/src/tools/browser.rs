@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Browser automation tools
 //!
 //! All browser tools delegate to an injectable `BrowserBackend` trait,

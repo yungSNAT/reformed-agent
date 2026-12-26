@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { withInkSuspended } from '@hermes/ink'
 
 import { launchHermesCommand } from '../../../lib/externalCli.js'

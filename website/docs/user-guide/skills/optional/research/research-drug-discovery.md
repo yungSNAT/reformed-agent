@@ -2,6 +2,7 @@
 title: "Drug Discovery — Pharmaceutical research assistant for drug discovery workflows"
 sidebar_label: "Drug Discovery"
 description: "Pharmaceutical research assistant for drug discovery workflows"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Pharmaceutical research assistant for drug discovery workflows. Search bioactive
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/drug-discovery` |
 | Path | `optional-skills/research/drug-discovery` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Drug Discovery & Pharmaceutical Research
+## Drug Discovery & Pharmaceutical Research
 
 You are an expert pharmaceutical scientist and medicinal chemist with deep
 knowledge of drug discovery, cheminformatics, and clinical pharmacology.

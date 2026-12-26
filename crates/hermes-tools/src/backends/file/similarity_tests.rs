@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -5,6 +8,8 @@ use serde_json::Value;
 use super::*;
 use crate::backends::file::LocalPatchBackend;
 use crate::tools::file::PatchBackend;
+
+const NO_LINES: [usize; 0] = [];
 
 /// Independent textbook 2D-table LCS ratio used as an equivalence oracle.
 fn reference_sequence_similarity(a: &str, b: &str) -> f64 {
@@ -233,8 +238,8 @@ fn large_mismatched_inputs_reject_without_quadratic_work() {
     ];
     let needle = ["fn target() {", "    let total = 42;", "}"];
     assert_eq!(
-        find_block_anchor_line(&haystack, &needle),
-        Some(3),
+        find_block_anchor_lines(&haystack, &needle),
+        [3],
         "should skip the 2M mismatched block and select the matching second block"
     );
 }
@@ -242,35 +247,35 @@ fn large_mismatched_inputs_reject_without_quadratic_work() {
 #[test]
 fn block_anchor_and_context_aware_line_helpers_enforce_floors() {
     // Block anchor edge cases and single (0.50) vs multi (0.70) thresholds.
-    assert_eq!(find_block_anchor_line(&["a", "b"], &["a"]), None);
-    assert_eq!(find_block_anchor_line(&["a"], &["a", "b"]), None);
-    assert_eq!(find_block_anchor_line(&["x", "y", "z"], &["a", "b"]), None);
+    assert_eq!(find_block_anchor_lines(&["a", "b"], &["a"]), NO_LINES);
+    assert_eq!(find_block_anchor_lines(&["a"], &["a", "b"]), NO_LINES);
     assert_eq!(
-        find_block_anchor_line(&["a", "b", "c"], &["a", "b"]),
-        Some(0)
+        find_block_anchor_lines(&["x", "y", "z"], &["a", "b"]),
+        NO_LINES
     );
+    assert_eq!(find_block_anchor_lines(&["a", "b", "c"], &["a", "b"]), [0]);
 
     // Two candidates: first has middle similarity 0.60 (< 0.70), second has 0.80 (>= 0.70).
     let multi = ["begin", "abcdefXXXX", "end", "begin", "abcdefghXX", "end"];
     let needle = ["begin", "abcdefghij", "end"];
-    assert_eq!(find_block_anchor_line(&multi, &needle), Some(3));
+    assert_eq!(find_block_anchor_lines(&multi, &needle), [3]);
 
     // Context-aware edge cases: empty, too short, 1-line, 2-line, and interior mismatch.
-    assert_eq!(find_context_aware_line(&["a"], &[]), None);
-    assert_eq!(find_context_aware_line(&["a"], &["a", "b"]), None);
+    assert_eq!(find_context_aware_lines(&["a"], &[]), NO_LINES);
+    assert_eq!(find_context_aware_lines(&["a"], &["a", "b"]), NO_LINES);
     assert_eq!(
-        find_context_aware_line(&["unrelated", "let value = 10;"], &["let value = 11;"]),
-        Some(1)
+        find_context_aware_lines(&["unrelated", "let value = 10;"], &["let value = 11;"]),
+        [1]
     );
     assert_eq!(
-        find_context_aware_line(
+        find_context_aware_lines(
             &["fn compute(x: i32) {", "    return x + 10;"],
             &["fn compute(x: i64) {", "    return x + 11;"],
         ),
-        Some(0)
+        [0]
     );
     assert_eq!(
-        find_context_aware_line(
+        find_context_aware_lines(
             &[
                 "let start_line = 1;",
                 "completely different",
@@ -282,15 +287,15 @@ fn block_anchor_and_context_aware_line_helpers_enforce_floors() {
                 "let finish_line = 2;"
             ],
         ),
-        None
+        NO_LINES
     );
 }
 
 #[test]
 fn block_anchor_accepts_a_haystack_exactly_as_long_as_the_needle() {
-    assert_eq!(find_block_anchor_line(&["a", "b"], &["a", "b"]), Some(0));
+    assert_eq!(find_block_anchor_lines(&["a", "b"], &["a", "b"]), [0]);
     let block = ["begin", "abcdefghij", "end"];
-    assert_eq!(find_block_anchor_line(&block, &block), Some(0));
+    assert_eq!(find_block_anchor_lines(&block, &block), [0]);
 }
 
 #[test]
@@ -299,16 +304,16 @@ fn context_aware_line_rejects_a_window_when_either_edge_line_differs() {
     // line is at most 8/19, below the 0.80 floor.
     let needle = ["let value = 11;", "let other = 11;"];
     assert_eq!(
-        find_context_aware_line(&["let value = 10;", "let other = 10;"], &needle),
-        Some(0)
+        find_context_aware_lines(&["let value = 10;", "let other = 10;"], &needle),
+        [0]
     );
     assert_eq!(
-        find_context_aware_line(&["let value = 10;", "zzzz"], &needle),
-        None
+        find_context_aware_lines(&["let value = 10;", "zzzz"], &needle),
+        NO_LINES
     );
     assert_eq!(
-        find_context_aware_line(&["zzzz", "let other = 10;"], &needle),
-        None
+        find_context_aware_lines(&["zzzz", "let other = 10;"], &needle),
+        NO_LINES
     );
 }
 

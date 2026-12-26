@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """BasicAuthProvider — username/password dashboard auth (no OAuth IDP).
 
 A self-hosted "just put a password on my dashboard" provider. It plugs

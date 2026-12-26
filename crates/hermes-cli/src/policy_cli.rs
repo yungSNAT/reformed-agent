@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! CLI inspection and validation for machine-level managed policy (`T3C-3` / PR 03).
 //!
 //! Exposes `reformed policy [status | effective | validate --file <path>] [--json]`

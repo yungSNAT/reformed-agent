@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Which file a path names on disk, so hard links to one file can be matched.
 
 use std::path::Path;

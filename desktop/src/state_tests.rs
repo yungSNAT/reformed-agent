@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for `AppState`, profile directory resolution, and atomic client installation.
 
 use std::ffi::OsString;

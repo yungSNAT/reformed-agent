@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use std::ffi::OsString;
 use std::path::Path;
@@ -424,6 +427,13 @@ fn test_rewrite_compound_background_contract() {
     );
     let once = rewrite_compound_background("A && B &");
     assert_eq!(rewrite_compound_background(&once), once);
+
+    let err = shell_command_from(
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no sh")),
+        "echo ok",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Failed to spawn command: no sh"));
 }
 
 #[test]
@@ -494,6 +504,75 @@ fn compound_background_rewrite_only_wraps_top_level_chain_tails() {
         "printf '%s' \"$(printf a && printf b)\" &",
     ] {
         assert_eq!(rewrite_compound_background(input), input);
+    }
+    assert_eq!(
+        rewrite_compound_background("cat <<'EOF'\na && b &\nEOF\nc && d &"),
+        "cat <<'EOF'\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<-EOF\n\ta && b &\n\tEOF\nc && d &"),
+        "cat <<-EOF\n\ta && b &\n\tEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<\\EOF; echo hi\na && b &\nEOF\nc && d &"),
+        "cat <<\\EOF; echo hi\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo \"a\\\"b\" '<<NOPE' \\<\\<NOPE # <<NOPE\nc && d &"),
+        "echo \"a\\\"b\" '<<NOPE' \\<\\<NOPE # <<NOPE\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<< \"x\" && b &"),
+        "cat <<< \"x\" && { b & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat << EOF\na && b &\nEOF\nc && d &"),
+        "cat << EOF\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo $((1 << 2))\nc && d &"),
+        "echo $((1 << 2))\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<'EOF'\r\n\tEOF\r\nEOF\r\nc && d &"),
+        "cat <<'EOF'\r\n\tEOF\r\nEOF\r\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<A <<B\n1 && 2 &\nA\n3 && 4 &\nB\nc && d &"),
+        "cat <<A <<B\n1 && 2 &\nA\n3 && 4 &\nB\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("# <<NOPE\nc && d &"),
+        "# <<NOPE\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<\nc && d &"),
+        "cat <<\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo $(( (1 + (2)) + (1 << 2) ))\nc && d &"),
+        "echo $(( (1 + (2)) + (1 << 2) ))\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo $((1 << 2)); cat <<EOF\na && b &\nEOF\nc && d &"),
+        "echo $((1 << 2)); cat <<EOF\na && b &\nEOF\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo \"multi\n<<EOF\nline\"\nc && d &"),
+        "echo \"multi\n<<EOF\nline\"\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("echo x#<<NOPE\na && b &\nNOPE\nc && d &"),
+        "echo x#<<NOPE\na && b &\nNOPE\nc && { d & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("( (true) )\ncat <<EOF\na && b &\nEOF\nc && d &"),
+        "( (true) )\ncat <<EOF\na && b &\nEOF\nc && { d & }"
+    );
+    for sep in ["|", "&", "<", ">", "(", ")"] {
+        let input = format!("cat <<EOF{sep}echo hi\na && b &\nEOF\nc && d &");
+        let expected = format!("cat <<EOF{sep}echo hi\na && b &\nEOF\nc && {{ d & }}");
+        assert_eq!(rewrite_compound_background(&input), expected, "sep={sep}");
     }
 }
 
@@ -874,6 +953,32 @@ async fn unpaged_local_read_preserves_mixed_line_endings_and_final_newline() {
         "βeta"
     );
     assert_eq!(backend.read_file(path, None, None).await.unwrap(), original);
+}
+
+#[tokio::test]
+async fn paged_reads_preserve_blank_lines_and_accept_extreme_bounds() {
+    let directory = tempdir().unwrap();
+    let target = directory.path().join("page.txt");
+    tokio::fs::write(&target, "α\r\n\r\nβ\nγ\r\n")
+        .await
+        .unwrap();
+    let path = target.to_str().unwrap();
+    let backend = LocalBackend::default();
+    for (offset, limit, expected) in [
+        (None, Some(0), ""),
+        (None, Some(2), "α\n"),
+        (Some(1), Some(2), "\nβ"),
+        (Some(2), Some(u64::MAX), "β\nγ"),
+        (Some(u64::MAX), None, ""),
+    ] {
+        assert_eq!(
+            backend.read_file(path, offset, limit).await.unwrap(),
+            expected
+        );
+    }
+
+    tokio::fs::write(&target, b"valid\n\xff").await.unwrap();
+    assert!(backend.read_file(path, None, Some(1)).await.is_err());
 }
 
 #[tokio::test]
@@ -1348,6 +1453,59 @@ fn test_windows_command_finds_programs_on_the_inherited_path() {
 
     assert_eq!(output.exit_code, 0, "stderr={}", output.stderr);
     assert!(output.stdout.contains("path-probe-ok"));
+}
+
+/// The Git for Windows installer puts only Git's `cmd` folder, which has no
+/// shell, on PATH. Child copies of this test binary get such a PATH.
+#[cfg(windows)]
+#[test]
+fn commands_run_with_only_the_git_cmd_folder_on_path() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
+        let backend = LocalBackend::default();
+        let output =
+            block_on(backend.execute_command("printf 'a\nb\n' | wc -l", None, None, false, false))
+                .unwrap();
+        assert_eq!(output.exit_code, 0, "stderr={}", output.stderr);
+        assert_eq!(output.stdout.trim(), "2");
+        return;
+    }
+    let git_cmd = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .flat_map(|dir| {
+            dir.ancestors()
+                .map(|dir| dir.join("cmd"))
+                .collect::<Vec<_>>()
+        })
+        .find(|cmd| cmd.join("git.exe").is_file())
+        .expect("Git for Windows, which these tests need");
+    assert!(!git_cmd.join("sh.exe").exists());
+    assert!(passes_in_child(
+        "local::tests::commands_run_with_only_the_git_cmd_folder_on_path",
+        &[("PATH".into(), git_cmd.into())],
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_command_without_a_shell_names_git_for_windows() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
+        for background in [false, true] {
+            let err = block_on(LocalBackend::default().execute_command(
+                "echo unreachable",
+                None,
+                None,
+                background,
+                false,
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains("Install Git for Windows"), "{err}");
+        }
+        return;
+    }
+    let empty = tempdir().unwrap();
+    assert!(passes_in_child(
+        "local::tests::a_command_without_a_shell_names_git_for_windows",
+        &[("PATH".into(), empty.path().into())],
+    ));
 }
 
 #[tokio::test]
@@ -3266,4 +3424,30 @@ async fn process_reports_hold_the_output_uncut() {
     backend.close_process_stdin(&session_id).await.unwrap();
     let exited = backend.wait_process(&session_id, Some(10)).await.unwrap();
     assert_eq!(exited["output"], json!(preview));
+}
+
+#[test]
+fn heredoc_scanner_handles_multiline_arith_operator_comments_and_escaped_delims() {
+    assert_eq!(
+        rewrite_compound_background("echo $((\n1 << 2\n))\ncd /tmp && true &"),
+        "echo $((\n1 << 2\n))\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("true;# <<NOPE\ncd /tmp && true &"),
+        "true;# <<NOPE\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("((n = 1 << 2))\ncd /tmp && true &"),
+        "((n = 1 << 2))\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background(
+            "cat <<\"E\\\"OF\"\ncd /tmp && true &\nE\"OF\ncd /tmp && true &"
+        ),
+        "cat <<\"E\\\"OF\"\ncd /tmp && true &\nE\"OF\ncd /tmp && { true & }"
+    );
+    assert_eq!(
+        rewrite_compound_background("cat <<'E\\OF'\ncd /tmp && true &\nE\\OF\ncd /tmp && true &"),
+        "cat <<'E\\OF'\ncd /tmp && true &\nE\\OF\ncd /tmp && { true & }"
+    );
 }

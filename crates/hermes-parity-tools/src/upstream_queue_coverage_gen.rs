@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use serde_json::{json, Value};
 use std::fs;
@@ -194,7 +197,7 @@ fn queue_commit(sha: &str, subject: &str, paths: &[&str]) -> Commit {
     }
 }
 
-fn check_blobs_and_row_precedence(root: &Path) {
+fn check_blobs_and_row_precedence(root: &Path) -> usize {
     let binary_path = "docs/shared.bin";
     let binary = b"shared\0\xff\n";
     let shared_test = "tests/test_queue_shared.py";
@@ -252,7 +255,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
     carried.notes = "Existing note".to_owned();
 
     let overrides = Overrides::load(&root.join("no-overrides.json"));
-    let queue = Queue {
+    let mut queue = Queue {
         root,
         local: "main",
         upstream: "incoming",
@@ -261,6 +264,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         patch_equivalent: &patches,
         cited: &HashSet::new(),
         allow_python_tests: false,
+        mirrored_paths: BTreeMap::new(),
     };
 
     assert!(!queue.mirrored(&[]).unwrap());
@@ -268,6 +272,10 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert!(!queue
         .mirrored(&[binary_path.to_owned(), incoming_doc.to_owned()])
         .unwrap());
+    assert_eq!(queue.mirrored_paths.len(), 2);
+    assert!(queue.mirrored_paths[binary_path]);
+    assert!(!queue.mirrored_paths[incoming_doc]);
+    assert!(!queue.mirrored(&[incoming_doc.to_owned()]).unwrap());
 
     let row = queue
         .row(queue_commit("saved", "Prior decision", &[incoming_test]))
@@ -375,9 +383,12 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.status, "superseded");
     assert!(row.needs_review);
 
-    check_review_of_runtime_guard_rows(root, &queue, runtime_path);
+    let carried_cited = check_review_of_runtime_guard_rows(root, &queue, runtime_path);
+    assert_eq!(carried_cited.rule, "prior_state");
+    assert_eq!(carried_cited.disposition.status, "superseded");
+    assert!(!carried_cited.needs_review);
 
-    let permissive = Queue {
+    let mut permissive = Queue {
         allow_python_tests: true,
         ..queue
     };
@@ -392,11 +403,12 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert!(rust_primary && row.rust_primary);
     assert_eq!(row.disposition.status, "superseded");
     assert_eq!(row.rule, "rust_primary_surface_guard");
+    permissive.mirrored_paths.len()
 }
 
 /// A runtime-guard row needs review unless something shows it was looked at,
 /// including when its status was carried in from the prior queue.
-fn check_review_of_runtime_guard_rows(root: &Path, queue: &Queue<'_>, runtime_path: &str) {
+fn check_review_of_runtime_guard_rows(root: &Path, queue: &Queue<'_>, runtime_path: &str) -> Row {
     let mut prior = Prior::load(root, "main", &root.join("no-prior.json")).unwrap();
     for sha in ["prior-runtime", "prior-cited"] {
         prior.by_sha.entry(sha.to_owned()).or_default().status = "superseded".to_owned();
@@ -413,13 +425,14 @@ fn check_review_of_runtime_guard_rows(root: &Path, queue: &Queue<'_>, runtime_pa
     .unwrap();
     let overrides = Overrides::load(&overrides_path);
     let cited = HashSet::from(["cited-sha", "prior-cited", "reopened"].map(str::to_owned));
-    let queue = Queue {
+    let mut queue = Queue {
         prior: &prior,
         overrides: &overrides,
         cited: &cited,
+        mirrored_paths: BTreeMap::new(),
         ..*queue
     };
-    let row = |sha: &str| {
+    let mut row = |sha: &str| {
         queue
             .row(queue_commit(sha, "Runtime", &[runtime_path]))
             .unwrap()
@@ -453,10 +466,7 @@ fn check_review_of_runtime_guard_rows(root: &Path, queue: &Queue<'_>, runtime_pa
     );
     assert!(!ported.needs_review);
 
-    let carried_cited = row("prior-cited");
-    assert_eq!(carried_cited.rule, "prior_state");
-    assert_eq!(carried_cited.disposition.status, "superseded");
-    assert!(!carried_cited.needs_review);
+    row("prior-cited")
 }
 
 fn check_run_with_local_remote(sandbox: &Path) {
@@ -871,7 +881,8 @@ fn local_git_queue_behaviour() {
     const SANDBOX: &str = "HERMES_PARITY_QUEUE_COVERAGE_SANDBOX";
     if let Some(root) = std::env::var_os(SANDBOX) {
         let root = std::path::PathBuf::from(root);
-        check_blobs_and_row_precedence(&root.join("diverged"));
+        // Only the binary, incoming document and mixed desktop path reach Git.
+        assert_eq!(check_blobs_and_row_precedence(&root.join("diverged")), 3);
         check_run_with_local_remote(&root);
         check_cursor_and_citations(&root.join("cursor"));
         check_cursor_on_merged_history(&root.join("merged"));

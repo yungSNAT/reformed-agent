@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Typed execution mode for the unified agent loop driver.
 ///
 /// Encapsulates streaming-only state (scrubber, housekeeping mute, turn-break
@@ -17,6 +20,21 @@ struct StreamDriver {
 enum LlmAttemptOutcome {
     Response(LlmResponse),
     EarlyReturn(Result<AgentResult, AgentError>),
+    /// The request was refused as too long, and the user saw no reply text from it.
+    TooLong(AgentError),
+}
+
+impl LlmAttemptOutcome {
+    fn failed(err: AgentError, text_shown: bool) -> Self {
+        if !text_shown
+            && !matches!(err, AgentError::Io(_))
+            && (matches!(err, AgentError::ContextTooLong)
+                || classify_error(&err.to_string()) == ErrorClass::ContextOverflow)
+        {
+            return Self::TooLong(err);
+        }
+        Self::EarlyReturn(Err(err))
+    }
 }
 
 impl StreamDriver {
@@ -53,6 +71,51 @@ impl StreamDriver {
             }),
             finish_reason: None,
             usage: None,
+        });
+    }
+
+    /// Shows a reply that came whole as its stream would have: some callers read the turn's
+    /// text only from the stream.
+    fn emit_whole_reply(&self, agent: &AgentLoop, reply: &LlmResponse) {
+        if let Some(thinking) = reply
+            .message
+            .reasoning_content
+            .as_deref()
+            .filter(|t| !t.is_empty())
+        {
+            if let Some(cb) = &agent.callbacks.on_thinking {
+                cb(thinking);
+            }
+            (self.on_chunk)(StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: None,
+                    tool_calls: None,
+                    extra: Some(serde_json::json!({"thinking": thinking})),
+                }),
+                finish_reason: None,
+                usage: None,
+            });
+        }
+        let text = reply.message.content.as_deref().unwrap_or_default();
+        let text = crate::memory_manager::sanitize_context(text);
+        if !text.is_empty() {
+            if let Some(cb) = &agent.callbacks.on_stream_delta {
+                cb(&text);
+            }
+            (self.on_chunk)(StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: Some(text),
+                    tool_calls: None,
+                    extra: None,
+                }),
+                finish_reason: None,
+                usage: None,
+            });
+        }
+        (self.on_chunk)(StreamChunk {
+            delta: None,
+            finish_reason: reply.finish_reason.clone(),
+            usage: reply.usage.clone(),
         });
     }
 }
@@ -216,8 +279,51 @@ impl RunMode {
                 return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
         }
-        call_blocking_attempt(agent, state, params).await
+        call_blocking_attempt(agent, state, params, None).await
     }
+}
+
+fn record_stream_delta(seen: &mut (String, bool), delta: &hermes_core::StreamDelta) {
+    if let Some(text) = delta.content.as_deref() {
+        if text == STREAM_RECONNECT_MARKER {
+            // The next attempt sends the text again from its start.
+            *seen = (String::new(), false);
+            return;
+        }
+        seen.0.push_str(text);
+    }
+    let has_thinking = delta
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get("thinking"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| !t.is_empty());
+    let has_tools = delta.tool_calls.as_ref().is_some_and(|tc| !tc.is_empty());
+    if has_thinking || has_tools {
+        seen.1 = true;
+    }
+}
+
+fn stream_failure_outcome(
+    agent: &AgentLoop,
+    params: &LlmAttemptParams<'_>,
+    seen: &Mutex<(String, bool)>,
+    err: AgentError,
+) -> LlmAttemptOutcome {
+    let api_elapsed = params.api_start.elapsed().as_millis() as u64;
+    agent.update_route_learning(
+        params.turn_runtime_route,
+        Some(params.active_model),
+        api_elapsed,
+        false,
+    );
+    let output_shown = {
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !seen.0.is_empty() || seen.1
+    };
+    LlmAttemptOutcome::failed(err, output_shown)
 }
 
 async fn call_streaming_attempt(
@@ -228,16 +334,13 @@ async fn call_streaming_attempt(
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
     // A failed stream returns no text, but the user has already seen some of it.
-    let seen = Mutex::new(String::new());
+    let seen = Mutex::new((String::new(), false));
     let on_chunk = |chunk: StreamChunk| {
-        if let Some(text) = chunk.delta.as_ref().and_then(|d| d.content.as_deref()) {
-            let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
-            if text == STREAM_RECONNECT_MARKER {
-                // The next attempt sends the text again from its start.
-                seen.clear();
-            } else {
-                seen.push_str(text);
-            }
+        if let Some(delta) = chunk.delta.as_ref() {
+            let mut seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            record_stream_delta(&mut seen, delta);
         }
         (driver.on_chunk)(chunk);
     };
@@ -262,20 +365,23 @@ async fn call_streaming_attempt(
         Ok(StreamCollectOutcome::Interrupted(partial)) => {
             handle_stream_interrupt(agent, state, partial, llm_span)
         }
-        Err(e @ AgentError::Config(_)) => LlmAttemptOutcome::EarlyReturn(Err(e)),
-        Err(e) => {
-            let api_elapsed = params.api_start.elapsed().as_millis() as u64;
-            agent.update_route_learning(
-                params.turn_runtime_route,
-                Some(params.active_model),
-                api_elapsed,
-                false,
-            );
-            LlmAttemptOutcome::EarlyReturn(Err(e))
+        Ok(StreamCollectOutcome::Refused(err)) => {
+            let outcome = call_blocking_attempt(agent, state, params, Some(err)).await;
+            if let LlmAttemptOutcome::Response(reply) = &outcome {
+                driver.emit_whole_reply(agent, reply);
+            }
+            outcome
         }
+        Err(e @ AgentError::Config(_)) => LlmAttemptOutcome::EarlyReturn(Err(e)),
+        Err(e) => stream_failure_outcome(agent, params, &seen, e),
     };
     if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
-        state.extend_cut_reply(&seen.lock().unwrap_or_else(|e| e.into_inner()));
+        state.extend_cut_reply(
+            &seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0,
+        );
     }
     outcome
 }
@@ -312,6 +418,7 @@ async fn call_blocking_attempt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
     params: &LlmAttemptParams<'_>,
+    refused: Option<AgentError>,
 ) -> LlmAttemptOutcome {
     // The reminder goes in a copy, so stored history never holds it.
     let reminded = params.remind_to_answer.then(|| {
@@ -319,12 +426,10 @@ async fn call_blocking_attempt(
         AgentLoop::add_completion_reminder(ctx.get_messages_mut());
         ctx
     });
-    let call = agent.call_llm_with_retry(
-        reminded.as_ref().unwrap_or(&state.ctx),
-        &state.tool_schemas,
-        params.turn_runtime_route,
-        params.max_tokens,
-    );
+    let ctx = reminded.as_ref().unwrap_or(&state.ctx);
+    let (tools, route) = (&state.tool_schemas, params.turn_runtime_route);
+    let call =
+        Box::pin(agent.call_llm_after_refusal(ctx, tools, route, params.max_tokens, refused));
     // A stop must not wait for a slow model or for the pause before a retry.
     let response = tokio::select! {
         biased;
@@ -347,7 +452,7 @@ async fn call_blocking_attempt(
                 api_elapsed,
                 false,
             );
-            LlmAttemptOutcome::EarlyReturn(Err(e))
+            LlmAttemptOutcome::failed(e, false)
         }
     }
 }

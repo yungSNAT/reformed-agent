@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! HTTP and WebSocket API server for Hermes.
 //!
 //! Environment (see also `security` module):
