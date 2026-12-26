@@ -577,7 +577,7 @@ async fn claw(hermes: &Path) {
     std::fs::write(legacy.join("config.yaml"), "{}").unwrap();
     std::fs::write(legacy.join(".env"), "FIXTURE=1\n").unwrap();
     let shell = home.join(".bashrc");
-    let original = "# openclaw path\n# CLAWDBOT marker\nexport KEEP=1\n";
+    let original = "# openclaw path\nalias oc=clawdbot\nexport KEEP=1\n";
     std::fs::write(&shell, original).unwrap();
 
     handle_cli_claw(None).await.unwrap();
@@ -586,7 +586,10 @@ async fn claw(hermes: &Path) {
     assert_eq!(std::fs::read_to_string(&shell).unwrap(), original);
     handle_cli_claw(Some("cleanup".into())).await.unwrap();
     assert!(!legacy.exists());
-    assert_eq!(std::fs::read_to_string(&shell).unwrap(), "export KEEP=1\n");
+    assert_eq!(
+        std::fs::read_to_string(&shell).unwrap(),
+        "# openclaw path\n: # alias oc=clawdbot\nexport KEEP=1\n"
+    );
     handle_cli_claw(Some("bogus".into())).await.unwrap();
 }
 
@@ -623,26 +626,18 @@ async fn sessions_whatsapp_pairing_and_claw_helpers_cover_error_and_fallback_bra
     let profile_home = dir.path().join("profile");
     std::fs::create_dir(&profile_home).unwrap();
     let profile_rc = profile_home.join(".zshrc");
-    std::fs::write(&profile_rc, "# clawdbot\nexport KEEP=1\n").unwrap();
+    std::fs::write(&profile_rc, "alias c=clawdbot\nexport KEEP=1\n").unwrap();
     let homes = [fake_home.clone(), profile_home];
     let found = find_openclaw_shell_refs(&homes);
     assert_eq!(found, [readonly_rc.clone(), profile_rc.clone()]);
-    clean_openclaw_shell_refs(&found[1..]);
+    clean_openclaw_shell_refs(&found[1..]).unwrap();
     assert_eq!(
         std::fs::read_to_string(&profile_rc).unwrap(),
-        "export KEEP=1\n"
+        ": # alias c=clawdbot\nexport KEEP=1\n"
     );
-    // Make .bashrc unwritable on Unix to cover clean_openclaw_shell_refs write error branch.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&readonly_rc, std::fs::Permissions::from_mode(0o444)).unwrap();
-        clean_openclaw_shell_refs(&[readonly_rc.clone(), fake_home.join(".missing_rc")]);
-        std::fs::set_permissions(&readonly_rc, std::fs::Permissions::from_mode(0o644)).unwrap();
-    }
+    assert!(clean_openclaw_shell_refs(&[readonly_rc, fake_home.join(".missing_rc")]).is_err());
     report_openclaw_dir_status(Err("lookup failed".into()), &homes);
-    // Removing a missing directory covers remove_openclaw_dir error branch.
-    remove_openclaw_dir(&dir.path().join("does-not-exist"));
+    assert!(finish_claw_cleanup(&dir.path().join("does-not-exist"), &[]).is_err());
 
     let item = crate::claw_migrate::MigrationItem {
         kind: "config".into(),

@@ -2185,10 +2185,10 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     // Check shell configs
     let affected_shells = find_openclaw_shell_refs(&crate::account_homes());
     for f in &affected_shells {
-        println!(
-            "  Shell config: {} (contains openclaw references)",
-            f.display()
-        );
+        println!("  Shell config: {}", f.display());
+    }
+    if !affected_shells.is_empty() {
+        println!("Cleanup backs up files it changes and disables standalone commands. Check other references manually.");
     }
 
     print!("\nProceed with cleanup? [y/N]: ");
@@ -2205,12 +2205,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
         return Ok(());
     }
 
-    // Remove the directory
-    remove_openclaw_dir(&source_dir);
-
-    // Clean shell configs
-    clean_openclaw_shell_refs(&affected_shells);
-
+    finish_claw_cleanup(&source_dir, &affected_shells)?;
     println!("\nCleanup complete.");
     Ok(())
 }
@@ -2368,23 +2363,6 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, homes: &[P
     }
 }
 
-/// The shell configs in `homes` that name OpenClaw.
-fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
-    let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
-    let mut found_refs = Vec::new();
-    for path in homes
-        .iter()
-        .flat_map(|home| shell_files.map(|f| home.join(f)))
-    {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if content.contains("openclaw") || content.contains("clawdbot") {
-                found_refs.push(path);
-            }
-        }
-    }
-    found_refs
-}
-
 fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     if !result.migrated.is_empty() {
         println!("Migrated:");
@@ -2428,30 +2406,14 @@ fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     );
 }
 
-fn remove_openclaw_dir(source_dir: &Path) {
-    match std::fs::remove_dir_all(source_dir) {
-        Ok(_) => println!("  ✓ Removed {}", source_dir.display()),
-        Err(e) => println!("  ✗ Failed to remove {}: {}", source_dir.display(), e),
-    }
-}
-
-fn clean_openclaw_shell_refs(affected_shells: &[PathBuf]) {
-    for path in affected_shells {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            let cleaned: Vec<&str> = content
-                .lines()
-                .filter(|line| {
-                    let lower = line.to_lowercase();
-                    !lower.contains("openclaw") && !lower.contains("clawdbot")
-                })
-                .collect();
-            let new_content = cleaned.join("\n") + "\n";
-            match std::fs::write(path, new_content) {
-                Ok(_) => println!("  ✓ Cleaned {}", path.display()),
-                Err(e) => println!("  ✗ Failed to clean {}: {}", path.display(), e),
-            }
-        }
-    }
+fn finish_claw_cleanup(
+    source_dir: &Path,
+    affected_shells: &[PathBuf],
+) -> Result<(), hermes_core::AgentError> {
+    clean_openclaw_shell_refs(affected_shells)?;
+    std::fs::remove_dir_all(source_dir)?;
+    println!("  ✓ Removed {}", source_dir.display());
+    Ok(())
 }
 
 /// Recursively count files in a directory.
@@ -2471,6 +2433,10 @@ fn count_files_recursive(dir: &std::path::Path) -> usize {
 }
 
 include!("command_cli_sessions_acp/acp_backup.rs");
+
+#[path = "command_cli_sessions_acp/openclaw_shell.rs"]
+mod openclaw_shell;
+use openclaw_shell::{clean_openclaw_shell_refs, find_openclaw_shell_refs};
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_sessions_acp_coverage_gen.rs"]

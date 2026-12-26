@@ -427,7 +427,7 @@ fn walk(dir: &Path, rel: &str, failed: &mut Vec<String>) -> Vec<String> {
 }
 
 /// Copies a SQLite database through SQLite's online backup API into a new owner-only file at `dst`.
-fn copy_db_file(src: &Path, dst: &Path) -> io::Result<()> {
+pub(super) fn copy_db_file(src: &Path, dst: &Path) -> io::Result<()> {
     private_dir(dst.parent().unwrap_or(dst))?;
     private_file(dst)?;
     let read_write = OpenFlags::SQLITE_OPEN_READ_WRITE;
@@ -513,18 +513,27 @@ fn printable(text: &str) -> String {
 
 /// Whether a gateway owns `home`: its `gateway.lock` is held (one that cannot be tested counts as
 /// held), or a `gateway.pid` file exists, as a run that cannot take the lock still writes one.
-fn gateway_owns(home: &Path) -> bool {
+pub(super) fn gateway_owns(home: &Path) -> bool {
     #[cfg(unix)]
     if hermes_desktop_gateway::local::lock_held(home) {
         return true;
     }
-    hermes_config::gateway_pid_path_in(home).exists()
+    let pid = hermes_config::gateway_pid_path_in(home);
+    pid_blocks_restore(fs::symlink_metadata(pid))
+}
+
+/// A directory is user data. Only a missing marker rules out a pid on lookup failure.
+fn pid_blocks_restore(marker: io::Result<fs::Metadata>) -> bool {
+    match marker {
+        Ok(meta) => !meta.is_dir(),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 /// Why a restore is refused whilst a gateway owns the home, and what to do.
 /// Off Unix the gateway command cannot tell a live gateway from a stale pid file (it treats every
 /// pid as gone and deletes the file), so the user is sent to end the process instead.
-fn gateway_refusal(unix: bool) -> String {
+pub(super) fn gateway_refusal(unix: bool) -> String {
     if unix {
         return "a gateway owns this home; stop it with `hermes gateway stop` first".into();
     }

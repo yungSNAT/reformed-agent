@@ -1898,6 +1898,7 @@ note the fixtures"));
     mod evidence_reports_contract;
     #[cfg(unix)]
     mod backup_contract;
+    mod backup_live_home;
     mod runtime_parity_ops;
     mod skill_model_policy;
     mod settings_commands_contract;
