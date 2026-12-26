@@ -109,6 +109,12 @@ fn mcp_profile_commands_sync_json_and_yaml_and_report_path_status() {
         ],
     );
     fs::write(sandbox.path(SERVERS_FILE), "{").unwrap();
+    expect_error(
+        &mut sandbox.cli(Some("setup-sentrux")),
+        "config: invalid mcp_servers.json",
+    );
+    assert_eq!(fs::read_to_string(sandbox.path(SERVERS_FILE)).unwrap(), "{");
+    fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
     expect_ok(
         &mut sandbox.cli(Some("setup-sentrux")),
         &[
