@@ -969,6 +969,12 @@ impl McpClient {
     async fn receive_legacy_response(&mut self, id: u64) -> Result<Value, McpError> {
         loop {
             let response = self.transport_mut()?.receive().await?;
+            if !response.is_object() {
+                return Err(McpError::Protocol {
+                    code: -32600,
+                    message: "Invalid JSON-RPC message: expected object".to_string(),
+                });
+            }
             if Self::response_matches_id(&response, id) {
                 return Self::parse_jsonrpc_result(response);
             }

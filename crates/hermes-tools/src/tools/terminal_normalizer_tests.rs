@@ -420,3 +420,16 @@ fn dual_long_streams_with_middle_diagnostics_stay_within_rtk_line_ceiling() {
     assert_eq!(filtered, formatted.trim());
     assert!(filtered.contains("stderr ordinary line 20"), "{filtered}");
 }
+
+#[test]
+fn non_zero_exit_preserves_middle_stack_frames_while_zero_exit_omits_them() {
+    let mut lines = numbered_lines(250);
+    lines[150] = "    at runner (src/main.rs:10:1)".to_string();
+    let text = lines.join("\n") + "\n";
+
+    let failed = normalize_terminal_stream(&text, 1, false);
+    assert!(failed.contains("at runner (src/main.rs:10:1)"), "{failed}");
+
+    let ok = normalize_terminal_stream(&text, 0, false);
+    assert!(!ok.contains("at runner (src/main.rs:10:1)"), "{ok}");
+}
