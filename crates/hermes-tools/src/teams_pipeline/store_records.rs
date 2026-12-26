@@ -324,15 +324,11 @@ pub struct TeamsPipelineStore {
 impl TeamsPipelineStore {
     pub fn new(path: impl Into<PathBuf>) -> TeamsPipelineResult<Self> {
         let path = path.into();
-        let state = if path.exists() {
-            let raw = std::fs::read_to_string(&path)?;
-            if raw.trim().is_empty() {
-                TeamsPipelineState::default()
-            } else {
-                serde_json::from_str(&raw).unwrap_or_default()
-            }
-        } else {
-            TeamsPipelineState::default()
+        let state = match std::fs::read_to_string(&path) {
+            Ok(raw) if raw.trim().is_empty() => TeamsPipelineState::default(),
+            Ok(raw) => serde_json::from_str(&raw)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => TeamsPipelineState::default(),
+            Err(err) => return Err(err.into()),
         };
         Ok(Self {
             path,
