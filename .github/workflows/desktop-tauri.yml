@@ -1,6 +1,6 @@
 name: Desktop (Tauri v2)
 
-# Runs on every push and pull request, so its 3 jobs report on each one and can
+# Runs on every push and pull request, so its jobs report on each one and can
 # be required checks. The changes job below skips them on pull requests that
 # cannot affect the app; a skipped job reports success.
 on:
@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       desktop: ${{ steps.classify.outputs.desktop }}
+      release: ${{ steps.classify.outputs.release }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
@@ -41,13 +42,37 @@ jobs:
         run: |
           set -euo pipefail
           desktop=true
+          release=true
           if [ "${GITHUB_EVENT_NAME}" = pull_request ] && git rev-parse --verify --quiet HEAD^2 >/dev/null &&
             files="$(git diff --name-only --no-renames HEAD^1 HEAD -- desktop crates Cargo.toml Cargo.lock \
-              'rust-toolchain*' .cargo third_party packaging/desktop tests/desktop-ui .github/workflows/desktop-tauri.yml)" &&
-            [ -z "${files}" ]; then
-            desktop=false
+              'rust-toolchain*' .cargo third_party packaging/desktop tests/desktop-ui .github/workflows/desktop-tauri.yml)"; then
+            if [ -z "${files}" ]; then
+              desktop=false
+              release=false
+            # The release builds link only hermes-config and hermes-core. Keep the
+            # real-engine tests and build everything if the local dependency set changes.
+            elif python3 -c '
+          import sys, tomllib
+          with open("desktop/Cargo.lock", "rb") as f:
+              local = {p["name"] for p in tomllib.load(f)["package"] if "source" not in p}
+          def engine_source(path):
+              parts = path.split("/", 3)
+              return (len(parts) == 4 and parts[0] == "crates" and parts[1] not in local
+                      and parts[2] == "src" and parts[3].endswith(".rs"))
+          known = local == {"reformed-desktop-tauri", "hermes-config", "hermes-core"}
+          sys.exit(0 if known and all(map(engine_source, sys.stdin.read().splitlines())) else 1)
+          ' <<< "$files"; then
+              release=false
+            fi
           fi
           echo "desktop=${desktop}" >> "${GITHUB_OUTPUT}"
+          echo "release=${release}" >> "${GITHUB_OUTPUT}"
+      - name: Test desktop build routing
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/desktop-tauri.yml scripts/test-desktop-routing.sh; then
+            bash scripts/test-desktop-routing.sh
+          fi
 
   linux:
     name: desktop-tauri (ubuntu-24.04)
@@ -187,7 +212,7 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
+      (needs.changes.result != 'success' || needs.changes.outputs.release != 'false')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -354,7 +379,7 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
+      (needs.changes.result != 'success' || needs.changes.outputs.release != 'false')
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -503,7 +528,7 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.desktop != 'false')
+      (needs.changes.result != 'success' || needs.changes.outputs.release != 'false')
     runs-on: macos-latest
     timeout-minutes: 45
     env:
