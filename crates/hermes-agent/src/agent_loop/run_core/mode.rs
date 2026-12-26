@@ -314,7 +314,9 @@ fn stream_failure_outcome(
         false,
     );
     let output_shown = {
-        let seen = seen.lock().expect("stream seen mutex poisoned");
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         !seen.0.is_empty() || seen.1
     };
     LlmAttemptOutcome::failed(err, output_shown)
@@ -331,7 +333,9 @@ async fn call_streaming_attempt(
     let seen = Mutex::new((String::new(), false));
     let on_chunk = |chunk: StreamChunk| {
         if let Some(delta) = chunk.delta.as_ref() {
-            let mut seen = seen.lock().expect("stream seen mutex poisoned");
+            let mut seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             record_stream_delta(&mut seen, delta);
         }
         (driver.on_chunk)(chunk);
@@ -368,7 +372,12 @@ async fn call_streaming_attempt(
         Err(e) => stream_failure_outcome(agent, params, &seen, e),
     };
     if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
-        state.extend_cut_reply(&seen.lock().expect("stream seen mutex poisoned").0);
+        state.extend_cut_reply(
+            &seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0,
+        );
     }
     outcome
 }
