@@ -54,8 +54,11 @@ pub fn resolve(home: &Path) -> Result<(SocketAddr, GatewayToken), String> {
 /// Whether a gateway has claimed `home`, as it does before it is ready: it holds `gateway.lock`.
 pub(crate) fn claimed(home: &Path) -> bool {
     // A link or a FIFO in place of the lock is neither followed nor waited for.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    rustix::fs::open(home.join("gateway.lock"), flags, Mode::empty()).is_ok_and(|lock| {
+    const FLAGS: OFlags = OFlags::RDONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+    rustix::fs::open(home.join("gateway.lock"), FLAGS, Mode::empty()).is_ok_and(|lock| {
         rustix::fs::flock(&lock, FlockOperation::NonBlockingLockShared) == Err(Errno::WOULDBLOCK)
     })
 }
