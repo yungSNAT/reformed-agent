@@ -221,6 +221,24 @@ fn ci_ready_routes_desktop_ui_separately_from_docs() {
                 &["docs/guide.md", "website/sidebars.ts"],
                 "false false false false",
             ),
+            (
+                &[
+                    "optional-skills/productivity/here-now/scripts/drive.sh",
+                    "optional-skills/mcp/foo/diagnose.py",
+                ],
+                "false false false false",
+            ),
+            (&["optional-skills/foo/helper.rs"], "true true false false"),
+            (&["optional-skills/foo/Cargo.toml"], "true true false false"),
+            (&["optional-skills/foo/Cargo.lock"], "true true false false"),
+            (
+                &["optional-skills/foo/rust-toolchain.toml"],
+                "true true false false",
+            ),
+            (
+                &["optional-skills/foo/.cargo/config.toml"],
+                "true true false false",
+            ),
         ],
     );
 }
@@ -243,6 +261,15 @@ fn ci_arm64_skips_desktop_ui_and_keeps_google_workspace_skill() {
                 &["desktop/ui/app.js", "tests/desktop-ui/shell.test.mjs"],
                 "false",
             ),
+            (
+                &["optional-skills/productivity/here-now/scripts/drive.sh"],
+                "false",
+            ),
+            (&["optional-skills/foo/helper.rs"], "true"),
+            (&["optional-skills/foo/Cargo.toml"], "true"),
+            (&["optional-skills/foo/Cargo.lock"], "true"),
+            (&["optional-skills/foo/rust-toolchain.toml"], "true"),
+            (&["optional-skills/foo/.cargo/config.toml"], "true"),
             (&["skills/productivity/google-workspace/SKILL.md"], "true"),
             (&["crates/hermes-cli/src/main.rs"], "true"),
         ],
@@ -273,11 +300,17 @@ fn ci_ready_reuses_coverage_only_on_non_rust_base_drift() {
                 &[
                     "website/sidebars.ts",
                     "docs/guide.md",
+                    "optional-skills/productivity/here-now/scripts/drive.sh",
                     ".coderabbit.yaml",
                     "CHANGELOG.md",
                 ],
                 "false",
             ),
+            (&["optional-skills/foo/helper.rs"], "true"),
+            (&["optional-skills/foo/Cargo.toml"], "true"),
+            (&["optional-skills/foo/Cargo.lock"], "true"),
+            (&["optional-skills/foo/rust-toolchain.toml"], "true"),
+            (&["optional-skills/foo/.cargo/config.toml"], "true"),
             (&["docs/guide.md", "crates/hermes-cli/src/main.rs"], "true"),
             (&["docs/foo.rs"], "true"),
             (&["website/Cargo.toml"], "true"),
