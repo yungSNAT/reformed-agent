@@ -1156,7 +1156,7 @@ async fn gateway_send_message_extracts_media_markers_and_delivers_files() {
         *adapter.messages.lock().unwrap(),
         [(
             "chat1".to_owned(),
-            "Here is the result. Done".to_owned(),
+            "Here is the result.\n\nDone".to_owned(),
             Some(ParseMode::Markdown)
         )]
     );
