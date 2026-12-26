@@ -1654,7 +1654,7 @@ mod tests {
                     .header("connection", "upgrade")
                     .header("upgrade", "websocket")
                     .header("sec-websocket-version", "13")
-                    .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .header("sec-websocket-key", "AAAAAAAAAAAAAAAAAAAAAA==")
                     .header("origin", "https://evil.example")
                     .body(Body::empty())
                     .unwrap(),
