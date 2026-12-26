@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: budget truncation preserves invariants
 //! **Validates: Requirement 3.9**
 //!

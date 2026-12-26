@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Context fencing and streaming `<memory-context>` scrubbing helpers.
 
 use std::sync::LazyLock;

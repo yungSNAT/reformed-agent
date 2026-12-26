@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unix handle-anchored (`openat` / `fdopendir`) skill bundle traversal with live entry budgets
 //! and explicit `errno` checking on `readdir`.
 

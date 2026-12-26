@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Linear-time parser for `MEDIA:<path>` output markers and `[[audio_as_voice]]` directives.
 //!
 //! Strips optional Markdown emphasis/quote wrappers (`**MEDIA:/x.pdf**`, `_MEDIA:/x.pdf_`,

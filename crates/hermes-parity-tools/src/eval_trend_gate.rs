@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Evaluate benchmark trend regressions and gate on configurable thresholds.
 //! Port of `scripts/run-eval-trend-gate.py`.
 

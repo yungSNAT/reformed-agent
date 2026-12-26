@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Tests for ws_monitor.py's connection logging."""
 
 from __future__ import annotations

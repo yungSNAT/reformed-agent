@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! One test for each class of path upstream's `get_read_block_error` refuses.
 
 use super::*;

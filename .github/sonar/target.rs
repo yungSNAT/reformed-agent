@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Choose the revision from the Actions API, never from a PR artifact.
 use super::{command, sha, Result};
 use std::env;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Markdown-safe message splitting.
 //!
 //! Splits text at safe boundaries without breaking code blocks, links,

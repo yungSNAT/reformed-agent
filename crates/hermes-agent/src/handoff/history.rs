@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider-neutral history sanitization and unit rendering (`T3C-2`).
 //!
 //! Historical entries are strictly non-authoritative: they are never emitted as

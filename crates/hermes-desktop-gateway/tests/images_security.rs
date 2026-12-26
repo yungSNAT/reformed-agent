@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Security boundary tests for `image.attach`: network shares, device namespaces, reserved
 //! device names, symlink target validation, bounded reads and FIFOs.
 

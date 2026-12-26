@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Shared eviction for the hot Ink LRU caches (widthCache, wrapCache,
 // sliceCache, lineWidthCache). Hot-path touch-on-read stays inlined per
 // cache — only the bulk eviction is factored here.

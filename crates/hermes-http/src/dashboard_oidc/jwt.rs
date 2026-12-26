@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict asymmetric JWT/JWK verification and allowlist checks for dashboard OIDC.
 
 use jsonwebtoken::jwk::{

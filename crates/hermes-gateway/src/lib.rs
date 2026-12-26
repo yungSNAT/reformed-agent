@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-gateway
 //!
 //! Message gateway and platform adapters for the Hermes Agent system.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Replacing a plugin must replace all its contributions in the original slot.
 use super::*;
 use serde_json::json;

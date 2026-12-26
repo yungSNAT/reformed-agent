@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl TelegramAdapter {
     pub(crate) fn clean_bot_username(raw: &str) -> Option<&str> {
         let clean = raw.trim().trim_start_matches('@');

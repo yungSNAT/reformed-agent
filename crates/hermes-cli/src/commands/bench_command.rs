@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Built-in offline micro-benchmark (`reformed bench`) measuring config load,
 //! skill-guard scanning, secret redaction throughput and binary footprint with
 //! zero network access and deterministic output.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::xai_storage_tests::{
     expiry_refusal, is_storage_filename, retention_unset, storage_from, storage_refusal,
 };

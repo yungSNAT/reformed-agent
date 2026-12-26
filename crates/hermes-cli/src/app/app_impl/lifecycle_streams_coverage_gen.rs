@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 const CHILD_MARKER: &str = "HERMES_LIFECYCLE_STREAM_COVERAGE_CHILD";

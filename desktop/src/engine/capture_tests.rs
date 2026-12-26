@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The output limit of a startup probe, read from memory beside a real child process.
 
 use std::sync::mpsc::channel;

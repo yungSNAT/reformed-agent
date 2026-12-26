@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Each request: 60,000 Haiku prompt tokens, $0.006.
 struct SixMilliDollarHaiku {
     calls: std::sync::atomic::AtomicUsize,
@@ -876,4 +879,19 @@ async fn retry_stops_when_estimate_reaches_cap_and_ordinary_run_includes_estimat
         reported > 0.006,
         "must include attempt 1 estimate: {reported}"
     );
+}
+
+#[test]
+fn settlement_io_error_wrapping_context_overflow_is_not_classified_too_long() {
+    let io_err =
+        AgentError::Io("disk full (after: API error 400: maximum context length exceeded)".into());
+    assert!(matches!(
+        LlmAttemptOutcome::failed(io_err, false),
+        LlmAttemptOutcome::EarlyReturn(Err(AgentError::Io(_)))
+    ));
+    let api_err = AgentError::LlmApi("API error 400: maximum context length exceeded".into());
+    assert!(matches!(
+        LlmAttemptOutcome::failed(api_err, false),
+        LlmAttemptOutcome::TooLong(_)
+    ));
 }

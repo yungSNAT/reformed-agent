@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const API_MAX_HEADER_BYTES: usize = 16 * 1024;
 const API_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const API_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! V1-1C MCP boundary hardening: fail-closed tool argument validation,
 //! untrusted-server approval gating and model-visible invisible-Unicode
 //! sanitization (defence-in-depth; not a general prompt-injection defence).

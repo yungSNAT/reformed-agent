@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde_json::Value;

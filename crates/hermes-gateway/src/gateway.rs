@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway orchestrator: starts, stops, and routes messages to platform adapters.
 //!
 //! Implements the full message flow:

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The referenced-script walk: a shared work budget, bounded script reads, shebang reading and
 //! the recursion that follows `sh -c` payloads and the scripts a command runs.
 

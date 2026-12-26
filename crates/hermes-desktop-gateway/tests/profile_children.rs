@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Named profiles served from child gateways (`serve_with_profiles`): a socket opened with
 //! `?profile=<name>` and a request naming a profile reach that profile's own process, with its
 //! own keys and sessions, and the number of children is bounded. Refusals first.

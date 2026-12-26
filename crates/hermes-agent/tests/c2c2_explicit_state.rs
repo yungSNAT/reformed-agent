@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! C2C-2 explicit STATE.md integrity, CAS, canonicalisation and untrusted-memory tests.
 
 use std::fs;

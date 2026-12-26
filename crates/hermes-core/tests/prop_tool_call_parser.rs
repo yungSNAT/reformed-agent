@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: tool call parser roundtrip consistency
 //! **Validates: Requirement 20.3**
 //!

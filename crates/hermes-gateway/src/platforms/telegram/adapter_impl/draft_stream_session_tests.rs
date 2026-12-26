@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::tests::{
     draft_adapter, immediate_config, mount_json, mount_json_once, mount_status_once, requests_for,
     with_warn_subscriber,

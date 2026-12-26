@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The repository-local CI contract: the gates a contributor runs to reproduce CI.
 //!
 //! Each step runs as its own process and the first failure ends the run with that

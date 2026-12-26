@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Crash-durable, symlink-safe, handle-anchored filesystem primitives and globally exclusive
 //! OS-kernel per-skill mutation locks for skill proposals.
 //!

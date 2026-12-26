@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! WeCom callback-mode adapter.
 //! Inbound: signature verify + AES-CBC decrypt callback XML.
 //! Outbound: proactive `message/send`.

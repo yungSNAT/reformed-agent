@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct GatedCompletionPersistence {
     file: FileJobPersistence,
     gate_all_saves: std::sync::atomic::AtomicBool,
@@ -346,7 +349,9 @@ async fn managed_provider_sync_lock_serializes_concurrent_finish_pause_and_resum
 
     let pause_task = {
         let scheduler = CronScheduler::new_with_executor_and_managed_provider(
-            persistence.clone(), executor.clone(), Some(provider.clone()),
+            persistence.clone(),
+            executor.clone(),
+            Some(provider.clone()),
         );
         let id = id.clone();
         tokio::spawn(async move { scheduler.pause_job(&id).await })
@@ -485,11 +490,13 @@ async fn cron_completion_reports_failures_and_persists_manual_recovery() {
     let mut scheduler = CronScheduler::new_with_executor(persistence.clone(), executor.clone());
     let (sender, mut events) = broadcast::channel(3);
     scheduler.set_completion_broadcast(sender);
-    let mut job = due_test_job("Read the fixture").with_owner(
-        crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
-    );
+    let mut job =
+        due_test_job("Read the fixture").with_owner(crate::owner::CronJobOwner::local_cli(vec![
+            "read_file".into(),
+        ]));
     let prior_runs = 2;
     job.run_count = prior_runs;
+    job.last_output = Some("previous run output".into());
     let delivery = crate::job::DeliverConfig {
         target: crate::job::DeliverTarget::Local,
         platform: None,
@@ -520,14 +527,13 @@ async fn cron_completion_reports_failures_and_persists_manual_recovery() {
     assert!(!scheduled_error.ok);
     assert_eq!(scheduled_error.error.as_deref(), Some(execution_error));
     wait_for_idle(&scheduler, &id).await;
-    assert_eq!(
-        scheduler.get_job(&id).await.unwrap().status,
-        JobStatus::Failed
-    );
-    assert_eq!(
-        persistence.load_jobs().await.unwrap()[0].status,
-        JobStatus::Failed
-    );
+    // The run counts and the job keeps its schedule: a bad run must not end it.
+    let after_failure = scheduler.get_job(&id).await.unwrap();
+    assert_eq!(after_failure.status, JobStatus::Active);
+    assert_eq!(after_failure.run_count, prior_runs + 1);
+    assert_eq!(after_failure.last_output, None);
+    assert!(after_failure.next_run > after_failure.last_run);
+    assert_eq!(persistence.load_jobs().await.unwrap(), [after_failure]);
 
     let result = scheduler.run_job(&id).await.unwrap();
     assert_eq!(result.total_turns, 2);
@@ -542,7 +548,7 @@ async fn cron_completion_reports_failures_and_persists_manual_recovery() {
     );
     let job = scheduler.get_job(&id).await.unwrap();
     assert_eq!(job.status, JobStatus::Active);
-    assert_eq!(job.run_count, prior_runs);
+    assert_eq!(job.run_count, prior_runs + 1);
     assert!(job.last_run.is_some());
     assert_eq!(
         job.last_output.as_deref(),

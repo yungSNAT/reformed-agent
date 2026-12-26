@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `session.interrupt`: it stops the running turn, which ends with one `message.complete`
 //! whose status is `interrupted`; the prompt's admission settles, so no restart runs it again;
 //! and a session with no running turn is left as it was.

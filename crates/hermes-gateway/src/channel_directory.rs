@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Channel directory cache for discovery, display, and human-friendly lookup.
 //!
 //! The cache lives at `$HERMES_HOME/channel_directory.json` and mirrors the

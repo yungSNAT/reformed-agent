@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Context files system.
 //!
 //! Scans `~/.hermes/context/` for `.md` and `.txt` files, and loads contained
@@ -430,7 +433,7 @@ impl AggregateContext {
                 .char_indices()
                 .nth(max_body_with_notice)
                 .map_or(self.buf.len(), |(idx, _)| idx);
-            self.buf.truncate(cut);
+            crate::budget::truncate_utf8(&mut self.buf, cut);
             self.chars = max_body_with_notice;
         } else if self.chars + sep_chars < max_body_with_notice {
             if sep_chars > 0 {
