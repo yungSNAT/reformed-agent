@@ -50,7 +50,7 @@ fn has_unquoted_trailing_background_operator(command: &str) -> bool {
     slash_count.is_multiple_of(2)
 }
 
-fn strip_unquoted_continuations(command: &str) -> String {
+pub(crate) fn strip_unquoted_continuations(command: &str) -> String {
     let mut out = String::with_capacity(command.len());
     let mut chars = command.chars().peekable();
     let mut quote: Option<char> = None;
@@ -85,36 +85,26 @@ fn strip_unquoted_continuations(command: &str) -> String {
     out
 }
 
-fn split_unquoted_commands(command: &str) -> Vec<&str> {
-    let bytes = command.as_bytes();
+pub(crate) fn split_unquoted_commands(command: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut start = 0;
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut quote: Option<char> = None;
+    let mut chars = command.char_indices();
+    while let Some((i, ch)) = chars.next() {
         if let Some(q) = quote {
-            if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if b == q {
+            if q == '"' && ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
                 quote = None;
             }
-            i += 1;
-            continue;
-        }
-        if b == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if matches!(b, b'\'' | b'"') {
-            quote = Some(b);
-        } else if matches!(b, b'\n' | b';' | b'|' | b'&') {
+        } else if ch == '\\' {
+            let _ = chars.next();
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if matches!(ch, '\n' | ';' | '|' | '&') {
             segments.push(&command[start..i]);
             start = i + 1;
         }
-        i += 1;
     }
     segments.push(&command[start..]);
     segments

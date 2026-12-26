@@ -1504,5 +1504,9 @@ mod tests {
             LocalPatchBackend::strategy_unicode_normalized("a\u{2026}b\u{2026}c", "."),
             Some(((1, 4), 2))
         );
+        assert_eq!(
+            LocalPatchBackend::strategy_unicode_normalized("'hi'", "\u{2018}hi\u{2019}"),
+            Some(((0, 4), 1))
+        );
     }
 }
