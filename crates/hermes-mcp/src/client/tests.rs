@@ -815,26 +815,42 @@ async fn a_replaced_server_that_never_closes_does_not_hold_up_its_replacement() 
     assert!(manager.is_connected("srv"));
 }
 
+struct RejectReconnect(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl crate::auth::McpAuthProvider for RejectReconnect {
+    async fn get_token(&self) -> Result<String, McpError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(McpError::ConnectionError(
+            "fixture authentication is unavailable".to_string(),
+        ))
+    }
+
+    fn provider_type(&self) -> &str {
+        "fixture"
+    }
+}
+
+async fn assert_backoff_waits(
+    manager: &McpManager,
+    reconnect_attempts: &std::sync::atomic::AtomicUsize,
+) {
+    for (attempts, wait) in (2..).zip([5, 10, 20, 40, 80, 160, 300, 300]) {
+        tokio::time::sleep(
+            std::time::Duration::from_secs(wait) - std::time::Duration::from_millis(1),
+        )
+        .await;
+        assert_eq!(reconnect_attempts.load(Ordering::SeqCst), attempts - 1);
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        assert_eq!(reconnect_attempts.load(Ordering::SeqCst), attempts);
+        assert!(!manager.is_connected("srv"));
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn manager_marks_server_unavailable_after_one_failed_keepalive_reconnect() {
+async fn manager_hides_a_server_that_went_down_and_keeps_trying_to_reach_it() {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
-
-    struct RejectReconnect(Arc<AtomicUsize>);
-
-    #[async_trait]
-    impl crate::auth::McpAuthProvider for RejectReconnect {
-        async fn get_token(&self) -> Result<String, McpError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(McpError::ConnectionError(
-                "fixture authentication is unavailable".to_string(),
-            ))
-        }
-
-        fn provider_type(&self) -> &str {
-            "fixture"
-        }
-    }
 
     let mut transport = no_tools_server();
     transport
@@ -873,9 +889,8 @@ async fn manager_marks_server_unavailable_after_one_failed_keepalive_reconnect()
     assert!(!manager.clients["srv"].available.load(Ordering::SeqCst));
     assert!(!manager.is_connected("srv"));
 
-    tokio::time::sleep(interval * 2).await;
+    assert_backoff_waits(&manager, &reconnect_attempts).await;
     assert_eq!(pings(), 2);
-    assert_eq!(reconnect_attempts.load(Ordering::SeqCst), 1);
     manager
         .disconnect("srv")
         .await

@@ -147,7 +147,7 @@ The tool list then stays byte-identical whichever servers connect in time, fail 
 - `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, and `prompts/get` client methods.
 - Parallel connection/discovery reporting through `McpManager::connect_all_parallel`.
 - Server-initiated sampling through `sampling/createMessage` with per-client policy, callback wiring, rate limits, token caps, model allowlists, tool-loop limits, and audit counters.
-- HTTP/SSE keepalive probes using MCP `ping`, with `tools/list` fallback for servers that do not implement optional `ping`, plus reconnect on failed keepalive.
+- HTTP/SSE keepalive probes using MCP `ping`, with `tools/list` fallback for servers that do not implement optional `ping`, plus reconnect on failed keepalive. A server that stays down loses its tools until it answers again; it is tried every 5 seconds at first, then less often, down to every 5 minutes.
 - Stale transport detection with one reconnect attempt on tool calls.
 - Bearer/OAuth authentication providers for remote servers.
 - Media block caching for image tool responses.

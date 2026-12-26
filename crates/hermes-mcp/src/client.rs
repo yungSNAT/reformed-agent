@@ -103,6 +103,10 @@ const MAX_MCP_CALL_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_MCP_KEEPALIVE_INTERVAL_SECS: u64 = 180;
 const MIN_MCP_KEEPALIVE_INTERVAL_SECS: u64 = 5;
 const MCP_KEEPALIVE_PROBE_TIMEOUT_SECS: u64 = 30;
+/// The wait before the second try to reach a server that is down. It doubles
+/// after each failure, up to `MCP_RECONNECT_MAX_WAIT_SECS`.
+const MCP_RECONNECT_FIRST_WAIT_SECS: u64 = 5;
+const MCP_RECONNECT_MAX_WAIT_SECS: u64 = 300;
 /// Upstream's default `connect_timeout`: how long a server has to start,
 /// finish its handshake and list its tools.
 const MCP_CONNECT_TIMEOUT_SECS: u64 = 60;
