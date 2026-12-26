@@ -20,8 +20,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pushes, weekly scans and manual runs do not need a diff or a runner to select languages.
   changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -32,7 +33,6 @@ jobs:
       actions: ${{ steps.classify.outputs.actions }}
     steps:
       - name: Checkout
-        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -50,11 +50,6 @@ jobs:
               echo "actions=true"
             } >> "$GITHUB_OUTPUT"
           }
-
-          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
-            emit_all_true
-            exit 0
-          fi
 
           tmp=$(mktemp)
           trap 'rm -f "$tmp"' EXIT
@@ -79,12 +74,12 @@ jobs:
               *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs)
                 js_ts=true
                 ;;
+              .github/workflows/codeql.yml)
+                emit_all_true
+                exit 0
+                ;;
               .github/workflows/*|.github/actions/*)
                 actions=true
-                if [ "$f" = ".github/workflows/codeql.yml" ]; then
-                  js_ts=true
-                  python=true
-                fi
                 ;;
               *.md|docs/*|optional-skills/*.sh|optional-skills/*.sh.tmpl|skills/*.sh|skills/*.sh.tmpl|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 # Known-safe docs, metadata and shell templates require no CodeQL language scan.
@@ -95,9 +90,8 @@ jobs:
               *)
                 # Fail open on unrecognised paths (generated code, shared build
                 # config, scripts, etc.) so relevant CodeQL scans still run.
-                js_ts=true
-                python=true
-                actions=true
+                emit_all_true
+                exit 0
                 ;;
             esac
           done < "$tmp"
@@ -109,7 +103,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Test CodeQL language routing
-        if: github.event_name == 'pull_request'
         run: |
           if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/codeql.yml scripts/test-codeql-routing.sh; then
             bash scripts/test-codeql-routing.sh
