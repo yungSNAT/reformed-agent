@@ -1112,12 +1112,6 @@ mod tests {
             "{report}"
         );
     }
-
-    #[test]
-    fn test_migration_status_eq() {
-        assert_eq!(MigrationStatus::Migrated, MigrationStatus::Migrated);
-        assert_ne!(MigrationStatus::Migrated, MigrationStatus::Skipped);
-    }
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
