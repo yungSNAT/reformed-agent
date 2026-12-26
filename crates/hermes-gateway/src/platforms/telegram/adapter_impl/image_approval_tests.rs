@@ -162,39 +162,40 @@ fn rendered_byte_length_enforces_4096_boundary() {
 }
 
 #[test]
-fn rendered_markdown_escape_length_enforces_4096_boundary() {
-    let cmd = "a".repeat(APPROVAL_COMMAND_MAX_CHARS);
-    let plain_desc = "b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS);
-    let plain = format_approval_card_text(&approval_request(&cmd, &plain_desc), true);
-    let escaped_needed = MAX_MESSAGE_LENGTH - to_telegram_markdown_v2(&plain).chars().count();
-
-    let exact_desc = format!(
-        "{}{}",
-        "_".repeat(escaped_needed),
-        "b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS - escaped_needed)
-    );
-    let exact = approval_request(&cmd, &exact_desc);
-    let exact_text = format_approval_card_text(&exact, true);
-    assert_eq!(
-        to_telegram_markdown_v2(&exact_text).chars().count(),
-        MAX_MESSAGE_LENGTH
-    );
-    assert_eq!(approval_refusal_reason(&exact, &exact_text), None);
-
-    let over_desc = format!(
-        "{}{}",
-        "_".repeat(escaped_needed + 1),
-        "b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS - escaped_needed - 1)
-    );
-    let over = approval_request(&cmd, &over_desc);
-    let over_text = format_approval_card_text(&over, true);
-    assert_eq!(
-        to_telegram_markdown_v2(&over_text).chars().count(),
-        MAX_MESSAGE_LENGTH + 1
-    );
-    assert!(approval_refusal_reason(&over, &over_text)
-        .expect("MarkdownV2 escape overflow must be refused")
+fn a_card_with_an_escaped_reason_fits_in_4096_characters() {
+    let command = "a".repeat(APPROVAL_COMMAND_MAX_CHARS);
+    let card = |marks: usize| {
+        let reason = "_".repeat(marks) + &"b".repeat(APPROVAL_DESCRIPTION_MAX_CHARS - marks);
+        let request = approval_request(&command, &reason);
+        let text = format_approval_card_text(&request, true);
+        assert!(to_telegram_markdown_v2(&text).len() <= text.len());
+        (text.len(), approval_refusal_reason(&request, &text))
+    };
+    let room = MAX_MESSAGE_LENGTH - card(0).0;
+    assert_eq!(card(room), (MAX_MESSAGE_LENGTH, None));
+    let (over, refusal) = card(room + 1);
+    assert_eq!(over, MAX_MESSAGE_LENGTH + 1);
+    assert!(refusal
+        .expect("a card that is too long is refused")
         .contains("4096-character"));
+
+    // Reserved characters outside ESCAPABLE (like `.`) expand during MarkdownV2 rendering,
+    // so post-escape UTF-16 length must also be enforced when raw length is under 4096.
+    let dot_reason = ".".repeat(APPROVAL_DESCRIPTION_MAX_CHARS);
+    let dot_req = approval_request(&command, &dot_reason);
+    let dot_text = format_approval_card_text(&dot_req, true);
+    assert!(dot_text.len() <= MAX_MESSAGE_LENGTH);
+    assert!(to_telegram_markdown_v2(&dot_text).encode_utf16().count() > MAX_MESSAGE_LENGTH);
+    assert!(approval_refusal_reason(&dot_req, &dot_text)
+        .expect("post-escape overflow must be refused")
+        .contains("4096-character"));
+
+    let fenced_req = approval_request("echo ```hi```", "why");
+    let fenced_text = format_approval_card_text(&fenced_req, true);
+    assert!(
+        fenced_text.contains("````\necho ```hi```\n````"),
+        "{fenced_text}"
+    );
 }
 
 #[test]
@@ -444,6 +445,34 @@ async fn failed_interactive_send_rolls_back_and_exact_utf8_card_succeeds() {
     let body = last_send_message_body(&ok_server).await;
     assert!(body.get("reply_markup").is_some());
     assert!(body["text"].as_str().expect("text").contains(&exact_utf8));
+}
+
+#[tokio::test]
+async fn a_card_shows_the_command_and_the_reason_exactly() {
+    let server = MockServer::start().await;
+    mount_send_message_ok(&server, 99).await;
+    let adapter = adapter_for_server(server.uri(), false, "first");
+    let request = approval_request(
+        "rm *.log\n\n# **all**\nrm *.tmp",
+        "deletes *.log and [more](https://example.org)\n# two",
+    );
+    for chat in ["123", "@channel"] {
+        adapter
+            .send_approval_request(chat, &request, None, None)
+            .await
+            .expect("sent");
+    }
+    let requests = server.received_requests().await.expect("requests");
+    let texts: Vec<serde_json::Value> = requests
+        .iter()
+        .map(|request| request.body_json::<serde_json::Value>().unwrap()["text"].clone())
+        .collect();
+    let card = "*Command approval required*\n\nCommand:\n```\nrm *.log\n\n# **all**\nrm *.tmp\n```\n\nReason: deletes \\*\\.log and \\[more\\]\\(https://example\\.org\\)\n\\# two";
+    assert_eq!(texts[0], card);
+    assert_eq!(
+        texts[1],
+        format!("{card}\n\nReply with `/approve` or `/deny`\\.")
+    );
 }
 
 #[tokio::test]

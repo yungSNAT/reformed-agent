@@ -47,17 +47,26 @@ fn sanitize_approval_preview(text: &str) -> String {
 
 #[must_use]
 fn format_approval_card_text(request: &GatewayApprovalRequest, interactive: bool) -> String {
-    if interactive {
-        format!(
-            "*Command approval required*\n\nCommand:\n`{}`\n\nReason: {}",
-            request.command, request.description
-        )
+    let how_to_answer = if interactive {
+        ""
     } else {
-        format!(
-            "*Command approval required*\n\nCommand:\n`{}`\n\nReason: {}\n\nReply with `/approve` or `/deny`.",
-            request.command, request.description
-        )
-    }
+        "\n\nReply with `/approve` or `/deny`."
+    };
+    let fence_len = request
+        .command
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0)
+        .max(2)
+        + 1;
+    let fence = "`".repeat(fence_len);
+    // A code block and an escaped reason show both exactly, over any number of lines.
+    format!(
+        "**Command approval required**\n\nCommand:\n{fence}\n{}\n{fence}\n\nReason: {}{how_to_answer}",
+        request.command,
+        escape_markdown(&request.description)
+    )
 }
 
 #[must_use]
@@ -88,7 +97,7 @@ fn approval_refusal_reason(
         return Some(reason);
     }
     if card_text.len() > MAX_MESSAGE_LENGTH
-        || to_telegram_markdown_v2(card_text).chars().count() > MAX_MESSAGE_LENGTH
+        || to_telegram_markdown_v2(card_text).encode_utf16().count() > MAX_MESSAGE_LENGTH
     {
         return Some("rendered approval message exceeds Telegram's 4096-character limit");
     }

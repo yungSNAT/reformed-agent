@@ -228,6 +228,132 @@ async fn edit_text_clips_overflow_preview_instead_of_erroring() {
     assert!(clipped.ends_with("..."));
 }
 
+/// Answers each request with the next of `answers`, and the last one from then on.
+async fn adapter_answered_with(answers: &[(u16, Value)]) -> (MockServer, TelegramAdapter) {
+    let server = MockServer::start().await;
+    for (at, (status, body)) in answers.iter().enumerate() {
+        let answer = Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(*status).set_body_json(body));
+        if at + 1 < answers.len() {
+            answer.up_to_n_times(1).mount(&server).await;
+        } else {
+            answer.mount(&server).await;
+        }
+    }
+    let mut adapter = test_adapter(test_config());
+    adapter.api_base = format!("{}/botfake_token_12345", server.uri());
+    (server, adapter)
+}
+
+async fn request_bodies(server: &MockServer) -> Vec<Value> {
+    let requests = server.received_requests().await.expect("requests");
+    requests
+        .iter()
+        .map(|request| request.body_json().expect("json body"))
+        .collect()
+}
+
+#[tokio::test]
+async fn text_that_telegram_cannot_parse_is_sent_again_as_plain_text() {
+    let refused = serde_json::json!({
+        "ok": false,
+        "description": "Bad Request: can't parse entities: Character '.' is reserved"
+    });
+    let accepted = serde_json::json!({ "ok": true, "result": { "message_id": 7 } });
+    for refused_status in [200, 400] {
+        let (server, adapter) =
+            adapter_answered_with(&[(refused_status, refused.clone()), (200, accepted.clone())])
+                .await;
+        let sent = adapter
+            .send_text("123", "**1.5**", Some("MarkdownV2"), Some(4))
+            .await
+            .expect("the plain text is accepted");
+        assert_eq!(sent, [7]);
+        let bodies = request_bodies(&server).await;
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["text"], "*1\\.5*");
+        assert_eq!(bodies[0]["parse_mode"], "MarkdownV2");
+        assert_eq!(bodies[1]["text"], "**1.5**");
+        assert!(bodies[1].get("parse_mode").is_none());
+        assert_eq!(bodies[1]["reply_to_message_id"], 4);
+
+        let (server, adapter) =
+            adapter_answered_with(&[(refused_status, refused.clone()), (200, accepted.clone())])
+                .await;
+        adapter
+            .edit_text("123", "456", "**1.5**", Some("MarkdownV2"))
+            .await
+            .expect("the plain text is accepted");
+        let bodies = request_bodies(&server).await;
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[1]["text"], "**1.5**");
+        assert!(bodies[1].get("parse_mode").is_none());
+        assert_eq!(bodies[1]["message_id"], 456);
+    }
+}
+
+#[tokio::test]
+async fn other_send_errors_are_not_sent_again() {
+    let refused = serde_json::json!({ "ok": false, "description": "Forbidden: bot was blocked" });
+    let (server, adapter) = adapter_answered_with(&[(403, refused)]).await;
+    let error = adapter
+        .send_text("123", "**a**", Some("MarkdownV2"), None)
+        .await
+        .expect_err("the bot is blocked");
+    assert!(error.to_string().contains("blocked"), "{error}");
+    assert_eq!(request_bodies(&server).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_code_block_over_two_messages_is_a_code_block_in_both() {
+    let accepted = serde_json::json!({ "ok": true, "result": { "message_id": 7 } });
+    let text = format!("```sh\n{}```\n**done**", "echo a_b\n".repeat(600));
+
+    let (server, adapter) = adapter_answered_with(&[(200, accepted.clone())]).await;
+    adapter
+        .send_text("123", &text, Some("MarkdownV2"), None)
+        .await
+        .expect("sent");
+    let bodies = request_bodies(&server).await;
+    assert_eq!(bodies.len(), 2);
+    for body in &bodies {
+        assert!(body["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("```sh\necho a_b\n"));
+    }
+    assert!(bodies[0]["text"]
+        .as_str()
+        .unwrap()
+        .ends_with("echo a_b\n```"));
+    assert!(bodies[1]["text"].as_str().unwrap().ends_with("```\n*done*"));
+
+    // Plain text is cut without added marks.
+    let (server, adapter) = adapter_answered_with(&[(200, accepted)]).await;
+    adapter
+        .send_text("123", &text, None, None)
+        .await
+        .expect("sent");
+    let sent: String = request_bodies(&server)
+        .await
+        .iter()
+        .map(|body| body["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(sent, text);
+}
+
+#[tokio::test]
+async fn a_long_edit_is_shortened_before_it_is_formatted() {
+    let accepted = serde_json::json!({ "ok": true, "result": { "message_id": 456 } });
+    let (server, adapter) = adapter_answered_with(&[(200, accepted)]).await;
+    adapter
+        .edit_text("123", "456", &".".repeat(5000), Some("MarkdownV2"))
+        .await
+        .expect("edited");
+    let bodies = request_bodies(&server).await;
+    assert_eq!(bodies[0]["text"], "\\.".repeat(MAX_MESSAGE_LENGTH));
+}
+
 #[tokio::test]
 async fn request_errors_leave_the_bot_token_out() {
     // Made up, as every secret in these tests.
@@ -1764,4 +1890,51 @@ async fn approve_session_card_resolves_only_its_own_request() {
     assert!(!first.join().expect("first guard should join").approved);
     approval::unregister_gateway_notify(session);
     approval::clear_session(session);
+}
+
+#[tokio::test]
+async fn plain_text_parse_errors_are_not_retried_and_markdown_v2_is_case_insensitive() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sendMessage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": false,
+            "description": "Bad Request: can't parse entities: unexpected plain error"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/editMessageText"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {"message_id": 1}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut adapter = test_adapter(test_config());
+    adapter.api_base = server.uri();
+
+    let err = adapter
+        .send_text_chunks("123", "plain", None, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("can't parse entities"), "{err}");
+
+    let long_dots = ".".repeat(4096);
+    let split = TelegramAdapter::split_telegram_text(&long_dots, Some("markdownv2"));
+    assert!(split.len() >= 2);
+    adapter
+        .edit_text_message("123", "1", &long_dots, Some("markdownv2"), None)
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let edit_body: Value = requests
+        .iter()
+        .find(|r| r.url.path() == "/editMessageText")
+        .unwrap()
+        .body_json()
+        .unwrap();
+    assert!(edit_body["text"].as_str().unwrap().encode_utf16().count() <= MAX_MESSAGE_LENGTH);
 }
