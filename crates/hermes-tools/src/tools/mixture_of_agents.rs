@@ -206,10 +206,6 @@ impl ToolHandler for MixtureOfAgentsHandler {
             json!({"type":"string","description":"Optional OpenAI-compatible model used to synthesize reference responses."}),
         );
         props.insert(
-            "base_url".into(),
-            json!({"type":"string","description":"Optional OpenAI-compatible base URL. Defaults to Nous inference API or HERMES_MOA_BASE_URL."}),
-        );
-        props.insert(
             "min_successful_references".into(),
             json!({"type":"integer","minimum":1,"description":"Minimum successful reference responses required before aggregation."}),
         );
@@ -241,6 +237,15 @@ fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client,
 
 impl MoaRuntimeConfig {
     fn from_params(params: &Value) -> Result<Self, ToolError> {
+        // Refused, not ignored: the caller would otherwise believe the prompt
+        // went to the server it named.
+        if string_param(params, "base_url").is_some() {
+            return Err(ToolError::InvalidParams(
+                "base_url is not a parameter; the server address comes from HERMES_MOA_BASE_URL"
+                    .into(),
+            ));
+        }
+
         let reference_models = model_list_from_params(params, "reference_models")
             .or_else(|| model_list_from_params(params, "agents"))
             .or_else(|| env_csv(&["HERMES_MOA_REFERENCE_MODELS", "MOA_REFERENCE_MODELS"]))
@@ -307,10 +312,7 @@ impl MoaRuntimeConfig {
 
         Ok(Self {
             api_key: env_nonempty(&["HERMES_MOA_API_KEY", "MOA_TOOLS_API_KEY", "NOUS_API_KEY"]),
-            base_url: string_param(params, "base_url")
-                .or_else(|| {
-                    env_nonempty(&["HERMES_MOA_BASE_URL", "MOA_TOOLS_BASE_URL", "NOUS_BASE_URL"])
-                })
+            base_url: env_nonempty(&["HERMES_MOA_BASE_URL", "MOA_TOOLS_BASE_URL", "NOUS_BASE_URL"])
                 .unwrap_or_else(|| DEFAULT_MOA_BASE_URL.to_string())
                 .trim()
                 .trim_end_matches('/')
@@ -636,6 +638,8 @@ fn env_u64(keys: &[&str]) -> Option<u64> {
 mod tests {
     use super::*;
 
+    use crate::test_env::run_isolated_test;
+
     static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     struct EnvGuard {
@@ -738,6 +742,68 @@ mod tests {
         let properties = schema.parameters.properties.as_ref().expect("properties");
         assert!(properties.contains_key("reference_models"));
         assert!(properties.contains_key("aggregator_model"));
+        assert!(!properties.contains_key("base_url"));
+    }
+
+    #[tokio::test]
+    async fn mixture_of_agents_takes_the_server_address_only_from_settings() {
+        use wiremock::MockServer;
+
+        let _env_lock = ENV_LOCK.lock().await;
+        // Tests outside this module change the address setting too.
+        if run_isolated_test(
+            module_path!(),
+            "mixture_of_agents_takes_the_server_address_only_from_settings",
+        ) {
+            return;
+        }
+        let _key = EnvGuard::set("HERMES_MOA_API_KEY", "test-key");
+        let _address = EnvGuard::set("HERMES_MOA_BASE_URL", " http://settings.example/v1/ ");
+        let server = MockServer::start().await;
+
+        let err = MixtureOfAgentsHandler
+            .execute(json!({
+                "prompt": "compare plans",
+                "reference_models": ["ref-a"],
+                "base_url": server.uri(),
+                "max_retries": 1,
+                "timeout_secs": 5
+            }))
+            .await
+            .expect_err("a call that names a server must be refused");
+        assert!(
+            matches!(err, ToolError::InvalidParams(ref message) if message.contains("HERMES_MOA_BASE_URL")),
+            "{err}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        // An empty value names no server.
+        for params in [
+            json!({}),
+            json!({"base_url": null}),
+            json!({"base_url": " "}),
+        ] {
+            let config = MoaRuntimeConfig::from_params(&params).expect("config");
+            assert_eq!(config.base_url, "http://settings.example/v1");
+        }
+    }
+
+    #[tokio::test]
+    async fn mixture_of_agents_uses_the_default_address_without_a_setting() {
+        let _env_lock = ENV_LOCK.lock().await;
+        // Tests outside this module change the address setting too.
+        if run_isolated_test(
+            module_path!(),
+            "mixture_of_agents_uses_the_default_address_without_a_setting",
+        ) {
+            return;
+        }
+        let _hermes = EnvGuard::remove("HERMES_MOA_BASE_URL");
+        let _moa = EnvGuard::remove("MOA_TOOLS_BASE_URL");
+        let _nous = EnvGuard::remove("NOUS_BASE_URL");
+
+        let config = MoaRuntimeConfig::from_params(&json!({})).expect("config");
+        assert_eq!(config.base_url, DEFAULT_MOA_BASE_URL);
     }
 
     #[tokio::test]
@@ -891,6 +957,8 @@ mod tests {
             .mount(&server)
             .await;
 
+        // This child process runs only this test, so the setting needs no lock.
+        let _address = EnvGuard::set("HERMES_MOA_BASE_URL", &server.uri());
         let handler = MixtureOfAgentsHandler;
         let output: Value = serde_json::from_str(
             &handler
@@ -898,7 +966,6 @@ mod tests {
                     "prompt": "compare plans",
                     "reference_models": ["ref-a", "ref-b"],
                     "aggregator_model": "agg",
-                    "base_url": server.uri(),
                     "min_successful_references": 2,
                     "max_retries": 2,
                     "reference_temperature": "0.25",
@@ -940,8 +1007,16 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let _env_lock = ENV_LOCK.lock().await;
+        // Tests outside this module change the address setting too.
+        if run_isolated_test(
+            module_path!(),
+            "mixture_of_agents_tolerates_failed_reference_when_threshold_is_met",
+        ) {
+            return;
+        }
         let _key = EnvGuard::set("HERMES_MOA_API_KEY", "test-key");
         let server = MockServer::start().await;
+        let _address = EnvGuard::set("HERMES_MOA_BASE_URL", &server.uri());
 
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
@@ -973,7 +1048,6 @@ mod tests {
                     "prompt": "hard problem",
                     "reference_models": ["ref-ok", "ref-fail"],
                     "aggregator_model": "agg",
-                    "base_url": server.uri(),
                     "min_successful_references": 1,
                     "max_retries": 1,
                     "timeout_secs": 5
