@@ -353,6 +353,10 @@ mod tests {
             TerminalBackendType::Docker,
             #[cfg(feature = "ssh")]
             TerminalBackendType::Ssh,
+            #[cfg(feature = "daytona")]
+            TerminalBackendType::Daytona,
+            #[cfg(feature = "modal")]
+            TerminalBackendType::Modal,
             #[cfg(feature = "singularity")]
             TerminalBackendType::Singularity,
         ]
@@ -404,5 +408,28 @@ mod tests {
             assert_eq!(manager.configured_backend_type(), backend);
             assert_eq!(manager.backend_type(), backend, "not reported as local");
         }
+    }
+
+    #[tokio::test]
+    async fn unavailable_backend_refuses_all_operations_even_with_all_features() {
+        let backend = UnavailableBackend::new(TerminalBackendType::Modal);
+        let cmd_err = backend
+            .execute_command("echo nope", Some(5), None, false, false)
+            .await
+            .expect_err("unavailable execute");
+        assert!(matches!(cmd_err, AgentError::Config(_)));
+        assert!(cmd_err.to_string().contains("`modal`"));
+        assert!(matches!(
+            backend.read_file("/tmp/x", None, None).await,
+            Err(AgentError::Config(_))
+        ));
+        assert!(matches!(
+            backend.write_file("/tmp/x", "y").await,
+            Err(AgentError::Config(_))
+        ));
+        assert!(matches!(
+            backend.file_exists("/tmp/x").await,
+            Err(AgentError::Config(_))
+        ));
     }
 }
