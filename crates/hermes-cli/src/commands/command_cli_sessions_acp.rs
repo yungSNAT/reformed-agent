@@ -1448,7 +1448,8 @@ pub async fn handle_cli_sessions(
             })?;
             let new_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing new name. Usage: reformed sessions rename --id <id> --name <new>".into(),
+                    "Missing new name. Usage: reformed sessions rename --id <id> --name <new>"
+                        .into(),
                 )
             })?;
             let old_path = sessions_dir.join(format!("{}.json", session_id));
