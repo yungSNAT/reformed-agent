@@ -424,6 +424,13 @@ fn test_rewrite_compound_background_contract() {
     );
     let once = rewrite_compound_background("A && B &");
     assert_eq!(rewrite_compound_background(&once), once);
+
+    let err = shell_command_from(
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no sh")),
+        "echo ok",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Failed to spawn command: no sh"));
 }
 
 #[test]
@@ -1418,6 +1425,59 @@ fn test_windows_command_finds_programs_on_the_inherited_path() {
 
     assert_eq!(output.exit_code, 0, "stderr={}", output.stderr);
     assert!(output.stdout.contains("path-probe-ok"));
+}
+
+/// The Git for Windows installer puts only Git's `cmd` folder, which has no
+/// shell, on PATH. Child copies of this test binary get such a PATH.
+#[cfg(windows)]
+#[test]
+fn commands_run_with_only_the_git_cmd_folder_on_path() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
+        let backend = LocalBackend::default();
+        let output =
+            block_on(backend.execute_command("printf 'a\nb\n' | wc -l", None, None, false, false))
+                .unwrap();
+        assert_eq!(output.exit_code, 0, "stderr={}", output.stderr);
+        assert_eq!(output.stdout.trim(), "2");
+        return;
+    }
+    let git_cmd = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .flat_map(|dir| {
+            dir.ancestors()
+                .map(|dir| dir.join("cmd"))
+                .collect::<Vec<_>>()
+        })
+        .find(|cmd| cmd.join("git.exe").is_file())
+        .expect("Git for Windows, which these tests need");
+    assert!(!git_cmd.join("sh.exe").exists());
+    assert!(passes_in_child(
+        "local::tests::commands_run_with_only_the_git_cmd_folder_on_path",
+        &[("PATH".into(), git_cmd.into())],
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_command_without_a_shell_names_git_for_windows() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
+        for background in [false, true] {
+            let err = block_on(LocalBackend::default().execute_command(
+                "echo unreachable",
+                None,
+                None,
+                background,
+                false,
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains("Install Git for Windows"), "{err}");
+        }
+        return;
+    }
+    let empty = tempdir().unwrap();
+    assert!(passes_in_child(
+        "local::tests::a_command_without_a_shell_names_git_for_windows",
+        &[("PATH".into(), empty.path().into())],
+    ));
 }
 
 #[tokio::test]

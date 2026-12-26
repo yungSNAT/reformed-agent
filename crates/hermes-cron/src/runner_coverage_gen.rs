@@ -162,7 +162,7 @@ fn command_for_python_script_uses_python_interpreter() {
     let command = command_for_script_path(Path::new("job.SH")).unwrap();
     assert_eq!(
         command.as_std().get_program(),
-        std::ffi::OsStr::new(DEFAULT_SCRIPT_SHELL)
+        std::ffi::OsStr::new(&default_script_shell().unwrap())
     );
 }
 
