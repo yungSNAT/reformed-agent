@@ -94,9 +94,13 @@ pub fn set_user_config_value(
         }
         // A profile that does not validate yet has no routes to compare.
         let before = validate_user_config_value(&root).ok();
-        let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
-        if let (Some(before), true) = (before, changed) {
-            let after = validate_user_config_value(&root)?;
+        let (changed, after) = config_update::apply_and_validate_config_value(
+            &mut root,
+            key,
+            value,
+            before.is_some(),
+        )?;
+        if let (Some(before), Some(after), true) = (before, after, changed) {
             config_update::check_provider_routes(&before, &after).map_err(|_| {
                 ConfigError::ValidationError(format!(
                     "{key} would send a saved provider credential to another destination; \
@@ -105,7 +109,7 @@ pub fn set_user_config_value(
                 ))
             })?;
         }
-        update.save(&root, changed)?;
+        update.save_yaml(&root, changed)?;
         // The change may be `display.language`.
         crate::i18n::reset_language_cache(home_dir);
         result.config_path = Some(config_path);
@@ -244,26 +248,11 @@ fn config_env_bridge_key(key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
-    if value.is_empty() {
-        return serde_yaml::Value::String(String::new());
-    }
-    let trimmed = value.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" => return serde_yaml::Value::Bool(true),
-        "false" | "no" | "off" => return serde_yaml::Value::Bool(false),
-        _ => {}
-    }
-    if let Ok(n) = trimmed.parse::<i64>() {
-        return serde_yaml::Value::Number(n.into());
-    }
-    serde_yaml::Value::String(value.to_string())
-}
-
 /// Always check the file being edited. An ignored layer or recovered settings
 /// cannot establish that it is safe to replace the on-disk document.
 fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
-    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)? else {
+    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)?
+    else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     };
     let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;
