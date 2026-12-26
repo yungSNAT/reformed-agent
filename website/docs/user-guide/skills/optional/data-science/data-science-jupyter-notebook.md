@@ -2,6 +2,7 @@
 title: "Jupyter Notebook — Iterative Python via live Jupyter kernel (hamelnb)"
 sidebar_label: "Jupyter Notebook"
 description: "Iterative Python via live Jupyter kernel (hamelnb)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Iterative Python via live Jupyter kernel (hamelnb).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/data-science/jupyter-notebook` |
 | Path | `optional-skills/data-science/jupyter-notebook` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Jupyter Notebook (hamelnb live kernel)
+## Jupyter Notebook (hamelnb live kernel)
 
 Gives you a **stateful Python REPL** via a live Jupyter kernel. Variables persist
 across executions. Use this instead of one-shot scripts when you need to build up

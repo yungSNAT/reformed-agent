@@ -639,3 +639,149 @@ test("the badge says Opening until the chat opens, fails or gives way to another
   get("chat-form").requestSubmit();
   assert.deepEqual(calls("send_message"), [{ sessionId: "a", text: "Hello" }]);
 });
+
+// A chat whose first reply runs, which the gateway does not list yet.
+const running = (id, text) => ({
+  ...history(id, [{ ...message("user-sub", text), role: "user" }]), running: true,
+});
+
+test("a new chat can be reopened and stopped whilst its first reply runs", async (t) => {
+  const old = Array.from({ length: 50 }, (_, i) => session(`old-${i}`));
+  let first = old;
+  const { calls, document, emit, get } = await openDesktop(t, {
+    list_sessions: () => page(first, 50),
+    send_message: () => ({
+      session_id: "made", submission_id: "sub", admission_id: "reply", status: "started",
+    }),
+    load_session_history: ({ sessionId }) => running(sessionId, "Compare the budgets"),
+    cancel_turn: () => {},
+  });
+  const rows = () => document.querySelectorAll('[data-session-id="made"]');
+  emit(attached, outcome({ sessions: old, next_offset: 50 }));
+  get("chat-input").value = "Compare the budgets";
+  get("chat-send-btn").click();
+  await settle();
+  assert.equal(get("workspace-heading").textContent, "Compare the budgets");
+
+  get("new-chat-btn").click();
+  for (let i = 0; i < 2; i++) {
+    get("sessions-refresh-btn").click();
+    await settle();
+  }
+  assert.deepEqual(calls("list_sessions"), Array(3).fill({ limit: 50, offset: 0 }));
+  assert.equal(titles(get)[0], "Compare the budgets");
+  assert.equal(rows().length, 1);
+  rows()[0].click();
+  await settle();
+  assert.match(get("chat-transcript").textContent, /Compare the budgets/);
+  assert.equal(rows().length, 1);
+  get("chat-stop-btn").click();
+  assert.deepEqual(calls("cancel_turn"), [{ sessionId: "made" }]);
+
+  // Once the reply ends the gateway lists the chat, and its own row takes over.
+  get("new-chat-btn").click();
+  first = [session("made", "Budgets"), ...old.slice(1)];
+  emit(stream, { kind: "message_complete", session_id: "made", message_id: "reply" });
+  await settle();
+  assert.deepEqual(titles(get).slice(0, 2), ["Budgets", "old-1"]);
+  first = old;
+  get("sessions-refresh-btn").click();
+  await settle();
+  assert.equal(rows().length, 0);
+});
+
+test("a new chat that was left before its message arrived is listed by its first words", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => page([session("old")]),
+    send_message: () => sending.promise,
+  });
+  emit(attached, outcome());
+  get("chat-input").value = "\u{1f600}".repeat(130);
+  get("chat-send-btn").click();
+  get("new-chat-btn").click();
+  sending.resolve({ session_id: "made", submission_id: "sub", admission_id: "reply" });
+  await settle();
+  assert.deepEqual(titles(get), ["\u{1f600}".repeat(120), "old"]);
+  assert.equal(get("workspace-heading").textContent, "New chat");
+});
+
+test("a running chat that is not listed keeps its row until its gateway ends", async (t) => {
+  const { emit, get } = await openDesktop(t);
+  const connect = (replay_epoch, more) =>
+    emit(attached, outcome({ sessions: [session("old")], replay_epoch, ...more }));
+  connect("one", { active_session: running("made", "Compare the budgets") });
+  assert.deepEqual(titles(get), ["Compare the budgets", "old"]);
+  connect("one");
+  assert.deepEqual(titles(get), ["Compare the budgets", "old"]);
+  connect("two");
+  assert.deepEqual(titles(get), ["old"]);
+  connect("two", { active_session: { ...running("made", "Compare the budgets"), running: false } });
+  assert.deepEqual(titles(get), ["old"]);
+});
+
+test("a late send ack after gateway change does not list a stale chat, and previews strip bidi", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => page([session("old")]),
+    send_message: () => sending.promise,
+  });
+  emit(attached, outcome({ sessions: [session("old")], replay_epoch: "one" }));
+  get("chat-input").value = "safe\n\t\u202Eevil\u061C";
+  get("chat-send-btn").click();
+  emit(attached, outcome({ sessions: [session("old")], replay_epoch: "two" }));
+  sending.resolve({ session_id: "stale", submission_id: "sub", admission_id: "reply" });
+  await settle();
+  assert.deepEqual(titles(get), ["old"]);
+
+  const live = Promise.withResolvers();
+  const { emit: emitLive, get: getLive } = await openDesktop(t, {
+    list_sessions: () => page([session("old")]),
+    send_message: () => live.promise,
+  });
+  emitLive(attached, outcome({ sessions: [session("old")], replay_epoch: "three" }));
+  getLive("chat-input").value = "hello\n\tworld\u202E!";
+  getLive("chat-send-btn").click();
+  live.resolve({ session_id: "live", submission_id: "sub2", admission_id: "reply2" });
+  await settle();
+  assert.deepEqual(titles(getLive), ["hello world!", "old"]);
+});
+
+test("a left new chat renders in the sidebar even whilst session refresh fails", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => Promise.reject(new Error("offline")),
+    send_message: () => sending.promise,
+  });
+  emit(attached, outcome({ sessions: [session("old")] }));
+  get("chat-input").value = "Pending chat";
+  get("chat-send-btn").click();
+  get("new-chat-btn").click();
+  sending.resolve({ session_id: "made", submission_id: "sub", admission_id: "reply" });
+  await settle();
+  assert.deepEqual(titles(get), ["Pending chat", "old"]);
+});
+
+test("a targeted chat whose reply completed before ack is not reinserted into started chats", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => page([session("old")]),
+    send_message: () => sending.promise,
+  });
+  emit(attached, outcome({
+    sessions: [session("old")],
+    active_session: history("preset"),
+  }));
+  get("chat-input").value = "Quick question";
+  get("chat-send-btn").click();
+  emit(stream, {
+    kind: "message_complete",
+    session_id: "preset",
+    message_id: "reply",
+    content: "Done",
+    reply_saved: false,
+  });
+  sending.resolve({ session_id: "preset", submission_id: "sub", admission_id: "reply", status: "started" });
+  await settle();
+  assert.deepEqual(titles(get), ["old"]);
+});

@@ -2,6 +2,7 @@
 title: "Impeccable — Frontend design guidance, upstream-maintained (impeccable)"
 sidebar_label: "Impeccable"
 description: "Frontend design guidance, upstream-maintained (impeccable)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Frontend design guidance, upstream-maintained (impeccable).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/impeccable` |
 | Path | `optional-skills/creative/impeccable` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Impeccable (upstream-maintained)
+## Impeccable (upstream-maintained)
 
 > **Catalog stub.** This entry is maintained upstream at
 > [pbakaus/impeccable](https://github.com/pbakaus/impeccable): the project

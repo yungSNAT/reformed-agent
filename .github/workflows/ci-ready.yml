@@ -30,6 +30,7 @@ jobs:
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
       macos_desktop_gateway: ${{ steps.classify.outputs.macos_desktop_gateway }}
+      desktop_ui: ${{ steps.classify.outputs.desktop_ui }}
       webview: ${{ steps.classify.outputs.webview }}
     steps:
       - name: Checkout
@@ -51,6 +52,7 @@ jobs:
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
               echo "macos_desktop_gateway=true"
+              echo "desktop_ui=true"
               echo "webview=true"
             } >> "$GITHUB_OUTPUT"
           }
@@ -72,6 +74,7 @@ jobs:
           release_sensitive=false
           desktop_gateway=false
           macos_desktop_gateway=false
+          desktop_ui=false
           webview=false
 
           while IFS= read -r -d '' f; do
@@ -81,13 +84,20 @@ jobs:
             # on any unrecognised path (scripts, tests, config, etc.) so windows-test
             # and coverage are never bypassed for test-affecting changes.
             case "$f" in
-              # Rust tests read this file, but no program embeds it.
-              README.md)
+              # Rust tests read these files, but no program embeds them.
+              README.md|skills/productivity/google-workspace/SKILL.md)
                 rust_changed=true
+                ;;
+              # Desktop WebView assets and Node tests are not compiled or read by
+              # the CLI workspace; Desktop (Tauri v2) runs them and uploads
+              # desktop coverage, so skip unrelated CLI Rust jobs without
+              # triggering codecov-docs.
+              desktop/ui/*|tests/desktop-ui/*)
+                desktop_ui=true
                 ;;
               # Desktop (Tauri v2) triggers on these trees; keep ci-ready on the
               # regular path so codecov-docs cannot race with desktop coverage.
-              desktop/*.md|packaging/desktop/*.md|tests/desktop-ui/*.md)
+              desktop/*.md|packaging/desktop/*.md)
                 rust_changed=true
                 ;;
               # Rust tests read these files or embed them at compile time, as a
@@ -144,22 +154,28 @@ jobs:
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
             echo "macos_desktop_gateway=$macos_desktop_gateway"
+            echo "desktop_ui=$desktop_ui"
             echo "webview=$webview"
           } >> "$GITHUB_OUTPUT"
 
   # The workspace tests once more under instrumentation, for Codecov, unless
-  # Sonar PR coverage has already measured this exact tree (see the reuse step).
-  # On same-repo docs/metadata-only ready PRs (rust_changed == 'false'), this job
-  # is skipped while macos-test fast-passes on ubuntu-latest and codecov-docs
-  # sends a forced empty-upload via OIDC so Codecov reports passing checks without
-  # spending a macOS runner. Fork docs-only PRs still run macos-test -> codecov-macos
-  # for tokenless public-repo uploads.
+  # Sonar PR coverage has already measured this exact tree or the base moved
+  # only on non-Rust paths (see the reuse step). On same-repo docs/metadata-only
+  # ready PRs (rust_changed == 'false', desktop_ui != 'true'), this job is
+  # skipped whilst macos-test fast-passes on ubuntu-latest and codecov-docs
+  # sends a forced empty-upload via OIDC. Desktop WebView-only PRs run only the
+  # fast WebView step here (when app.js changed) and let Desktop (Tauri v2)
+  # upload desktop coverage. Fork docs-only PRs still run macos-test ->
+  # codecov-macos for tokenless public-repo uploads.
   coverage:
     needs: [changes]
     if: >-
       !cancelled() &&
       (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')))
+        (!github.event.pull_request.draft &&
+          (needs.changes.result != 'success' ||
+            needs.changes.outputs.rust_changed != 'false' ||
+            needs.changes.outputs.webview == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -170,14 +186,17 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
+      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       # A draft is marked ready once Sonar PR coverage has passed, and its measure
       # job runs the same instrumented suite as below on the head. When this merge
-      # has the head's own tree, take that report rather than run it again. Reader records
+      # has the head's own tree, or the base moved only on paths the Rust suite
+      # never reads, take that report rather than run it again. Reader records
       # (.github/sonar) are not Codecov's, so such a report is measured afresh, as
       # is any failure to find, fetch or check one.
       - name: Reuse Sonar PR coverage of this exact tree
@@ -185,6 +204,7 @@ jobs:
         # Only a run of this same pull request counts: a head SHA alone can also
         # belong to another pull request against another base, or to a fork.
         if: >-
+          env.RUN_RUST == 'true' &&
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         env:
@@ -194,9 +214,37 @@ jobs:
         run: |
           [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ && $PR_NUMBER =~ ^[0-9]+$ ]] || exit 0
           tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
+          reuse_note=""
           if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
-            echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            if [[ "$(git rev-parse --verify --quiet HEAD^2 || true)" != "$HEAD_SHA" ]]; then
+              echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            base_drift=$(mktemp)
+            trap 'rm -f "$base_drift"' EXIT
+            if ! git diff --name-only --no-renames -z HEAD^2 HEAD > "$base_drift"; then
+              echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            rust_base_drift=false
+            while IFS= read -r -d '' f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                *.rs|Cargo.*|*/Cargo.*|README.md|crates/*.md|third_party/*|skills/productivity/google-workspace/SKILL.md|docs/parity/*|docs/architecture/*|website/docs/*)
+                  rust_base_drift=true
+                  ;;
+                desktop/ui/*|tests/desktop-ui/*|*.md|docs/*|website/*|.coderabbit.yaml|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                  ;;
+                *)
+                  rust_base_drift=true
+                  ;;
+              esac
+            done < "$base_drift"
+            if [[ "$rust_base_drift" == true ]]; then
+              echo "The base has moved on from this head with Rust or build inputs, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            reuse_note=" (base moved only on non-Rust paths)"
           fi
           for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq ".workflow_runs[] | select(any(.pull_requests[]; .number == $PR_NUMBER)) | .id"); do
             dir="$RUNNER_TEMP/sonar-pr-$run"
@@ -207,34 +255,34 @@ jobs:
               [[ $(tail -n 1 "$report") == end_of_record ]]; then
               mv "$report" coverage-rust.lcov
               echo 'reused=true' >> "$GITHUB_OUTPUT"
-              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA${reuse_note}." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           done
       - name: Fetch upstream parity reference
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install a virtual display and mold linker
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           retry_apt() {
             local attempt
@@ -253,10 +301,10 @@ jobs:
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Run the tests with line coverage
         id: measure_coverage
-        if: steps.reuse.outputs.reused != 'true'
+        if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
         run: bash scripts/ci-linux-coverage.sh
       - name: Identify invalid LLVM raw profiles
-        if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
+        if: ${{ failure() && env.RUN_RUST == 'true' && steps.measure_coverage.outcome == 'failure' }}
         shell: bash
         run: |
           mapfile -t names < <(sed -nE \
@@ -285,6 +333,7 @@ jobs:
             done
           done < <(find "$dir/debug" -maxdepth 2 -type f -executable -print0)
       - name: Keep the coverage report for the Codecov upload
+        if: env.RUN_RUST == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-rust
@@ -667,9 +716,14 @@ jobs:
   # while fork docs-only PRs use codecov-macos.
   codecov:
     name: upload coverage to Codecov
-    needs: [coverage, windows-test]
+    needs: [changes, coverage, windows-test]
     if: >-
-      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success'
+      !cancelled() &&
+      needs.coverage.result == 'success' &&
+      needs.windows-test.result == 'success' &&
+      (github.event_name != 'pull_request' ||
+        needs.changes.result != 'success' ||
+        needs.changes.outputs.rust_changed != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -1064,12 +1118,14 @@ jobs:
   # desktop-tauri.yml and any Codecov-covered paths.
   codecov-docs:
     name: upload docs-only Codecov status
-    needs: [macos-test]
+    needs: [changes, macos-test]
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.desktop_ui != 'true' &&
       needs.macos-test.result == 'success' &&
       needs.macos-test.outputs.fast_passed == 'true' &&
       needs.macos-test.outputs.uploaded != 'true'

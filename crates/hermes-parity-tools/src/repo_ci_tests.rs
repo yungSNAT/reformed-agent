@@ -268,7 +268,7 @@ fn every_hosted_test_job_gate_runs_as_a_whole_command() {
         .iter()
         .map(|call| call.join(" "))
         .collect();
-    // CI builds the same locked workspace separately to reuse it for fork carry.
+    // CI runs library tests separately but builds every target for fork carry.
     assert!(run
         .iter()
         .any(|line| line == "cargo nextest run --locked --workspace --no-fail-fast"));
@@ -278,7 +278,8 @@ fn every_hosted_test_job_gate_runs_as_a_whole_command() {
         "cargo build --locked -p hermes-parity-tools",
         r#"cargo metadata --locked --format-version 1 > "$metadata/cargo.json""#,
         r#"cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json""#,
-        r#"cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast"#,
+        r#"cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast -E 'not kind(lib)'"#,
+        "cargo nextest run --locked --workspace --lib --no-fail-fast",
         r#"./target/debug/hermes-parity-tools check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry""#,
     ] {
         assert!(
