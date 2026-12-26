@@ -61,13 +61,12 @@ fn truncates_giant_json_with_diagnostic_excerpt_and_overlong_lines() {
 
 #[test]
 fn collapses_cr_bs_while_preserving_sticky_overwritten_diagnostics() {
-    let mut lines: Vec<String> = (1..=80).map(|i| format!("step {i} ok")).collect();
-    lines[30] = "fatal error: disk full\rprogress 100% done\x08!".to_string();
+    let mut lines = numbered_lines(300);
+    lines[150] = "fatal error: disk full\rprogress 100% done\x08!".to_string();
     let input = lines.join("\n") + "\n";
     let out = normalize_terminal_stream(&input, 0, false);
-    // Sticky error disables clean-success squelch (uses 20 head / 40 tail instead of 5 / 10)
-    // AND preserves the overwritten diagnostic text.
-    assert!(out.contains("showing 20 head, 40 tail"));
+    // The omitted middle still shows the overwritten diagnostic text.
+    assert!(out.contains("... (99 lines omitted;"));
     assert!(out.contains("fatal error: disk full [overwritten by: progress 100% don!]"));
 
     // Windows CRLF lines must never be erased by CR collapsing.
@@ -115,32 +114,52 @@ fn collapses_timestamped_repeats_and_progress_but_exempts_diagnostics_and_stack_
     );
 }
 
+fn numbered_lines(count: usize) -> Vec<String> {
+    (1..=count)
+        .map(|i| format!("src/file_{i}.rs: a distinct line that a reader needs to see in full"))
+        .collect()
+}
+
 #[test]
-fn clean_warning_and_failure_retention_budgets_and_middle_excerpts() {
-    let lines: Vec<String> = (1..=100)
-        .map(|i| format!("step {i} completed ok"))
-        .collect();
-    let clean = lines.join("\n") + "\n";
-    let clean_out = normalize_terminal_stream(&clean, 0, false);
-    assert!(clean_out.contains("showing 5 head, 10 tail"));
+fn output_of_up_to_200_lines_is_shown_in_full() {
+    for special in [
+        "src/plain.rs",
+        "warning: deprecated api",
+        "error: not found",
+    ] {
+        let mut lines = numbered_lines(200);
+        lines[150] = special.to_string();
+        let text = lines.join("\n") + "\n";
+        for exit_code in [0, 1] {
+            assert_eq!(normalize_terminal_stream(&text, exit_code, false), text);
+        }
+    }
+}
 
-    let mut warn_lines = lines.clone();
-    warn_lines[30] = "warning: deprecated api".to_string();
-    let warn_out = normalize_terminal_stream(&(warn_lines.join("\n") + "\n"), 0, false);
-    assert!(warn_out.contains("showing 15 head, 25 tail"));
-    assert!(warn_out.contains("warning: deprecated api"));
+#[test]
+fn longer_output_keeps_both_ends_and_the_diagnostics_between_them() {
+    let mut lines = numbered_lines(300);
+    let clean = normalize_terminal_stream(&(lines.join("\n") + "\n"), 0, false);
+    let shown: Vec<&str> = clean.lines().collect();
+    assert_eq!(shown[..120], lines[..120]);
+    assert!(shown[120].starts_with("... (100 lines omitted; showing 120 head, 80 tail;"));
+    assert_eq!(shown[121..], lines[220..]);
 
-    let mut fail_lines = lines.clone();
-    for (k, slot) in fail_lines.iter_mut().enumerate().take(40).skip(22) {
+    lines[150] = "warning: deprecated api".to_string();
+    let warned = normalize_terminal_stream(&(lines.join("\n") + "\n"), 0, false);
+    assert!(warned.contains("... (99 lines omitted;"));
+    assert!(warned.contains("\nwarning: deprecated api\n"));
+
+    for (k, slot) in lines.iter_mut().enumerate().take(180).skip(150) {
         *slot = format!("error detail {k}");
     }
-    let fail_out = normalize_terminal_stream(&(fail_lines.join("\n") + "\n"), 1, false);
-    assert!(fail_out.contains("showing 20 head, 40 tail"));
-    assert!(fail_out.contains("[preserved 12 diagnostic lines from omitted middle]"));
+    let failed = normalize_terminal_stream(&(lines.join("\n") + "\n"), 1, false);
+    assert!(failed.contains("[preserved 12 diagnostic lines from omitted middle]"));
+    assert!(failed.contains("error detail 161") && !failed.contains("error detail 162"));
 
     // Never-worse guard: when all middle lines are preserved (omitted == 0), returns raw unchanged.
-    let mut exact: Vec<String> = (1..=65).map(|i| format!("ok {i}")).collect();
-    for (k, slot) in exact.iter_mut().enumerate().take(25).skip(20) {
+    let mut exact: Vec<String> = (1..=205).map(|i| format!("ok {i}")).collect();
+    for (k, slot) in exact.iter_mut().enumerate().take(125).skip(120) {
         *slot = format!("error mid {k}");
     }
     let exact_raw = exact.join("\n");
@@ -188,14 +207,15 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(just_out.contains("[truncated overlong line:"));
 
     // 4. Middle retention prioritizes errors over warnings and keeps original order.
-    let mut mixed: Vec<String> = (1..=100).map(|i| format!("ok {i}")).collect();
-    for (k, slot) in mixed.iter_mut().enumerate().take(34).skip(22) {
+    let mut mixed = numbered_lines(300);
+    for (k, slot) in mixed.iter_mut().enumerate().take(134).skip(122) {
         *slot = format!("warning {k}");
     }
-    mixed[36] = "  at src/late.rs:9".to_string();
-    mixed[38] = "fatal error: root cause".to_string();
+    mixed[136] = "  at src/late.rs:9".to_string();
+    mixed[138] = "fatal error: root cause".to_string();
     let mixed_out = normalize_terminal_stream(&(mixed.join("\n") + "\n"), 1, false);
-    assert!(mixed_out.contains("fatal error: root cause"));
+    assert!(mixed_out.contains("warning 132\nfatal error: root cause"));
+    assert!(!mixed_out.contains("src/late.rs:9"));
 
     // 5. Timestamped stack frames are NOT collapsed as exact repeats.
     let ts_frames =
@@ -233,10 +253,10 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert_eq!(collapse_cr_bs("\x08error: leading bs"), "error: leading bs");
     assert_eq!(collapse_cr_bs("error: ok\x08k"), "error: ok");
     // (3) Diagnostic formed via backspace correction is classified and preserved in middle.
-    let mut bs_formed: Vec<String> = (1..=80).map(|i| format!("ok {i}")).collect();
-    bs_formed[30] = "erX\x08ror: disk full".to_string();
+    let mut bs_formed = numbered_lines(300);
+    bs_formed[150] = "erX\x08ror: disk full".to_string();
     let bs_out = normalize_terminal_stream(&(bs_formed.join("\n") + "\n"), 0, false);
-    assert!(bs_out.contains("showing 20 head, 40 tail"));
+    assert!(bs_out.contains("... (99 lines omitted;"));
     assert!(bs_out.contains("error: disk full"));
     // (4) Shell comments and redirections (&> / 2>&1).
     assert!(!is_already_compressed_command("echo ok # | rtk"));
@@ -254,8 +274,8 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     let raw_over_out = normalize_terminal_stream(&raw_over, 1, false);
     assert!(raw_over_out.lines().all(|l| l.len() <= MAX_LINE_BYTES));
     // (2) Diagnostic formed then erased via backspaces is preserved in omitted middle.
-    let mut bs_erased: Vec<String> = (1..=80).map(|i| format!("ok {i}")).collect();
-    bs_erased[30] = format!("erX\x08ror: disk full{}done", "\x08".repeat(16));
+    let mut bs_erased = numbered_lines(300);
+    bs_erased[150] = format!("erX\x08ror: disk full{}done", "\x08".repeat(16));
     let bs_erased_out = normalize_terminal_stream(&(bs_erased.join("\n") + "\n"), 0, false);
     assert!(bs_erased_out.contains("error: disk full"));
     // (3) Excerpt space reservation never drops an earlier diagnostic near the boundary.
@@ -321,4 +341,44 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(!is_already_compressed_command(
         "echo foo\\ \\\n# \\\n# | rtk"
     ));
+}
+
+#[test]
+fn combined_long_stdout_and_stderr_share_budget_so_stdout_tail_survives_rtk_filter() {
+    let mut out_lines = numbered_lines(250);
+    out_lines.push("test result: ok. 42 passed; 0 failed".to_string());
+    let err_lines: Vec<String> = (1..=250).map(|i| format!("stderr note {i}")).collect();
+    let output = hermes_core::CommandOutput {
+        exit_code: 0,
+        stdout: out_lines.join("\n") + "\n",
+        stderr: err_lines.join("\n") + "\n",
+    };
+    let formatted =
+        crate::tools::terminal::format_command_output_for_command("cargo test", &output);
+    let filtered = crate::rtk_filter::RtkFilterEngine::default().filter_and_log(
+        "terminal",
+        &serde_json::json!({"command": "cargo test"}),
+        &formatted,
+        false,
+        false,
+    );
+    assert!(
+        filtered.contains("test result: ok. 42 passed; 0 failed"),
+        "{filtered}"
+    );
+    assert!(filtered.contains("stderr note 250"), "{filtered}");
+    assert_eq!(filtered, formatted.trim());
+    assert!(
+        formatted.lines().count() <= 205,
+        "{}",
+        formatted.lines().count()
+    );
+
+    assert_eq!(shared_stream_budgets(250, 0), ((120, 80), (120, 80)));
+    assert_eq!(shared_stream_budgets(0, 250), ((120, 80), (120, 80)));
+    assert_eq!(shared_stream_budgets(120, 80), ((120, 80), (120, 80)));
+    assert_eq!(shared_stream_budgets(125, 85), ((67, 46), (51, 34)));
+    assert_eq!(shared_stream_budgets(250, 50), ((88, 60), (30, 20)));
+    assert_eq!(shared_stream_budgets(50, 250), ((30, 20), (88, 60)));
+    assert_eq!(shared_stream_budgets(250, 250), ((59, 40), (59, 40)));
 }

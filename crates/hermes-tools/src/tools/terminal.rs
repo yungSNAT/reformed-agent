@@ -364,30 +364,40 @@ impl ToolHandler for TerminalHandler {
 /// Format command output for display with B4.1 presentation normalization.
 /// Preserves ANSI stripping, secret redaction, stdout/stderr provenance, and exit code,
 /// while skipping normalization when `command` already invokes `rtk`.
-fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
+pub(crate) fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
     let already_compressed =
         crate::tools::terminal_normalizer::is_already_compressed_command(command);
+    let clean_out = (!output.stdout.is_empty())
+        .then(|| redact_terminal_output_text(&strip_ansi(&output.stdout)));
+    let clean_err = (!output.stderr.is_empty())
+        .then(|| redact_terminal_output_text(&strip_ansi(&output.stderr)));
+    let out_lines = clean_out.as_deref().map_or(0, |s| s.lines().count());
+    let err_lines = clean_err.as_deref().map_or(0, |s| s.lines().count());
+    let ((out_head, out_tail), (err_head, err_tail)) =
+        crate::tools::terminal_normalizer::shared_stream_budgets(out_lines, err_lines);
     let mut result = String::new();
-    if !output.stdout.is_empty() {
-        let clean = redact_terminal_output_text(&strip_ansi(&output.stdout));
+    if let Some(clean) = clean_out {
         result.push_str(
-            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream_with_budget(
                 &clean,
                 output.exit_code,
                 already_compressed,
+                out_head,
+                out_tail,
             ),
         );
     }
-    if !output.stderr.is_empty() {
+    if let Some(clean) = clean_err {
         if !result.is_empty() {
             result.push_str("\n--- STDERR ---\n");
         }
-        let clean = redact_terminal_output_text(&strip_ansi(&output.stderr));
         result.push_str(
-            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream_with_budget(
                 &clean,
                 output.exit_code,
                 already_compressed,
+                err_head,
+                err_tail,
             ),
         );
     }
@@ -1718,7 +1728,7 @@ mod tests {
 
     #[test]
     fn format_command_output_for_command_normalizes_and_skips_rtk_double_compression() {
-        let long_out = (1..=80)
+        let long_out = (1..=300)
             .map(|i| format!("step {i} completed ok"))
             .collect::<Vec<_>>()
             .join("\n")
@@ -1729,7 +1739,7 @@ mod tests {
             stderr: "minor stderr\n".to_string(),
         };
         let norm = format_command_output_for_command("cargo build", &output);
-        assert!(norm.contains("showing 5 head, 10 tail"));
+        assert!(norm.contains("showing 118 head, 79 tail"), "{norm}");
         assert!(norm.contains("\n--- STDERR ---\nminor stderr\n"));
 
         let bypass = format_command_output_for_command("rtk cargo build", &output);
