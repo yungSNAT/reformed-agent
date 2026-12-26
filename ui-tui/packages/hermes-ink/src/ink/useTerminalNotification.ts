@@ -97,10 +97,6 @@ export function useTerminalNotification(): TerminalNotification {
           writeRaw(wrapForMultiplexer(osc(OSC.ITERM2, ITERM2.PROGRESS, PROGRESS.SET, pct)))
 
           break
-
-        case null:
-          // Handled by the if guard above
-          break
       }
     },
     [writeRaw]

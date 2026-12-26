@@ -250,7 +250,7 @@ export const setAttribute = (node: DOMElement, key: string, value: DOMNodeAttrib
 export const setStyle = (node: DOMNode, style: Styles): void => {
   // Compare style properties to avoid marking dirty unnecessarily.
   // React creates new style objects on every render even when unchanged.
-  if (stylesEqual(node.style, style)) {
+  if (shallowEqual(node.style, style)) {
     return
   }
 
@@ -269,10 +269,6 @@ export const setTextStyles = (node: DOMElement, textStyles: TextStyles): void =>
 
   node.textStyles = textStyles
   markDirty(node)
-}
-
-function stylesEqual(a: Styles, b: Styles): boolean {
-  return shallowEqual(a, b)
 }
 
 function shallowEqual<T extends object>(a: T | undefined, b: T | undefined): boolean {
@@ -476,10 +472,6 @@ export const setTextNodeValue = (node: TextNode, text: string): void => {
 
   node.nodeValue = text
   markDirty(node)
-}
-
-function isDOMElement(node: DOMElement | TextNode): node is DOMElement {
-  return node.nodeName !== '#text'
 }
 
 // Clear yogaNode references recursively before freeing.
