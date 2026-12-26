@@ -27,7 +27,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
-      fast_pass: ${{ steps.classify.outputs.fast_pass }}
+      classified: ${{ steps.classify.outcome }}
+      fast_pass: ${{ steps.docs.outcome }}
       ci_script_changed: ${{ steps.classify.outputs.ci_script_changed }}
       ui_tui: ${{ steps.classify.outputs.ui_tui }}
     steps:
@@ -107,31 +108,44 @@ jobs:
             esac
           done < "$tmp"
 
-          # Reuse this checkout for the docs checks. Only a completed check can skip test-core.
-          if [[ $rust_changed == false && $ci_script_changed == false ]]; then
-            bash scripts/check-desktop-version.sh
-            python3 -m py_compile scripts/upstream_webhook_sync.py scripts/publish_automation_summary.py
-            echo "No Rust or script changes; fast-passed required test check." >> "$GITHUB_STEP_SUMMARY"
-            echo "fast_pass=true" >> "$GITHUB_OUTPUT"
-          fi
           {
             echo "rust_changed=$rust_changed"
             echo "ci_script_changed=$ci_script_changed"
             echo "ui_tui=$ui_tui"
           } >> "$GITHUB_OUTPUT"
+      # The desktop app refuses an engine of another version, and desktop/ is a
+      # separate workspace that does not inherit the workspace version.
+      - name: Check desktop version for docs
+        if: &docs_only steps.classify.outputs.rust_changed == 'false' && steps.classify.outputs.ci_script_changed == 'false'
+        run: &desktop_version |
+          ws=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          app=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml)
+          lock=$(grep -A1 '^name = "reformed-desktop-tauri"$' desktop/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "workspace ${ws:-missing}, desktop/Cargo.toml ${app:-missing}, desktop/Cargo.lock ${lock:-missing}"
+          if [ -z "$ws" ] || [ "$app" != "$ws" ] || [ "$lock" != "$ws" ]; then
+            echo "::error file=desktop/Cargo.toml::Set the desktop app version to $ws in desktop/Cargo.toml and desktop/Cargo.lock."
+            exit 1
+          fi
+      - name: Docs/metadata fast-pass check
+        id: docs
+        if: *docs_only
+        run: |
+          python3 -m py_compile scripts/upstream_webhook_sync.py scripts/publish_automation_summary.py
+          echo "No Rust or script changes; fast-passed required test check." >> "$GITHUB_STEP_SUMMARY"
       - name: Test CI routing
         if: github.event_name == 'pull_request'
         run: |
-          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml scripts/test-ci-routing.sh scripts/check-desktop-version.sh; then
+          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml scripts/test-ci-routing.sh; then
             bash scripts/test-ci-routing.sh
           fi
 
   test-core:
     needs: [changes]
-    if: >-
+    # A failed docs check fails the required job without starting unrelated builds.
+    if: &full_tests >-
       !cancelled() &&
-      (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' ||
-       needs.changes.outputs.ci_script_changed != 'false' || needs.changes.outputs.fast_pass != 'true')
+      (github.event_name != 'pull_request' || needs.changes.outputs.classified != 'success' ||
+       needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -145,7 +159,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Desktop app version matches the workspace
-        run: bash scripts/check-desktop-version.sh
+        run: *desktop_version
       # The gates compare against the pinned upstream revision, so a result depends
       # on the change under test. The scheduled parity audit reports live drift.
       - name: Fetch upstream parity reference
@@ -278,9 +292,7 @@ jobs:
   # Runs in parallel with test-core, reusing the warm cache key saved by main.
   clippy:
     needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
+    if: *full_tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -310,9 +322,7 @@ jobs:
   # Runs the legacy-cli feature rebuild in parallel with test-core.
   legacy-cli:
     needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false')
+    if: *full_tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -351,7 +361,7 @@ jobs:
       - name: Check required test jobs
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          FAST_PASS: ${{ needs.changes.result == 'success' && needs.changes.outputs.fast_pass == 'true' }}
+          FAST_PASS: ${{ needs.changes.result == 'success' && needs.changes.outputs.fast_pass == 'success' }}
           TEST_CORE: ${{ needs.test-core.result }}
         run: |
           echo "Job results: ${RESULTS}"
@@ -370,7 +380,7 @@ jobs:
     needs: [changes]
     if: >-
       !cancelled() &&
-      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.ui_tui == 'true')
+      (github.event_name != 'pull_request' || needs.changes.outputs.classified != 'success' || needs.changes.outputs.ui_tui != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

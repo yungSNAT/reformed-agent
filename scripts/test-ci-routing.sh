@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp"/{classify,gate,output,summary}; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/{classify,gate,output,summary,docs}; rmdir "$tmp"' EXIT
 
 extract() {
     awk -v name="$1" '
@@ -16,6 +16,7 @@ extract() {
     test -s "$tmp/$2"
 }
 extract 'Classify changed paths' classify
+extract 'Docs/metadata fast-pass check' docs
 extract 'Check required test jobs' gate
 export GITHUB_OUTPUT="$tmp/output" GITHUB_STEP_SUMMARY="$tmp/summary"
 git() {
@@ -35,22 +36,23 @@ classify() {
     ROUTE_CASE=$1 GITHUB_EVENT_NAME=${2:-pull_request} bash "$tmp/classify"
 }
 classify docs/agents/guide.md
-grep -qx fast_pass=true "$GITHUB_OUTPUT"
+grep -qx rust_changed=false "$GITHUB_OUTPUT"
+grep -qx ci_script_changed=false "$GITHUB_OUTPUT"
 for path in README.md crates/foo/src/lib.rs scripts/tool.sh ui-tui/index.ts unknown badref baddiff; do
     classify "$path"
-    if grep -qx fast_pass=true "$GITHUB_OUTPUT"; then exit 1; fi
+    grep -Eq '^(rust_changed|ci_script_changed)=true$' "$GITHUB_OUTPUT"
 done
 for event in push workflow_dispatch; do
     classify docs/guide.md "$event"
-    if grep -qx fast_pass=true "$GITHUB_OUTPUT"; then exit 1; fi
+    grep -qx rust_changed=true "$GITHUB_OUTPUT"
 done
-if classify bad.md; then exit 1; fi
-test ! -s "$GITHUB_OUTPUT"
+ROUTE_CASE=docs.md bash -e "$tmp/docs"
+if ROUTE_CASE=bad.md bash -e "$tmp/docs"; then exit 1; fi
 
 gate() {
-    FAST_PASS=$1 TEST_CORE=$2 RESULTS="success $2 $3" bash -e "$tmp/gate" > /dev/null
+    FAST_PASS=$1 TEST_CORE=$2 RESULTS="${4:-success} $2 $3" bash -e "$tmp/gate" > /dev/null
 }
 gate true skipped 'skipped skipped'
 gate false success 'success success'
 if gate false skipped 'skipped skipped' || gate true skipped 'failure skipped' ||
-    gate true cancelled 'skipped skipped'; then exit 1; fi
+    gate false skipped 'skipped skipped' failure || gate true cancelled 'skipped skipped'; then exit 1; fi
