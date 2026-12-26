@@ -9,6 +9,7 @@ mod jobs_text;
 mod limits;
 mod pages_and_secrets;
 mod sessions_and_tickets;
+mod settings;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
