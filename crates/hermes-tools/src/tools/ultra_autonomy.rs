@@ -8,7 +8,7 @@
 //! decisions are deterministic, and dashboard/channel consumers can subscribe to
 //! the structured event envelopes emitted here.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -428,18 +428,30 @@ pub struct AutonomyEvent {
 }
 
 pub fn plan_board_execution(board: &AutonomyBoard) -> BoardExecutionPlan {
-    let done_set: BTreeSet<String> = board
-        .cards
-        .iter()
-        .filter(|card| card.status == CardStatus::Done)
-        .map(|card| card.id.clone())
-        .collect();
-    let known: BTreeSet<String> = board.cards.iter().map(|card| card.id.clone()).collect();
+    let mut known = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    let mut done_set = BTreeSet::new();
+    for card in &board.cards {
+        let id = card.id.as_str();
+        if !known.insert(id) {
+            duplicates.insert(id);
+            done_set.remove(id);
+        } else if card.status == CardStatus::Done {
+            done_set.insert(id);
+        }
+    }
     let mut ready_cards = Vec::new();
     let mut blocked = Vec::new();
     let mut done = Vec::new();
 
     for card in &board.cards {
+        if duplicates.contains(card.id.as_str()) {
+            blocked.push(BlockedCard {
+                card_id: card.id.clone(),
+                reason: "duplicate card id".to_string(),
+            });
+            continue;
+        }
         match card.status {
             CardStatus::Done => done.push(card.id.clone()),
             CardStatus::Blocked => blocked.push(BlockedCard {
@@ -454,13 +466,13 @@ pub fn plan_board_execution(board: &AutonomyBoard) -> BoardExecutionPlan {
                 let missing = card
                     .dependencies
                     .iter()
-                    .filter(|dep| !done_set.contains(*dep))
+                    .filter(|dep| !done_set.contains(dep.as_str()))
                     .cloned()
                     .collect::<Vec<_>>();
                 let unknown = card
                     .dependencies
                     .iter()
-                    .filter(|dep| !known.contains(*dep))
+                    .filter(|dep| !known.contains(dep.as_str()))
                     .cloned()
                     .collect::<Vec<_>>();
                 if !unknown.is_empty() {
@@ -499,9 +511,8 @@ pub fn plan_board_execution(board: &AutonomyBoard) -> BoardExecutionPlan {
         .iter()
         .map(|card| card.id.clone())
         .collect::<Vec<_>>();
-    let mut execution_order =
-        topological_ready_order(board, &ready).unwrap_or_else(|| ready.clone());
-    execution_order.retain(|id| ready.contains(id));
+    // All prerequisites are already done. Run ready cards by priority, then ID.
+    let execution_order = ready.clone();
 
     let token_budget_remaining = board
         .cards
@@ -531,44 +542,6 @@ pub fn plan_board_execution(board: &AutonomyBoard) -> BoardExecutionPlan {
         token_budget_remaining,
         events,
     }
-}
-
-fn topological_ready_order(board: &AutonomyBoard, ready: &[String]) -> Option<Vec<String>> {
-    let ready_set: BTreeSet<String> = ready.iter().cloned().collect();
-    let mut indegree: HashMap<String, usize> = HashMap::new();
-    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-    for card in &board.cards {
-        if !ready_set.contains(&card.id) {
-            continue;
-        }
-        indegree.entry(card.id.clone()).or_insert(0);
-        for dep in &card.dependencies {
-            if ready_set.contains(dep) {
-                edges.entry(dep.clone()).or_default().push(card.id.clone());
-                *indegree.entry(card.id.clone()).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut queue = indegree
-        .iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(id, _)| id.clone())
-        .collect::<VecDeque<_>>();
-    let mut out = Vec::new();
-    while let Some(id) = queue.pop_front() {
-        out.push(id.clone());
-        if let Some(children) = edges.get(&id) {
-            for child in children {
-                let _ = indegree.get_mut(child).map(|degree| {
-                    *degree = degree.saturating_sub(1);
-                    if *degree == 0 {
-                        queue.push_back(child.clone());
-                    }
-                });
-            }
-        }
-    }
-    (out.len() == indegree.len()).then_some(out)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -895,7 +868,7 @@ fn create_board(state: &UltraAutonomyState, params: &Value) -> Result<Value, Too
         created_at: now,
         updated_at: now,
     };
-    save_board(state, &board)?;
+    save_new_board(state, &board)?;
     Ok(json!({"board": board, "events": board_events(&id, "board.created")}))
 }
 
@@ -1032,7 +1005,7 @@ fn objective_bridge_action(state: &UltraAutonomyState, params: &Value) -> Result
         created_at: now,
         updated_at: now,
     };
-    save_board(state, &board)?;
+    save_new_board(state, &board)?;
     Ok(
         json!({"board": board, "plan": plan_board_execution(&board), "events": board_events(&board_id, "objective.board.created")}),
     )
@@ -1181,8 +1154,30 @@ fn load_board(state: &UltraAutonomyState, board_id: &str) -> Result<AutonomyBoar
     let path = state.board_path(board_id);
     let raw = fs::read_to_string(&path)
         .map_err(|err| ToolError::NotFound(format!("read board {}: {err}", path.display())))?;
-    serde_json::from_str(&raw)
-        .map_err(|err| ToolError::ExecutionFailed(format!("parse board {}: {err}", path.display())))
+    let board: AutonomyBoard = serde_json::from_str(&raw).map_err(|err| {
+        ToolError::ExecutionFailed(format!("parse board {}: {err}", path.display()))
+    })?;
+    if board.id != board_id {
+        return Err(ToolError::NotFound(format!("board not found: {board_id}")));
+    }
+    Ok(board)
+}
+
+fn save_new_board(state: &UltraAutonomyState, board: &AutonomyBoard) -> Result<(), ToolError> {
+    // Keep legacy filenames, but never replace a board whose ID maps to the same path.
+    let mut file = tempfile::NamedTempFile::new_in(state.boards_dir()).map_err(io_err)?;
+    serde_json::to_writer_pretty(&mut file, board).map_err(json_err)?;
+    file.persist_noclobber(state.board_path(&board.id))
+        .map_err(|err| {
+            if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                ToolError::InvalidParams(
+                    "board path already in use; choose another board_id".into(),
+                )
+            } else {
+                io_err(err.error)
+            }
+        })?;
+    Ok(())
 }
 
 fn save_board(state: &UltraAutonomyState, board: &AutonomyBoard) -> Result<(), ToolError> {
@@ -1424,6 +1419,37 @@ mod tests {
     }
 
     #[test]
+    fn board_execution_order_matches_ready_priority_and_rejects_ambiguous_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = UltraAutonomyState::new(tmp.path().to_path_buf());
+        create_board(&state, &json!({"board_id":"b"})).unwrap();
+        for (id, priority) in [("b", "normal"), ("a", "normal"), ("z", "high")] {
+            add_board_card(
+                &state,
+                &json!({"board_id":"b", "card_id":id, "title":id, "priority":priority}),
+            )
+            .unwrap();
+        }
+        let mut board = load_board(&state, "b").unwrap();
+        let plan = plan_board_execution(&board);
+        assert_eq!(plan.execution_order, ["z", "a", "b"]);
+        assert_eq!(
+            plan.events[1].payload["execution_order"],
+            json!(["z", "a", "b"])
+        );
+
+        board.cards[0].status = CardStatus::Done;
+        board.cards[1].id = "b".into();
+        board.cards[2].dependencies = vec!["b".into()];
+        let plan = plan_board_execution(&board);
+        assert!(plan.done.is_empty());
+        assert!(plan.execution_order.is_empty());
+        assert_eq!(plan.blocked.len(), 3);
+        assert_eq!(plan.blocked[0].reason, "duplicate card id");
+        assert_eq!(plan.blocked[2].reason, "waiting on dependencies: b");
+    }
+
+    #[test]
     fn resource_governor_uses_tightest_limit() {
         let plan = resource_admission_plan(ResourceGovernorInput {
             cpu_cores: 8,
@@ -1474,6 +1500,36 @@ mod tests {
         let resolution = resolve_memory_candidate(Some(existing), candidate, 0.2, true);
         assert_eq!(resolution.action, "supersede");
         assert_eq!(resolution.retained_content, "new");
+    }
+
+    #[test]
+    fn colliding_board_ids_cannot_read_or_replace_existing_cards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = UltraAutonomyState::new(tmp.path().to_path_buf());
+        create_board(&state, &json!({"board_id":"A/B"})).unwrap();
+        let original = json!({"board_id":"A/B", "title":"keep"});
+        add_board_card(&state, &original).unwrap();
+        let path = state.boards_dir().join("A-B.json");
+        let before = fs::read(&path).unwrap();
+        let alias = json!({"board_id":"A-B", "title":"alias", "objective":"other"});
+        assert!(matches!(
+            create_board(&state, &alias),
+            Err(ToolError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            objective_bridge_action(&state, &alias),
+            Err(ToolError::InvalidParams(_))
+        ));
+        assert!(matches!(
+            board_plan_action(&state, &alias),
+            Err(ToolError::NotFound(_))
+        ));
+        assert!(matches!(
+            add_board_card(&state, &alias),
+            Err(ToolError::NotFound(_))
+        ));
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert_eq!(load_board(&state, "A/B").unwrap().cards[0].title, "keep");
     }
 
     #[test]
