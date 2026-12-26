@@ -633,9 +633,6 @@ fn architectures_without_an_archive_are_refused() {
         let mut cmd = fixture.command();
         cmd.env("HERMES_FAKE_UNAME_S", os)
             .env("HERMES_FAKE_UNAME_M", machine);
-        if machine.starts_with("armv7") {
-            cmd.env("HERMES_FAKE_DPKG_ARCH", "armhf");
-        }
         let output = cmd.output().expect("run installer");
         let text = output_text(&output);
         assert!(!output.status.success(), "{os} {machine}: {text}");

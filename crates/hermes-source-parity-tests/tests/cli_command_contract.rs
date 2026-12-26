@@ -28,7 +28,7 @@ fn read_source(root: &Path, path: &str) -> String {
     std::fs::read_to_string(root.join(path)).unwrap_or_else(|err| panic!("read {path}: {err}"))
 }
 
-fn read_included_source_tree(root: &Path, entry_path: &str, _include_dir: &str) -> String {
+fn read_included_source_tree(root: &Path, entry_path: &str) -> String {
     fn append_source(
         root: &Path,
         relative_path: &Path,
@@ -68,19 +68,11 @@ fn read_included_source_tree(root: &Path, entry_path: &str, _include_dir: &str) 
 }
 
 fn read_main_module_sources(root: &Path) -> String {
-    read_included_source_tree(
-        root,
-        "crates/hermes-cli/src/main.rs",
-        "crates/hermes-cli/src",
-    )
+    read_included_source_tree(root, "crates/hermes-cli/src/main.rs")
 }
 
 fn read_commands_module_sources(root: &Path) -> String {
-    read_included_source_tree(
-        root,
-        "crates/hermes-cli/src/commands/mod.rs",
-        "crates/hermes-cli/src/commands",
-    )
+    read_included_source_tree(root, "crates/hermes-cli/src/commands/mod.rs")
 }
 
 fn function_body<'a>(source: &'a str, fn_name: &str) -> Option<&'a str> {
@@ -243,15 +235,4 @@ fn cli_action_contract_matches_fixture() {
             have
         );
     }
-}
-
-#[test]
-fn fixture_path_is_stable() {
-    let path =
-        repo_root().join("crates/hermes-source-parity-tests/tests/fixtures/command_actions.json");
-    assert!(
-        Path::new(&path).exists(),
-        "missing fixture at {}",
-        path.display()
-    );
 }
