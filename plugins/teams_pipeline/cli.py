@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """CLI commands for the Teams meeting pipeline plugin."""
 
 from __future__ import annotations

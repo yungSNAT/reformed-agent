@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Application state shared across Tauri IPC commands without poisoning mutexes.
 
 use std::collections::hash_map::RandomState;

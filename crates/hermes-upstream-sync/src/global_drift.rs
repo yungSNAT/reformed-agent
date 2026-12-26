@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The global parity check the worker runs after a sync
 //! (`maybe_check_global_parity_drift` in the script): the 9 parity tools run
 //! through `cargo`, stopping at the first that fails, then the CI gate in

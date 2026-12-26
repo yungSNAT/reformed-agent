@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Git Bash path reading and the tokenizer's comment and quoted-newline handling.
 
 use std::path::PathBuf;

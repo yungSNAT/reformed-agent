@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Low-level filesystem, locking, and validation primitives for write receipts.
 
 use std::fs::{self, OpenOptions};

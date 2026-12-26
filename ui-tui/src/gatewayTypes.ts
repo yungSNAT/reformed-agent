@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { SessionInfo, SlashCategory, Usage } from './types.js'
 
 export interface GatewaySkin {

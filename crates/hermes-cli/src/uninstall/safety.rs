@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Low-level fail-closed filesystem safety primitives for `reformed uninstall`:
 //! raw-byte `state.db*` family matching, canonicalised platform protected-path
 //! guards, fail-closed Linux `/proc/self/mountinfo` parsing (with octal escape

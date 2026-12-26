@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for `plugins.catalog.lookup`, `connectors.catalog`,
 //! `connectors.list` and `mcp.servers.status`.
 

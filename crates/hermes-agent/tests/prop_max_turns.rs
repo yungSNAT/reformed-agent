@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: Agent loop respects max_turns limit
 //! **Validates: Requirement 3.2**
 //!

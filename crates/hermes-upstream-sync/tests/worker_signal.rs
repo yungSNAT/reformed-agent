@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `worker` subcommand as a process, stopped by SIGTERM or SIGINT: it
 //! kills the running child's whole process group (a grandchild that ignores
 //! SIGTERM included), puts a sync it cut short back to `pending` uncounted,

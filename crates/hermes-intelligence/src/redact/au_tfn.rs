@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Australian Tax File Number (TFN) redaction using the ATO modulo-11 check digit.
 
 use regex::Regex;

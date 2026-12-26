@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The worker's reads of the repository (`run_git` to
 //! `discover_event_commits` in the script): the same `git` commands with
 //! the same arguments, read only. A command `git` refuses (a missing ref

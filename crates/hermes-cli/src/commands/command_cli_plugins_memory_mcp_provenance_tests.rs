@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Plugin provenance through `hermes plugins`, run in the isolated worker of
 // `command_cli_plugins_memory_mcp_coverage_gen.rs` with its mock git.
 

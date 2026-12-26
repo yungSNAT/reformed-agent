@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn image_marker_message(image_url: &str, caption: Option<&str>) -> String {
     let mut marker = format!("[image] {image_url}");
     if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {

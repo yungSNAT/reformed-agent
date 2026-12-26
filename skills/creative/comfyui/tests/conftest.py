@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Pytest configuration for the comfyui skill test suite.
 
 Adds `scripts/` to sys.path so tests can `from _common import ...`, and

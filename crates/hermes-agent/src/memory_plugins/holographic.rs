@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Holographic memory provider plugin.
 //!
 //! SQLite-backed structured fact storage with entity resolution, trust scoring,

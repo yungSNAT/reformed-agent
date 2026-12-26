@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Endpoint validation, hardened HTTP client construction, bounded body reads,
 //! and credential redaction for the MiniMax TTS backend.
 

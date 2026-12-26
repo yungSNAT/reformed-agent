@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """disk-cleanup plugin — auto-cleanup of ephemeral Hermes session files.
 
 Wires three behaviours:

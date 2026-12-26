@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Same-origin HTTP redirect enforcement for provider clients.
 //!
 //! Prevents credential headers (`Authorization`, `ChatGPT-Account-ID`, `x-api-key`,

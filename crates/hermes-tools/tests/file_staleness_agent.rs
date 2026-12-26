@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! One agent-loop turn end to end: the model reads a file, the agent's result
 //! budget cuts what it is shown, and its next `write_file` of that file is
 //! refused. With the whole file shown, the same write lands.

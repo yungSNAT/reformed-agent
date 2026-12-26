@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn direct_provider_body(profile: &str, model: &str, extra_body: Option<&Value>) -> Value {
     let provider = GenericProvider::new("https://example.invalid/v1", "key", model)
         .with_provider_profile(profile);

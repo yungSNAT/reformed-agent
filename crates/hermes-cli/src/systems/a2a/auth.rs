@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bind validation, constant-time Bearer auth and loopback `Host`/`Origin` guards.
 
 use std::net::IpAddr;

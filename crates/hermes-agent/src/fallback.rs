@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Fallback model switching.
 //!
 //! When the primary model fails (rate limit, auth error, etc.), automatically

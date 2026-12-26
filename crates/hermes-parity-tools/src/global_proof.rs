@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Combine the existing parity reports and evaluate CI and release thresholds.
 
 mod gate;

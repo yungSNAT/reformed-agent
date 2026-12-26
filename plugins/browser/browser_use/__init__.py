@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Browser Use cloud browser plugin — bundled, auto-loaded.
 
 Mirrors the ``plugins/web/<vendor>/`` layout: ``provider.py`` holds the

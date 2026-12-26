@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::local::tests::{
     assert_wait_exited, block_on, child_passed, child_test_command, clean_test_backend,

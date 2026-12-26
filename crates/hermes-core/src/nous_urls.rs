@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Trust checks for Nous Portal and inference URLs that arrive from the network or a stored
 //! credential file. The inference URL receives the user's inference bearer and the Portal URL
 //! receives the refresh token, so a value from a token response or `auth.json` is used only when

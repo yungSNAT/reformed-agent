@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pure-Rust RFC 7914 scrypt password hashing compatible with upstream
 //! `scrypt$<n>$<r>$<p>$<salt_b64>$<dk_b64>` hashes.
 

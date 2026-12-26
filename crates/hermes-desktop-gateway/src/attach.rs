@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `file.attach`: writes a file the desktop sends as a base64 `data_url` to
 //! `<working folder>/.hermes/attachments/`, so the next prompt can name it with an `@file:`
 //! reference, which the agent confines to the working folder.

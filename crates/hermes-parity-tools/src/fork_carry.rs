@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Require actual execution of the fork behaviour contracts after an upstream sync.
 
 use std::collections::BTreeSet;

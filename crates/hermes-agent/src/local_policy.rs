@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local-first cloud escalation policy and strict loopback endpoint validation.
 
 use std::borrow::Cow;

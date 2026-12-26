@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """GMI Cloud provider profile."""
 
 from hermes_cli import __version__ as _HERMES_VERSION

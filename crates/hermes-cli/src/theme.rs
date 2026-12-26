@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Theme / skin engine (Requirement 9.8).
 //!
 //! Defines color themes and text styles for the TUI. Supports loading

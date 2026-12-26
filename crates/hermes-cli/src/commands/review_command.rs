@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/review [instructions]`: an independent reviewer for the work just
 //! discussed (upstream `agent/review_engine.py`). It runs as a background
 //! job, as `/btw` does, with the recent conversation as its evidence.

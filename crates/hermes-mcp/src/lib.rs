@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-mcp
 //!
 //! MCP (Model Context Protocol) integration for Hermes Agent.

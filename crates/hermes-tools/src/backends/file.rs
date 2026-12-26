@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real file tool backends: patch (fuzzy match) and search (regex/glob).
 
 use async_trait::async_trait;

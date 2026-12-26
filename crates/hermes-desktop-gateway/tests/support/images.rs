@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `image.attach` tests' gateway, desktop client and scripted model, which streams `ok`
 //! and keeps each request body.
 

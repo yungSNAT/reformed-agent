@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `reformed webapp`'s flows on fixed control answers: what each prints and its exit code. The
 //! safety properties: a launch ticket reaches no line but the printed link, sign-out reports
 //! success only once the credential was replaced, and status never starts a gateway.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 function counts(stories, field) {
   const totals = new Map();
   for (const story of stories) {

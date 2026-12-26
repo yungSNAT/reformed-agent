@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Exact byte-budget boundary regression tests for `McpServer::answer_batch`.
 
 use std::collections::VecDeque;
