@@ -38,10 +38,6 @@ pub const SUPPORTED_MESSAGING_PLATFORMS: &[&str] = &[
     "bluebubbles",
 ];
 
-// ---------------------------------------------------------------------------
-// MessagingBackend trait
-// ---------------------------------------------------------------------------
-
 /// Backend for sending messages across platforms.
 #[async_trait]
 pub trait MessagingBackend: Send + Sync {
@@ -54,10 +50,6 @@ pub trait MessagingBackend: Send + Sync {
         thread_id: Option<&str>,
     ) -> Result<String, ToolError>;
 }
-
-// ---------------------------------------------------------------------------
-// SendMessageHandler
-// ---------------------------------------------------------------------------
 
 /// Tool for sending messages across platforms.
 pub struct SendMessageHandler {

@@ -9,11 +9,6 @@ use crate::relay::http_guard::{
 };
 
 impl TelegramAdapter {
-    /// POST JSON to a Telegram API endpoint and deserialize the response.
-    ///
-    /// Detects HTTP 429 (rate limited) responses, extracts `retry_after`
-    /// from the response body, sleeps, then retries up to
-    /// `RATE_LIMIT_MAX_RETRIES` times.
     pub(in super::super) fn telegram_response_error<T>(
         method: &str,
         response: &TelegramResponse<T>,
@@ -86,6 +81,8 @@ impl TelegramAdapter {
         }
     }
 
+    /// POST JSON and decode the response. On HTTP 429, wait for the server retry delay
+    /// and retry up to `RATE_LIMIT_MAX_RETRIES` times.
     pub(in super::super) async fn post_json_with_request_timeout<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,

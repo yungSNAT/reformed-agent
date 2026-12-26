@@ -2,11 +2,6 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 // Coverage tests for `commands/hermes_migrate.rs`.
-//
-// Lines not covered here: 127-129 run only on Windows. 136, 141-144, 149-154
-// and 488 need the apply pass to fail after a clean plan. 554-555 need JSON
-// serialisation of a converted job to fail. None of these can be triggered
-// reliably from a unit test.
 
 use super::*;
 
