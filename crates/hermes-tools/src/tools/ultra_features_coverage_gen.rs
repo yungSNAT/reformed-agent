@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::test_env::with_env;
+use crate::test_env::{run_isolated_test, with_env};
 
 fn parse(s: &str) -> Value {
     serde_json::from_str(s).expect("valid json")
@@ -229,7 +229,14 @@ async fn http_resources_can_be_paginated_and_searched() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    let test = "http_resources_can_be_paginated_and_searched";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
+    // The test server is on a private address.
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "true");
     let state = Arc::new(UltraFeatureState::new(tmp.path().join("state")));
     let server = MockServer::start().await;
     Mock::given(method("GET"))

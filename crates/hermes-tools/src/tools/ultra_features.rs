@@ -20,10 +20,22 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
+use crate::backends::delegation::read_bounded_response_bytes;
+use crate::backends::vision::PROXY_ENV;
+use crate::backends::web::get_with_checked_redirects;
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
 use crate::tools::file::{content_looks_like_internal_read_status, file_edit_lock};
+use crate::tools::url_safety::{
+    ensure_url_fetch_allowed, CheckedFetchPolicy, SafePublicDnsResolver,
+};
 
 const MAX_RESOURCE_CHARS: usize = 200_000;
+/// Largest web page fetched. It exceeds `MAX_RESOURCE_CHARS` because `offset`
+/// and `search_resource` reach past the first `MAX_RESOURCE_CHARS`.
+const MAX_WEB_RESOURCE_BYTES: usize = 4 << 20;
+const WEB_RESOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SCAN_FILES: usize = 600;
 const ULTRA_FEATURE_VERSION: &str = "2026-07-05";
@@ -513,12 +525,7 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
 
 async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String, ToolError> {
     if uri.starts_with("http://") || uri.starts_with("https://") {
-        return reqwest::get(uri)
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?
-            .text()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("read body failed: {e}")));
+        return fetch_web_resource(uri, WEB_RESOURCE_TIMEOUT).await;
     }
     if let Some(path) = uri.strip_prefix("file://") {
         return tokio::fs::read_to_string(clean_path(PathBuf::from(path)))
@@ -549,6 +556,56 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
     tokio::fs::read_to_string(clean_path(PathBuf::from(uri)))
         .await
         .map_err(io_err("read path resource"))
+}
+
+/// Checks each address as it is connected to, including that of a host
+/// `NO_PROXY` exempts. Only a configured proxy may be at a private address.
+struct CheckedUnlessProxy(SafePublicDnsResolver);
+
+impl Resolve for CheckedUnlessProxy {
+    fn resolve(&self, name: Name) -> Resolving {
+        if !is_proxy_host(name.as_str()) {
+            return self.0.resolve(name);
+        }
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let found: Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
+            Ok(found)
+        })
+    }
+}
+
+fn is_proxy_host(name: &str) -> bool {
+    let mut proxies = PROXY_ENV.iter().filter_map(|key| std::env::var(key).ok());
+    proxies.any(|proxy| {
+        // The scheme may be left out, as in `proxy:3128`.
+        let address = proxy.split_once("://").map_or(&*proxy, |(_, rest)| rest);
+        url::Url::parse(&format!("http://{address}"))
+            .is_ok_and(|url| url.host_str() == Some(&name.to_ascii_lowercase()))
+    })
+}
+
+/// Fetches a web page as the built-in web extractor does: `uri` and every
+/// redirect target are checked before they are contacted, and private addresses
+/// need `security.allow_private_urls`. The download stops at an oversized body or
+/// once `limit` has passed.
+async fn fetch_web_resource(uri: &str, limit: Duration) -> Result<String, ToolError> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let checked = SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(CheckedUnlessProxy(checked)))
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?;
+    let resp = get_with_checked_redirects(&client, uri, deadline, |hop| async move {
+        ensure_url_fetch_allowed(&hop).await
+    })
+    .await?;
+    let read = read_bounded_response_bytes(resp, MAX_WEB_RESOURCE_BYTES, "fetch failed");
+    let body = tokio::time::timeout_at(deadline, read)
+        .await
+        .map_err(|_| ToolError::Timeout(format!("Fetching '{uri}' took too long")))??;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {
