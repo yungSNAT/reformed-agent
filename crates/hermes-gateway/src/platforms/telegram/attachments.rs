@@ -69,7 +69,7 @@ impl<'a> Attachment<'a> {
 /// The last part of `raw` with only characters that every system allows in a file
 /// name. The end is kept, because tools go by the extension.
 fn safe_file_name(raw: &str) -> String {
-    let leaf = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let leaf = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
     let excess = leaf.chars().count().saturating_sub(MAX_FILE_NAME_CHARS);
     leaf.chars()
         .skip(excess)
@@ -80,7 +80,9 @@ fn safe_file_name(raw: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn expects_image_attachment(attachment: &Attachment<'_>, name: &str) -> bool {

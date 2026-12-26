@@ -232,3 +232,21 @@ fn split_telegram_markdown_v2_bounds_escaped_utf16_length() {
     assert_eq!(to_telegram_markdown_v2("**a *b***"), "*a _b_*");
     assert_eq!(to_telegram_markdown_v2("**a *b *c***"), "\\*_a b c_");
 }
+
+#[test]
+fn split_telegram_markdown_v2_preserves_multibyte_messages_within_utf16_limit() {
+    let cjk = "日".repeat(3000);
+    assert_eq!(split_telegram_markdown_v2(&cjk, 4096), vec![cjk]);
+
+    let emoji = "😀".repeat(2000);
+    assert_eq!(split_telegram_markdown_v2(&emoji, 4096), vec![emoji]);
+
+    let bold = format!("**{}**", "a".repeat(4094));
+    assert_eq!(split_telegram_markdown_v2(&bold, 4096), vec![bold]);
+
+    let long_cjk = "日".repeat(5000);
+    let long_chunks = split_telegram_markdown_v2(&long_cjk, 4096);
+    assert_eq!(long_chunks.len(), 2);
+    assert_eq!(long_chunks[0].chars().count(), 4096);
+    assert_eq!(long_chunks[1].chars().count(), 904);
+}

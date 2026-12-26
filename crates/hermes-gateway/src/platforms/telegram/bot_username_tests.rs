@@ -185,6 +185,12 @@ async fn blank_configured_username_ignores_bare_at_until_get_me_runs() {
     assert_eq!(TelegramAdapter::clean_bot_username("my bot"), None);
     assert_eq!(TelegramAdapter::clean_bot_username("@ @"), None);
     assert!(TelegramAdapter::bot_mention_spans("@mybot hi", " @ ").is_empty());
+    for non_mention in ["foo@mybot", "a_@mybot", "@@mybot", "@mybot_helper"] {
+        assert!(
+            TelegramAdapter::bot_mention_spans(non_mention, "mybot").is_empty(),
+            "{non_mention}"
+        );
+    }
 
     let server = MockServer::start().await;
     let blank_cfg = self::adapter(

@@ -45,47 +45,33 @@ impl Gateway {
         incoming: &IncomingMessage,
         bypasses_user_allowlist: bool,
     ) -> bool {
-        if policy.is_channel_ignored(&incoming.chat_id) {
+        let denial = if policy.is_channel_ignored(&incoming.chat_id) {
+            Some("Group message denied: channel is ignored by platform policy")
+        } else if !policy.is_channel_allowed(&incoming.chat_id) {
+            Some("Group message denied: channel not in platform allowlist")
+        } else if matches!(policy.group_mode, GroupAccessMode::Disabled) {
+            Some("Group traffic denied by platform policy")
+        } else if matches!(policy.group_mode, GroupAccessMode::Allowlist)
+            && !bypasses_user_allowlist
+            && !policy.is_user_allowed(&incoming.user_id)
+            && !policy.is_group_chat_authorized(&incoming.chat_id)
+        {
+            self.warn_fail_closed_default_once(&incoming.platform, policy)
+                .await;
+            Some("Group message denied: user not in allowlist")
+        } else {
+            None
+        };
+        if let Some(reason) = denial {
             debug!(
                 platform = incoming.platform,
                 chat_id = incoming.chat_id,
-                "Group message denied: channel is ignored by platform policy"
+                user_id = incoming.user_id,
+                "{reason}"
             );
             return false;
         }
-        if !policy.is_channel_allowed(&incoming.chat_id) {
-            debug!(
-                platform = incoming.platform,
-                chat_id = incoming.chat_id,
-                "Group message denied: channel not in platform allowlist"
-            );
-            return false;
-        }
-        match policy.group_mode {
-            GroupAccessMode::Disabled => {
-                debug!(
-                    platform = incoming.platform,
-                    user_id = incoming.user_id,
-                    "Group traffic denied by platform policy"
-                );
-                false
-            }
-            GroupAccessMode::Allowlist
-                if !bypasses_user_allowlist
-                    && !policy.is_user_allowed(&incoming.user_id)
-                    && !policy.is_group_chat_authorized(&incoming.chat_id) =>
-            {
-                self.warn_fail_closed_default_once(&incoming.platform, policy)
-                    .await;
-                debug!(
-                    platform = incoming.platform,
-                    user_id = incoming.user_id,
-                    "Group message denied: user not in allowlist"
-                );
-                false
-            }
-            GroupAccessMode::Allowlist | GroupAccessMode::Open => true,
-        }
+        true
     }
 
     async fn passes_access_policy(

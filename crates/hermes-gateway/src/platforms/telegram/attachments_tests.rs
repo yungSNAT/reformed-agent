@@ -476,6 +476,40 @@ async fn invalid_images_and_svgs_are_rejected() {
 }
 
 #[tokio::test]
+async fn trailing_whitespace_cannot_hide_svg_or_fake_image_extension() {
+    let bot = Fixture::new(json!({})).await;
+    bot.serve_file(
+        "svg-ws",
+        "documents/evil.svg",
+        ResponseTemplate::new(200).set_body_bytes(b"<svg onload=alert(1)/>".as_slice()),
+    )
+    .await;
+    bot.serve_file(
+        "png-ws",
+        "documents/fake.png",
+        ResponseTemplate::new(200).set_body_bytes(b"plain text".as_slice()),
+    )
+    .await;
+    for (update_id, payload) in [
+        (
+            1,
+            json!({"document": {"file_id": "svg-ws", "file_name": "evil.svg "}}),
+        ),
+        (
+            2,
+            json!({"document": {"file_id": "png-ws", "file_name": "fake.png ", "mime_type": "text/plain"}}),
+        ),
+    ] {
+        assert_eq!(
+            bot.receive(message(update_id, payload)).await,
+            ["[The user sent a document, but it could not be downloaded.]"]
+        );
+    }
+    assert!(!bot.home.path().join("cache/images").exists());
+    assert!(!bot.home.path().join("cache/documents").exists());
+}
+
+#[tokio::test]
 async fn unsafe_paths_and_cache_errors_fail_cleanly() {
     let mut bot = Fixture::new(json!({})).await;
     // Unsafe path from getFile fails file_url validation inside store_attachment.

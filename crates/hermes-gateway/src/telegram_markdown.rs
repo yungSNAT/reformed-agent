@@ -47,13 +47,30 @@ pub fn to_telegram_markdown_v2(text: &str) -> String {
     out
 }
 
+#[cfg(any(feature = "telegram", test))]
+fn utf16_prefix_byte_budget(text: &str, max_utf16: usize) -> usize {
+    let mut units = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > max_utf16 {
+            return idx.max(1);
+        }
+        units = next;
+    }
+    text.len()
+}
+
 /// Split Markdown into chunks whose MarkdownV2 rendering fits within `max_utf16`
 /// UTF-16 code units (Telegram's 4,096-unit message limit).
 #[cfg(any(feature = "telegram", test))]
 pub(crate) fn split_telegram_markdown_v2(text: &str, max_utf16: usize) -> Vec<String> {
+    if to_telegram_markdown_v2(text).encode_utf16().count() <= max_utf16 {
+        return vec![text.to_string()];
+    }
     let mut out = Vec::new();
+    let seed_bytes = utf16_prefix_byte_budget(text, max_utf16);
     let mut queue =
-        std::collections::VecDeque::from(crate::markdown_split::split_markdown(text, max_utf16));
+        std::collections::VecDeque::from(crate::markdown_split::split_markdown(text, seed_bytes));
     while let Some(chunk) = queue.pop_front() {
         let char_count = chunk.chars().count();
         if to_telegram_markdown_v2(&chunk).encode_utf16().count() <= max_utf16 || char_count <= 1 {
