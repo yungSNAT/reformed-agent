@@ -76,33 +76,26 @@ services:
   gateway:
     networks:
       - internal
-      - egress
-```
-
-## Egress Proxy
-
-For stricter control, route outbound traffic through an HTTP proxy with a host
-allowlist:
-
-```yaml
-services:
-  gateway:
-    networks:
-      - internal
-      - egress
     environment:
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - NO_PROXY=localhost,127.0.0.1
 
   egress-proxy:
-    image: ubuntu/squid:6.10-24.04_edge
+    image: ubuntu/squid:7.2-26.04_stable
     networks:
+      - internal
       - egress
     volumes:
       - ./config/squid-allowlist.conf:/etc/squid/conf.d/allowlist.conf:ro
     restart: unless-stopped
 ```
+
+Attach the gateway to `internal` only. If it also joins `egress`, a command can
+skip the proxy and reach any host. The proxy joins both networks and is the only
+way out.
+
+## Allowlist
 
 Example `config/squid-allowlist.conf`:
 
@@ -128,16 +121,27 @@ After starting the stack, check that the gateway is running and that only
 allowlisted traffic can leave through the proxy.
 
 ```bash
-docker --context orbstack compose exec gateway \
-  curl -sf --max-time 5 https://example.com \
-  && echo "FAIL: egress not blocked" || echo "OK: egress blocked"
+docker compose exec --user hermes gateway reformed gateway status
 
-docker --context orbstack compose exec --user hermes gateway reformed gateway status
-
-docker --context orbstack compose exec gateway \
-  curl -sf --max-time 5 --proxy http://egress-proxy:3128 https://api.openai.com/v1/models \
-  && echo "OK: allowlisted egress works" || echo "FAIL: allowlisted egress blocked"
+docker compose exec -T gateway bash -s <<'CHECK'
+through_proxy() {
+  exec 3<>/dev/tcp/egress-proxy/3128 || return
+  printf 'CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n' "$1" "$1" >&3
+  timeout 10 head -n 1 <&3
+}
+echo "Allowed host: $(through_proxy api.openai.com)"
+echo "Other host:   $(through_proxy example.com)"
+if timeout 5 bash -c '</dev/tcp/1.1.1.1/443' 2>/dev/null; then
+  echo "FAIL: the gateway reaches the internet without the proxy"
+else
+  echo "OK: no direct route"
+fi
+CHECK
 ```
+
+The allowed host must answer `200` and the other host `403`. If the allowed host
+does not answer `200`, the last line proves nothing, because the computer may be
+offline. The image has no `curl`, so a check that calls it always fails.
 
 ## Limitations
 
@@ -147,6 +151,10 @@ docker --context orbstack compose exec gateway \
   stronger command isolation, combine this with a sandboxed execution backend.
 - Platform adapters need outbound access to their APIs. Add new adapter hosts to
   the proxy allowlist when enabling those adapters.
+- DingTalk, Home Assistant and Mattermost open a WebSocket that does not use the
+  proxy, so they cannot connect from this network.
+- Docker does not publish ports for a container that joins only an internal
+  network, so the host cannot open the API server or webhook ports.
 
 ## Related
 

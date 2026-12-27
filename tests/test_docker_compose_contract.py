@@ -97,6 +97,15 @@ def test_guides_match_the_gateway_network_and_profile() -> None:
     assert "docker logs -f reformed-agent" in teams
 
 
+def test_egress_guide_leaves_the_proxy_as_the_only_way_out() -> None:
+    guide = (REPO_ROOT / "docs/security/network-egress-isolation.md").read_text(encoding="utf-8")
+
+    assert guide.count("  gateway:\n") == 1
+    assert "  gateway:\n    networks:\n      - internal\n    environment:\n" in guide
+    assert "    networks:\n      - internal\n      - egress\n    volumes:\n      - ./config/squid-allowlist.conf:" in guide
+    assert "curl -" not in guide
+
+
 def test_compose_runs_the_gateway_with_the_api_server_off_by_default() -> None:
     text = COMPOSE.read_text()
 
