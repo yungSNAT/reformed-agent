@@ -191,6 +191,35 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
 }
 
 #[test]
+fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    let faults = MockFaults::default();
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, false);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+
+    let stopped: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "__stopped__" }),
+    );
+    wait_until_absent(&path);
+    assert_eq!(
+        notice(&webview),
+        RecoveryView::default(),
+        "a turn the user stopped needs no recovery notice"
+    );
+    let next: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": stopped.session_id, "text": "next" }),
+    );
+    assert_eq!(next.status, "started");
+    wait_until_absent(&path);
+}
+
+#[test]
 fn a_turn_left_under_the_other_kind_of_gateway_is_reported_too() {
     for (attach, left_as) in [(true, OWNED_RECORD), (false, SHARED_RECORD)] {
         let home = TempDir::new().expect("tempdir");
