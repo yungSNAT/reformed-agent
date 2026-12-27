@@ -903,7 +903,7 @@ streaming:
     sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\t").unwrap();
     read_until(&mut terminal, "▶ Allow".as_bytes()).await;
-    sleep(Duration::from_millis(200)).await;
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"QuartzEcho").await;
     assert_eq!(mode(), 0o777);

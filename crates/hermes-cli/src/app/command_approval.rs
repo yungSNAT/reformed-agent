@@ -17,10 +17,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use hermes_agent::InterruptController;
 use hermes_core::sync::MutexExt;
+use hermes_core::traits::tool_call_delegate_depth;
 use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_tools::approval::{approval_state_from_env, resolve_authority_from_env};
 use hermes_tools::gateway_approval::{
-    approve, notify_with, GatewayApprovalBinding, Resolution, SessionGeneration, PENDING_TTL,
+    approve, clear, notify_with, GatewayApprovalBinding, Resolution, SessionGeneration, PENDING_TTL,
 };
 use hermes_tools::{TerminalHandler, ToolOverrides};
 use serde_json::Value;
@@ -36,14 +37,21 @@ const REFUSED: &str = "The user did not allow this command and it was not execut
 pub(crate) struct ApprovalRequest {
     /// The call's exact parameters.
     pub(crate) params: Value,
+    /// Where the command runs.
+    pub(crate) folder: String,
     answer: oneshot::Sender<bool>,
 }
 
 impl ApprovalRequest {
     /// A request for `params`, and where its answer arrives: `true`, or an error once refused.
-    pub(crate) fn new(params: Value) -> (Self, oneshot::Receiver<bool>) {
+    pub(crate) fn new(params: Value, folder: String) -> (Self, oneshot::Receiver<bool>) {
         let (answer, answered) = oneshot::channel();
-        (Self { params, answer }, answered)
+        let request = Self {
+            params,
+            folder,
+            answer,
+        };
+        (request, answered)
     }
 
     pub(crate) fn allow_once(self) {
@@ -78,8 +86,13 @@ impl CommandApproval {
     }
 
     /// Whether someone is there to ask, and the user has not lifted approval.
+    ///
+    /// A sub-agent never asks: its call can wait on after its parent gave up on it, and would then
+    /// run a command that nobody expects.
     pub(super) fn asks(&self) -> bool {
-        self.prompts.lock_or_recover().is_some() && !approval_state_from_env().bypass_active
+        self.prompts.lock_or_recover().is_some()
+            && !approval_state_from_env().bypass_active
+            && tool_call_delegate_depth().unwrap_or_default() == 0
     }
 
     /// The `terminal` tool that asks, for a session that `stop` ends.
@@ -91,10 +104,23 @@ impl CommandApproval {
         ToolOverrides::from([("terminal".to_string(), terminal)])
     }
 
+    /// The folder that a call with `params` runs in, as the `terminal` tool picks it.
+    fn folder(&self, params: &Value) -> String {
+        if let Some(folder) = params.get("workdir").and_then(Value::as_str) {
+            folder.to_string()
+        } else if self.backend.is_local_backend() {
+            let folder = std::env::current_dir().unwrap_or_default();
+            folder.display().to_string()
+        } else {
+            "the default folder of a terminal that is not on this computer".to_string()
+        }
+    }
+
     /// Whether the user allows a call with `params`. No listener, a dropped request and silence
     /// all refuse.
     async fn ask(&self, params: Value) -> bool {
-        let (request, answered) = ApprovalRequest::new(params);
+        let folder = self.folder(&params);
+        let (request, answered) = ApprovalRequest::new(params, folder);
         let sent = self
             .prompts
             .lock_or_recover()
@@ -106,8 +132,8 @@ impl CommandApproval {
         )
     }
 
-    async fn run(&self, params: Value) -> Result<String, ToolError> {
-        let session_key = format!("{USER}:{}", uuid::Uuid::new_v4());
+    async fn run(&self, session_key: String, params: Value) -> Result<String, ToolError> {
+        let _entry = PendingEntry(session_key.clone());
         let answer = Arc::new(OnceLock::new());
         let notify = {
             let asked = (self.clone(), params.clone());
@@ -142,6 +168,19 @@ impl CommandApproval {
     }
 }
 
+/// Removes what a call left in the approval store, also when the call is stopped.
+struct PendingEntry(String);
+
+impl Drop for PendingEntry {
+    fn drop(&mut self) {
+        clear(&self.0);
+    }
+}
+
+fn new_session_key() -> String {
+    format!("{USER}:{}", uuid::Uuid::new_v4())
+}
+
 /// The `terminal` tool, asking where the registered one refuses.
 struct AskingTerminal {
     approval: CommandApproval,
@@ -154,7 +193,7 @@ impl ToolHandler for AskingTerminal {
         tokio::select! {
             biased;
             () = self.stop.interrupted() => Ok(STOPPED.to_string()),
-            done = self.approval.run(params) => done,
+            done = self.approval.run(new_session_key(), params) => done,
         }
     }
 

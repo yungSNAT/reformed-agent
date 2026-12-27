@@ -29,7 +29,7 @@ impl Screen {
     }
 
     fn ask(&mut self, params: Value) -> Receiver<bool> {
-        let (request, answered) = ApprovalRequest::new(params);
+        let (request, answered) = ApprovalRequest::new(params, "/srv/\u{7}data".to_string());
         self.state.approvals.push(request);
         answered
     }
@@ -152,8 +152,69 @@ fn keys_from_before_the_prompt_or_in_a_burst_do_not_answer() {
 
     screen.press_after(REST, KeyCode::Tab);
     screen.press_after(KEY_GAP, KeyCode::Tab);
-    screen.press_after(KEY_GAP, KeyCode::Enter);
+    assert!(screen.shows("▶ Allow once"));
+    screen.press_after(REST - MILLI, KeyCode::Enter);
+    assert_eq!(outcome(&mut answered), "waiting", "allowed without a rest");
+    screen.press_after(REST, KeyCode::Enter);
     assert_eq!(outcome(&mut answered), "allowed");
+}
+
+#[test]
+fn typing_that_goes_on_after_a_pause_does_not_answer() {
+    use KeyCode::{Backspace, Char, Enter, Left, Tab};
+    let typing = Duration::from_millis(150);
+    let cases: [&[KeyCode]; 4] = [
+        &[Char('/'), Char('m'), Char('o'), Tab, Enter],
+        &[Left, Left, Left, Enter],
+        &[Tab, Enter, Enter, Enter],
+        &[Tab, Backspace, Enter],
+    ];
+    for keys in cases {
+        let mut screen = Screen::new(80, 24);
+        let mut answered = screen.ask_command(COMMAND);
+        screen.draw();
+        screen.now += REST;
+        for key in keys {
+            screen.press_after(typing, *key);
+        }
+        assert_eq!(outcome(&mut answered), "waiting", "{keys:?}");
+    }
+
+    // Another key takes the choice back, so a later Enter refuses.
+    let mut screen = Screen::new(80, 24);
+    let mut answered = screen.ask_command(COMMAND);
+    screen.draw();
+    screen.press(Tab);
+    assert!(screen.shows("▶ Allow once"));
+    screen.press(Char('x'));
+    assert!(screen.shows("▶ Refuse"));
+    screen.press(Enter);
+    assert_eq!(outcome(&mut answered), "refused");
+}
+
+#[test]
+fn a_key_with_a_modifier_does_not_answer() {
+    let mut screen = Screen::new(80, 24);
+    let mut answered = screen.ask_command(COMMAND);
+    screen.draw();
+    let mut press = |code, modifiers| {
+        screen.now += REST;
+        let key = TerminalEvent::Key(KeyEvent::new(code, modifiers));
+        assert!(screen.send(key).is_none());
+        (
+            screen.shows("▶ Allow once"),
+            outcome(&mut answered).to_string(),
+        )
+    };
+    let waiting = |allow| (allow, "waiting".to_string());
+    assert_eq!(press(KeyCode::Left, KeyModifiers::ALT), waiting(false));
+    assert_eq!(press(KeyCode::Tab, KeyModifiers::CONTROL), waiting(false));
+    assert_eq!(press(KeyCode::Esc, KeyModifiers::ALT), waiting(false));
+    // Terminals report Shift+Tab with its modifier.
+    assert_eq!(press(KeyCode::BackTab, KeyModifiers::SHIFT), waiting(true));
+    assert_eq!(press(KeyCode::Enter, KeyModifiers::SHIFT), waiting(true));
+    let (_, answer) = press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(answer, "allowed");
 }
 
 #[test]
@@ -310,7 +371,7 @@ fn hidden_characters_are_shown_and_every_setting_is_listed() {
     let mut screen = Screen::new(100, 40);
     let _answered = screen.ask(json!({
         "command": "sudo\u{1b}[2J \u{202e}ls\tx\n\nCommand",
-        "workdir": "/srv/\u{7}data",
+        "workdir": "/srv/data",
         "stdin_data": "yes\u{200b}",
         "pty": true,
         "timeout": 30,
@@ -329,7 +390,7 @@ fn hidden_characters_are_shown_and_every_setting_is_listed() {
     assert_eq!(from("Command")[1], "");
     assert_eq!(from("Command")[2], "Command");
     assert_eq!(from("Input")[0], r"yes\u{200b}");
-    let mut settings = from("Other settings")[..2].to_vec();
+    let mut settings = from("Also sent with the call")[..2].to_vec();
     settings.sort();
     assert_eq!(settings, ["pty: true", "timeout: 30"]);
 }
@@ -337,25 +398,62 @@ fn hidden_characters_are_shown_and_every_setting_is_listed() {
 #[test]
 fn the_reason_comes_from_the_rule_that_matched() {
     let colors = Theme::default_theme().colors.to_ratatui_colors();
-    let text = |command: &str| {
-        rows(&json!({ "command": command }), 80, &colors)
+    let text = |params: Value| {
+        let (request, _answered) = ApprovalRequest::new(params, "/srv".to_string());
+        rows(&request, 80, &colors)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
     };
     let finding = detect_dangerous_command(COMMAND).unwrap().description;
     assert_eq!(
-        text(COMMAND),
+        text(json!({ "command": COMMAND })),
         [
             "Reason",
             format!("  {finding}").as_str(),
             "Folder",
-            "  the terminal's default",
+            "  /srv",
             "Command",
             "  chmod 777 no-such-fixture",
         ]
     );
-    assert_eq!(text("ls")[1], "  it matches a rule for risky commands");
+    assert_eq!(
+        text(json!({ "command": "ls" }))[1],
+        "  it matches a rule for risky commands"
+    );
+    // The input can be what matched, alone or as well.
+    let input = text(json!({ "command": "bash", "stdin_data": COMMAND }));
+    assert_eq!(
+        input[..3],
+        ["Reason", format!("  {finding}").as_str(), "Folder"]
+    );
+    let both = text(json!({ "command": COMMAND, "stdin_data": "rm -rf no-such-fixture" }));
+    let second = detect_dangerous_command("rm -rf no-such-fixture").unwrap();
+    assert_eq!(both[1], format!("  {finding}"));
+    assert_eq!(both[2], format!("  {}", second.description));
+}
+
+#[test]
+fn a_setting_that_the_tool_ignores_does_not_pass_for_the_folder_or_the_input() {
+    let colors = Theme::default_theme().colors.to_ratatui_colors();
+    let params = json!({ "command": "ls", "workdir": ["/tmp"], "stdin_data": 7 });
+    let (request, _answered) = ApprovalRequest::new(params, "/srv".to_string());
+    let rows: Vec<_> = rows(&request, 80, &colors)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(rows[2..4], ["Folder", "  /srv"]);
+    assert!(!rows.contains(&"Input".to_string()));
+    let mut settings = rows[rows.len() - 3..].to_vec();
+    settings[1..].sort();
+    assert_eq!(
+        settings,
+        [
+            "Also sent with the call",
+            "  stdin_data: 7",
+            r#"  workdir: ["/tmp"]"#,
+        ]
+    );
 }
 
 #[test]

@@ -11,11 +11,13 @@
 // stopped waiting. An answer goes down its own request's channel, so it cannot reach another.
 //
 // A prompt can appear whilst the user types, so a key counts as an answer only once the prompt
-// has been drawn and the keyboard has then rested. Pasted text and repeats of a held key never
-// count.
+// has been drawn and the keyboard has then rested. Any other key takes the choice back to Refuse,
+// and Enter must rest again after Allow once is selected, so typing cannot allow a command. Pasted
+// text, repeats of a held key and keys with a modifier never count.
 
 use std::collections::VecDeque;
 
+use crossterm::event::KeyModifiers;
 use hermes_tools::approval::detect_dangerous_command;
 use serde_json::Value;
 
@@ -89,7 +91,9 @@ impl ApprovalPrompts {
         let Some(prompt) = self.queue.front_mut() else {
             return;
         };
-        let answers = prompt.keyboard_rested(now) && key.kind == KeyEventKind::Press;
+        let plain = key.modifiers.is_empty()
+            || (key.code == KeyCode::BackTab && key.modifiers == KeyModifiers::SHIFT);
+        let answers = prompt.keyboard_rested(now) && plain && key.kind == KeyEventKind::Press;
         let view = &mut prompt.view;
         match key.code {
             KeyCode::Up => view.top = view.top.saturating_sub(1),
@@ -98,12 +102,18 @@ impl ApprovalPrompts {
             KeyCode::PageDown => view.top = view.top.saturating_add(view.page),
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab if answers => {
                 prompt.allow = !prompt.allow && prompt.view.read_in_full();
+                prompt.rested = !prompt.allow;
             }
             KeyCode::Enter if answers => self.confirm(),
             KeyCode::Esc if answers => {
                 self.queue.pop_front();
             }
-            _ => {}
+            // Too soon. The choice stays, and the keyboard must rest before the next one.
+            KeyCode::Enter => {}
+            _ => {
+                prompt.allow = false;
+                prompt.rested = false;
+            }
         }
     }
 
@@ -226,7 +236,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme, now
     let colors = theme.colors.to_ratatui_colors();
     let width = area.width.min(MAX_COLS);
     let cols = usize::from(width.saturating_sub(SIDE_COLS));
-    let rows = rows(&prompt.request.params, cols, &colors);
+    let rows = rows(&prompt.request, cols, &colors);
     let height = u16::try_from(rows.len().saturating_add(FRAME_ROWS))
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -261,29 +271,39 @@ pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme, now
 }
 
 /// Everything the call would run with, each value under its heading and wrapped at `cols`.
-fn rows(params: &Value, cols: usize, colors: &RatatuiColors) -> Vec<Line<'static>> {
-    let mut others = params.as_object().cloned().unwrap_or_default();
+fn rows(request: &ApprovalRequest, cols: usize, colors: &RatatuiColors) -> Vec<Line<'static>> {
+    let mut others = request.params.as_object().cloned().unwrap_or_default();
+    // The tool ignores these unless they are text, so anything else stays with the settings.
     let mut take = |name: &str| {
-        others.remove(name).map(|value| match value {
-            Value::String(text) => text,
-            other => other.to_string(),
-        })
+        let text = others.get(name)?.as_str()?.to_string();
+        others.remove(name);
+        Some(text)
     };
     let command = take("command").unwrap_or_default();
-    let folder = take("workdir").unwrap_or_else(|| "the terminal's default".to_string());
+    take("workdir");
     let input = take("stdin_data");
-    let reason = detect_dangerous_command(&command).map_or_else(
-        || "it matches a rule for risky commands".to_string(),
-        |finding| finding.description,
-    );
-    let mut sections = vec![("Reason", reason), ("Folder", folder), ("Command", command)];
+    let mut reasons: Vec<_> = [Some(&command), input.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|text| detect_dangerous_command(text))
+        .map(|finding| finding.description)
+        .collect();
+    reasons.dedup();
+    if reasons.is_empty() {
+        reasons.push("it matches a rule for risky commands".to_string());
+    }
+    let mut sections = vec![
+        ("Reason", reasons.join("\n")),
+        ("Folder", request.folder.clone()),
+        ("Command", command),
+    ];
     sections.extend(input.map(|input| ("Input", input)));
     if !others.is_empty() {
         let settings: Vec<_> = others
             .iter()
             .map(|(name, value)| format!("{name}: {value}"))
             .collect();
-        sections.push(("Other settings", settings.join("\n")));
+        sections.push(("Also sent with the call", settings.join("\n")));
     }
 
     let heading = Style::default()
