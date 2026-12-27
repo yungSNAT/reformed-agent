@@ -209,6 +209,14 @@ async fn cmd_subscriptions(_options: &TeamsPipelineCliOptions) -> Result<(), Age
     Ok(())
 }
 
+fn subscription_client(
+    options: &TeamsPipelineCliOptions,
+) -> Result<MicrosoftGraphClient, AgentError> {
+    // Validate before changing Graph. Reload after the request to keep intervening updates.
+    open_store(options)?;
+    MicrosoftGraphClient::from_env().map_err(agent_error)
+}
+
 async fn cmd_subscribe(options: &TeamsPipelineCliOptions) -> Result<(), AgentError> {
     let resource = options
         .resource
@@ -272,7 +280,7 @@ async fn cmd_subscribe(options: &TeamsPipelineCliOptions) -> Result<(), AgentErr
         );
     }
 
-    let client = MicrosoftGraphClient::from_env().map_err(agent_error)?;
+    let client = subscription_client(options)?;
     let created = client
         .post_json("/subscriptions", Value::Object(body))
         .await
@@ -295,7 +303,7 @@ async fn cmd_renew_subscription(options: &TeamsPipelineCliOptions) -> Result<(),
         .ok_or_else(|| {
             AgentError::Config("teams-pipeline renew-subscription: --expiration is required".into())
         })?;
-    let client = MicrosoftGraphClient::from_env().map_err(agent_error)?;
+    let client = subscription_client(options)?;
     let patched = client
         .patch_json(
             &format!("/subscriptions/{id}"),
@@ -314,7 +322,7 @@ async fn cmd_delete_subscription(options: &TeamsPipelineCliOptions) -> Result<()
         options,
         "teams-pipeline delete-subscription <subscription-id>",
     )?;
-    let client = MicrosoftGraphClient::from_env().map_err(agent_error)?;
+    let client = subscription_client(options)?;
     let result = client
         .delete_json(&format!("/subscriptions/{id}"))
         .await
