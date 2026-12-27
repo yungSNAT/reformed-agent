@@ -69,7 +69,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/context",
         "Context breakdown (`status|breakdown|compress`)",
     ),
-    ("/title", "Set or show the session title"),
+    ("/title", "Set or show session title metadata"),
     ("/topic", "Session topic metadata controls"),
     (
         "/branch",
@@ -388,7 +388,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ),
     ("/bg", "Alias for /background"),
     ("/mouse", "Toggle mouse interactions in the TUI"),
-    ("/verbose", "Show whether detailed logging is on"),
+    ("/verbose", "Toggle verbose mode"),
     ("/statusbar", "Toggle status bar visibility"),
     ("/battery", "Show the battery level in the status bar (`on|off|status`)"),
     ("/footer", "Footer visibility compatibility surface"),
