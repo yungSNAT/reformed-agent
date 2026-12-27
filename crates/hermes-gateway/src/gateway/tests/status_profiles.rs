@@ -490,7 +490,7 @@ async fn gateway_group_chat_authorization_allows_listed_chat_sender() {
 }
 
 #[tokio::test]
-async fn gateway_route_unauthorized_dm_pairs_with_code_message() {
+async fn gateway_unauthorized_dm_gets_allowlist_advice_without_a_session() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(TestAdapter {
         messages: sent.clone(),

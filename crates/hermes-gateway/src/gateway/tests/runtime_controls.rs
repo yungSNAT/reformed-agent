@@ -626,7 +626,7 @@ async fn gateway_mute_keeps_follow_ups_queued_before_it() {
 }
 
 #[tokio::test]
-async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
+async fn gateway_mute_suppresses_allowlist_advice_in_a_muted_dm() {
     let tmp = tempfile::tempdir().unwrap();
     let _home = HermesHomeEnvGuard::set(tmp.path());
     let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
@@ -634,8 +634,6 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
     let store = crate::chat_mute::store_path(tmp.path());
     crate::chat_mute::set_mute(&store, &muted, None, 0.0).unwrap();
 
-    // An unpaired sender: the open DM gets the pairing challenge, the muted
-    // DM gets nothing.
     for chat_id in ["muted-dm", "open-dm"] {
         let incoming = IncomingMessage {
             chat_id: chat_id.into(),
@@ -656,7 +654,7 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
 }
 
 #[tokio::test]
-async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmuting() {
+async fn gateway_mute_unauthorized_slash_mute_gets_allowlist_advice_without_unmuting() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let _home = HermesHomeEnvGuard::set(tmp.path());
     let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
@@ -664,8 +662,7 @@ async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmutin
     let store = crate::chat_mute::store_path(tmp.path());
     crate::chat_mute::set_mute(&store, &muted, None, 0.0).expect("mute dm");
 
-    // Slash commands bypass the mute filter, so an unpaired sender's `/mute`
-    // gets the pairing challenge without lifting the mute.
+    // Slash commands bypass the mute filter but still require authorisation.
     let mut incoming = IncomingMessage {
         chat_id: "muted-dm".into(),
         user_id: "stranger".into(),
@@ -675,7 +672,7 @@ async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmutin
 
     {
         let replies = adapter.messages.lock().expect("messages lock");
-        assert_eq!(replies.len(), 1, "expected pairing challenge: {replies:?}");
+        assert_eq!(replies.len(), 1, "expected one reply: {replies:?}");
         let (chat, reply) = &replies[0];
         assert_eq!(chat, "muted-dm", "unexpected reply chat: {replies:?}");
         assert!(reply.contains("allowlist"), "unexpected reply: {reply:?}");
