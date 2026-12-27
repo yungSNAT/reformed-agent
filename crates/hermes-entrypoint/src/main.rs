@@ -325,9 +325,7 @@ fn exec_command(program: &OsString, args: &[OsString]) -> ExitCode {
 /// umask. Missing parents keep the umask's mode, so the agent can still reach its home.
 fn create_home(path: &Path) -> Result<(), String> {
     let failed = |e| format!("failed to create {}: {e}", path.display());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(failed)?;
-    }
+    fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
