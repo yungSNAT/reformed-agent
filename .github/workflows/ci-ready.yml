@@ -18,10 +18,10 @@ concurrency:
 
 jobs:
   # Classifies changed files on ready pull requests so heavy legs can skip
-  # unrelated work and use debug builds on ordinary PRs. Pushes, manual runs
-  # and diff failures fail open (all outputs 'true').
+  # unrelated work and use debug builds on ordinary PRs. Other events run
+  # the full suite directly. Diff failures set all outputs to 'true'.
   changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -102,9 +102,13 @@ jobs:
                 ;;
               # Rust tests read these files or embed them at compile time, as a
               # vendored crate can with its own README.
-              crates/*.md|third_party/*|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|*/rust-toolchain*|.cargo/*|*/.cargo/*|crates/*.md|third_party/*|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
                 rust_changed=true
                 cross_build=true
+                ;;
+              # Optional skill scripts and assets are checked by ci.yml
+              # (test-core) and CodeQL (Python/JS), not compiled into Rust.
+              optional-skills/*)
                 ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
@@ -116,7 +120,7 @@ jobs:
                 ;;
             esac
             case "$f" in
-              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
+              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|*/rust-toolchain*|.cargo/*|*/.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
                 release_sensitive=true
                 ;;
             esac
@@ -136,7 +140,6 @@ jobs:
             esac
             # Keep scarce macOS runners focused on required checks unless a PR
             # directly touches desktop/gateway/TUI code or workspace manifests.
-            # Main pushes always fail open via emit_all_true above.
             case "$f" in
               Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
               .github/workflows/ci-ready.yml | crates/hermes-desktop-gateway/*)
@@ -230,10 +233,10 @@ jobs:
             while IFS= read -r -d '' f; do
               [ -n "$f" ] || continue
               case "$f" in
-                *.rs|Cargo.*|*/Cargo.*|README.md|crates/*.md|third_party/*|skills/productivity/google-workspace/SKILL.md|docs/parity/*|docs/architecture/*|website/docs/*)
+                *.rs|Cargo.*|*/Cargo.*|rust-toolchain*|*/rust-toolchain*|.cargo/*|*/.cargo/*|README.md|crates/*.md|third_party/*|skills/productivity/google-workspace/SKILL.md|docs/parity/*|docs/architecture/*|website/docs/*)
                   rust_base_drift=true
                   ;;
-                desktop/ui/*|tests/desktop-ui/*|*.md|docs/*|website/*|.coderabbit.yaml|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                desktop/ui/*|tests/desktop-ui/*|optional-skills/*|*.md|docs/*|website/*|.coderabbit.yaml|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                   ;;
                 *)
                   rust_base_drift=true
@@ -272,7 +275,7 @@ jobs:
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: env.RUN_RUST == 'true' && steps.reuse.outputs.reused != 'true'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -374,7 +377,7 @@ jobs:
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: env.RUN_RUST == 'true'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -741,7 +744,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-rust-windows
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: core
@@ -984,7 +987,7 @@ jobs:
         run: rustup toolchain install --component llvm-tools
       - name: Install cargo-llvm-cov and cargo-nextest
         if: runner.os == 'macOS'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -1104,7 +1107,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-rust-macos
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: macos
@@ -1140,7 +1143,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           run_command: empty-upload

@@ -64,7 +64,7 @@ The page answers 2 questions: has a job stopped, and does anything stop every jo
 
 - Jobs come in groups: Stopped, Overdue, Needs a check, Active, Paused and Finished. A line at the top says whether any job is in the first 3 groups.
 - A job is overdue when it has not started more than 6 minutes after it was due. A job needs a check when it has no next run, or when it started and has not finished whilst the gateway is off.
-- One failed scheduled run normally stops a job for good. The page gives the commands that put it back on schedule or run it now. The reason for the failure is not stored in the job.
+- A recurring job stays active after a failed scheduled run and runs again at its next scheduled time. A job stops if the failed run was its last, or if Reformed Agent stopped part way through a run. The page gives the commands that put a stopped job back on schedule or run it now. The reason for the failure is not stored in the job.
 - Each job shows its next or missed run, last recorded run, schedule, number of scheduled runs and where it sends its result. Schedules are in UTC. Other times are in the time zone of the computer that runs the dashboard, with the offset.
 - One job file that cannot be read stops every scheduled job and every `reformed cron` command except `reformed cron inbox`. The gateway, terminal chats and editor sessions (`reformed acp`) cannot start either. The page names the file and its folder. Fix the file or move it out of that folder. The error from `reformed cron list` gives the reason.
 - If 2 job files have the same job ID, only 1 of them is used. The page warns you, but it cannot tell which one.

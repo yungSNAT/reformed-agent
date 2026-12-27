@@ -471,6 +471,7 @@ const FRONTIER_THIN_PROVIDERS: &[&str] = &[
     "google",
     "gemini",
     "vertex",
+    "vertex/google",
     "bedrock",
     "openrouter/openai",
     "openrouter/anthropic",
@@ -487,6 +488,8 @@ const FRONTIER_THIN_MODEL_FAMILIES: &[&str] = &[
     "gemini-2.5-pro",
     "gemini-3",
     "gemini-4",
+    "gemini-4-neon",
+    "gemini-helium",
 ];
 
 const CANONICAL_FRONTIER_SUFFIX_TOKENS: &[&str] = &[
@@ -538,7 +541,8 @@ fn is_canonical_dash_tail(tail: &str) -> bool {
 }
 
 fn matches_canonical_frontier_model(model: &str) -> bool {
-    let trimmed = model.trim().to_ascii_lowercase();
+    // Setup saves `provider:model`.
+    let trimmed = model.trim().to_ascii_lowercase().replace(':', "/");
     if trimmed.is_empty() {
         return false;
     }

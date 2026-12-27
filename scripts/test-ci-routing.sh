@@ -50,9 +50,17 @@ ROUTE_CASE=docs.md bash -e "$tmp/docs"
 if ROUTE_CASE=bad.md bash -e "$tmp/docs"; then exit 1; fi
 
 gate() {
-    FAST_PASS=$1 TEST_CORE=$2 RESULTS="${4:-success} $2 $3" bash -e "$tmp/gate" > /dev/null
+    GITHUB_EVENT_NAME=${5:-pull_request} CLASSIFIER=${4:-success} FAST_PASS=$1 RESULTS="$2 $3" \
+        bash -e "$tmp/gate" > /dev/null
 }
 gate true skipped 'skipped skipped'
 gate false success 'success success'
+for event in push workflow_dispatch; do
+    gate false success 'success success' skipped "$event"
+    if gate false success 'skipped success' skipped "$event" ||
+        gate false success 'success skipped' skipped "$event" ||
+        gate false skipped 'success success' skipped "$event"; then exit 1; fi
+done
+if gate false success 'success success' skipped || gate true success 'skipped skipped'; then exit 1; fi
 if gate false skipped 'skipped skipped' || gate true skipped 'failure skipped' ||
     gate false skipped 'skipped skipped' failure || gate true cancelled 'skipped skipped'; then exit 1; fi

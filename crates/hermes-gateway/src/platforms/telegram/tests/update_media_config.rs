@@ -1264,7 +1264,7 @@ async fn telegram_get_updates_advances_offset_after_success() {
         .mount(&server)
         .await;
 
-    let mut adapter = test_adapter(test_config());
+    let mut adapter = make_adapter_with_bot_username(Some("mybot"));
     adapter.api_base = format!("{}/botfake_token_12345", server.uri());
 
     let updates = adapter.get_updates().await.expect("updates");
@@ -1286,7 +1286,7 @@ async fn telegram_polling_conflict_marks_adapter_unhealthy_immediately() {
         .mount(&server)
         .await;
 
-    let mut adapter = test_adapter(test_config());
+    let mut adapter = make_adapter_with_bot_username(Some("mybot"));
     adapter.api_base = format!("{}/botfake_token_12345", server.uri());
     adapter.base.mark_running();
 
