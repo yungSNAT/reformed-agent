@@ -604,7 +604,7 @@ worktree: true    # Always create a worktree (same as hermes -w)
 
 When enabled, each interactive session, `chat`, `resume` and `-z` run starts in a new worktree under `.worktrees/` with its own branch, unless you name an earlier one with `-w=<name>`. Agents can edit files, commit, push and create PRs without interfering with each other. Outside a git repository, or with a terminal backend other than `local`, Hermes stops with an error.
 
-Worktrees stay in place on exit. `/worktree prune` removes those that are clean and merged. See [Git Worktrees](./git-worktrees.md#using-hermes--w-automatic-worktree-mode).
+Worktrees stay in place on exit. `/worktree prune` removes those that are clean and merged. See [Git Worktrees](./git-worktrees.md#using-reformed--w-automatic-worktree-mode).
 
 ## Context Compression
 

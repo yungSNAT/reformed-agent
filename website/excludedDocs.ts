@@ -120,7 +120,6 @@ export const deferred = [
   'user-guide/features/vision',
   'user-guide/features/voice-mode',
   'user-guide/features/web-search',
-  'user-guide/git-worktrees',
   'user-guide/messaging/bluebubbles',
   'user-guide/messaging/dingtalk',
   'user-guide/messaging/discord',
