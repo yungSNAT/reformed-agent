@@ -36,7 +36,7 @@ engines:
   # The only SQL file is a SQLite schema copied verbatim from upstream for the
   # Kanban tests. SQLint parses PostgreSQL and TSQLLint parses SQL Server, so
   # both report valid SQLite as errors.
-  sqlint:
+  SQLint:
     exclude_paths:
       - "**/tests/fixtures/**"
   tsqllint:
