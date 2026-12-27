@@ -389,3 +389,36 @@ fn cross_images_are_pinned_by_digest_for_every_built_target() {
         assert_eq!(&image[1], target, "{section} pulls another target's image");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn joined_coverage_halves_keep_every_line_and_refuse_a_cut_off_report() {
+    let join = |second: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        // cargo-llvm-cov leaves out the last newline.
+        let first =
+            "SF:a.rs\nFN:1,f\nFNDA:3,f\nDA:1,3\nDA:2,0\nDA:10,0\nLF:3\nLH:1\nend_of_record\n\
+                     SF:b.rs\nDA:4,0\nend_of_record";
+        fs::write(dir.path().join("1.lcov"), first).unwrap();
+        fs::write(dir.path().join("2.lcov"), second).unwrap();
+        std::process::Command::new("bash")
+            .args(["-c", &read("scripts/ci-merge-coverage.sh")])
+            .args(["merge", "1.lcov", "2.lcov"])
+            .current_dir(dir.path())
+            .output()
+            .expect("join coverage reports")
+    };
+    let joined = join(
+        "SF:b.rs\nDA:4,3000000000\nend_of_record\nSF:a.rs\nDA:1,2\nDA:2,0\nDA:10,1\nend_of_record",
+    );
+    assert!(joined.status.success(), "{joined:?}");
+    assert_eq!(
+        String::from_utf8(joined.stdout).unwrap(),
+        "SF:a.rs\nDA:1,5\nDA:2,0\nDA:10,1\nend_of_record\nSF:b.rs\nDA:4,3000000000\nend_of_record\n"
+    );
+    for bad in ["", "SF:a.rs\nDA:1,2\n"] {
+        let refused = join(bad);
+        assert!(!refused.status.success(), "{bad:?}");
+        assert!(refused.stdout.is_empty(), "{bad:?}");
+    }
+}
