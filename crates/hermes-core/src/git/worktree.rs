@@ -8,6 +8,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use super::{
@@ -124,13 +125,18 @@ pub(super) fn share(mark: &Path, file: File) -> io::Result<File> {
     ))
 }
 
+/// The locks this process keeps until it ends, as a static is never dropped.
+static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
+
 /// Keeps the tree that this process works in, by its own folder or by
 /// `TERMINAL_CWD`, from being pruned until the process ends.
 pub fn hold_current_worktree() -> io::Result<()> {
     let terminal = std::env::var_os("TERMINAL_CWD").map(PathBuf::from);
     for folder in terminal.into_iter().chain(std::env::current_dir()) {
-        // Never closed, so the lock lasts as long as the process.
-        std::mem::forget(share_worktree(&folder)?);
+        let lock = share_worktree(&folder)?;
+        HELD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(lock);
     }
     Ok(())
 }

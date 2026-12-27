@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -33,16 +34,19 @@ pub fn start_in_worktree(
         && !slash
         && config.is_some_and(|config| config.worktree)
         && std::env::var_os(WORKTREE_ENV).is_none();
-    if let Some(name) = cli.worktree.as_deref().or(by_config.then_some("")) {
-        if !config.is_some_and(is_local) {
-            return Err("--worktree requires a local terminal and a readable config.yaml.".into());
-        }
-        enter(name, command).map_err(|err| format!("cannot start in a worktree: {err}"))?;
+    let name = cli.worktree.as_deref().or(by_config.then_some(""));
+    if name.is_some() && !config.is_some_and(is_local) {
+        return Err("--worktree requires a local terminal and a readable config.yaml.".into());
     }
+    let _entered = name
+        .map(|name| enter(name, command))
+        .transpose()
+        .map_err(|err| format!("cannot start in a worktree: {err}"))?;
     hermes_core::git::hold_current_worktree().map_err(|err| err.to_string())
 }
 
-fn enter(name: &str, command: &mut CliCommand) -> Result<(), String> {
+/// Returns the lock that keeps the tree until the process holds its own.
+fn enter(name: &str, command: &mut CliCommand) -> Result<File, String> {
     let failed = |err: std::io::Error| err.to_string();
     if let CliCommand::Chat(args) = command {
         // `-` is standard input.
@@ -68,20 +72,19 @@ fn enter(name: &str, command: &mut CliCommand) -> Result<(), String> {
             (trees.join(name), note)
         }
     };
-    // Never closed, so the lock lasts as long as the process.
     let held = hermes_core::git::share_worktree(&tree).map_err(failed)?;
     let unheld = format!(
         "{} cannot be kept from /worktree prune{note}",
         tree.display()
     );
-    std::mem::forget(held.ok_or(unheld)?);
+    let held = held.ok_or(unheld)?;
     std::env::set_current_dir(&tree).map_err(failed)?;
     let tree = std::env::current_dir().map_err(failed)?;
     std::env::set_var("TERMINAL_CWD", &tree);
     std::env::set_var(WORKTREE_ENV, &tree);
     eprintln!("Working in the worktree {}{note}", tree.display());
     let _ = ENTERED.set(tree);
-    Ok(())
+    Ok(held)
 }
 
 /// Says on exit where the worktree is, which stays in place.
