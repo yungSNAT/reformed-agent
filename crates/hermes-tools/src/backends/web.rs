@@ -460,7 +460,7 @@ const EXTRACT_TIMEOUT: Duration = Duration::from_secs(30);
 /// running `check` on the first URL and on every redirect target before
 /// connecting to it. Follows the statuses reqwest follows. `client` must not
 /// follow redirects itself. Fails with a timeout once `deadline` passes.
-async fn get_with_checked_redirects<F, Fut>(
+pub(crate) async fn get_with_checked_redirects<F, Fut>(
     client: &Client,
     url: &str,
     deadline: tokio::time::Instant,

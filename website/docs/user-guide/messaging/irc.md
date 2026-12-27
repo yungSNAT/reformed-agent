@@ -120,7 +120,7 @@ Keep `allowed_users` and `allow_all_users` in `config.yaml`. The environment var
 - **Text only.** The bot cannot send or receive files. A file on the gateway's computer is sent as a line with its path.
 - **Markdown** symbols in replies appear as written. An image is sent as its link if the URL ends in an image extension such as `.png` or `.jpg`. Otherwise its Markdown is usually sent as written.
 - **Long replies** arrive slowly. Each line is a separate message, and long lines are split. The bot sends 5 lines at once, then 1 every 2 seconds to avoid the server's flood limits.
-- **No edits.** IRC messages cannot be changed after they are sent. Leave `streaming` off, which is the default, or a reply can arrive as several partial messages.
+- **No edits.** IRC messages cannot be changed after they are sent, so a reply arrives when it is finished, even with `streaming` on.
 
 The bot also posts a short message in the chat when it uses a tool. To turn these messages off, add this to `config.yaml`:
 
