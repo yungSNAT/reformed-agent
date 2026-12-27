@@ -297,7 +297,7 @@ When the agent wants to run a terminal command that needs your approval, such as
 
 **Refuse** is marked first. You can choose **Allow once** only after every row of the prompt has been on the screen, so scroll to the end of a long command. It allows that one call. The same command asks again next time.
 
-- Keys count only after the prompt has been on the screen and you have not typed for half a second. Pasted text and held keys do not answer it
+- Keys count only after the prompt has been on the screen and you have not typed for half a second. Wait half a second again between choosing **Allow once** and `Enter`. Any other key goes back to **Refuse**. Pasted text and held keys do not answer it
 - Several commands wait in a queue and are shown one at a time
 - A command is refused if you do not answer within 5 minutes, if you close the chat or if the window is smaller than 48 columns by 12 rows
 
@@ -307,6 +307,7 @@ Some commands are refused without a prompt:
 - Commands over 3,000 characters, and commands that contain a backslash, a backtick, a tab, a character outside plain ASCII, a blank line, 3 spaces in a row, HTML-like markup or a credential
 - Risky input to a process that is already running
 - Risky commands in a turn that a slash command started, such as `/retry`
+- Risky commands from a sub-agent
 
 The prompt does not ask for passwords. A command that waits for a `sudo` password cannot get one from it.
 

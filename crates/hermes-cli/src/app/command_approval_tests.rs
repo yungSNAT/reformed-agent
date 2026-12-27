@@ -92,7 +92,7 @@ async fn an_allowed_command_runs_once_and_the_next_one_asks_again() {
         return;
     }
     let (approval, backend, mut requests) = asking();
-    let (output, ()) = tokio::join!(approval.run(call(CONFIRM)), async {
+    let (output, ()) = tokio::join!(approval.run(new_session_key(), call(CONFIRM)), async {
         let request = requests.recv().await.unwrap();
         assert_eq!(request.params, call(CONFIRM));
         assert!(backend.ran().is_empty(), "ran before the answer");
@@ -102,7 +102,7 @@ async fn an_allowed_command_runs_once_and_the_next_one_asks_again() {
     assert!(output.contains("ran chmod 777"), "{output}");
     assert_eq!(backend.ran(), [CONFIRM]);
 
-    let (refused, ()) = tokio::join!(approval.run(call(CONFIRM)), async {
+    let (refused, ()) = tokio::join!(approval.run(new_session_key(), call(CONFIRM)), async {
         drop(requests.recv().await.unwrap());
     });
     let refused = error(refused);
@@ -119,8 +119,8 @@ async fn an_answer_reaches_only_its_own_call() {
     }
     let (approval, backend, mut requests) = asking();
     let (first, second, ()) = tokio::join!(
-        approval.run(call(CONFIRM)),
-        approval.run(call(CONFIRM)),
+        approval.run(new_session_key(), call(CONFIRM)),
+        approval.run(new_session_key(), call(CONFIRM)),
         async {
             let first = requests.recv().await.unwrap();
             requests.recv().await.unwrap().allow_once();
@@ -141,7 +141,7 @@ async fn silence_refuses_and_a_late_answer_changes_nothing() {
     }
     let (approval, backend, mut requests) = asking();
     let start = tokio::time::Instant::now();
-    let refused = error(approval.run(call(CONFIRM)).await);
+    let refused = error(approval.run(new_session_key(), call(CONFIRM)).await);
     assert!(refused.contains("did not allow this command"), "{refused}");
     let waited = start.elapsed();
     assert!(
@@ -151,7 +151,7 @@ async fn silence_refuses_and_a_late_answer_changes_nothing() {
 
     let late = requests.recv().await.unwrap();
     assert!(late.is_abandoned());
-    let (next, ()) = tokio::join!(approval.run(call(CONFIRM)), async {
+    let (next, ()) = tokio::join!(approval.run(new_session_key(), call(CONFIRM)), async {
         let next = requests.recv().await.unwrap();
         assert!(!next.is_abandoned());
         late.allow_once();
@@ -170,11 +170,11 @@ async fn a_closed_interface_refuses() {
     }
     let (approval, backend, requests) = asking();
     drop(requests);
-    let refused = error(approval.run(call(CONFIRM)).await);
+    let refused = error(approval.run(new_session_key(), call(CONFIRM)).await);
     assert!(refused.contains("did not allow this command"), "{refused}");
     // The listener left after the call had looked for one.
     approval.ask_through(None);
-    let refused = error(approval.run(call(CONFIRM)).await);
+    let refused = error(approval.run(new_session_key(), call(CONFIRM)).await);
     assert!(refused.contains("did not allow this command"), "{refused}");
     assert!(backend.ran().is_empty());
 }
@@ -194,7 +194,7 @@ async fn what_the_engine_denies_or_cannot_show_is_refused_unasked() {
         ("chmod 777 no\\such", "cannot be shown to the user"),
         ("chmod 777 café", "cannot be shown to the user"),
     ] {
-        let refused = error(approval.run(call(command)).await);
+        let refused = error(approval.run(new_session_key(), call(command)).await);
         assert!(refused.contains(reason), "{command}: {refused}");
         assert_eq!(
             requests.try_recv().err(),
@@ -204,9 +204,56 @@ async fn what_the_engine_denies_or_cannot_show_is_refused_unasked() {
     }
     assert!(backend.ran().is_empty());
 
-    assert!(approval.run(call("echo hello")).await.is_ok());
+    assert!(approval
+        .run(new_session_key(), call("echo hello"))
+        .await
+        .is_ok());
     assert_eq!(requests.try_recv().err(), Some(TryRecvError::Empty));
     assert_eq!(backend.ran(), ["echo hello"]);
+}
+
+#[tokio::test]
+async fn a_call_that_is_dropped_whilst_it_waits_leaves_nothing_pending() {
+    if !crate::isolated_test_profile::enter(
+        "app::command_approval::tests::a_call_that_is_dropped_whilst_it_waits_leaves_nothing_pending",
+    ) {
+        return;
+    }
+    let (approval, backend, mut requests) = asking();
+    let key = new_session_key();
+    let pending = || hermes_tools::gateway_approval::pending_request_id(&key, USER);
+    let mut waiting = Box::pin(approval.run(key.clone(), call(CONFIRM)));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("ran without an answer"),
+        request = requests.recv() => assert!(request.is_some()),
+    }
+    assert!(pending().is_ok());
+    drop(waiting);
+    assert_eq!(pending(), Err(Resolution::NothingPending));
+    assert!(backend.ran().is_empty());
+}
+
+#[test]
+fn the_folder_is_the_one_the_tool_uses() {
+    let (approval, _backend, _requests) = asking();
+    let remote = "the default folder of a terminal that is not on this computer";
+    assert_eq!(approval.folder(&json!({"workdir": "/srv"})), "/srv");
+    assert_eq!(approval.folder(&json!({"workdir": ["/srv"]})), remote);
+
+    let config = hermes_config::GatewayConfig::default();
+    let local = CommandApproval::new(crate::terminal_backend::build_terminal_backend(&config));
+    let here = std::env::current_dir().unwrap().display().to_string();
+    assert_eq!(local.folder(&json!({})), here);
+}
+
+#[test]
+fn a_sub_agent_does_not_ask() {
+    use hermes_core::traits::with_tool_call_delegate_depth;
+    let (approval, _backend, _requests) = asking();
+    assert!(approval.asks());
+    assert!(with_tool_call_delegate_depth(0, || approval.asks()));
+    assert!(!with_tool_call_delegate_depth(1, || approval.asks()));
 }
 
 /// Runs `CONFIRM` through the bridged terminal, as a turn does.
