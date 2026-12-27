@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Tool registry, toolsets, and tool implementations for Hermes Agent"
+autotests = false
 
 [dependencies]
 hermes-core = { workspace = true }
@@ -58,6 +59,49 @@ wiremock = "0.6"
 
 [features]
 coverage-gen = []
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "agent_cloud_rule"
+
+[[test]]
+name = "b4_2_authority_adversarial_corpus"
+
+[[test]]
+name = "file_staleness"
+
+[[test]]
+name = "file_staleness_agent"
+
+[[test]]
+name = "file_staleness_off"
+
+[[test]]
+name = "file_state_backend"
+
+[[test]]
+name = "memory_write_barrier_and_freshness"
+
+[[test]]
+name = "terminal_invalid_timeout_env"
+
+[[test]]
+name = "tool_guard_config_write"
+
+[[test]]
+name = "tool_guard_patch"
+
+[[test]]
+name = "tool_policy_layers"
+
+[[test]]
+name = "v1_1b_authority_and_windows_floor"
+
+[[test]]
+name = "v1_1b_authority_coverage"
 
 [lints]
 workspace = true
