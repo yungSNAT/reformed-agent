@@ -976,6 +976,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_prefixed_model() {
         verbose: false,
         config_dir: None,
         profile: None,
+        worktree: None,
         model: None,
         provider: Some("nous".to_string()),
         oneshot: None,
@@ -1002,6 +1003,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_bare_model() {
         verbose: false,
         config_dir: None,
         profile: None,
+        worktree: None,
         model: None,
         provider: Some("anthropic".to_string()),
         oneshot: None,
@@ -2695,9 +2697,15 @@ fn test_is_transient_retryable_error_detects_timeout_and_rate_limit() {
 #[test]
 fn test_auth_error_requires_nous_login_detects_missing_login_shape() {
     let err = AgentError::AuthFailed(
-        "Hermes is not logged into Nous Portal. Run `hermes portal`.".to_string(),
+        "Hermes is not logged into Nous Portal. Run `reformed portal`.".to_string(),
     );
     assert!(App::auth_error_requires_nous_login(&err));
+    assert!(App::auth_error_requires_nous_login(
+        &AgentError::AuthFailed("Re-run `reformed portal`.".to_string()),
+    ));
+    assert!(App::auth_error_requires_nous_login(
+        &AgentError::AuthFailed("Please run `hermes portal` to reconnect.".to_string()),
+    ));
     let legacy = AgentError::AuthFailed(
         "Stored Nous auth state is invalid; re-run `hermes auth nous`.".to_string(),
     );

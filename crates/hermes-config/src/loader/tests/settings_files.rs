@@ -324,6 +324,7 @@ fn every_setting() -> GatewayConfig {
         prompt: PromptConfig {
             profile: PromptProfile::Minimal,
         },
+        worktree: true,
         prompt_caching: PromptCachingConfig {
             cache_ttl: PromptCacheTtl::OneHour,
             keep_alive: PromptCacheKeepAliveConfig {

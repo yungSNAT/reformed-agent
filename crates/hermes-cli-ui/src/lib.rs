@@ -44,6 +44,7 @@ const COMMAND_CATALOG_SECTIONS: &[CommandCatalogSection] = &[
             "/snapshot",
             "/rollback",
             "/diff",
+            "/worktree",
             "/queue",
             "/background",
             "/save",

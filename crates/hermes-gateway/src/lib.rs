@@ -37,6 +37,7 @@ pub mod session;
 pub mod session_control;
 pub mod sticker_cache;
 pub mod stream;
+mod telegram_markdown;
 pub mod tool_backends;
 pub mod voice;
 pub mod voice_mixer;

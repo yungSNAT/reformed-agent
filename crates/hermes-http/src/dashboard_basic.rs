@@ -431,3 +431,7 @@ mod config_tests;
 #[cfg(test)]
 #[path = "dashboard_basic/http_tests.rs"]
 mod http_tests;
+
+#[cfg(test)]
+#[path = "dashboard_basic/login_throttle_tests.rs"]
+mod login_throttle_tests;

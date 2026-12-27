@@ -6,7 +6,10 @@
 //! Environment:
 //! - `HERMES_HTTP_API_KEY` — if set, require `Authorization: Bearer <key>` for all routes except `/health`, and `/metrics` unless `HERMES_HTTP_METRICS_REQUIRE_AUTH=1`.
 //! - `HERMES_HTTP_ALLOWED_IPS` — comma-separated client IPs (e.g. `127.0.0.1,::1`). When set, only these IPs may access routes other than `/health` (metrics follow the same rule unless exempt below). Entries are single addresses: CIDR ranges and zone ids are unsupported, and each invalid entry is ignored with a warning. A value with no valid IP denies every client. An IPv4-mapped address (`::ffff:127.0.0.1`) and its IPv4 form match each other.
-//! - `HERMES_HTTP_RATE_LIMIT_PER_MINUTE` — max requests per client per rolling 60s window (0 = disabled). A client is the TCP peer's IPv4 address or IPv6 /64; forwarded headers are ignored, so all clients behind a reverse proxy share one budget. When 16,384 clients are tracked, further new clients are admitted untracked until entries expire.
+//! - `HERMES_HTTP_RATE_LIMIT_PER_MINUTE` — max requests per client per rolling 60s window (0 = disabled). A client is the TCP peer's IPv4 address or IPv6 /64; forwarded headers are ignored, so all clients behind a reverse proxy share one budget. Each WebSocket frame spends from it too, keep-alive pings included; once it is gone, text and binary frames are refused and pings are read at most once a second per connection. When 16,384 clients are tracked, further new clients are admitted untracked until entries expire.
+//! - `HERMES_HTTP_ALLOW_UNAUTHENTICATED` — set to `1` to serve requests when neither an API key nor a dashboard sign-in is configured. Otherwise every route except `/health` and `/metrics` answers 503. In this mode a browser page on another origin is refused, and `Host` must be an IP address, `localhost` or the host of an allowed origin.
+//! - `HERMES_HTTP_ALLOWED_ORIGINS` — comma-separated exact origins (e.g. `https://app.example.com`) that may call the API from a browser and open WebSockets. When set, a page the server itself hosts must be listed too. Set it to the public origin when a reverse proxy rewrites `Host`; otherwise the page's `Origin` does not match and its WebSockets are refused. `*` is not accepted, and each invalid entry is ignored with a warning.
+//! - `HERMES_HTTP_WORKSPACE_ROOT` — folder that the `cwd` of workspace RPC methods must stay within (default: the folder the server was started in). If that folder is the root of a file system, such as `/` under many service managers, those methods are refused until this is set.
 //! - `HERMES_HTTP_METRICS_REQUIRE_AUTH` — set to `1` to protect `/metrics` with the same Bearer rules.
 //!
 //! Policy admin routes (`/v1/policy/*`):
@@ -30,6 +33,9 @@ use axum::response::IntoResponse;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
+use crate::browser_origin::{
+    open_request_allowed, origin_allowed, parse_allowed_origins_env_value,
+};
 use crate::dashboard_basic;
 use crate::dashboard_oidc::{self, DashboardAuthConfig};
 
@@ -40,6 +46,10 @@ pub struct HttpSecurity {
     pub rate_limit_per_minute: u32,
     /// When `Some`, client IP must be in this set (not applied to `/health`); empty denies all.
     pub allowed_ips: Option<Vec<IpAddr>>,
+    /// Explicit cross-origin CORS and WebSocket `Origin` allowlist (lowercased exact origins).
+    pub allowed_origins: Vec<String>,
+    /// Explicit opt-in (`HERMES_HTTP_ALLOW_UNAUTHENTICATED=1`) to run without any auth configured.
+    pub allow_unauthenticated: bool,
     pub dashboard_auth: DashboardAuthConfig,
 }
 
@@ -165,14 +175,28 @@ impl HttpSecurity {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let allowed_ips = parse_allowed_ips_from_env();
+        let allowed_origins = parse_allowed_origins_env_value(
+            std::env::var("HERMES_HTTP_ALLOWED_ORIGINS").ok().as_deref(),
+        );
+        let allow_unauthenticated = std::env::var("HERMES_HTTP_ALLOW_UNAUTHENTICATED")
+            .ok()
+            .as_deref()
+            == Some("1");
         let dashboard_auth = DashboardAuthConfig::from_env();
         Self {
             api_key,
             metrics_require_auth,
             rate_limit_per_minute,
             allowed_ips,
+            allowed_origins,
+            allow_unauthenticated,
             dashboard_auth,
         }
+    }
+
+    /// Whether callers have to sign in or send a key.
+    fn auth_configured(&self) -> bool {
+        self.api_key.is_some() || self.dashboard_auth.interactive_enabled()
     }
 }
 
@@ -322,8 +346,8 @@ fn prune_expired_buckets(buckets: &mut HashMap<String, Vec<Instant>>, now: Insta
 }
 
 /// Rate-limit key: the IPv4 address, or the IPv6 /64 so one host cannot rotate addresses.
-fn client_key(req: &Request<Body>) -> String {
-    match client_ip(req) {
+pub(crate) fn client_key_from_ip(ip: Option<IpAddr>) -> String {
+    match ip.map(|addr| addr.to_canonical()) {
         Some(IpAddr::V6(ip)) => format!(
             "{}/64",
             Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64))
@@ -331,6 +355,10 @@ fn client_key(req: &Request<Body>) -> String {
         Some(ip) => ip.to_string(),
         None => "unknown".to_string(),
     }
+}
+
+fn client_key(req: &Request<Body>) -> String {
+    client_key_from_ip(client_ip(req))
 }
 
 /// Socket peer address, with IPv4-mapped IPv6 converted to IPv4.
@@ -380,6 +408,16 @@ pub async fn request_guard(
     if let Some((status, reason)) = request_auth_rejection(&security, path, req.headers()) {
         hermes_telemetry::record_http_reject();
         return (status, reason).into_response();
+    }
+
+    let origin_ok = if security.auth_configured() {
+        !path.starts_with("/v1/ws/") || origin_allowed(req.headers(), &security.allowed_origins)
+    } else {
+        open_request_allowed(req.headers(), &security.allowed_origins)
+    };
+    if !origin_ok {
+        hermes_telemetry::record_http_reject();
+        return (StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
     }
 
     let ck = client_key(&req);
@@ -441,6 +479,12 @@ fn request_auth_rejection(
             "missing or invalid Authorization: Bearer token".to_string(),
         ));
     }
+    if !security.auth_configured() && !security.allow_unauthenticated {
+        return Some((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "hermes-http authentication is not configured; set HERMES_HTTP_API_KEY, enable dashboard auth, or set HERMES_HTTP_ALLOW_UNAUTHENTICATED=1".to_string(),
+        ));
+    }
     None
 }
 
@@ -495,6 +539,8 @@ mod tests {
             metrics_require_auth: false,
             rate_limit_per_minute: 0,
             allowed_ips: None,
+            allowed_origins: Vec::new(),
+            allow_unauthenticated: false,
             dashboard_auth: DashboardAuthConfig {
                 mode: DashboardAuthMode::Oidc,
                 oidc: None,
@@ -524,6 +570,8 @@ mod tests {
             metrics_require_auth: false,
             rate_limit_per_minute: 0,
             allowed_ips: None,
+            allowed_origins: Vec::new(),
+            allow_unauthenticated: false,
             dashboard_auth: DashboardAuthConfig {
                 mode: DashboardAuthMode::Bearer,
                 oidc: None,

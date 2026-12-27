@@ -11,8 +11,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -28,6 +29,7 @@ use hermes_tools::approval::{self, ApprovalChoice, GatewayApprovalRequest};
 use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::commands::all_commands;
 use crate::format::to_telegram_markdown_v2;
+use crate::telegram_markdown::escape_markdown;
 
 /// Maximum message length for Telegram (4096 characters).
 const MAX_MESSAGE_LENGTH: usize = 4096;
@@ -56,6 +58,9 @@ const TELEGRAM_MAX_DOCUMENT_SIZE_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Maximum supported Telegram video size for processing (20 MB).
 const TELEGRAM_MAX_VIDEO_SIZE_BYTES: u64 = TELEGRAM_MAX_DOCUMENT_SIZE_BYTES;
+
+/// Later messages wait for a file download, so one that stalls is given up.
+const TELEGRAM_FILE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Supported document extensions for Telegram document processing.
 const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &[
@@ -846,9 +851,15 @@ type ApprovalCard = (String, String, i64);
 pub struct TelegramAdapter {
     base: BasePlatformAdapter,
     config: TelegramConfig,
+    /// The bot's name as Telegram reports it, asked for before the first poll.
+    learned_bot_username: OnceLock<String>,
     client: Client,
     /// Base URL for Telegram Bot API calls.
     api_base: String,
+    /// Where files that users send are kept.
+    media_cache_dir: PathBuf,
+    /// Shared media cache reused across downloaded attachments.
+    media_cache: Mutex<Option<(PathBuf, Arc<crate::media::MediaCache>)>>,
     /// Current offset for long polling (tracks last processed update).
     poll_offset: AtomicI64,
     /// Notify handle to signal the polling loop to stop.
@@ -1172,6 +1183,7 @@ mod telegram_cov_tests {
         let mut cfg = base_cfg();
         cfg.reactions = true;
         cfg.rich_messages = true;
+        cfg.bot_username = Some("fixture_bot".into());
         let adapter = mk_adapter(cfg, server.uri());
 
         // image_approval.rs: invalid reaction message_id & non-approval callback

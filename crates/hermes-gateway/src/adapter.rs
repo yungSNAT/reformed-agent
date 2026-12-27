@@ -37,10 +37,6 @@ pub struct AdapterProxyConfig {
     pub socks_proxy: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// BasePlatformAdapter
-// ---------------------------------------------------------------------------
-
 /// Common configuration and helpers shared by all platform adapters.
 ///
 /// Concrete adapter implementations should embed this struct and delegate

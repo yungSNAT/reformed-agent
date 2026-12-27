@@ -1,6 +1,22 @@
 {
   "items": [
     {
+      "id": "gateway-chat-questions",
+      "status": "pending_review",
+      "workstream": "WS3",
+      "summary": "Ask questions in chat replies and keep the clarify tool available on standard input.",
+      "owner": "yungSNAT",
+      "ticket": 1624,
+      "last_reviewed": "2026-12-27",
+      "review_date": "2027-03-27",
+      "rationale": "The upstream gateway can present a question through a chat adapter. In Reformed Agent, the agent asks in its reply and the user answers in the next message. The command line still accepts answers on standard input.",
+      "path_prefixes": [
+        "gateway/platforms/base.py",
+        "crates/hermes-cli/src/main/gateway_command.rs",
+        "crates/hermes-cli/src/runtime_tool_wiring.rs"
+      ]
+    },
+    {
       "id": "gateway-adapter-same-origin-redirects",
       "status": "pending_review",
       "workstream": "WS3",

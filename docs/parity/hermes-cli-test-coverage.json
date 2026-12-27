@@ -312,7 +312,7 @@
         "test_chat_skills_flag",
         "repin_v0_23_2"
       ],
-      "rationale": "Rust `Cli` in `crates/hermes-cli/src/cli.rs` has no top-level `-s`/`--skills`, `-c` (continue), or `-w`/`--worktree` flags (`--skill` exists only on cron/job subcommands and `--skills` on webhook args).",
+      "rationale": "Rust `Cli` in `crates/hermes-cli/src/cli.rs` has no top-level `-s`/`--skills` or `-c` (continue) flags (`--skill` exists only on cron/job subcommands and `--skills` on webhook args).",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",

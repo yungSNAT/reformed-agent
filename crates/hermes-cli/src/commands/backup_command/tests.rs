@@ -394,6 +394,14 @@ fn restore_refuses_links_in_the_home_or_the_snapshot() {
 }
 
 #[test]
+fn a_pid_lookup_error_blocks_restore_even_without_a_gateway_lock() {
+    assert!(pid_blocks_restore(Err(
+        io::ErrorKind::PermissionDenied.into()
+    )));
+    assert!(!pid_blocks_restore(Err(io::ErrorKind::NotFound.into())));
+}
+
+#[test]
 fn restore_refuses_whilst_a_gateway_owns_the_home() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();
@@ -427,7 +435,7 @@ fn restore_refuses_whilst_a_gateway_owns_the_home() {
 
     // Off Unix `hermes gateway stop` cannot tell a live gateway from a stale pid file and
     // deletes the file, so the user is sent to end the process instead.
-    assert!(gateway_refusal(true).contains("`hermes gateway stop`"));
+    assert!(gateway_refusal(true).contains("`reformed gateway stop`"));
     let other = gateway_refusal(false);
     assert!(
         !other.contains("gateway stop") && other.contains("end the gateway process"),

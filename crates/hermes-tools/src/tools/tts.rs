@@ -19,10 +19,6 @@ use std::{
 
 use crate::credential_guard::{is_link_target_write_denied, CredentialGuard};
 
-// ---------------------------------------------------------------------------
-// TtsBackend trait
-// ---------------------------------------------------------------------------
-
 /// Backend for text-to-speech operations.
 #[async_trait]
 pub trait TtsBackend: Send + Sync {
@@ -36,10 +32,6 @@ pub trait TtsBackend: Send + Sync {
         speed: Option<f64>,
     ) -> Result<String, ToolError>;
 }
-
-// ---------------------------------------------------------------------------
-// TextToSpeechHandler
-// ---------------------------------------------------------------------------
 
 /// Tool for converting text to speech using various TTS providers.
 pub struct TextToSpeechHandler {

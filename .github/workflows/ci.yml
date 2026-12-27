@@ -21,8 +21,9 @@ concurrency:
 
 jobs:
   # Classifies changed paths so docs/YAML-only pull requests fast-pass without
-  # compiling the workspace. Pushes, manual runs and diff errors fail open.
+  # compiling the workspace. Other events run the full suite directly.
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -181,7 +182,7 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
@@ -350,7 +351,7 @@ jobs:
           shared-key: test
           save-if: "false"
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
@@ -364,27 +365,25 @@ jobs:
   # clippy and legacy-cli in parallel.
   test:
     needs: [changes, test-core, clippy, legacy-cli]
-    if: always() && needs.changes.result != 'skipped'
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check required test jobs
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          FAST_PASS: ${{ needs.changes.result == 'success' && needs.changes.outputs.fast_pass == 'success' }}
-          TEST_CORE: ${{ needs.test-core.result }}
+          CLASSIFIER: ${{ needs.changes.result }}
+          FAST_PASS: ${{ needs.changes.outputs.fast_pass == 'success' }}
+          RESULTS: ${{ needs.test-core.result }} ${{ needs.clippy.result }} ${{ needs.legacy-cli.result }}
         run: |
-          echo "Job results: ${RESULTS}"
-          case " ${RESULTS} " in
-            *" failure "*|*" cancelled "*) exit 1 ;;
-          esac
-          if [[ $TEST_CORE == skipped && $FAST_PASS == true ]]; then
-            exit 0
+          echo "Classifier: $CLASSIFIER. Test core, Clippy and CLI: $RESULTS"
+          expected=success
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            [[ $CLASSIFIER == success ]] || exit 1
+            if [[ $FAST_PASS == true ]]; then expected=skipped; fi
+          else
+            [[ $CLASSIFIER == skipped ]] || exit 1
           fi
-          if [ "${TEST_CORE}" != "success" ]; then
-            echo "::error::test-core did not succeed (${TEST_CORE})."
-            exit 1
-          fi
+          [[ $RESULTS == "$expected $expected $expected" ]]
 
   ui-tui:
     needs: [changes]

@@ -254,6 +254,47 @@ fn xml_tag_extracts_and_handles_missing() {
 }
 
 #[test]
+fn xml_tag_reads_cdata_and_ignores_tags_inside_it() {
+    let tag = WeComCallbackAdapter::xml_tag;
+    let xml = "<xml><From><![CDATA[alice]]></From><Content>\n<![CDATA[a < b </Content> <ChatId>x</ChatId>]]></Content><ChatId>real</ChatId></xml>";
+    assert_eq!(tag(xml, "From").as_deref(), Some("alice"));
+    assert_eq!(
+        tag(xml, "Content").as_deref(),
+        Some("a < b </Content> <ChatId>x</ChatId>")
+    );
+    assert_eq!(tag(xml, "ChatId").as_deref(), Some("real"));
+    assert_eq!(tag("<A><![CDATA[]]></A>", "A").as_deref(), Some(""));
+    assert_eq!(
+        tag("<A>\n<![CDATA[keep ]]>\n</A>", "A").as_deref(),
+        Some("keep ")
+    );
+    assert_eq!(
+        tag("<A><![CDATA[a]]]]><![CDATA[>b]]></A>", "A").as_deref(),
+        Some("a]]>b")
+    );
+    assert_eq!(
+        tag("<A><![CDATA[a]]> <![CDATA[b]]></A>", "A").as_deref(),
+        Some("a b")
+    );
+    assert_eq!(
+        tag("<A>foo <![CDATA[</A>]]> bar</A>", "A").as_deref(),
+        Some("foo </A> bar")
+    );
+    assert_eq!(
+        tag("<A>foo <![CDATA[</A>]]>  </A>", "A").as_deref(),
+        Some("foo </A>  ")
+    );
+    assert_eq!(tag("<A>   </A>", "A").as_deref(), Some("   "));
+    assert_eq!(tag("<A><![CDATA[a]]> < </A>", "A").as_deref(), Some("a < "));
+    assert_eq!(tag("<A>a < b</A>", "A").as_deref(), Some("a < b"));
+    assert_eq!(tag("<A>  plain  </A>", "A").as_deref(), Some("  plain  "));
+    assert_eq!(tag("<A><![CDATA[a]]></B>", "A"), None);
+    assert_eq!(tag("<A><![CDATA[a]]>", "A"), None);
+    assert_eq!(tag("<A><![CDATA[open</A>", "A"), None);
+    assert_eq!(tag("<![CDATA[open<A>x</A>", "A"), None);
+}
+
+#[test]
 fn pkcs7_unpad_validates_padding() {
     let e = err_text(WeComCallbackAdapter::pkcs7_unpad(&[]));
     assert!(e.contains("empty decrypted payload"), "{e}");
