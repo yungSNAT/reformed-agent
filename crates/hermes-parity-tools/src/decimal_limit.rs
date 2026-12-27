@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Parse decimal limits with the Python integer grammar used by the reporting CLIs.
 
 #[derive(Clone, Debug)]

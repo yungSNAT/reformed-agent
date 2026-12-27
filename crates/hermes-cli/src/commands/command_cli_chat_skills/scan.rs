@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! What `skills audit` and `skills quality` read, and how they judge it.
 //!
 //! Neither command follows a link inside a skill folder or reads more than

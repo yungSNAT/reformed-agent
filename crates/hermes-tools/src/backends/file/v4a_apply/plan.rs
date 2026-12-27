@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Plan validation and topological commit ordering for local V4A patches.
 
 use std::collections::{BTreeMap, BTreeSet};

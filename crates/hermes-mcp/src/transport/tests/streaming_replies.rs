@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn legacy_retry_failure_keeps_early_notifications_available() {
     use tokio::io::AsyncWriteExt;

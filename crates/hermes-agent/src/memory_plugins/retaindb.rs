@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! RetainDB memory provider — cloud long-term memory API.
 //!
 //! Mirrors Python `plugins/memory/retaindb/__init__.py` (core memory + ingest).
@@ -703,7 +706,10 @@ fn flush_retaindb_queue_row(st: &RetainState, row_id: i64, payload: Value) -> Re
 }
 
 fn drain_retaindb_queue_async(st: RetainState) {
-    std::thread::spawn(move || drain_retaindb_queue(&st));
+    let _worker = std::thread::spawn(move || drain_retaindb_queue(&st));
+    // Test processes can exit and remove the queue before the worker finishes.
+    #[cfg(test)]
+    _worker.join().expect("RetainDB queue drain panicked");
 }
 
 fn drain_retaindb_queue(st: &RetainState) {
@@ -1505,7 +1511,7 @@ mod tests {
     }
 
     #[test]
-    fn retaindb_durable_queue_flush_deletes_successful_rows() {
+    fn retaindb_startup_drain_deletes_successful_rows() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (base, rx) = retain_server(vec![(200, "application/json", r#"{"ok":true}"#)]);
         let st = state_for(base, tmp.path().join("retaindb_queue.db"));
@@ -1514,9 +1520,9 @@ mod tests {
             "user_id": "user-1",
             "messages": [{"role":"user","content":"hi"}],
         });
-        let row_id = enqueue_retaindb_turn(&st.queue_db_path, &payload).expect("row");
+        enqueue_retaindb_turn(&st.queue_db_path, &payload).expect("row");
 
-        flush_retaindb_queue_row(&st, row_id, payload).expect("flush");
+        drain_retaindb_queue_async(st.clone());
 
         let req = rx.recv_timeout(StdDuration::from_secs(2)).expect("request");
         assert!(req.starts_with("POST /v1/memory/ingest/session HTTP/1.1"));

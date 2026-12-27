@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded script reads: device, cloud and SQLite paths refused unopened, a size cap, a time
 //! limit and binary detection.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { atom } from 'nanostores'
 import { useSyncExternalStore } from 'react'
 

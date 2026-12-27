@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Kanban tools: the structured surface a dispatched worker uses for its own
 //! task, and an opted-in orchestrator session uses to route work.
 //!
@@ -362,11 +365,12 @@ pub fn check_cli_verb(action: &str) -> Result<(), String> {
 }
 
 fn check_cli_verb_with(action: &str, in_worker_tree: bool) -> Result<(), String> {
-    const WORKER_TREE_VERBS: [&str; 9] = [
+    const WORKER_TREE_VERBS: [&str; 10] = [
         "status",
         "show",
         "boards",
         "list",
+        "view",
         "attachments",
         "help",
         "done",

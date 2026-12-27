@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 const CHILD: &str = "REFORMED_OPENVIKING_RECALL_PARITY_TEST";

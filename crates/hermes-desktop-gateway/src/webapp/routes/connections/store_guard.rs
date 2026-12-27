@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! FD-pinned, bounded, owner-checked I/O for `gateway-connections.json`.
 
 use std::fs::{File, OpenOptions, Permissions};

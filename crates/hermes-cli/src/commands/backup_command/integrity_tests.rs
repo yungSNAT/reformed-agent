@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tests for snapshot manifest size, SHA-256 digest and SQLite header integrity checks.
 
 use std::collections::VecDeque;

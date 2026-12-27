@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Diagnose an OAuth-gated remote MCP server's connection state.
 
 Decides which recovery branch you're in WITHOUT mutating disk by default:

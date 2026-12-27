@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """CLI commands for Honcho integration management.
 
 Handles: hermes honcho setup | status | sessions | map | peer

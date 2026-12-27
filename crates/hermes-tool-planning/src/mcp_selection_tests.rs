@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tests and synthetic payload measurements for lossless MCP tool selection.
 
 use std::collections::HashMap;

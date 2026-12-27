@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::redirect_test_helpers::{mount_redirect, send_completion};
 use super::*;
 use crate::providers_extra::{KimiProvider, MiniMaxProvider, NousProvider, QwenProvider};

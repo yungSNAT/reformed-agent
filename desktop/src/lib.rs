@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Reformed Agent Desktop (Tauri v2 shell) library modules and pre-window bootstrap.
 
 pub mod attach;

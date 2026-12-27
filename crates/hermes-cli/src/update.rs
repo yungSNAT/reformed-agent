@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Release version check against GitHub, and `update --apply`, which installs the
 //! newest release over this binary after the checks `scripts/install.sh` makes.
 

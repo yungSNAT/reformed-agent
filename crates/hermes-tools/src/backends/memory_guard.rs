@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Write-barrier scanning for persistent memory entries (`MEMORY.md` and `USER.md`).
 //!
 //! Blocks invisible Unicode characters, prompt-injection or exfiltration payloads,

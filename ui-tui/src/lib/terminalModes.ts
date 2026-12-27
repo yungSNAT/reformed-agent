@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { writeSync } from 'node:fs'
 
 export const TERMINAL_MODE_RESET =

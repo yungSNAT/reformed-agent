@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::retry::{
     compute_retry_delay, exponential_backoff, is_retryable_graph_status,
     is_retryable_transport_error, is_token_fresh, parse_retry_after_header, sleep_if_nonzero,

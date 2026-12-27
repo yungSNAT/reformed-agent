@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A private launch (`serve_private`): the gateway as one local client's child. The client's
 //! dial with the token may select the canonical wire, a legacy dial still works, refusals happen
 //! before the one socket is taken, a second socket is refused whilst the first is open, and the

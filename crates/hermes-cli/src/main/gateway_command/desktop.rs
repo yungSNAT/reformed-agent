@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
 /// detached `gateway run` when none answers, and exit with upstream's code for it.
 fn run_gateway_ensure(timeout: &str) -> ExitCode {

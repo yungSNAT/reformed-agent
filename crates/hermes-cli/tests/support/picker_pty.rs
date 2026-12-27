@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{read_until, start_command_in_pty, terminal_flags};
 use hermes_cli::{curses_checklist, curses_select, curses_select_embedded};
 use std::collections::HashSet;

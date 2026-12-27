@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real image generation backends.
 //!
 //! Supports:
@@ -533,7 +536,7 @@ impl OpenAICodexImageGenConfig {
         }
         if cfg.access_token.as_deref().is_none_or(str::is_empty) {
             return Err(ToolError::ExecutionFailed(
-                "OpenAI Codex image generation requires Codex OAuth credentials. Run `hermes auth codex` or set HERMES_OPENAI_CODEX_API_KEY.".into(),
+                "OpenAI Codex image generation requires Codex OAuth credentials. Run `reformed auth login openai-codex` or set HERMES_OPENAI_CODEX_API_KEY.".into(),
             ));
         }
         Ok(cfg)

@@ -216,7 +216,7 @@ Then type `/disk`, `/deploy` or `/recent`.
 
 - Write each name in lower case with underscores. `/my-task` and `/my_task` both find `my_task`.
 - `exec` runs the command with `sh` and prints its output. It ignores extra words and stops after 30 seconds unless you set `timeout_secs`.
-- `alias` runs the target in the command line, with any extra words added to the end. In chats it replies with text about the target and does not run it, so use `exec` there.
+- `alias` runs the target, with any extra words added to the end.
 - Avoid the names of built-in commands. A quick command replaces most built-in commands of the same name, but the interactive screen handles `/quit`, `/exit`, `/ask`, `/question`, `/timestamps`, `/ts`, `/toolcards export` and commands that open a picker first.
 - In chats, leave out the bot name. `/disk@MyBot` does not find the quick command `disk`.
 
@@ -224,7 +224,7 @@ A plain string is not a valid quick command. Put a long prompt that you reuse in
 
 ### Custom model aliases
 
-There is no separate setting for model aliases. In the command line, use a quick command that points at `/model`:
+There is no separate setting for model aliases. Use a quick command that points at `/model`:
 
 ```yaml
 quick_commands:

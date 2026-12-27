@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use std::collections::HashMap;
 
@@ -256,10 +259,22 @@ fn defaults_disable_export_and_debug_output_redacts_credentials() {
         .expect("valid Langfuse config")
         .expect("configured");
     let debug = format!("{cfg:?}");
-    assert!(debug.contains("pk-lf-..."), "{debug}");
     assert!(debug.contains("<redacted>"), "{debug}");
+    assert!(!debug.contains("pk-lf-"), "{debug}");
+    assert!(!debug.contains("sk-lf-"), "{debug}");
     assert!(!debug.contains("fixture-public"));
     assert!(!debug.contains("fixture-secret"));
     cfg.public_key.clear();
     assert!(format!("{cfg:?}").contains("<empty>"));
+
+    let short_env = map_env(&[
+        ("HERMES_LANGFUSE_PUBLIC_KEY", "short-pub"),
+        ("HERMES_LANGFUSE_SECRET_KEY", "short-sec"),
+    ]);
+    let err = resolve_langfuse_trace_config(|name| short_env.get(name).cloned())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("<redacted>"), "{err}");
+    assert!(!err.contains("short-pub"), "{err}");
+    assert!(!err.contains("short-sec"), "{err}");
 }

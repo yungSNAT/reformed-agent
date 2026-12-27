@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Turns on a `kimi` alias with a `kimi:` fallback after a key is saved for another alias. Its own
 //! test binary: start-up sets `KIMI_BASE_URL` and the `KIMI_*` keys for the whole process, and
 //! its one test runs its cases in turn.

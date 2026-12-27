@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Generate the gateway platform and memory plugin feature matrix.
 
 use std::fmt::Write as _;

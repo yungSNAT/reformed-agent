@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Agent-facing RTK raw trace controls.
 //!
 //! The TUI already exposes `/raw ...`; this tool provides the same RTK

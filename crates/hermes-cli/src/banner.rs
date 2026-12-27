@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub const REFORMED_CROSS_WIDTH: u16 = 29;
 pub const REFORMED_CROSS_HEIGHT: u16 = 17;
 // Composed and validated with ApollinaireASCII.

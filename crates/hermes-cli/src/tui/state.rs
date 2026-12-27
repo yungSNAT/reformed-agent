@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // ---------------------------------------------------------------------------
 // TuiState — holds the mutable state of the TUI between frames
 // ---------------------------------------------------------------------------

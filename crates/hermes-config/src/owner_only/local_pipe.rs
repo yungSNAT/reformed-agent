@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local Windows control channel for a single desktop profile.
 //! Only the same user in the same logon, elevation and integrity context can attach.
 use std::io;

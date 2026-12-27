@@ -331,6 +331,13 @@
       "ticket": 305
     },
     {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
       "classification": "functional",
       "owner": "sheawinkler",
       "path": "plugins/browser",
@@ -1095,6 +1102,13 @@
     },
     {
       "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/discord/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
       "owner": "sheawinkler",
       "path": "plugins/platforms/discord/adapter.py",
       "rationale": "The remaining shared diff is whitespace-only and does not change Discord adapter behavior; runtime message filtering remains covered by Discord gateway tests.",
@@ -1106,6 +1120,13 @@
       "path": "plugins/platforms/discord/voice_mixer.py",
       "ticket": 3524,
       "rationale": "Compared b51fbc73 with a6d60eda: upstream inherited discord.AudioSource, dropped unused name/is_speech slots and resolved ffmpeg via resolve_ffmpeg_executable without changing mixing math. crates/hermes-gateway/src/voice_mixer.rs matches the 48 kHz stereo s16le 20 ms frame geometry, padding, fade-in, ducking, duck-release ramp and clamping/truncation towards zero, and provides synth_ambient_pcm (11 unit tests); Python decode_to_pcm and discord.AudioSource glue stay outside the dependency-free Rust mixer."
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/google_chat/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
     },
     {
       "classification": "intentional_divergence",
@@ -1137,10 +1158,24 @@
     },
     {
       "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/irc/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
       "owner": "sheawinkler",
       "path": "plugins/platforms/irc/adapter.py",
       "rationale": "The shared diff is behavior-equivalent tuple membership in IRC boolean and numeric-code guards; standalone send behavior remains covered by IRC adapter tests.",
       "ticket": 304
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/line/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
     },
     {
       "classification": "intentional_divergence",
@@ -1178,6 +1213,13 @@
       "ticket": 25
     },
     {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/simplex/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
+    },
+    {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "plugins/platforms/simplex/adapter.py",
@@ -1190,6 +1232,13 @@
       "path": "plugins/platforms/simplex/plugin.yaml",
       "rationale": "The SimpleX plugin metadata describes the upstream Python adapter package; Ultra does not load Python platform plugins in the Rust-only runtime, and the SimpleX adapter source is already tracked as reference-only divergence.",
       "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/platforms/teams/__init__.py",
+      "rationale": "Differs from upstream only by the MIT SPDX and copyright header; no runtime code changed.",
+      "ticket": 1754
     },
     {
       "classification": "intentional_divergence",
@@ -1927,11 +1976,788 @@
       "ticket": 25
     },
     {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/ambient.d.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/index.js",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/bootstrap/state.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/hooks/use-stderr.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/hooks/use-stdout.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/Ansi.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/bidi.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/cache-eviction.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/clearTerminal.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/AppContext.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/Box.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/ClockContext.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/CursorDeclarationContext.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/ErrorOverview.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/Newline.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/NoSelect.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/RawAnsi.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/Spacer.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/StdinContext.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/TerminalFocusContext.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/components/TerminalSizeContext.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/cursor.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/devtools.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/click-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/dispatcher.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/emitter.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/event-handlers.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/focus-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/keyboard-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/mouse-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/paste-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/resize-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/terminal-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/events/terminal-focus-event.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/focus.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/frame.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/get-max-width.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/global.d.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-app.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-declared-cursor.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-external-process.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-input.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-selection.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-stdin.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-focus.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/hooks/use-terminal-viewport.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/instances.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/layout/engine.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/layout/geometry.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/layout/node.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/layout/yoga.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/line-width-cache.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/lru.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/measure-element.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/measure-text.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/node-cache.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/optimizer.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/render-to-screen.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/renderer.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/searchHighlight.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/selection.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/stringWidth.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/styles.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/supports-hyperlinks.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/tabstops.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/terminal-focus-state.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/terminal-querier.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/termio.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/termio/ansi.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/termio/csi.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/termio/esc.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/termio/sgr.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/useTerminalNotification.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/warn.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/widest-line.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/wrap-text.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/wrap-text.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/ink/wrapAnsi.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/native-ts/yoga-layout/enums.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/debug.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/earlyInput.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/fullscreen.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/intl.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/log.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/semver.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/src/utils/sliceAnsi.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/text-input.d.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/packages/hermes-ink/text-input.js",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/scripts/profile-tui.mjs",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "ui-tui/src",
       "rationale": "Upstream TypeScript/Ink TUI source remains reference-only; Rust Ratatui CLI/TUI behavior is covered by docs/parity/ui-tui-source-coverage.json and enforced by crates/hermes-source-parity-tests/tests/ui_tui_source_coverage_contract.rs.",
       "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/__tests__/precisionWheel.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/__tests__/rpc.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/__tests__/statusBarTicker.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/__tests__/syntax.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/__tests__/viewport.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/__tests__/virtualHistoryClamp.test.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/app/gatewayContext.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/app/turnStore.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/app/useLongRunToolCharms.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/components/fpsOverlay.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/components/overlayControls.tsx",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/content/charms.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/domain/roles.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/domain/viewport.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/hooks/useGitBranch.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/lib/emoji.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/lib/fpsStore.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/lib/precisionWheel.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/lib/wheelAccel.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/src/protocol/paste.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "ui-tui/vitest.config.ts",
+      "rationale": "Only the MIT licence and copyright header changed. The source matches upstream.",
+      "ticket": 1754
     },
     {
       "classification": "policy_only",

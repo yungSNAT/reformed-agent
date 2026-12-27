@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Fail-closed Zero Data Retention (ZDR) policy and final-boundary provider enforcement.
 //!
 //! Provider ZDR is a routing and upstream-retention contract enforced at the final

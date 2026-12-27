@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strongly-typed metadata structs for the models.dev registry.
 //!
 //! Mirrors the dataclasses in `agent/models_dev.py`:

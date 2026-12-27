@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Fail when upstream slash-command surface drifts without explicit
 //! divergence. Port of `scripts/run-upstream-slash-parity-gate.py`.
 

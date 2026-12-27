@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded reasoning-effort rejection parsing and per-turn recovery budget.
 //!
 //! Handles provider 400 errors that reject a requested reasoning effort (e.g.

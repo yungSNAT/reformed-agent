@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The Webapp on the local runtime's listener, as upstream Hermes v0.23.2's `reformed webapp` and
 //! browser use it: `webapp-launch` on the control socket gives a one-use link; the launch page
 //! posts its ticket to `/webapp/window-session` for the browser credential; the page mints one

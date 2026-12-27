@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 

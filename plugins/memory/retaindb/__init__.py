@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """RetainDB memory plugin — MemoryProvider interface.
 
 Cross-session memory via RetainDB cloud API.

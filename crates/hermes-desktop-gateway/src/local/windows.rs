@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Windows transport for the shared gateway's existing control protocol.
 use std::fs::{File, OpenOptions};
 use std::io;

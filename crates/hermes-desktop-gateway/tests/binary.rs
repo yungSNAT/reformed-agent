@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The binary as an operator starts it: loopback only, a strong token, and the readiness
 //! lines Hermes Desktop's launcher reads from standard output.
 

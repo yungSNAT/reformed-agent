@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::{determine_verdict, scan_skill_dir, scan_skill_file, SkillScanVerdict};
 use std::fs;
 use tempfile::tempdir;

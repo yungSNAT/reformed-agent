@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::confined_fs::{ConfinedFsError, RestoredFileId, RestoredFileMeta};
 #[cfg(unix)]
 use super::hardening_tests::write_tar_gz_with_meta;

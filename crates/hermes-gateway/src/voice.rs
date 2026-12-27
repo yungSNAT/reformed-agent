@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Voice mode management for the gateway.
 //!
 //! Handles voice message transcription (STT) and text-to-speech (TTS) responses.

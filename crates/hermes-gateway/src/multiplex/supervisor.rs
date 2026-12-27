@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The supervising gateway: one child gateway process for each served named profile, each
 //! restarted with backoff on its own, so one profile's crash leaves the others serving.
 

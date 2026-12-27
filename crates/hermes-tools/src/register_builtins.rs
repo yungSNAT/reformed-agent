@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Registers all built-in tool handlers into a ToolRegistry.
 //!
 //! This is the Rust equivalent of Python's `_discover_tools()` in `model_tools.py`.
@@ -1595,15 +1598,15 @@ pub(crate) mod tests {
             .collect();
         assert!(
             names.contains(&"integrations_snapshot".to_string()),
-            "`hermes tools list` should expose integrations_snapshot"
+            "`reformed tools list` should expose integrations_snapshot"
         );
         assert!(
             names.contains(&"objective_snapshot".to_string()),
-            "`hermes tools list` should expose objective_snapshot"
+            "`reformed tools list` should expose objective_snapshot"
         );
         assert!(
             names.contains(&"mission_snapshot".to_string()),
-            "`hermes tools list` should expose mission_snapshot"
+            "`reformed tools list` should expose mission_snapshot"
         );
     }
 

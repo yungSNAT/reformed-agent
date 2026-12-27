@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_cli::commands::INTERACTIVE_SESSION_LOCK_FILE;
 const INTERACTIVE_SESSION_LOCK_BYPASS_ENV: &str = "HERMES_ALLOW_PARALLEL_INTERACTIVE";
 
@@ -297,6 +300,10 @@ async fn run_kanban(cli: Cli, args: Vec<String>) -> Result<(), AgentError> {
             let config = load_config(cli.config_dir.as_deref())
                 .map_err(|error| AgentError::Config(error.to_string()))?;
             hermes_cli::kanban::specify_kanban(rest, &config).await?
+        }
+        [action, rest @ ..] if action.eq_ignore_ascii_case("view") => {
+            hermes_cli::kanban::check_cli_verb("view").map_err(AgentError::Config)?;
+            return hermes_cli::kanban::run_kanban_view_cli(rest);
         }
         _ => hermes_cli::commands::run_kanban_command(&arg_refs)?,
     };
