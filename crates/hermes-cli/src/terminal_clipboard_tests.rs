@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+use super::*;
+
+const SEQUENCE: &str = "\x1b]52;c;zrvwn6aA\x07";
+
+#[test]
+fn any_ssh_variable_means_the_user_is_elsewhere() {
+    for name in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+        assert!(over_ssh(|key| (key == name).then(|| "set".to_string())));
+        assert!(!over_ssh(|key| (key == name).then(String::new)));
+    }
+    assert!(!over_ssh(|_| None));
+}
+
+#[test]
+fn text_reaches_the_terminal_as_osc_52() {
+    let mut output = Vec::new();
+    assert_eq!(send("λ🦀", None, &mut output).unwrap(), Copied::Terminal);
+    assert_eq!(String::from_utf8(output).unwrap(), SEQUENCE);
+}
+
+#[test]
+fn a_missing_tmux_falls_back_to_the_terminal() {
+    let missing = Command::new("no-such-program-for-the-clipboard-test");
+    let mut output = Vec::new();
+    assert_eq!(
+        send("λ🦀", Some(missing), &mut output).unwrap(),
+        Copied::Terminal
+    );
+    assert_eq!(String::from_utf8(output).unwrap(), SEQUENCE);
+}
+
+#[cfg(unix)]
+#[test]
+fn tmux_gets_the_text_and_a_failure_falls_back_to_the_terminal() {
+    let folder = tempfile::tempdir().unwrap();
+    let copied = folder.path().join("copied");
+    let shell = |script: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script, "sh"]).arg(&copied);
+        command
+    };
+
+    let mut output = Vec::new();
+    let sent = send("λ🦀", Some(shell("cat > \"$1\"")), &mut output);
+    assert_eq!(sent.unwrap(), Copied::Terminal);
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), "λ🦀");
+    assert!(output.is_empty());
+
+    let refused = send("λ🦀", Some(shell("cat > /dev/null; exit 1")), &mut output);
+    assert_eq!(refused.unwrap(), Copied::Terminal);
+    assert_eq!(String::from_utf8(output).unwrap(), SEQUENCE);
+}
+
+#[test]
+fn a_closed_terminal_is_reported() {
+    let mut full: &mut [u8] = &mut [0; 4];
+    let error = send("text", None, &mut full).map_err(|err| err.to_string());
+    assert!(report(error, 4).starts_with("Clipboard unavailable ("));
+}
+
+#[test]
+fn a_copy_over_ssh_says_the_terminal_may_block_it() {
+    let text = report(Ok(Copied::Terminal), 2);
+    assert!(
+        text.starts_with("Sent latest assistant message (2 chars) to your terminal's clipboard.")
+    );
+    assert!(text.contains("OSC 52"));
+}

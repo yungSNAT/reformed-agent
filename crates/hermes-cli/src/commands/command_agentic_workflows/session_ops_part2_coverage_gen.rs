@@ -190,8 +190,10 @@ async fn copy_and_paste_report_clipboard_outcomes() {
                 "Copy skipped: no assistant message content available yet."
             );
             assert_eq!(output[1], "Copied latest assistant message (2 chars).");
-            assert!(output[2].starts_with("Clipboard unavailable ("));
-            assert!(output[2].ends_with("Copy directly from transcript as fallback."));
+            assert_eq!(
+                output[2],
+                "Clipboard unavailable (not supported). Copy directly from transcript as fallback."
+            );
             let mut entries = fs::read_dir(home.join("pastes")).expect("read paste directory");
             let file = entries
                 .next()
@@ -229,11 +231,11 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::User, "follow-up");
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
-        Ok(())
+        Ok(crate::terminal_clipboard::Copied::Clipboard)
     }));
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
-        Err(arboard::Error::ClipboardNotSupported)
+        Err("not supported".to_string())
     }));
     handled(handle_paste_command(&mut app, &["SHOW"]));
     handled(handle_paste_command_with(&mut app, &[], || {

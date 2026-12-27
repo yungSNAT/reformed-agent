@@ -859,12 +859,12 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
 }
 
 fn handle_copy_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    handle_copy_command_with(app, |text| arboard::Clipboard::new()?.set_text(text))
+    handle_copy_command_with(app, crate::terminal_clipboard::copy)
 }
 
 fn handle_copy_command_with(
     app: &mut App,
-    copy: impl FnOnce(String) -> Result<(), arboard::Error>,
+    copy: impl FnOnce(&str) -> Result<crate::terminal_clipboard::Copied, String>,
 ) -> Result<CommandResult, AgentError> {
     let maybe_text = app.transcript_messages().into_iter().rev().find_map(|msg| {
         if msg.role != hermes_core::MessageRole::Assistant {
@@ -886,20 +886,8 @@ fn handle_copy_command_with(
         return Ok(CommandResult::Handled);
     };
 
-    let char_count = text.chars().count();
-    match copy(text) {
-        Ok(()) => emit_command_output(
-            app,
-            format!("Copied latest assistant message ({char_count} chars)."),
-        ),
-        Err(err) => emit_command_output(
-            app,
-            format!(
-                "Clipboard unavailable ({}). Copy directly from transcript as fallback.",
-                err
-            ),
-        ),
-    }
+    let report = crate::terminal_clipboard::report(copy(&text), text.chars().count());
+    emit_command_output(app, report);
     Ok(CommandResult::Handled)
 }
 

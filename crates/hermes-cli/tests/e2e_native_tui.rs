@@ -971,6 +971,38 @@ async fn native_tui_restores_the_selected_sessions_unsent_draft() {
 }
 
 #[tokio::test]
+async fn native_tui_copies_a_reply_to_the_users_terminal_over_ssh() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let sessions = sandbox.path().join("hermes").join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let session = json!({
+        "session_info": {"session_id": "fixture-copy"},
+        "messages": [
+            {"role": "User", "content": "Where is the paper lantern?"},
+            {"role": "Assistant", "content": "On the λ shelf."},
+        ],
+    });
+    std::fs::write(sessions.join("fixture-copy.json"), session.to_string()).unwrap();
+
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("SSH_TTY", "/dev/pts/9").env_remove("TMUX");
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/resume fixture-copy\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "On the λ shelf.".as_bytes()).await;
+    terminal.write_all(b"\x1b[200~/copy\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"\x1b]52;c;T24gdGhlIM67IHNoZWxmLg==\x07").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
 async fn native_tui_explains_invalid_commands_and_still_runs_a_valid_alias() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
