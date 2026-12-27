@@ -17,6 +17,8 @@ use hermes_agent::memory_plugins::{
 mod archive_paths;
 #[path = "backup_confined_fs.rs"]
 mod confined_fs;
+#[path = "backup_live_files.rs"]
+mod live_files;
 
 use archive_paths::{
     declared_backup_prefix, format_archive_path_for_display, parse_archive_member,
@@ -29,6 +31,8 @@ use confined_fs::{
     confined_fs_error_to_agent, ensure_confined_dir, write_confined_file, RestoredFileId,
     RestoredFileMeta,
 };
+pub(super) use live_files::{append_file, append_home, refuse_running_gateway};
+use live_files::{is_database, is_run_file, settle_database};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct RestoreReport {
@@ -304,28 +308,6 @@ pub(super) fn backup_collect_regular_files(base: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Archives `hermes_dir` as `hermes/`, leaving out `state-snapshots`: up to 20 local copies of
-/// the home's state that `/backup snapshot` keeps, which would make each archive about 20 times
-/// larger, and the archive is itself a copy of that state.
-pub(super) fn append_home<W: std::io::Write>(
-    tar: &mut tar::Builder<W>,
-    hermes_dir: &Path,
-) -> std::io::Result<()> {
-    tar.append_dir(CLI_BACKUP_HERMES_PREFIX, hermes_dir)?;
-    for entry in std::fs::read_dir(hermes_dir)? {
-        let entry = entry?;
-        if entry.file_name() == "state-snapshots" {
-            continue;
-        }
-        let name = Path::new(CLI_BACKUP_HERMES_PREFIX).join(entry.file_name());
-        match entry.path().is_dir() {
-            true => tar.append_dir_all(&name, entry.path())?,
-            false => tar.append_path_with_name(entry.path(), &name)?,
-        }
-    }
-    Ok(())
-}
-
 /// Collect `backup_paths()` from every bundled memory provider installed in this binary,
 /// not only currently active ones, so a fresh-machine import can still restore declared paths.
 pub(super) fn installed_memory_provider_backup_paths() -> Vec<PathBuf> {
@@ -444,9 +426,13 @@ pub(super) fn collect_external_backup_files_from_paths(
     out
 }
 
-fn is_admissions_member(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(hermes_desktop_gateway::chat::is_admissions_file)
+/// Whether a home's file is left out of a restore on purpose: the admissions file, and what
+/// marks a running process of the machine the archive came from.
+fn is_left_out(path: &Path, is_dir: bool) -> bool {
+    (!is_dir && is_run_file(path))
+        || path
+            .to_str()
+            .is_some_and(hermes_desktop_gateway::chat::is_admissions_file)
 }
 
 fn resolve_parsed_member_plan(
@@ -458,7 +444,7 @@ fn resolve_parsed_member_plan(
     match parsed.scope {
         ArchiveScope::External => external_roots.resolve_plan(&parsed.rel, is_dir),
         ArchiveScope::Hermes => {
-            if is_admissions_member(&parsed.rel) {
+            if is_left_out(&parsed.rel, is_dir) {
                 return Ok(None);
             }
             let Some(target) = resolve_confined_target_io(hermes_resolved, &parsed.rel)? else {
@@ -501,7 +487,7 @@ fn archive_io_err(err: std::io::Error) -> hermes_core::AgentError {
     hermes_core::AgentError::Io(format!("Archive entry error: {err}"))
 }
 
-/// The admissions file is left out on purpose, so it is not reported.
+/// A file left out on purpose is not reported.
 fn record_skipped(
     parsed: &ParsedArchiveMember,
     is_dir: bool,
@@ -509,7 +495,7 @@ fn record_skipped(
     report: &mut RestoreReport,
 ) {
     if !is_dir
-        && (parsed.scope == ArchiveScope::External || !is_admissions_member(&parsed.rel))
+        && (parsed.scope == ArchiveScope::External || !is_left_out(&parsed.rel, is_dir))
         && skipped_seen.insert(parsed.normalized.clone())
     {
         report
