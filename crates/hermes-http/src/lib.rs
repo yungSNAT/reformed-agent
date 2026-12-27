@@ -9,8 +9,10 @@
 //! Policy HTTP routes are intentionally omitted (Hermes Python does not expose them).
 
 use hermes_core::sync::MutexExt;
+mod browser_origin;
 pub mod dashboard_basic;
 pub mod dashboard_oidc;
+mod rpc_cwd;
 mod security;
 pub use security::HttpSecurity;
 
@@ -58,6 +60,7 @@ use hermes_provider_runtime::{
     validate_cloud_escalation, validate_zdr_provider, ProviderRuntimeDiagnostic, ZdrPolicy,
 };
 use hermes_tools::ToolRegistry;
+use rpc_cwd::{canonical_root, default_workspace_root, resolve_rpc_cwd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -148,8 +151,7 @@ pub struct HttpServerState {
 impl HttpServerState {
     /// Restrict workspace-inspecting RPC `cwd` parameters to `root`.
     pub fn with_workspace_root(mut self, root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
-        self.workspace_root = std::fs::canonicalize(&root).unwrap_or(root);
+        self.workspace_root = canonical_root(root.into());
         self
     }
 
@@ -217,19 +219,12 @@ impl HttpServerState {
             .await
             .map_err(|e| AgentError::Io(e.to_string()))?;
 
-        let root = std::env::var_os("HERMES_HTTP_WORKSPACE_ROOT")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let workspace_root = std::fs::canonicalize(&root).unwrap_or(root);
-
         Ok(Self {
             config: Arc::new(config),
             tool_registry,
             gateway,
             outbound,
-            workspace_root,
+            workspace_root: default_workspace_root(),
         })
     }
 }
@@ -384,35 +379,8 @@ fn max_request_body_bytes() -> usize {
 
 #[derive(Clone)]
 struct WsContext {
-    security: Arc<security::HttpSecurity>,
     rate: Arc<security::RateLimiter>,
     max_body_bytes: usize,
-}
-
-fn build_cors_layer(allowed_origins: &[String]) -> tower_http::cors::CorsLayer {
-    let layer = tower_http::cors::CorsLayer::new()
-        .allow_methods([
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::OPTIONS,
-        ])
-        .allow_headers([
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::HeaderName::from_static(SESSION_KEY_HEADER),
-        ]);
-    if allowed_origins.is_empty() {
-        return layer;
-    }
-    let values: Vec<header::HeaderValue> = allowed_origins
-        .iter()
-        .filter_map(|origin| security::parse_allowed_origin(origin))
-        .filter_map(|origin| header::HeaderValue::from_str(&origin).ok())
-        .collect();
-    if values.is_empty() {
-        return layer;
-    }
-    layer.allow_origin(values)
 }
 
 pub fn router(state: HttpServerState) -> Router {
@@ -425,10 +393,8 @@ pub fn router_with_security(state: HttpServerState, security: security::HttpSecu
     let sec_guard = security.clone();
     let rate_guard = rate.clone();
     let body_limit = max_request_body_bytes();
-    let cors = build_cors_layer(&security.allowed_origins);
-
+    let cors = browser_origin::build_cors_layer(&security.allowed_origins);
     let ws_context = WsContext {
-        security: security.clone(),
         rate: rate.clone(),
         max_body_bytes: body_limit,
     };
@@ -730,40 +696,6 @@ fn rpc_param_variables(params: &Value) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn resolve_rpc_cwd(
-    params: &Value,
-    workspace_root: &std::path::Path,
-) -> Result<PathBuf, &'static str> {
-    let root =
-        std::fs::canonicalize(workspace_root).map_err(|_| "workspace root is unavailable")?;
-    let Some(raw) = rpc_param_str(params, "cwd") else {
-        return Ok(root);
-    };
-    let text = raw.replace('/', "\\");
-    if text.starts_with(r"\\.\")
-        || text.starts_with(r"\??\")
-        || text.starts_with(r"\\??\")
-        || text.strip_prefix(r"\\?\").is_some_and(|rest| {
-            !matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
-        })
-        || text.starts_with(r"\\") && !text.starts_with(r"\\?\")
-    {
-        return Err("cwd must stay within the configured workspace root");
-    }
-    let path = std::path::Path::new(&raw);
-    let candidate = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
-    let canonical = std::fs::canonicalize(&candidate)
-        .map_err(|_| "cwd must stay within the configured workspace root")?;
-    if !canonical.starts_with(&root) {
-        return Err("cwd must stay within the configured workspace root");
-    }
-    Ok(canonical)
-}
-
 fn rpc_harness_autonomy_payload(cwd: &std::path::Path) -> Value {
     hermes_tools::tools::harness_cockpit::harness_cockpit_action_snapshot("autonomy", Some(cwd))
         .expect("autonomy is a built-in cockpit action")
@@ -956,10 +888,6 @@ async fn ws_upgrade(
     connect: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
-    if !security::origin_allowed(&headers, &ctx.security.allowed_origins) {
-        hermes_telemetry::record_http_reject();
-        return (StatusCode::FORBIDDEN, "cross-origin WebSocket rejected").into_response();
-    }
     let client_key = security::client_key_from_ip(connect.map(|axum::Extension(info)| info.0.ip()));
     let session_key_override = session_key_from_headers(&headers);
     let max_body_bytes = ctx.max_body_bytes;
@@ -1573,101 +1501,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_rpc_cwd_stays_within_workspace_root() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("workspace");
-        let sub = root.join("sub");
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-
-        let canon_root = std::fs::canonicalize(&root).unwrap();
-        let canon_sub = std::fs::canonicalize(&sub).unwrap();
-        assert_eq!(
-            resolve_rpc_cwd(&serde_json::json!({}), &root).unwrap(),
-            canon_root
-        );
-        assert_eq!(
-            resolve_rpc_cwd(&serde_json::json!({ "cwd": "sub" }), &root).unwrap(),
-            canon_sub
-        );
-        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": outside }), &root).is_err());
-        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": "../outside" }), &root).is_err());
-        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": r"\\server\share" }), &root).is_err());
-        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": r"\\?\UNC\s\p" }), &root).is_err());
-        assert!(resolve_rpc_cwd(&serde_json::json!({ "cwd": r"\??\C:\x" }), &root).is_err());
-        // Programmatic wildcard origin must not panic in build_cors_layer.
-        let _ = build_cors_layer(&["*".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn router_denies_unlisted_cors_and_cross_origin_ws() {
-        use axum::body::Body;
-        use axum::http::Request;
-        use tower::ServiceExt;
-
-        let state = HttpServerState::build(GatewayConfig::default())
-            .await
-            .unwrap();
-        let mut sec = security::HttpSecurity::from_env();
-        sec.allow_unauthenticated = true;
-        sec.allowed_origins = vec!["https://allowed.example".to_string()];
-        let app = router_with_security(state, sec);
-        let preflight = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(axum::http::Method::OPTIONS)
-                    .uri("/v1/rpc")
-                    .header("origin", "https://evil.example")
-                    .header("access-control-request-method", "POST")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert!(preflight
-            .headers()
-            .get("access-control-allow-origin")
-            .is_none());
-        let allowed_preflight = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(axum::http::Method::OPTIONS)
-                    .uri("/v1/rpc")
-                    .header("origin", "https://allowed.example")
-                    .header("access-control-request-method", "POST")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            allowed_preflight
-                .headers()
-                .get("access-control-allow-origin")
-                .and_then(|v| v.to_str().ok()),
-            Some("https://allowed.example")
-        );
-        let ws_res = app
-            .oneshot(
-                Request::builder()
-                    .uri("/v1/ws/s1")
-                    .header("connection", "upgrade")
-                    .header("upgrade", "websocket")
-                    .header("sec-websocket-version", "13")
-                    .header("sec-websocket-key", "AAAAAAAAAAAAAAAAAAAAAA==")
-                    .header("origin", "https://evil.example")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ws_res.status(), StatusCode::FORBIDDEN);
-    }
-
-    #[test]
     fn build_agent_config_maps_prompt_caching() {
         let mut config = GatewayConfig::default();
         config.prompt.profile = hermes_config::PromptProfile::Minimal;
@@ -1750,6 +1583,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ws_limits_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lib_coverage_gen.rs"]

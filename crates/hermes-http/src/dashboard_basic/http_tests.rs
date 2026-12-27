@@ -45,7 +45,7 @@ fn login_payload(user: &str, input: &str) -> String {
     serde_json::json!({ "username": user, "password": input }).to_string()
 }
 
-fn sample_input() -> &'static str {
+pub(super) fn sample_input() -> &'static str {
     static INPUT: OnceLock<String> = OnceLock::new();
     INPUT.get_or_init(|| {
         let mut bytes = [0u8; 16];
@@ -54,7 +54,11 @@ fn sample_input() -> &'static str {
     })
 }
 
-fn build_basic_security(dir: &TempDir, cookie_secure: bool, api_key: Option<&str>) -> HttpSecurity {
+pub(super) fn build_basic_security(
+    dir: &TempDir,
+    cookie_secure: bool,
+    api_key: Option<&str>,
+) -> HttpSecurity {
     let settings = ResolvedBasicAuthSettings {
         username: "admin".to_string(),
         password_hash: fast_hash(sample_input()),
@@ -445,73 +449,4 @@ fn request_body_debug_redacts_secrets() {
     assert!(refresh_dbg.contains("RefreshSessionRequest") && refresh_dbg.contains("<redacted>"));
     assert!(!login_dbg.contains("hidden-input"));
     assert!(!refresh_dbg.contains("hidden-refresh"));
-}
-
-#[tokio::test]
-async fn password_login_throttles_repeated_failures_and_caps_concurrency() {
-    use std::time::{Duration, Instant};
-    use tokio::sync::Mutex;
-
-    static TEST_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    let throttle = Mutex::new(super::http_handlers::LoginFailureThrottle::default());
-    let dir = TempDir::new().unwrap();
-    let security = build_basic_security(&dir, true, None);
-    let user = "throttle-user";
-    for _ in 0..5 {
-        let resp = super::http_handlers::password_login_with_limits(
-            &security,
-            "127.0.0.1".to_string(),
-            PasswordLoginRequest {
-                username: user.to_string(),
-                password: "wrong".to_string(),
-            },
-            &TEST_GATE,
-            &throttle,
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    }
-    let blocked = super::http_handlers::password_login_with_limits(
-        &security,
-        "127.0.0.1".to_string(),
-        PasswordLoginRequest {
-            username: "  THROTTLE-USER ".to_string(),
-            password: "wrong".to_string(),
-        },
-        &TEST_GATE,
-        &throttle,
-    )
-    .await;
-    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    let permit = TEST_GATE.try_acquire().unwrap();
-    let busy = super::http_handlers::password_login_with_limits(
-        &security,
-        "127.0.0.1".to_string(),
-        PasswordLoginRequest {
-            username: "other-user".to_string(),
-            password: "wrong".to_string(),
-        },
-        &TEST_GATE,
-        &throttle,
-    )
-    .await;
-    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
-    drop(permit);
-
-    let now = Instant::now();
-    // Per-IP failure cap blocks even distinct usernames.
-    let mut ip_table = super::http_handlers::LoginFailureThrottle::default();
-    for i in 0..20 {
-        ip_table.record_failure("ip:2", format!("ip:2:u:u-{i}"), now);
-    }
-    assert!(ip_table.is_blocked("ip:2", "ip:2:u:fresh", now));
-
-    // Table expiry and fail-closed cap check.
-    let mut table = super::http_handlers::LoginFailureThrottle::default();
-    for i in 0..4_096 {
-        table.record_failure("ip:1", format!("ip:1:u:old-{i}"), now);
-    }
-    assert!(table.is_blocked("ip:new", "ip:new:u:a", now));
-    assert!(!table.is_blocked("ip:new", "ip:new:u:a", now + Duration::from_secs(61)));
 }

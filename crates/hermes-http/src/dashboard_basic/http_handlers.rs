@@ -97,8 +97,12 @@ impl LoginFailureThrottle {
         }
     }
 
-    pub(super) fn clear(&mut self, user_key: &str) {
+    /// Forget the user's failures and the attempt counted against the peer before it succeeded.
+    pub(super) fn record_success(&mut self, peer: &str, user_key: &str) {
         self.failures.remove(user_key);
+        if let Some(entries) = self.failures.get_mut(peer) {
+            entries.pop();
+        }
     }
 }
 
@@ -232,21 +236,24 @@ pub(super) async fn password_login_with_limits(
     };
     let peer_key = format!("ip:{peer}");
     let user_key = throttle_user_key(&peer, &body.username);
-    if throttle
-        .lock()
-        .await
-        .is_blocked(&peer_key, &user_key, Instant::now())
-    {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "error": "too many failed sign-in attempts; retry shortly" }),
-        );
-    }
-    let Ok(permit) = gate.try_acquire() else {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({ "error": "sign-in verification busy; retry shortly" }),
-        );
+    let permit = {
+        let mut attempts = throttle.lock().await;
+        let now = Instant::now();
+        if attempts.is_blocked(&peer_key, &user_key, now) {
+            return json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": "too many failed sign-in attempts; retry shortly" }),
+            );
+        }
+        let Ok(permit) = gate.try_acquire() else {
+            return json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": "sign-in verification busy; retry shortly" }),
+            );
+        };
+        // Count the attempt before the check, so a client that hangs up early is still throttled.
+        attempts.record_failure(&peer_key, user_key.clone(), now);
+        permit
     };
     let provider_clone = Arc::clone(provider);
     let username = body.username;
@@ -255,31 +262,17 @@ pub(super) async fn password_login_with_limits(
         let _permit = permit;
         provider_clone.complete_password_login(&username, &password)
     })
-    .await;
-    let result = match result {
-        Ok(res) => res,
-        Err(_) => {
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "password verification failed" }),
-            );
-        }
-    };
+    .await
+    .expect("password verification task panicked");
     match result {
         Ok(session) => {
-            throttle.lock().await.clear(&user_key);
+            throttle.lock().await.record_success(&peer_key, &user_key);
             session_login_response(provider, &session)
         }
-        Err(err) => {
-            throttle
-                .lock()
-                .await
-                .record_failure(&peer_key, user_key, Instant::now());
-            json_response(
-                StatusCode::UNAUTHORIZED,
-                json!({ "error": err.to_string() }),
-            )
-        }
+        Err(err) => json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": err.to_string() }),
+        ),
     }
 }
 

@@ -7,6 +7,9 @@
 //! - `HERMES_HTTP_API_KEY` — if set, require `Authorization: Bearer <key>` for all routes except `/health`, and `/metrics` unless `HERMES_HTTP_METRICS_REQUIRE_AUTH=1`.
 //! - `HERMES_HTTP_ALLOWED_IPS` — comma-separated client IPs (e.g. `127.0.0.1,::1`). When set, only these IPs may access routes other than `/health` (metrics follow the same rule unless exempt below). Entries are single addresses: CIDR ranges and zone ids are unsupported, and each invalid entry is ignored with a warning. A value with no valid IP denies every client. An IPv4-mapped address (`::ffff:127.0.0.1`) and its IPv4 form match each other.
 //! - `HERMES_HTTP_RATE_LIMIT_PER_MINUTE` — max requests per client per rolling 60s window (0 = disabled). A client is the TCP peer's IPv4 address or IPv6 /64; forwarded headers are ignored, so all clients behind a reverse proxy share one budget. When 16,384 clients are tracked, further new clients are admitted untracked until entries expire.
+//! - `HERMES_HTTP_ALLOW_UNAUTHENTICATED` — set to `1` to serve requests when neither an API key nor a dashboard sign-in is configured. Otherwise every route except `/health` and `/metrics` answers 503. In this mode a browser page on another origin is refused, and `Host` must be an IP address, `localhost` or the host of an allowed origin.
+//! - `HERMES_HTTP_ALLOWED_ORIGINS` — comma-separated exact origins (e.g. `https://app.example.com`) that may call the API from a browser and open WebSockets. When set, a page the server itself hosts must be listed too. `*` is not accepted, and each invalid entry is ignored with a warning.
+//! - `HERMES_HTTP_WORKSPACE_ROOT` — folder that the `cwd` of workspace RPC methods must stay within (default: the folder the server was started in).
 //! - `HERMES_HTTP_METRICS_REQUIRE_AUTH` — set to `1` to protect `/metrics` with the same Bearer rules.
 //!
 //! Policy admin routes (`/v1/policy/*`):
@@ -30,6 +33,9 @@ use axum::response::IntoResponse;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
+use crate::browser_origin::{
+    open_request_allowed, origin_allowed, parse_allowed_origins_env_value,
+};
 use crate::dashboard_basic;
 use crate::dashboard_oidc::{self, DashboardAuthConfig};
 
@@ -187,103 +193,11 @@ impl HttpSecurity {
             dashboard_auth,
         }
     }
-}
 
-/// Canonicalise a single exact `http://` or `https://` origin (`scheme://host[:port]`).
-/// Rejects wildcards, userinfo, paths, queries, fragments and malformed URLs.
-pub fn parse_allowed_origin(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "*" {
-        return None;
+    /// Whether callers have to sign in or send a key.
+    fn auth_configured(&self) -> bool {
+        self.api_key.is_some() || self.dashboard_auth.interactive_enabled()
     }
-    let url = reqwest::Url::parse(trimmed).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none_or(|h| h.contains('*'))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || !matches!(url.path(), "" | "/")
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    Some(url.origin().ascii_serialization())
-}
-
-/// Parse comma-separated exact CORS/WebSocket origins, ignoring `*` and invalid items.
-pub fn parse_allowed_origins_env_value(raw: Option<&str>) -> Vec<String> {
-    let Some(raw) = raw else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        match parse_allowed_origin(entry) {
-            Some(origin) if !out.contains(&origin) => out.push(origin),
-            Some(_) => {}
-            None => tracing::warn!(
-                "HERMES_HTTP_ALLOWED_ORIGINS entry is not an exact http(s) origin; ignored"
-            ),
-        }
-    }
-    out
-}
-
-fn single_header_str(
-    headers: &HeaderMap,
-    name: impl axum::http::header::AsHeaderName,
-) -> Result<Option<&str>, ()> {
-    let mut iter = headers.get_all(name).iter();
-    let Some(first) = iter.next() else {
-        return Ok(None);
-    };
-    if iter.next().is_some() {
-        return Err(());
-    }
-    first.to_str().map(|s| Some(s.trim())).map_err(|_| ())
-}
-
-/// Allow same-origin or explicitly allowlisted origins on WebSocket upgrades.
-/// Rejects duplicate `Origin`/`Sec-Fetch-Site` headers. Non-browser clients
-/// without `Origin` or `Sec-Fetch-Site` remain allowed; unauthenticated
-/// loopback deployments should still configure `HERMES_HTTP_ALLOWED_ORIGINS`
-/// against DNS rebinding.
-pub fn origin_allowed(headers: &HeaderMap, allowed_origins: &[String]) -> bool {
-    let Ok(sec_fetch_site) = single_header_str(headers, "sec-fetch-site") else {
-        return false;
-    };
-    let cross_site = sec_fetch_site.is_some_and(|s| s.eq_ignore_ascii_case("cross-site"));
-    let Ok(raw_origin) = single_header_str(headers, axum::http::header::ORIGIN) else {
-        return false;
-    };
-    let Some(raw_origin) = raw_origin else {
-        return !cross_site;
-    };
-    let Some(origin) = parse_allowed_origin(raw_origin) else {
-        return false;
-    };
-    if !allowed_origins.is_empty() {
-        return allowed_origins.iter().any(|allowed| {
-            parse_allowed_origin(allowed)
-                .as_deref()
-                .is_some_and(|canon| canon == origin)
-        });
-    }
-    if cross_site {
-        return false;
-    }
-    let Ok(Some(host)) = single_header_str(headers, axum::http::header::HOST) else {
-        return false;
-    };
-    if host.is_empty()
-        || host
-            .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '@' | '/' | '\\'))
-    {
-        return false;
-    }
-    let host = host.to_ascii_lowercase();
-    parse_allowed_origin(&format!("http://{host}")).as_deref() == Some(origin.as_str())
-        || parse_allowed_origin(&format!("https://{host}")).as_deref() == Some(origin.as_str())
 }
 
 fn parse_allowed_ips_env_value(raw: Option<&str>) -> Option<Vec<IpAddr>> {
@@ -496,9 +410,14 @@ pub async fn request_guard(
         return (status, reason).into_response();
     }
 
-    if path.starts_with("/v1/ws/") && !origin_allowed(req.headers(), &security.allowed_origins) {
+    let origin_ok = if security.auth_configured() {
+        !path.starts_with("/v1/ws/") || origin_allowed(req.headers(), &security.allowed_origins)
+    } else {
+        open_request_allowed(req.headers(), &security.allowed_origins)
+    };
+    if !origin_ok {
         hermes_telemetry::record_http_reject();
-        return (StatusCode::FORBIDDEN, "cross-origin WebSocket rejected").into_response();
+        return (StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
     }
 
     let ck = client_key(&req);
@@ -560,10 +479,7 @@ fn request_auth_rejection(
             "missing or invalid Authorization: Bearer token".to_string(),
         ));
     }
-    if security.api_key.is_none()
-        && !security.dashboard_auth.interactive_enabled()
-        && !security.allow_unauthenticated
-    {
+    if !security.auth_configured() && !security.allow_unauthenticated {
         return Some((
             StatusCode::SERVICE_UNAVAILABLE,
             "hermes-http authentication is not configured; set HERMES_HTTP_API_KEY, enable dashboard auth, or set HERMES_HTTP_ALLOW_UNAUTHENTICATED=1".to_string(),

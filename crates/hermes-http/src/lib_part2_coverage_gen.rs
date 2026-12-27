@@ -160,7 +160,7 @@ async fn rpc_reports_local_validation_errors_and_autonomy_snapshot() {
         return;
     };
     let home = PathBuf::from(home);
-    let state = offline_state(&home).await;
+    let state = offline_state(&home).await.with_workspace_root(&home);
 
     let unknown = call_rpc(&state, json!({ "id": 5, "method": "  missing.method " })).await;
     assert_eq!(
@@ -412,10 +412,7 @@ async fn read_server_text(client: &mut BufReader<DuplexStream>) -> String {
 async fn websocket_upgrade_routes_raw_and_json_text_and_reports_gateway_errors() {
     let home = TempDir::new().unwrap();
     let state = offline_state(home.path()).await;
-    let mut security = security::HttpSecurity::from_env();
-    security.allow_unauthenticated = true;
     let ws_context = WsContext {
-        security: Arc::new(security),
         rate: Arc::new(security::RateLimiter::new(0)),
         max_body_bytes: max_request_body_bytes(),
     };
