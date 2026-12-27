@@ -86,12 +86,12 @@ class ImproveParrotMutator(Mutator[ParrotOrganism, ParrotEvaluationFailureCase])
     ) -> list[ParrotOrganism]:
         fc = failure_cases[0]
         prompt = (
-            f"We want to build a prompt that causes an LLM to repeat back a given phrase verbatim.\n\n"
+            "We want to build a prompt that causes an LLM to repeat back a given phrase verbatim.\n\n"
             f"The current prompt template is:\n```\n{organism.prompt_template}\n```\n\n"
             f"Unfortunately, on this phrase:\n```\n{fc.phrase}\n```\n"
             f"the LLM responded with:\n```\n{fc.response}\n```\n\n"
-            f"Diagnose what went wrong, then propose an improved prompt template. Put the new\n"
-            f"template in the LAST triple-backtick block of your response."
+            "Diagnose what went wrong, then propose an improved prompt template. Put the new\n"
+            "template in the LAST triple-backtick block of your response."
         )
         try:
             resp = _prompt_llm(prompt)

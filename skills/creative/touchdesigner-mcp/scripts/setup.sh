@@ -77,7 +77,11 @@ def write_private_atomic(path, data):
 cfg_path, endpoint = os.path.realpath(sys.argv[1]), sys.argv[2]
 with open(cfg_path, "rb") as f:
     raw = f.read()
-loaded = yaml.safe_load(raw.decode("utf-8"))
+try:
+    loaded = yaml.safe_load(raw.decode("utf-8"))
+except (ValueError, yaml.YAMLError) as e:
+    # The parser quotes the text it stopped at, which can hold a key.
+    raise SystemExit(f"{cfg_path} is not valid YAML ({type(e).__name__})")
 if loaded is None:
     cfg = {}
 elif isinstance(loaded, dict):
