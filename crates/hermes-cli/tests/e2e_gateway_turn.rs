@@ -258,7 +258,7 @@ async fn exercise_gateway_turns(scenario: TurnScenario) {
         fs::create_dir(&home).unwrap();
         let log = home.join("gateway-test.log");
         let toolsets = if with_tool {
-            "platform_toolsets:\n  api_server: [todo]\n"
+            "platform_toolsets:\n  api_server: [todo, clarify]\n"
         } else {
             ""
         };
@@ -418,6 +418,14 @@ platforms:
         for request in &received {
             let sent: Value = serde_json::from_slice(&request.body).unwrap();
             assert_eq!(sent["stream"].as_bool().unwrap_or(false), streaming);
+            assert!(
+                !sent["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|tool| tool["function"]["name"] == "clarify")
+                }),
+                "a chat turn offered clarify despite the gateway restriction"
+            );
         }
     }
 }
