@@ -34,7 +34,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/context [status\|breakdown\|compress]` | Prints context use. `breakdown` covers the last 20 messages and `compress` runs `/compress`. |
 | `/compress [topic]` (alias: `/compact`) | Compresses earlier turns, with an optional topic to favour. `/compress rules [status\|recommend\|autotune\|apply\|set <user\|project> <key> <value>\|clear <user\|project>]` manages how much of long replies and tool output the screen shows. |
 | `/autocompact [status\|now\|governance [off\|advisory\|enforce]]` (alias: `/autocompress`) | Prints the automatic compression policy, compresses now or sets the governance mode. |
-| `/title <name>` (alias: `/topic`) | Prints the title you give. It does not save it. |
+| `/title [name]` (alias: `/topic`) | Shows or saves the title of this session. The session needs at least 1 saved message. |
 | `/branch [label]` (alias: `/fork`) | Saves a branch checkpoint of the session. `/branch list` and `/branch diff <left> [right]` show saved branches. `/branch merge <source> [target]` replaces the current conversation with the merged messages. |
 | `/timetravel [list\|latest\|goto <snapshot>\|undo [n]\|branch [label]]` (alias: `/tt`) | Lists session snapshots, undoes turns or saves a branch. `latest` and `goto` replace the current conversation with a snapshot. |
 | `/snapshot [list\|save [name]]` (alias: `/snap`) | Lists up to 20 session snapshots or saves one. Any other word is taken as a name to save under. An existing session with that name is overwritten. |
@@ -68,7 +68,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/profile` (alias: `/whoami`) | Prints the profile name, home directory and session ID. |
 | `/fast` | Only prints a note and the current model. |
 | `/voice` | Only prints a note about voice mode. |
-| `/verbose` | Only prints a note about log detail. |
+| `/verbose` | Shows whether detailed logging is on. `reformed -v` turns it on. |
 | `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. `none` turns reasoning off where the model allows it. With no argument it toggles the display. |
 | `/timestamps [on\|off\|toggle\|status]` (alias: `/ts`) | Turns transcript times on or off and saves the choice. |
 | `/skin [<name>\|set <name>]` (alias: `/skins`) | Opens a picker, or switches the theme for this session. |

@@ -1448,18 +1448,12 @@ fn write_json_map(
 }
 
 fn handle_verbose_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    let current = tracing::enabled!(tracing::Level::DEBUG);
-    if current {
-        emit_command_output(
-            app,
-            "Verbose mode: OFF (switching to info level)\n(Runtime log level changes require restart — use `reformed -v` for verbose)",
-        );
+    let text = if tracing::enabled!(tracing::Level::DEBUG) {
+        "Detailed logging is on for this session."
     } else {
-        emit_command_output(
-            app,
-            "Verbose mode: ON (switching to debug level)\n(Runtime log level changes require restart — use `reformed -v` for verbose)",
-        );
-    }
+        "Detailed logging is off. To turn it on, start again with `reformed -v`."
+    };
+    emit_command_output(app, text);
     Ok(CommandResult::Handled)
 }
 

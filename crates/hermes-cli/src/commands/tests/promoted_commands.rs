@@ -1326,6 +1326,36 @@
     }
 
     #[tokio::test]
+    async fn local_slash_title_is_saved_and_survives_the_next_save() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::local_slash_title_is_saved_and_survives_the_next_save",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        let mut app = build_test_app_with_stream(&home).await;
+
+        for (args, expected) in [
+            (&[][..], "No session title."),
+            (&["Herons"][..], "This session is not saved yet."),
+        ] {
+            handle_slash_command(&mut app, "/title", args).await.unwrap();
+            let text = latest_ui_assistant_text(&app);
+            assert!(text.starts_with(expected), "{text}");
+        }
+
+        app.messages.push(hermes_core::Message::user("Count the herons."));
+        for (args, expected) in [
+            (&["Night", "herons "][..], "Session title saved: Night herons"),
+            (&[][..], "Session title: Night herons"),
+        ] {
+            app.persist_session_snapshot(None).unwrap();
+            handle_slash_command(&mut app, "/title", args).await.unwrap();
+            assert_eq!(latest_ui_assistant_text(&app), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn local_slash_verbose_reports_the_active_tracing_level() {
         use tracing::instrument::WithSubscriber;
 
@@ -1356,8 +1386,8 @@
         let mut app = build_test_app_with_stream(&home).await;
 
         for (level, expected) in [
-            (tracing::Level::INFO, "Verbose mode: ON"),
-            (tracing::Level::DEBUG, "Verbose mode: OFF"),
+            (tracing::Level::INFO, "Detailed logging is off."),
+            (tracing::Level::DEBUG, "Detailed logging is on"),
         ] {
             let result = handle_slash_command(&mut app, "/verbose", &[])
                 .with_subscriber(LogLevel(level))
@@ -1366,7 +1396,6 @@
             assert_eq!(result, CommandResult::Handled);
             let text = latest_ui_assistant_text(&app);
             assert!(text.starts_with(expected), "{text}");
-            assert!(text.contains("Runtime log level changes require restart"), "{text}");
         }
     }
 
