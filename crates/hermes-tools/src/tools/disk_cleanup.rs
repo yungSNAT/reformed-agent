@@ -1188,19 +1188,31 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cleaner = cleaner(&tmp);
         let home = cleaner.hermes_home().to_path_buf();
-        for name in [".env", "auth.json", "honcho.json", "mem0.json"] {
+        let stores = [
+            ".env",
+            "auth.json",
+            "honcho.json",
+            "mem0.json",
+            "webhooks.json",
+            "webhook_subscriptions.json",
+        ];
+        for name in stores {
             fs::write(home.join(name), "{}").unwrap();
             assert!(
                 !cleaner.track(&home.join(name), "test").unwrap(),
                 "{name} tracked"
             );
         }
+        // Only the write rule sees another name for a store: the name itself is not protected.
+        let alias = home.join("test_alias.json");
+        fs::hard_link(home.join("webhooks.json"), &alias).expect("hard link");
+        assert!(!cleaner.track(&alias, "test").unwrap(), "alias tracked");
         let scratch = home.join("test_scratch.txt");
         fs::write(&scratch, "x").unwrap();
         assert!(cleaner.track(&scratch, "test").unwrap());
 
         assert_eq!(cleaner.quick().deleted, 1);
-        for name in [".env", "auth.json", "honcho.json", "mem0.json"] {
+        for name in stores {
             assert!(home.join(name).exists(), "{name} deleted");
         }
         assert!(!scratch.exists());
