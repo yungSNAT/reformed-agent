@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Raw JSON duplicate-key scanner used prior to `serde_json` deserialization.
 
 use std::collections::HashSet;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub async fn login_anthropic_oauth(
     options: AnthropicOAuthLoginOptions,
 ) -> Result<AnthropicOAuthState, AgentError> {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool-call argument normalization and repair.
 //!
 //! Some OpenAI-compatible providers stream or return malformed argument JSON

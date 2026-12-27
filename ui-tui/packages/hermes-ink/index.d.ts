@@ -1,4 +1,8 @@
 /// <reference path="./ambient.d.ts" />
+
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 export { default as useStderr } from './src/hooks/use-stderr.ts'
 export type { StderrHandle } from './src/hooks/use-stderr.ts'
 export { default as useStdout } from './src/hooks/use-stdout.ts'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Error types for the loopback `hermes-gateway-v1` JSON-RPC client.
 
 use std::fmt;

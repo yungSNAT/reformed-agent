@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 export const STREAM_BATCH_MS = 16
 export const STREAM_IDLE_BATCH_MS = 16
 export const STREAM_SCROLL_BATCH_MS = 96

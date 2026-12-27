@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pairing store — manages `~/.hermes/pairing.json`.
 //!
 //! Tracks paired devices with pending/approved/revoked status and

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! models.dev registry integration.
 //!
 //! Port of Python `agent.models_dev` (670 LoC). Fetches the community

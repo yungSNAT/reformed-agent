@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! V1-1C MCP boundary hardening tests: fail-closed argument validation,
 //! untrusted-server approval gating, policy identity equality, secret-redacting
 //! Debug formatting, model-visible output/error sanitization and exact-name

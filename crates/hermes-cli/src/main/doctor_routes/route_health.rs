@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn route_learning_state_path_for_cli(cli: &Cli) -> PathBuf {
     hermes_state_root(cli)
         .join("logs")

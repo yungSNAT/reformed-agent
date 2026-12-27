@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn codex_imports_agents_md_memories_servers_and_skills() {
     let root = tempfile::tempdir().expect("temp root");

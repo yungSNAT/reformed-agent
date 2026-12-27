@@ -2,6 +2,7 @@
 title: "Pinecone — Managed vector database for production AI applications"
 sidebar_label: "Pinecone"
 description: "Managed vector database for production AI applications"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Managed vector database for production AI applications. Fully managed, auto-scal
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/pinecone` |
 | Path | `optional-skills/mlops/pinecone` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Pinecone - Managed Vector Database
+## Pinecone - Managed Vector Database
 
 The vector database for production AI applications.
 

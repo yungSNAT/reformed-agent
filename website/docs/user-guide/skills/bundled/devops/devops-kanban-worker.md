@@ -2,6 +2,7 @@
 title: "Kanban Worker — Pitfalls, examples, and edge cases for Hermes Kanban workers"
 sidebar_label: "Kanban Worker"
 description: "Pitfalls, examples, and edge cases for Hermes Kanban workers"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Pitfalls, examples, and edge cases for Hermes Kanban workers. The lifecycle itse
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/devops/kanban-worker` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Kanban Worker — Pitfalls and Examples
+## Kanban Worker — Pitfalls and Examples
 
 > You're seeing this skill because the Hermes Kanban dispatcher spawned you as a worker with `--skills kanban-worker` — it's loaded automatically for every dispatched worker. The **lifecycle** (orient → work → block/complete) also lives in the `KANBAN_GUIDANCE` block that's auto-injected into your system prompt. This skill is the deeper detail: good handoff shapes, retry diagnostics, edge cases.
 

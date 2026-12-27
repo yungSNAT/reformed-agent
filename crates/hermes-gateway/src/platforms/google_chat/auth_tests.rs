@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bearer token checks against a locally generated key and a mock key server.
 
 use std::sync::OnceLock;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/backup snapshot|export|import`, after upstream's `hermes_cli/cli_backup_command.py`.
 //!
 //! `snapshot` copies the home's state files into `<home>/state-snapshots/<id>/` and puts them
@@ -523,7 +526,7 @@ fn gateway_owns(home: &Path) -> bool {
 /// pid as gone and deletes the file), so the user is sent to end the process instead.
 fn gateway_refusal(unix: bool) -> String {
     if unix {
-        return "a gateway owns this home; stop it with `hermes gateway stop` first".into();
+        return "a gateway owns this home; stop it with `reformed gateway stop` first".into();
     }
     format!(
         "a gateway owns this home: end the gateway process itself (on this system the gateway \

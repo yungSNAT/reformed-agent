@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A source folder read without following the links inside it, for
 //! `claw migrate` and `import-agent`. On Unix each entry is opened relative
 //! to its folder's open descriptor, without following a link and without

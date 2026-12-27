@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Skill scripts never start a program from the working folder.
 
 Skill scripts run inside whatever folder the agent is working in, which can be

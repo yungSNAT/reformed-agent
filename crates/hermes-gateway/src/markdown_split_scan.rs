@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Lexical markdown state scanner for `markdown_split`.
 
 pub(super) struct CodeFence {

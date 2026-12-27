@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use axum::http::{HeaderValue, Method};
 use axum::{middleware, routing::any, Router};

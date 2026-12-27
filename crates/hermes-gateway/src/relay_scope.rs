@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Outbound relay scope metadata helpers, including cold-cache Telegram DM fallback.
 
 use serde_json::{Map, Value};

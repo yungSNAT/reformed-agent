@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Passive coding verification evidence.
 //!
 //! Terminal commands record bounded results here after execution. Consumers can

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Scheduled jobs: which jobs have stopped, and whether anything stops them all. It reads the job
 //! files without the scheduler, which creates files and fails on 1 broken file.
 //!
@@ -88,7 +91,7 @@ fn masked(text: &str) -> String {
 
 /// Stored text as 1 short line: no terminal codes or invisible characters, and no secret that is
 /// known or looks like one. It is masked before it is cut, as half a secret matches nothing.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     if text.len() > MAX_STORED_BYTES {
         return "Too long to show here".into();
     }

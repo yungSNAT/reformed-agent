@@ -2,13 +2,13 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
-    [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } elseif ($env:VERSION) { $env:VERSION } else { 'latest' }),
+    [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:HERMES_INSTALL_DIR) { $env:HERMES_INSTALL_DIR } elseif ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { '' }),
     [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
     [string]$HermesHome = '',
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*\.exe$')]
     [string]$ArchiveMember,
-    [string]$Repo = $(if ($env:REPO) { $env:REPO } else { 'yungSNAT/reformed-agent' }),
+    [string]$Repo = $(if ($env:HERMES_REPO) { $env:HERMES_REPO } else { 'yungSNAT/reformed-agent' }),
     [string]$ReleaseBaseUrl = $(if ($env:HERMES_RELEASE_BASE_URL) { $env:HERMES_RELEASE_BASE_URL } else { '' }),
     [switch]$LegacyAlias,
     [switch]$NoModifyPath,
@@ -52,7 +52,7 @@ Options:
   -Help                  Show this help
 
 Environment variables:
-  REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
+  HERMES_REPO            GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_VERSION         Release tag override (same as -Version)
   HERMES_INSTALL_DIR     Destination folder override (same as -InstallDir)
   HERMES_HOME            Config dir override (default: $REFORMED_AGENT_HOME, then $HERMES_AGENT_ULTRA_HOME, else ~\.reformed-agent or an earlier ~\.hermes-agent-ultra)

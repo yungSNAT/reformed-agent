@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """
 check_deps.py — Verify a ComfyUI workflow's dependencies (custom nodes, models,
 embeddings) against a running server.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn normalize_tap_path_for_storage(path: &str) -> String {
     let normalized = path.trim_matches('/');
     if normalized.is_empty() {

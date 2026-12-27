@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Config/state root shared by CLI, `reformed gateway`, cron, and `webhooks.json`.
 fn hermes_state_root(cli: &Cli) -> PathBuf {
     state_dir(cli.config_dir.as_deref().map(Path::new))
@@ -335,8 +338,11 @@ fn install_gateway_service(force: bool, dry_run: bool) -> Result<(), AgentError>
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (force, dry_run);
-        println!("Gateway install is currently implemented for macOS launchd only.");
-        Ok(())
+        Err(AgentError::Config(
+            "no gateway service was installed: this works on macOS only so far. To keep the \
+             gateway running, have systemd or Task Scheduler run `reformed gateway start`"
+                .into(),
+        ))
     }
 }
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1852,7 +1855,6 @@ note the fixtures"));
     #[cfg(unix)]
     include!("tests/quorum_policy_contract.rs");
 
-    #[cfg(unix)]
     async fn command_output(app: &mut App, command: &str, args: &[&str]) -> String {
         app.ui_messages.clear();
         assert_eq!(
@@ -1875,6 +1877,7 @@ note the fixtures"));
     mod personality_contract;
     #[cfg(unix)]
     mod policy_context_contract;
+    mod reload_contract;
     #[cfg(unix)]
     mod replay_command_contract;
     #[cfg(unix)]

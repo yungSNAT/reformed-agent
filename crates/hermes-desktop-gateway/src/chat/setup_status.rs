@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `setup.status`: whether a first prompt can run, for the screen a person sees before their
 //! first chat. The answer is `{ready, reason, provider_configured}`: `reason` is one of
 //! `ready`, `no_model` (none configured), `no_key` (the provider needs a key and has none),

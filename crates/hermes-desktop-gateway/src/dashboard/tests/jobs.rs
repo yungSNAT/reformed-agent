@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_cron::persistence::JobFiles;
 use hermes_cron::{CronJob, CronJobOwner, DeliverConfig, DeliverTarget, JobStatus};
 use jiff::{SignedDuration, Timestamp};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runtime tool-planning helpers for resolving per-platform toolset configuration.
 
 #![cfg_attr(

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Loopback HTTP fixtures shared by the skill-resolution and autopilot tests.
 
 pub(super) async fn closed_loopback_base_url() -> String {

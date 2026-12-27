@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
     if run_isolated("logs_are_limited_and_feedback_appends_only_nonempty_notes") {
@@ -25,7 +28,7 @@ async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
             }
             assert_eq!(
                 lines.next(),
-                Some("Use `hermes logs` for full tail output.")
+                Some("Use `reformed logs` for full tail output.")
             );
             assert_eq!(lines.next(), None);
 
@@ -187,8 +190,10 @@ async fn copy_and_paste_report_clipboard_outcomes() {
                 "Copy skipped: no assistant message content available yet."
             );
             assert_eq!(output[1], "Copied latest assistant message (2 chars).");
-            assert!(output[2].starts_with("Clipboard unavailable ("));
-            assert!(output[2].ends_with("Copy directly from transcript as fallback."));
+            assert_eq!(
+                output[2],
+                "Clipboard unavailable (not supported). Copy directly from transcript as fallback."
+            );
             let mut entries = fs::read_dir(home.join("pastes")).expect("read paste directory");
             let file = entries
                 .next()
@@ -210,7 +215,8 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::User, "user-only text");
 
     // Keep this fixture on the path that skips accessing the real clipboard.
-    assert!(app.transcript_messages().iter().all(|message| {
+    app.push_ui_assistant("printed by a command");
+    assert!(app.messages.iter().all(|message| {
         message.role != hermes_core::MessageRole::Assistant
             || message
                 .content
@@ -224,13 +230,14 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::Assistant, " λ🦀 ");
     add_message(&mut app, hermes_core::MessageRole::Assistant, "\n");
     add_message(&mut app, hermes_core::MessageRole::User, "follow-up");
+    app.push_ui_assistant("printed by a later command");
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
-        Ok(())
+        Ok(crate::terminal_clipboard::Copied::Clipboard)
     }));
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
-        Err(arboard::Error::ClipboardNotSupported)
+        Err("not supported".to_string())
     }));
     handled(handle_paste_command(&mut app, &["SHOW"]));
     handled(handle_paste_command_with(&mut app, &[], || {
@@ -290,7 +297,7 @@ async fn pairing_commands_report_an_empty_store_and_unknown_devices() {
             assert_eq!(output.len(), 8);
             assert_eq!(
                 output[0],
-                "No pending devices to approve. Use `hermes pairing list` for full inventory."
+                "No pending devices to approve. Use `reformed pairing list` for full inventory."
             );
             assert_eq!(output[1], "Approved 0 pending device(s).");
             assert!(output[2].starts_with("Approve failed: "));

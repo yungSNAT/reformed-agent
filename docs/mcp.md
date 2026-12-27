@@ -76,9 +76,9 @@ mcp_servers:
 A matching `mcp_servers.json` record can also set `stdio_mode`. An explicit
 value in `config.yaml` takes precedence when both files set it.
 
-After a terminal MCP 2026-07-28 stdio failure, the next request reconnects.
-The failed call returns an error. Check its outcome before retrying a tool
-call that could have made changes.
+If a stdio server exits or its connection fails, the next request starts it
+again. The call that failed returns an error and is not sent again. Check its
+outcome before retrying a tool call that could have made changes.
 
 ### Per-request Streamable HTTP
 
@@ -147,7 +147,7 @@ The tool list then stays byte-identical whichever servers connect in time, fail 
 - `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, and `prompts/get` client methods.
 - Parallel connection/discovery reporting through `McpManager::connect_all_parallel`.
 - Server-initiated sampling through `sampling/createMessage` with per-client policy, callback wiring, rate limits, token caps, model allowlists, tool-loop limits, and audit counters.
-- HTTP/SSE keepalive probes using MCP `ping`, with `tools/list` fallback for servers that do not implement optional `ping`, plus reconnect on failed keepalive.
+- HTTP/SSE keepalive probes using MCP `ping`, with `tools/list` fallback for servers that do not implement optional `ping`, plus reconnect on failed keepalive. A server that stays down loses its tools until it answers again; it is tried every 5 seconds at first, then less often, down to every 5 minutes.
 - Stale transport detection with one reconnect attempt on tool calls.
 - Bearer/OAuth authentication providers for remote servers.
 - Media block caching for image tool responses.

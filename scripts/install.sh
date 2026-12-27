@@ -32,8 +32,8 @@ resolve_install_dir() {
   INSTALL_DIR="$(default_install_dir)"
 }
 
-REPO="${REPO:-yungSNAT/reformed-agent}"
-VERSION="${VERSION:-latest}"
+REPO="${HERMES_REPO:-yungSNAT/reformed-agent}"
+VERSION="${HERMES_VERSION:-latest}"
 if [[ -n "${HERMES_INSTALL_DIR:-}" ]]; then
   INSTALL_DIR="${HERMES_INSTALL_DIR}"
   INSTALL_DIR_EXPLICIT=true
@@ -85,7 +85,8 @@ Options:
   -h, --help             Show this help
 
 Environment variables:
-  REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
+  HERMES_REPO            GitHub repo slug (default: yungSNAT/reformed-agent)
+  HERMES_VERSION         Release tag to install (same as positional version)
   HERMES_INSTALL_DIR     Destination bin directory (explicit override)
   INSTALL_DIR            Destination bin directory (legacy alias, overridden by HERMES_INSTALL_DIR)
   HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $REFORMED_AGENT_HOME, then

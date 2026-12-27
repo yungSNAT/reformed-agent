@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Vercel AI Gateway provider profile.
 
 AI Gateway routes to multiple backends. Hermes sends attribution

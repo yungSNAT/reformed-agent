@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The time limit on each send that the gateway makes through an adapter.
 
 use std::cell::Cell;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MemoryManager — orchestrates the built-in memory provider plus external
 //! plugin memory providers.
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Command approval in desktop turns: a command that needs confirmation never runs without a
 //! grant; a grant is one-use, bound to the exact parameters, lapses with a turn that began after
 //! it and belongs to one live session. The desktop has no way to give a grant yet, so the tests

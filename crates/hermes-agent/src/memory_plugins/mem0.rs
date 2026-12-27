@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Mem0 memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for Mem0 — server-side LLM fact

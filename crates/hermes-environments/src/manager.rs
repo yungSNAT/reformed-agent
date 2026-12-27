@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Backend manager – orchestrates the active terminal backend.
 
 use std::sync::Arc;

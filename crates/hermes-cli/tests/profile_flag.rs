@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The global `--profile` flag: it and `--config-dir` each choose the home, so giving both is
 //! an error, and import-hermes-sessions, which writes to the folder --profile-dir names, refuses
 //! them rather than ignoring them. `cron inbox` reads the chosen home's results only.

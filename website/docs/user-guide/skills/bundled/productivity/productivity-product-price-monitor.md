@@ -2,6 +2,7 @@
 title: "Product Price Monitor — Watch product, flight, or listing prices; alert on target"
 sidebar_label: "Product Price Monitor"
 description: "Watch product, flight, or listing prices; alert on target"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Watch product, flight, or listing prices; alert on target.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/product-price-monitor` |

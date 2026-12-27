@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway adapter conformance suite for the pure-Rust LINE Messaging API adapter.
 //!
 //! Verified on recorded fixtures only (not live-tested against LINE's production API).

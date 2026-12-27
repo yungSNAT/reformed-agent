@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Windows named pipe discovery through the shared verified pipe client.
 
 use std::path::Path;

@@ -1,18 +1,19 @@
 ---
-title: "Siyuan"
-sidebar_label: "Siyuan"
+title: "SiYuan"
+sidebar_label: "SiYuan"
 description: "SiYuan Note API for searching, reading, creating, and managing blocks and documents in a self-hosted knowledge base via curl"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Siyuan
+# SiYuan
 
 SiYuan Note API for searching, reading, creating, and managing blocks and documents in a self-hosted knowledge base via curl.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/siyuan` |
 | Path | `optional-skills/productivity/siyuan` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# SiYuan Note API
+## SiYuan Note API
 
 Use the [SiYuan](https://github.com/siyuan-note/siyuan) kernel API via curl to search, read, create, update, and delete blocks and documents in a self-hosted knowledge base. No extra tools needed -- just curl and an API token.
 

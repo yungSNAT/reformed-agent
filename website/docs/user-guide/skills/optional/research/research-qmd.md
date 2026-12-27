@@ -1,18 +1,19 @@
 ---
-title: "Qmd"
-sidebar_label: "Qmd"
+title: "QMD"
+sidebar_label: "QMD"
 description: "Search personal knowledge bases, notes, docs, and meeting transcripts locally using qmd — a hybrid retrieval engine with BM25, vector search, and LLM reranking"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Qmd
+# QMD
 
 Search personal knowledge bases, notes, docs, and meeting transcripts locally using qmd — a hybrid retrieval engine with BM25, vector search, and LLM reranking. Supports CLI and MCP integration.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/qmd` |
 | Path | `optional-skills/research/qmd` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# QMD — Query Markup Documents
+## QMD — Query Markup Documents
 
 Local, on-device search engine for personal knowledge bases. Indexes markdown
 notes, meeting transcripts, documentation, and any text-based files, then

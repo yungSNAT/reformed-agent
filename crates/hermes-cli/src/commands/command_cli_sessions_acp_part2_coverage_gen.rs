@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn reports(home: &Path) {
     for action in ["list", "stats", "prune", "browse"] {
         handle_cli_sessions(options(action)).await.unwrap();
@@ -518,7 +521,7 @@ async fn pairing(home: &Path) {
             handle_cli_pairing(Some(action.into()), None)
                 .await
                 .unwrap_err(),
-            &format!("Missing --device-id. Usage: hermes pairing {action}"),
+            &format!("Missing --device-id. Usage: reformed pairing {action}"),
         );
     }
     for action in ["clear-pending", "bogus"] {

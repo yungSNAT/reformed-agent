@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Tests for check_deps.py — focuses on parsing logic that doesn't need a server."""
 
 from __future__ import annotations
