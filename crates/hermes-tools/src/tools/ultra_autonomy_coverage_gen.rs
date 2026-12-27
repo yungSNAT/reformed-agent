@@ -225,34 +225,31 @@ fn board_plan_blocks_and_sorts_ready_cards() {
             ("budget", "card token budget exhausted"),
         ]
     );
-    let mut order = plan.execution_order.clone();
-    order.sort();
-    assert_eq!(order, ["r-a", "r-b", "r-crit", "r-high", "r-low"]);
+    assert_eq!(plan.execution_order, plan.ready);
     assert_eq!(plan.token_budget_remaining, Some(0));
     assert_eq!(plan.events[0].payload["blocked_count"], 4);
     assert_eq!(plan.events[0].payload["ready_count"], 5);
 }
 
 #[test]
-fn topological_order_follows_ready_edges() {
+fn execution_order_only_includes_the_ready_dependency() {
     let board = board_with(vec![
         card("b", CardStatus::Todo, CardPriority::Normal, &["a"]),
         card("a", CardStatus::Todo, CardPriority::Normal, &[]),
         card("c", CardStatus::Todo, CardPriority::Normal, &["b"]),
     ]);
-    let ready = ["a".to_string(), "b".to_string(), "c".to_string()];
-    let order = topological_ready_order(&board, &ready).expect("acyclic");
-    assert_eq!(order, ["a", "b", "c"]);
+    assert_eq!(plan_board_execution(&board).execution_order, ["a"]);
 }
 
 #[test]
-fn topological_order_detects_cycle() {
+fn execution_order_excludes_dependency_cycles() {
     let board = board_with(vec![
         card("x", CardStatus::Todo, CardPriority::Normal, &["y"]),
         card("y", CardStatus::Todo, CardPriority::Normal, &["x"]),
     ]);
-    let ready = ["x".to_string(), "y".to_string()];
-    assert!(topological_ready_order(&board, &ready).is_none());
+    let plan = plan_board_execution(&board);
+    assert!(plan.execution_order.is_empty());
+    assert_eq!(plan.blocked.len(), 2);
 }
 
 #[test]

@@ -713,3 +713,57 @@ fn load_config_records_managed_skip_from_single_overlay_read() {
 
     clear_managed_scope_test_env();
 }
+
+#[test]
+fn a_worktree_start_keeps_its_folder_whatever_a_file_says() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let load = |started_in: Option<&str>| {
+        clear_managed_scope_test_env();
+        clear_terminal_env_bridge_vars();
+        set_test_env("HERMES_HOME", home.path());
+        set_test_env("HERMES_MANAGED_DIR", managed.path());
+        set_test_env("TERMINAL_CWD", "/tree");
+        if let Some(tree) = started_in {
+            set_test_env(WORKTREE_ENV, tree);
+        }
+        let config = load_config(Some(home.path().to_string_lossy().as_ref())).unwrap();
+        let seen = (
+            std::env::var("TERMINAL_CWD").unwrap(),
+            std::env::var(WORKTREE_ENV).ok(),
+        );
+        remove_test_env(WORKTREE_ENV);
+        remove_test_env("NEIGHBOUR_OF_CWD");
+        clear_managed_scope_test_env();
+        clear_terminal_env_bridge_vars();
+        (config, seen)
+    };
+    let kept = ("/tree".to_string(), Some("/tree".to_string()));
+
+    let env = "TERMINAL_CWD=/other\nHERMES_WORKTREE=/other\nNEIGHBOUR_OF_CWD=1\n";
+    std::fs::write(home.path().join(".env"), env).unwrap();
+    std::fs::write(home.path().join("config.yaml"), "worktree: true\n").unwrap();
+    let (config, seen) = load(None);
+    assert!(config.worktree);
+    assert_eq!(seen, ("/other".to_string(), None));
+    assert_eq!(load(Some("/tree")).1, kept);
+
+    std::fs::remove_file(home.path().join(".env")).unwrap();
+    std::fs::remove_file(home.path().join("config.yaml")).unwrap();
+    std::fs::write(managed.path().join(".env"), "TERMINAL_CWD=/managed\n").unwrap();
+    let (config, seen) = load(None);
+    assert!(!config.worktree);
+    assert_eq!(seen, ("/managed".to_string(), None));
+    assert_eq!(load(Some("/tree")).1, kept);
+
+    std::fs::remove_file(managed.path().join(".env")).unwrap();
+    for key in ["cwd", "workdir"] {
+        let yaml = format!("terminal:\n  {key}: /policy\n  timeout: 77\n");
+        std::fs::write(managed.path().join("config.yaml"), yaml).unwrap();
+        assert_eq!(load(None).1, ("/policy".to_string(), None), "{key}");
+        let (config, seen) = load(Some("/tree"));
+        assert_eq!(seen, kept, "{key}");
+        assert_eq!(config.terminal.timeout, 77, "{key}");
+    }
+}

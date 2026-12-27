@@ -1774,11 +1774,18 @@ const PROJECT_ENV_DENY_PREFIXES: &[&str] = &[
 
 /// Switches only the environment Hermes starts with may set: no `.env` file
 /// sets, changes or clears them.
-pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV, ENABLE_PROJECT_ENV];
+pub const STARTUP_ONLY_ENV: &[&str] = &[
+    REQUIRE_RECORDED_PLUGINS_ENV,
+    ENABLE_PROJECT_ENV,
+    WORKTREE_ENV,
+];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
 /// Loads the current folder's `.env`, for gaps only ([`project_env_values`]).
 pub const ENABLE_PROJECT_ENV: &str = "HERMES_ENABLE_PROJECT_ENV";
+/// The worktree that `--worktree` started this process or its parent in. Whilst it is set, no
+/// `.env` file or managed setting replaces `TERMINAL_CWD`.
+pub const WORKTREE_ENV: &str = "HERMES_WORKTREE";
 
 /// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
 /// any letter case where variable names ignore it. Each dropped key is
@@ -1788,7 +1795,8 @@ fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
         .lines()
         .filter_map(dotenv_assignment)
         .filter(|(key, _)| {
-            let startup_only = startup_only_on(key, cfg!(windows));
+            let startup_only = startup_only_on(key, cfg!(windows))
+                || (env_name_key(key) == "TERMINAL_CWD" && std::env::var_os(WORKTREE_ENV).is_some());
             if startup_only {
                 tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
             }
@@ -2228,7 +2236,11 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     // Each path stores the record once from the single overlay read, so a concurrent
     // change to the managed file cannot record the wrong skip state.
     match try_load_managed_config_overlay() {
-        Ok(Some((overlay, overlay_env_sources))) => {
+        Ok(Some((mut overlay, overlay_env_sources))) => {
+            let terminal = overlay.get_mut("terminal").and_then(|t| t.as_object_mut());
+            if let (Some(terminal), Some(_)) = (terminal, std::env::var_os(WORKTREE_ENV)) {
+                terminal.retain(|key, _| key != "cwd" && key != "workdir");
+            }
             let mut managed_config = config.clone();
             let applied =
                 apply_managed_config_overlay(&mut managed_config, &overlay, &overlay_env_sources)

@@ -24,6 +24,7 @@ These work before or after any command.
 | `-v`, `--verbose` | Verbose and debug logging |
 | `-C`, `--config-dir <DIR>` | Use another configuration folder |
 | `--profile <NAME>` | Use a profile: `default` is the home folder, any other name its `profiles/<name>` folder |
+| `-w`, `--worktree[=<NAME>]` | Start the conversation in a git worktree of its own. `-w=<NAME>` names it, or returns to an earlier one. See [Git Worktrees](../user-guide/git-worktrees.md#using-reformed--w-automatic-worktree-mode) |
 | `-m`, `--model <MODEL>` | Override the default model, such as `openai:gpt-4o` |
 | `--provider <PROVIDER>` | Override the provider for this run |
 | `-z`, `--oneshot <PROMPT>` | Run one prompt without an interactive session |

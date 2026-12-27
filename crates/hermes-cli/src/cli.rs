@@ -1308,6 +1308,18 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "NAME")]
     pub profile: Option<String>,
 
+    /// Start the conversation in a git worktree of its own, new unless `-w=NAME` names an earlier one.
+    #[arg(
+        short = 'w',
+        long,
+        global = true,
+        value_name = "NAME",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
+    pub worktree: Option<String>,
+
     /// Override the default model (e.g. "openai:gpt-4o").
     #[arg(short = 'm', long, global = true)]
     pub model: Option<String>,
@@ -1444,6 +1456,15 @@ impl Cli {
     /// Return the effective command, defaulting to `CliCommand::Hermes`.
     pub fn effective_command(&self) -> CliCommand {
         self.command.clone().unwrap_or(CliCommand::Hermes)
+    }
+
+    /// Whether this run holds a conversation, which `--worktree` can give a tree of its own.
+    pub fn holds_conversation(&self) -> bool {
+        self.oneshot.is_some()
+            || matches!(
+                self.effective_command(),
+                CliCommand::Hermes | CliCommand::Chat(_) | CliCommand::Resume(_)
+            )
     }
 }
 
