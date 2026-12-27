@@ -16,9 +16,9 @@ use super::source::{
     compute_source_fingerprint, load_view, sanitize_text, sqlite_readonly_uri,
     sqlite_readonly_uri_from_str,
 };
-use super::tests::{
-    create_upstream_board, key, make_solo_loaded, write_full_sqlite_db, write_json_store,
-};
+#[cfg(unix)]
+use super::tests::create_upstream_board;
+use super::tests::{key, make_solo_loaded, write_full_sqlite_db, write_json_store};
 use super::{
     apply_env_board_default, build_board_list, parse_view_options, render_kanban_view_once_in,
     ViewColumnFilter, ViewOptions,

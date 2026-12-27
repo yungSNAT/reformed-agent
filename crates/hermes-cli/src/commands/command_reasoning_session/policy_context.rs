@@ -559,6 +559,8 @@ fn handle_runtime_ui_mode_command(
                         "Skin switched to `{}`.\nApplied in this TUI session and exported as HERMES_THEME for child processes.",
                         resolved
                     )
+                } else if let Some(reason) = crate::skin_engine::skin_refusal(&home, requested) {
+                    reason
                 } else {
                     format!(
                         "Unknown skin `{}`. Use `/skin list` for available skins.",
