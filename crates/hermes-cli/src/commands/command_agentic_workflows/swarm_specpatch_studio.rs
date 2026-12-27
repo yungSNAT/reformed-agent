@@ -13,9 +13,11 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         "status" => {
             let policy = load_quorum_policy()?;
             let runtime = swarm_runtime_status();
-            let artifact_path = latest_quorum_artifact_path(app, false)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(none yet)".to_string());
+            let artifact_path = match latest_quorum_artifact(app, false).await {
+                Ok(Some((path, _))) => path.display().to_string(),
+                Ok(None) => "(none yet)".to_string(),
+                Err(reason) => reason,
+            };
             let mut out = String::new();
             let _ = writeln!(out, "Swarm runtime");
             let _ = writeln!(out, "engine={}", runtime.engine);
@@ -119,38 +121,29 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                     return Ok(CommandResult::Handled);
                 }
             };
-            let Some(path) = latest_quorum_artifact_path(app, global) else {
-                emit_command_output(app, "No swarm/quorum artifact exists in this scope.");
-                return Ok(CommandResult::Handled);
-            };
-            let artifact: Option<serde_json::Value> = tokio::fs::read_to_string(&path)
-                .await
-                .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok());
-            let summary = if let Some(value) = artifact {
-                let session = value.get("session_id").and_then(|id| id.as_str());
-                if !global && session != Some(app.session_id.as_str()) {
-                    emit_command_output(app, "Artifact belongs to a different or unknown session.");
-                    return Ok(CommandResult::Handled);
+            let output = match latest_quorum_artifact(app, global).await {
+                Ok(Some((path, value))) => {
+                    let session_id = value
+                        .get("session_id")
+                        .and_then(|id| id.as_str())
+                        .unwrap_or("unknown");
+                    let saved_at = value
+                        .get("saved_at")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("unknown");
+                    let voters = value
+                        .get("voters")
+                        .and_then(|x| x.as_array())
+                        .map_or(0, |arr| arr.len());
+                    format!(
+                        "Latest swarm artifact\npath={}\nsession_id={session_id}\nsaved_at={saved_at}\nvoters={voters}",
+                        path.display()
+                    )
                 }
-                let session_id = session.unwrap_or("unknown");
-                let saved_at = value
-                    .get("saved_at")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("unknown");
-                let voters = value
-                    .get("voters")
-                    .and_then(|x| x.as_array())
-                    .map(|arr| arr.len())
-                    .unwrap_or(0);
-                format!("session_id={session_id}\nsaved_at={saved_at}\nvoters={voters}")
-            } else {
-                "(unable to parse artifact summary)".to_string()
+                Ok(None) => "No swarm/quorum artifact exists in this scope.".to_string(),
+                Err(reason) => reason,
             };
-            emit_command_output(
-                app,
-                format!("Latest swarm artifact\npath={}\n{}", path.display(), summary),
-            );
+            emit_command_output(app, output);
         }
         "on" | "off" | "enable" | "disable" | "true" | "false" | "1" | "0" | "voters"
         | "models" => return handle_quorum_command(app, args).await,

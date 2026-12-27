@@ -267,6 +267,7 @@ fn read_swarm_pass_cap() -> usize {
 }
 
 fn latest_quorum_artifact_path(app: &App, global: bool) -> Option<PathBuf> {
+    // Never follow a link to a result outside the quorum directory.
     let entries = std::fs::read_dir(app.state_root.join("quorum")).ok()?;
     entries
         .flatten()
@@ -289,6 +290,32 @@ fn latest_quorum_artifact_path(app: &App, global: bool) -> Option<PathBuf> {
         })
         .max()
         .map(|(_, path)| path)
+}
+
+async fn latest_quorum_artifact(
+    app: &App,
+    global: bool,
+) -> Result<Option<(PathBuf, serde_json::Value)>, String> {
+    let Some(path) = latest_quorum_artifact_path(app, global) else {
+        return Ok(None);
+    };
+    let artifact: Option<serde_json::Value> = tokio::fs::read(&path)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let Some(value) = artifact else {
+        let reason = "(unable to parse artifact summary)";
+        return Err(if global {
+            format!("Latest swarm artifact\npath={}\n{reason}", path.display())
+        } else {
+            reason.to_string()
+        });
+    };
+    let session = value.get("session_id").and_then(|id| id.as_str());
+    if !global && session != Some(app.session_id.as_str()) {
+        return Err("Artifact belongs to a different or unknown session.".to_string());
+    }
+    Ok(Some((path, value)))
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
