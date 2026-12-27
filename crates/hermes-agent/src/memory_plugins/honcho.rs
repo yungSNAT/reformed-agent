@@ -1455,11 +1455,14 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
             "conclusion": content.trim(),
             "source": "memory_write_hook"
         });
-        std::thread::spawn(move || {
+        let _worker = std::thread::spawn(move || {
             if let Err(e) = Self::send_json(&config, Method::POST, &template, Some(&body), None) {
                 tracing::debug!("Honcho memory mirror failed: {}", e);
             }
         });
+        // The mock can record a request before the worker handles the response.
+        #[cfg(test)]
+        _worker.join().expect("Honcho memory mirror panicked");
     }
 
     fn shutdown(&self) {

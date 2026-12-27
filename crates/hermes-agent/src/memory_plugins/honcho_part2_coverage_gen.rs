@@ -185,12 +185,16 @@ fn on_memory_write_mirrors_user_additions() {
     plugin.on_memory_write("add", "user", "fact");
     assert!(plugin.config.lock().unwrap().is_none());
 
-    let (url, rx) = spawn_server(vec![(200, "{}")]);
+    let (url, rx) = spawn_server(vec![(500, "unavailable"), (200, "{}")]);
     let plugin = plugin_with(test_config(&url));
     plugin.on_memory_write("remove", "user", "fact");
     plugin.on_memory_write("add", "memory", "fact");
     plugin.on_memory_write("add", "user", "   ");
     assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+
+    plugin.on_memory_write("add", "user", "first fact");
+    let first = rx.recv_timeout(WAIT).expect("first request");
+    assert!(first.body.contains("\"conclusion\":\"first fact\""));
 
     plugin.on_memory_write("add", "user", "  likes tea  ");
     let req = rx.recv_timeout(WAIT).expect("request");
