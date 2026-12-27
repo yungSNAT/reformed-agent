@@ -51,7 +51,7 @@ pub(super) struct ApprovalPrompts {
     queue: VecDeque<Prompt>,
     /// When a prompt was last open, or Enter or Esc last came too soon after that.
     resting_from: Option<Instant>,
-    /// Whether any key starts the rest again, not only Enter and Esc.
+    /// Whether any key or paste starts the rest again, not only Enter and Esc.
     typing_restarts_rest: bool,
 }
 
@@ -228,7 +228,8 @@ pub(super) fn intercept(
         let must_rest = matches!(&event, TerminalEvent::Key(key)
             if key.code == KeyCode::Esc || is_submit_shortcut(key, &state.input));
         let counts = must_rest
-            || state.approvals.typing_restarts_rest && matches!(event, TerminalEvent::Key(_));
+            || state.approvals.typing_restarts_rest
+                && matches!(event, TerminalEvent::Key(_) | TerminalEvent::Paste(_));
         let rested = !counts || state.approvals.keys_rested(now);
         return (!must_rest || rested).then_some(event);
     }

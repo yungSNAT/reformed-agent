@@ -266,6 +266,9 @@ async fn enter_rests_after_a_command_returns_messages_to_the_composer() {
         assert!(key_passes(&mut state, KeyCode::Char('a'), now));
     }
     now += soon;
+    let paste = TerminalEvent::Paste("text".to_string());
+    assert!(approval_prompt::intercept(paste, &mut state, now).is_some());
+    now += soon;
     assert!(!key_passes(&mut state, KeyCode::Enter, now));
     now += rest;
     assert!(key_passes(&mut state, KeyCode::Char('a'), now));
