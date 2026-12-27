@@ -676,12 +676,13 @@ mod tests {
             )
             .await
             .expect("the terminal owner's job");
-        let registry = Arc::new(ToolRegistry::new());
-        wire_cron_scheduler_backend(&registry, scheduler.clone());
 
         for action in [
             "create", "list", "update", "pause", "resume", "remove", "run",
         ] {
+            // A registry of its own: 5 refusals in one would trip the circuit breaker.
+            let registry = Arc::new(ToolRegistry::new());
+            wire_cron_scheduler_backend(&registry, scheduler.clone());
             let out = registry
                 .dispatch_async(
                     "cronjob",
