@@ -92,12 +92,17 @@ jobs:
                 select(.total_count == (.check_runs | length) and all(.check_runs[]; .status == "completed")) |
                 [.check_runs[] | select(.app.slug == "sonarqubecloud")] | sort_by([.completed_at, .id]) | last |
                 select(.conclusion == "success" and .details_url == $url) | .completed_at') || checked=''
-            # A pull request can upload any artifact name, so accept only main's own runs.
+            # Other workflows on main can upload the same name. Verify the producing run.
             if [[ -n "$checked" ]] &&
-              gh api "repos/yungSNAT/reformed-agent/actions/artifacts?name=$record&per_page=100" |
-                jq -e --arg name "$record" --arg checked "$checked" 'any(.artifacts[];
-                  .name == $name and .expired == false and .created_at >= $checked and
-                  (.workflow_run | .head_branch == "main" and .head_repository_id == .repository_id))' > /dev/null; then
+              run=$(gh api "repos/yungSNAT/reformed-agent/actions/artifacts?name=$record&per_page=100" |
+                jq -er --arg name "$record" --arg checked "$checked" 'first(.artifacts[] |
+                  select(.name == $name and .expired == false and .created_at >= $checked) |
+                  .workflow_run | select(.head_branch == "main" and .repository_id != null and
+                    .head_repository_id == .repository_id) | .id | numbers)') &&
+              [[ $run =~ ^[1-9][0-9]*$ ]] &&
+              gh api "repos/yungSNAT/reformed-agent/actions/runs/$run" |
+                jq -e --argjson id "$run" '.id == $id and .path == ".github/workflows/sonar.yml" and
+                  .event == "workflow_run" and .status == "completed" and .conclusion == "success"' > /dev/null; then
               echo "Skipped a duplicate analysis: SonarCloud already passed PR #$number at $sha against the same base" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
