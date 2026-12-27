@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shell tokenizing for the lifecycle guard: a POSIX `shlex` reading (quotes, escapes, `#`
 //! comments, control operators as their own tokens), command segments, wrapper peeling and the
 //! scripts or `sh -c` payloads a segment runs.

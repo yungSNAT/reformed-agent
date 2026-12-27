@@ -1,7 +1,24 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-22T16:27:19.828251+00:00",
+  "generated_at_utc": "2026-12-27T07:13:11.680054+00:00",
   "items": [
+    {
+      "errors": [],
+      "id": "gateway-chat-questions",
+      "last_reviewed": "2026-12-27",
+      "matched_files": 3,
+      "matched_sample": [
+        "crates/hermes-cli/src/main/gateway_command.rs",
+        "crates/hermes-cli/src/runtime_tool_wiring.rs",
+        "gateway/platforms/base.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-27",
+      "status": "pending_review",
+      "ticket": 1624,
+      "warnings": []
+    },
     {
       "errors": [],
       "id": "gateway-adapter-same-origin-redirects",
@@ -265,7 +282,7 @@
       "errors": [],
       "id": "rust-cli-tui-primary-ux-surface",
       "last_reviewed": "2026-11-10",
-      "matched_files": 1856,
+      "matched_files": 1868,
       "matched_sample": [
         "ui-tui/.gitignore",
         "ui-tui/.npmrc",
@@ -599,7 +616,7 @@
       "errors": [],
       "id": "python-plugins-not-ported",
       "last_reviewed": "2026-12-01",
-      "matched_files": 205,
+      "matched_files": 209,
       "matched_sample": [
         "plugins/AGENTS.md",
         "plugins/browser/_common.py",
@@ -666,8 +683,8 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 31,
-    "local_paths": 4884,
+    "items": 32,
+    "local_paths": 5145,
     "review_overdue": 0,
     "unowned": 0,
     "upstream_paths": 28401,

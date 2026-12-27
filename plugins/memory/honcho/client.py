@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Honcho client initialization and configuration.
 
 Resolution order for config file:

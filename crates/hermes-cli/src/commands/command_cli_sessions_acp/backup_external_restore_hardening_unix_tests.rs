@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(unix)]
 #[test]
 fn s4_linked_provider_root_backup_restores_into_clean_home_without_widening_allowlist() {

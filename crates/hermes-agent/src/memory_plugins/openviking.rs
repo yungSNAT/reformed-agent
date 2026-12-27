@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenViking memory provider — REST context database.
 //!
 //! Mirrors Python `plugins/memory/openviking/__init__.py` (HTTP subset).

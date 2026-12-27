@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn write_deny_expands_tilde_against_home_root() {
     let tmp = tempfile::tempdir().expect("tempdir");

@@ -1,18 +1,19 @@
 ---
-title: "Arxiv — Search arXiv papers by keyword, author, category, or ID"
-sidebar_label: "Arxiv"
+title: "arXiv — Search arXiv papers by keyword, author, category, or ID"
+sidebar_label: "arXiv"
 description: "Search arXiv papers by keyword, author, category, or ID"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Arxiv
+# arXiv
 
 Search arXiv papers by keyword, author, category, or ID.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/arxiv` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# arXiv Research
+## arXiv Research
 
 Search and retrieve academic papers from arXiv via their free REST API. No API key, no dependencies — just curl.
 
@@ -191,6 +192,14 @@ For local PDF processing, see the `ocr-and-documents` skill.
 | `physics.comp-ph` | Computational Physics |
 
 Full list: https://arxiv.org/category_taxonomy
+
+## Metadata lookup
+
+For exact titles, first authors, submission dates and versioned IDs, use
+`python scripts/search_arxiv.py --id 1706.03762,1512.03385 --metadata`
+rather than guessing from memory. This returns one JSON object per paper in API order.
+Match by ID, not position. A missing requested ID yields a nonzero exit even if other rows printed.
+Omit `--metadata` for abstracts, categories, links and full author lists.
 
 ## Helper Script
 

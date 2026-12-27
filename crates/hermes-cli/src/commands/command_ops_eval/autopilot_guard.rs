@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 const AUTOPILOT_PROBE_STREAM_MAX_BYTES: usize = 256 * 1024;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! CLI argument parsing using clap (Requirement 9.7).
 //!
 //! Defines the command-line interface for the hermes binaries.

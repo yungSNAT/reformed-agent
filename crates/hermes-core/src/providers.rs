@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub const KNOWN_PROVIDERS: &[&str] = &[
     "openai",
     "anthropic",

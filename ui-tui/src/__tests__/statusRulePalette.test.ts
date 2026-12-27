@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { Children, isValidElement, type ReactNode } from 'react'
 import { expect, it } from 'vitest'
 

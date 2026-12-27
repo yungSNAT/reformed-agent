@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The repository's parity gates and report generators, ported from the
 //! Python scripts under `scripts/`. Each subcommand keeps its script's name,
 //! flags, exit codes and report bytes (timestamps aside):

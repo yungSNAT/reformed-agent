@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider messages that name a missing model and similar messages that do not.
 
 use super::tests::assert_all;

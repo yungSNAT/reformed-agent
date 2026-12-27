@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-parity-tests
 //!
 //! Week 0 **parity proof chain**: JSON fixtures (recorded from or verified against

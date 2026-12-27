@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Replay of stored assistant tool calls to strict Chat Completions APIs.
 
 use serde_json::{Map, Value};

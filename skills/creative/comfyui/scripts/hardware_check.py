@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """hardware_check.py — Detect whether this machine can realistically run ComfyUI locally.
 
 Improvements over v1:

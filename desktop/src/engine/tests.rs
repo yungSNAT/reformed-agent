@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for token generation, environment scrubbing (including HERMES_DATA_DIR_SUFFIX),
 //! engine lookup, output redaction, version checks, backoff policy, clock, and child state loops.
 

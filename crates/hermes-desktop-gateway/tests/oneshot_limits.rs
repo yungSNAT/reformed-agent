@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `llm.oneshot` calls that take a while: they hold up nothing else on their connection, at
 //! most 4 run at once across the gateway, and one whose connection closes stops. One test, so
 //! no other test in this binary holds a call meanwhile.

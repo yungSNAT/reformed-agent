@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `mcp` gateway tool (`mcp_tool_mode: gateway`).
 //!
 //! The model sees this one tool in place of every MCP server's tools: it

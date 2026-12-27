@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-cli
 //!
 //! CLI/TUI interface for Hermes Agent.
@@ -46,6 +49,7 @@ pub(crate) mod source_tree;
 pub mod systems;
 pub mod teams_pipeline_cli;
 pub mod terminal_backend;
+pub(crate) mod terminal_clipboard;
 pub mod theme;
 pub mod tool_preview;
 pub mod tui;

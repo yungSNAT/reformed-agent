@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Extract the last user and assistant content from a message slice for memory sync.
 fn extract_last_user_assistant(messages: &[Message]) -> (String, String) {
     let user = latest_user_content(messages)

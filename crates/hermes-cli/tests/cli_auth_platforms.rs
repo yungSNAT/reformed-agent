@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Messaging platform logins, status and logout, and the auth status matrix.
 
 #[path = "support/cli_output.rs"]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Boundary inputs for the token, body-size and redirect budgets of `@url`
 //! context references.
 

@@ -2,6 +2,7 @@
 title: "Domain Intel — Passive domain reconnaissance using Python stdlib"
 sidebar_label: "Domain Intel"
 description: "Passive domain reconnaissance using Python stdlib"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Passive domain reconnaissance using Python stdlib. Subdomain discovery, SSL cert
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/domain-intel` |
 | Path | `optional-skills/research/domain-intel` |
@@ -26,7 +27,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Domain Intelligence — Passive OSINT
+## Domain Intelligence — Passive OSINT
 
 Passive domain reconnaissance using only Python stdlib.
 **Zero dependencies. Zero API keys. Works on Linux, macOS, and Windows.**

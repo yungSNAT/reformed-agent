@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Slack Bot API adapter.
 //!
 //! Implements the `PlatformAdapter` trait for Slack using the Web API

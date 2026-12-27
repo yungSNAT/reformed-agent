@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct RuntimeEnvGuard {
     key: &'static str,
     previous: Option<std::ffi::OsString>,

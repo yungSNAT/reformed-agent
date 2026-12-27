@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Webhook-driven upstream sync: a GitHub webhook receiver that queues
 //! upstream push events, and the worker that runs a sync for each. Port of
 //! `scripts/upstream_webhook_sync.py`.

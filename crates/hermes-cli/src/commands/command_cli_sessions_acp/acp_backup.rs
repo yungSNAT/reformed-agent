@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const ACP_MULTIMODAL_PREFIX: &str = "__hermes_acp_parts_json__:";
 
 fn looks_like_openai_parts(parts: &[serde_json::Value]) -> bool {
@@ -457,7 +460,7 @@ where
         });
         if !available {
             return Err(hermes_core::AgentError::Config(format!(
-                "ACP browser setup requires {dependency} dependency command `{command}`. Install it, then rerun `hermes acp setup-browser{}`.",
+                "ACP browser setup requires {dependency} dependency command `{command}`. Install it, then rerun `reformed acp setup-browser{}`.",
                 if assume_yes { " --yes" } else { "" }
             )));
         }
@@ -562,7 +565,7 @@ pub async fn handle_cli_acp(
         }
         "setup" => {
             println!("ACP setup is handled by the Rust model/provider setup flow.");
-            println!("Run `hermes acp --setup` or `hermes model` to configure a provider/model.");
+            println!("Run `reformed acp --setup` or `reformed model` to configure a provider/model.");
         }
         "setup-browser" | "setup_browser" => {
             let checks = acp_setup_browser_dependency_checks(assume_yes, acp_command_exists)?;
@@ -583,7 +586,7 @@ pub async fn handle_cli_acp(
         "status" => {
             println!("ACP server: not running");
             println!("ACP runs as a stdio JSON-RPC server in the foreground.");
-            println!("Start with `hermes acp start`.");
+            println!("Start with `reformed acp start`.");
         }
         "stop" => {
             println!("ACP stop is not a separate command in stdio mode.");
@@ -593,7 +596,7 @@ pub async fn handle_cli_acp(
             println!("ACP restart in stdio mode is equivalent to stop + start.");
             println!("Use:");
             println!("  1) Stop the current process (Ctrl+C)");
-            println!("  2) Run `hermes acp start`");
+            println!("  2) Run `reformed acp start`");
         }
         other => {
             println!("Unknown ACP action '{}'.", other);

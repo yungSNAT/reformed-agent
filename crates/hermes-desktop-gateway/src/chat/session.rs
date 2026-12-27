@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A live session's shared state: the connections it streams to, the log of its recent events
 //! for `session.events.since`, and the prompts waiting for its running turn.
 //!

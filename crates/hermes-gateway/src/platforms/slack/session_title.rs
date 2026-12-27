@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Validated single-line Slack agent session and assistant thread titles.
 
 use std::fmt;

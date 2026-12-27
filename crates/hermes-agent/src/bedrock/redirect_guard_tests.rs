@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER;
 use wiremock::matchers::{header, method, path};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The plugin fingerprint: SHA-256 over a plugin folder's entries.
 
 use std::io;

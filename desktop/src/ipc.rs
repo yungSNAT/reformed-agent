@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tauri v2 IPC command handlers and shared builder configuration.
 
 use std::future::Future;

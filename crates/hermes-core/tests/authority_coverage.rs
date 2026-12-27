@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Full branch coverage for `hermes_core::authority` types, descriptors and invariants.
 
 use hermes_core::authority::{

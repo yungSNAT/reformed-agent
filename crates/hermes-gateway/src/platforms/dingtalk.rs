@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! DingTalk chatbot adapter — **Stream mode** (Open DingTalk).
 //!
 //! Matches Python `gateway/platforms/dingtalk.py` + `dingtalk-stream-sdk-python`:

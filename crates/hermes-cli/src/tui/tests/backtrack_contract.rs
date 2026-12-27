@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::backtrack::{
     history_fingerprint, BACKTRACK_EDIT_CANCELLED, BACKTRACK_NO_PREVIOUS, BACKTRACK_PRIME_HINT,
     BACKTRACK_STALE_PICK,

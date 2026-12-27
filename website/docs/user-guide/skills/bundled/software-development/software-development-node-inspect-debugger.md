@@ -2,6 +2,7 @@
 title: "Node Inspect Debugger — Debug Node"
 sidebar_label: "Node Inspect Debugger"
 description: "Debug Node"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Debug Node.js via --inspect + Chrome DevTools Protocol CLI.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/node-inspect-debugger` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Node.js Inspect Debugger
+## Node.js Inspect Debugger
 
 ## Overview
 

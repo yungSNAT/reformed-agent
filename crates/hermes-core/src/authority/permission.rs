@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Four-level operator permission modes and monotonic permission envelopes (`T3C-4`).
 //!
 //! Composes directly onto [`super::ExecutionAuthority`] so every frontend and

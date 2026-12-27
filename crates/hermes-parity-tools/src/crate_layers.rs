@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Fail when a workspace crate depends on a crate in the same or a higher layer.
 //!
 //! `.github/crate-layers` lists the layers from the foundation up; a crate may depend only on

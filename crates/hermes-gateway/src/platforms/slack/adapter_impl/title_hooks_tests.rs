@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::*;
 use super::views_and_meta::parse_slack_composite_thread_ref;
 use super::views_and_meta::validate_slack_title;

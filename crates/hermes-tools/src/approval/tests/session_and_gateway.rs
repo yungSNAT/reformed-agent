@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_yolo_env_truthy_values_bypass_recoverable_confirmations() {
     let _lock = crate::test_env::lock_env();

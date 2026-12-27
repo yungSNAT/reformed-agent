@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Signal messaging adapter via signal-cli REST API.
 
 use std::sync::Arc;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `model.save_key` and `model.disconnect` under an administrator-pinned managed `.env`, which
 //! always wins at start-up. Its own test binary: it sets `HERMES_MANAGED_DIR` for the whole
 //! process.

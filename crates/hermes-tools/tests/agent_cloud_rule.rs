@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! An agent whose own rule forbids the cloud, such as one of a chat that was moved to a stricter
 //! profile, forbids it to the tools it calls too, although the settings of this process allow it.
 //! One test, as it sets the environment of this process.
@@ -35,7 +38,7 @@ impl LlmProvider for OneCall {
         _: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
         let params = json!({
-            "prompt": "private", "base_url": "http://192.0.2.1:9", "max_retries": 1,
+            "prompt": "private", "max_retries": 1,
             "timeout_secs": 1,
         });
         let call = ToolCall {
@@ -113,6 +116,7 @@ async fn the_rule_of_the_agent_reaches_the_tools_it_calls() {
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("HERMES_HOME", home.path());
     std::env::set_var("HERMES_MOA_API_KEY", "fixture");
+    std::env::set_var("HERMES_MOA_BASE_URL", "http://192.0.2.1:9");
     for key in ["HERMES_CLOUD_ESCALATION", "HERMES_MANAGED_DIR"] {
         std::env::remove_var(key);
     }

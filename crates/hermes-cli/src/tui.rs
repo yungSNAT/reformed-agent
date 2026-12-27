@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Terminal UI using ratatui + crossterm (Requirement 9.1-9.6).
 //!
 //! Implements the interactive terminal interface with:
@@ -15,7 +18,7 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CrosstermEvent, KeyEvent, KeyEventKind, MouseEvent,
+    Event as CrosstermEvent, KeyCode, KeyEvent, KeyEventKind, MouseEvent,
 };
 use crossterm::style::ResetColor;
 use crossterm::terminal::{

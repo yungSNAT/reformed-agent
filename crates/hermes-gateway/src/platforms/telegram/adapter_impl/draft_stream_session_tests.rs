@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::tests::{
     draft_adapter, immediate_config, mount_json, mount_json_once, mount_status_once, requests_for,
     with_warn_subscriber,
@@ -509,4 +512,28 @@ async fn expanded_markdown_downgrades_to_plain_in_native_and_edit_fallback() {
     assert_eq!(edits.len(), 1);
     assert!(edits[0].get("parse_mode").is_none());
     assert_eq!(edits[0]["text"], format!("{raw}_"));
+}
+
+#[tokio::test]
+async fn effective_chunk_parse_mode_enforces_exact_utf16_boundary() {
+    let server = MockServer::start().await;
+    let adapter = draft_adapter(server.uri(), false);
+    let session = adapter.start_draft_stream("503", immediate_config());
+
+    assert_eq!(
+        session.effective_chunk_parse_mode(&"a".repeat(4096), Some("MarkdownV2")),
+        Some("MarkdownV2")
+    );
+    assert_eq!(
+        session.effective_chunk_parse_mode(&"a".repeat(4097), Some("MarkdownV2")),
+        None
+    );
+    assert_eq!(
+        session.effective_chunk_parse_mode(&"😀".repeat(2048), Some("MarkdownV2")),
+        Some("MarkdownV2")
+    );
+    assert_eq!(
+        session.effective_chunk_parse_mode(&"😀".repeat(2049), Some("MarkdownV2")),
+        None
+    );
 }

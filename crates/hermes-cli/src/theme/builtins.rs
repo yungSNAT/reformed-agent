@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Built-in skins share the same colour roles. Custom theme files keep their
 //! own colour values and the usual status bar fallbacks.
 

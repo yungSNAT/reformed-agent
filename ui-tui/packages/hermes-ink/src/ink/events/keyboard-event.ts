@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { ParsedKey } from '../parse-keypress.js'
 
 import { TerminalEvent } from './terminal-event.js'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenAI Responses API (Codex) protocol implementation.
 //!
 //! The Responses API (`POST /v1/responses`) is used by OpenAI Codex and similar
@@ -631,10 +634,7 @@ impl LlmProvider for CodexProvider {
                 .await;
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = crate::sse_buffer::read_json_reply(resp).await?;
 
         Self::parse_response(&resp_json)
     }

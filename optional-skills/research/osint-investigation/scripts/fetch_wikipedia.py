@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Search Wikipedia + Wikidata for an entity (person, company, place, concept).
 
 Two free APIs:

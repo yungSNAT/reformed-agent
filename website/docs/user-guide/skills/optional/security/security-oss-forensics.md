@@ -1,12 +1,13 @@
 ---
-title: "Oss Forensics — Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories"
-sidebar_label: "Oss Forensics"
+title: "OSS Forensics — Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories"
+sidebar_label: "OSS Forensics"
 description: "Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Oss Forensics
+# OSS Forensics
 
 Supply chain investigation, evidence recovery, and forensic analysis for GitHub repositories.
 Covers deleted commit recovery, force-push detection, IOC extraction, multi-source evidence
@@ -15,7 +16,7 @@ Inspired by RAPTOR's 1800+ line OSS Forensics system.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/oss-forensics` |
 | Path | `optional-skills/security/oss-forensics` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# OSS Security Forensics Skill
+## OSS Security Forensics Skill
 
 A 7-phase multi-agent investigation framework for researching open-source supply chain attacks.
 Adapted from RAPTOR's forensics system. Covers GitHub Archive, Wayback Machine, GitHub API,

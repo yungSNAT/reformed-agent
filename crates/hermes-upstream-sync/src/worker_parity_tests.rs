@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The worker's golden fixture: each case's expected value is what
 //! `scripts/upstream_webhook_sync.py` returns (checked by
 //! `tests/test_upstream_webhook_worker_parity.py`), and a case without one
