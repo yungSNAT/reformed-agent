@@ -1,6 +1,3 @@
-# SPDX-License-Identifier: MIT
-# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
-
 """
 Loader for G0DM0D3 scripts. Handles the exec-scoping issues.
 

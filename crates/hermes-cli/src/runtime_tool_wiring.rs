@@ -12,9 +12,7 @@ use async_trait::async_trait;
 use hermes_config::GatewayConfig;
 use hermes_core::ToolHandler;
 use hermes_cron::{CronScheduler, ScheduledCronjobBackend};
-use hermes_gateway::tool_backends::{
-    ChannelClarifyBackend, ClarifyDispatcher, GatewayMessagingBackend,
-};
+use hermes_gateway::tool_backends::GatewayMessagingBackend;
 use hermes_gateway::Gateway;
 use hermes_mcp::{McpManager, McpServerConfig};
 use hermes_tools::tools::clarify::{ClarifyBackend, ClarifyHandler};
@@ -92,23 +90,6 @@ pub fn register_cronjob_tool(tool_registry: &Arc<ToolRegistry>, backend: Schedul
         handler,
         "Manage cron jobs: create, list, update, pause, resume, remove, or run scheduled tasks.",
         "⏰",
-    );
-}
-
-/// Replace `clarify` signal backend with a channel-backed async clarify flow.
-pub fn wire_gateway_clarify_backend(
-    tool_registry: &Arc<ToolRegistry>,
-    dispatcher: ClarifyDispatcher,
-) {
-    let backend = Arc::new(ChannelClarifyBackend::new(dispatcher));
-    let handler: Arc<dyn ToolHandler> = Arc::new(ClarifyHandler::new(backend));
-    register_runtime_tool(
-        tool_registry,
-        "clarify",
-        "clarify",
-        handler,
-        "Ask the user a clarification question. Optionally provide choices for the user to select from.",
-        "❓",
     );
 }
 
@@ -844,8 +825,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stdio_clarify_backend_uses_auto_answer_in_non_interactive_mode() {
+        if !crate::isolated_test_profile::enter(
+            "runtime_tool_wiring::tests::stdio_clarify_backend_uses_auto_answer_in_non_interactive_mode",
+        ) {
+            return;
+        }
         std::env::set_var("HERMES_CLARIFY_AUTO_ANSWER", "from-env");
         let backend = StdioClarifyBackend::new();
         let out = backend
@@ -860,6 +846,9 @@ mod tests {
         let question = serde_json::json!({"question": "Pick", "choices": ["yes"]});
         wire_stdio_clarify_backend(&registry);
         let stdio = registry.dispatch_async("clarify", question.clone()).await;
+        let tools = crate::app::bridge_tool_registry(&registry);
+        let clarify = tools.get("clarify").expect("stdio offers clarify");
+        assert_eq!((clarify.handler)(question.clone()).expect("ask"), stdio);
         let stdio: serde_json::Value = serde_json::from_str(&stdio).expect("stdio clarify json");
         assert_eq!(stdio["source"], "non_interactive_fallback");
         assert_eq!(stdio["answer"], "yes");
