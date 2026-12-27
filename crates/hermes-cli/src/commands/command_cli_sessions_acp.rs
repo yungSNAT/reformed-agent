@@ -2079,16 +2079,11 @@ pub async fn handle_cli_pairing(
                     "Missing --device-id. Usage: reformed pairing approve --device-id <id>".into(),
                 )
             })?;
-            match store.approve(&did) {
-                Ok(dev) => {
-                    println!("Device '{}' approved.", dev.device_id);
-                    print_approved_device_secret(
-                        dev.shared_secret.as_deref(),
-                        secret_stdout_allowed(),
-                    );
-                }
-                Err(e) => println!("Failed to approve device: {}", e),
-            }
+            let dev = store
+                .approve(&did)
+                .map_err(|e| AgentError::Io(format!("Failed to approve device: {e}")))?;
+            println!("Device '{}' approved.", dev.device_id);
+            print_approved_device_secret(dev.shared_secret.as_deref(), secret_stdout_allowed());
         }
         "revoke" => {
             let did = device_id.ok_or_else(|| {
@@ -2096,27 +2091,26 @@ pub async fn handle_cli_pairing(
                     "Missing --device-id. Usage: reformed pairing revoke --device-id <id>".into(),
                 )
             })?;
-            match store.revoke(&did) {
-                Ok(dev) => {
-                    println!("Device '{}' revoked.", dev.device_id);
-                    println!("  The device will no longer be able to connect.");
-                }
-                Err(e) => println!("Failed to revoke device: {}", e),
+            let dev = store
+                .revoke(&did)
+                .map_err(|e| AgentError::Io(format!("Failed to revoke device: {e}")))?;
+            println!("Device '{}' revoked.", dev.device_id);
+            println!("  The device will no longer be able to connect.");
+        }
+        "clear-pending" => {
+            let count = store
+                .clear_pending()
+                .map_err(|e| AgentError::Io(format!("Failed to clear pending requests: {e}")))?;
+            if count == 0 {
+                println!("No pending pairing requests to clear.");
+            } else {
+                println!("Cleared {count} pending pairing request(s).");
             }
         }
-        "clear-pending" => match store.clear_pending() {
-            Ok(count) => {
-                if count == 0 {
-                    println!("No pending pairing requests to clear.");
-                } else {
-                    println!("Cleared {} pending pairing request(s).", count);
-                }
-            }
-            Err(e) => println!("Failed to clear pending requests: {}", e),
-        },
         other => {
-            println!("Pairing action '{}' is not recognized.", other);
-            println!("Available actions: list, approve, revoke, clear-pending");
+            return Err(AgentError::Config(format!(
+                "Pairing action '{other}' is not recognized. Use list, approve, revoke or clear-pending."
+            )));
         }
     }
     Ok(())

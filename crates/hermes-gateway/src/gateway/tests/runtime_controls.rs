@@ -678,10 +678,7 @@ async fn gateway_mute_unpaired_slash_mute_gets_pairing_challenge_without_unmutin
         assert_eq!(replies.len(), 1, "expected pairing challenge: {replies:?}");
         let (chat, reply) = &replies[0];
         assert_eq!(chat, "muted-dm", "unexpected reply chat: {replies:?}");
-        assert!(
-            reply.contains("pairing code"),
-            "unexpected reply: {reply:?}"
-        );
+        assert!(reply.contains("allowlist"), "unexpected reply: {reply:?}");
         assert!(
             !reply.contains("Unmuted") && !reply.contains("Muted."),
             "ran mute: {reply:?}"

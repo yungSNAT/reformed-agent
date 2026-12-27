@@ -514,7 +514,7 @@ async fn gateway_route_unauthorized_dm_pairs_with_code_message() {
     {
         let messages = sent.lock().unwrap();
         assert_eq!(messages.len(), 1);
-        assert!(messages[0].1.contains("pairing code"));
+        assert!(messages[0].1.contains("allowlist"));
     }
     assert_eq!(
         gw.session_transcript_len(

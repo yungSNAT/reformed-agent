@@ -5,7 +5,7 @@
 //!
 //! Handles authorization decisions when an unregistered user sends a
 //! direct message to the bot. Supports configurable behaviors:
-//! - Pair: Create a session and request admin approval
+//! - Pair: Tell the sender how to request access
 //! - Ignore: Silently discard the message
 
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,9 @@ use hermes_config::UnauthorizedDmBehavior;
 pub enum DmDecision {
     /// Allow the DM through (user is authorized).
     Allow,
-    /// Pair the user: create a session and request admin approval.
+    /// Refuse the message and explain how to request access.
     Pair {
-        /// A message to show the user while awaiting approval.
+        /// Access instructions for the sender.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
@@ -69,9 +69,6 @@ pub struct DmManager {
     /// where strict allowlists default to ignoring strangers instead of pairing.
     platform_unauthorized_dm_behavior: HashMap<String, UnauthorizedDmBehavior>,
 
-    /// Pending pairing codes keyed by platform and user.
-    pairing_codes: Mutex<HashMap<DmPairingKey, String>>,
-
     /// Users whose pairing requests are currently rate-limited.
     pairing_rate_limited: Mutex<HashSet<DmPairingKey>>,
 }
@@ -99,7 +96,6 @@ impl DmManager {
             platform_user_aliases: HashMap::new(),
             unauthorized_dm_behavior,
             platform_unauthorized_dm_behavior: HashMap::new(),
-            pairing_codes: Mutex::new(HashMap::new()),
             pairing_rate_limited: Mutex::new(HashSet::new()),
         }
     }
@@ -116,7 +112,6 @@ impl DmManager {
             platform_user_aliases: HashMap::new(),
             unauthorized_dm_behavior: UnauthorizedDmBehavior::Pair,
             platform_unauthorized_dm_behavior: HashMap::new(),
-            pairing_codes: Mutex::new(HashMap::new()),
             pairing_rate_limited: Mutex::new(HashSet::new()),
         }
     }
@@ -133,7 +128,6 @@ impl DmManager {
             platform_user_aliases: HashMap::new(),
             unauthorized_dm_behavior: UnauthorizedDmBehavior::Ignore,
             platform_unauthorized_dm_behavior: HashMap::new(),
-            pairing_codes: Mutex::new(HashMap::new()),
             pairing_rate_limited: Mutex::new(HashSet::new()),
         }
     }
@@ -280,22 +274,6 @@ impl DmManager {
         })
     }
 
-    fn new_pairing_code() -> String {
-        uuid::Uuid::new_v4()
-            .simple()
-            .to_string()
-            .chars()
-            .take(8)
-            .collect::<String>()
-            .to_ascii_uppercase()
-    }
-
-    fn pairing_message(code: &str) -> String {
-        format!(
-            "Your pairing code is {code}. Send this code to an admin to approve this gateway session."
-        )
-    }
-
     fn pending_pairing_message(&self, platform: &str, user_id: &str) -> Option<String> {
         let key = Self::pairing_key(platform, user_id)?;
         if self
@@ -306,15 +284,10 @@ impl DmManager {
         {
             return None;
         }
-        let mut codes = self
-            .pairing_codes
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        let code = codes
-            .entry(key)
-            .or_insert_with(Self::new_pairing_code)
-            .clone();
-        Some(Self::pairing_message(&code))
+        Some(
+            "Ask the gateway administrator to add your user ID to this platform's allowlist."
+                .into(),
+        )
     }
 
     /// Handle an incoming DM from a user on a platform.
@@ -574,11 +547,16 @@ mod tests {
     #[tokio::test]
     async fn dm_manager_pair_behavior() {
         let dm = DmManager::with_pair_behavior();
-        let decision = dm.handle_dm("unknown_user", "telegram").await;
-        assert!(matches!(
-            decision,
-            DmDecision::Pair { message: Some(ref message) } if message.contains("pairing code")
-        ));
+        let DmDecision::Pair {
+            message: Some(reply),
+        } = dm.handle_dm("unknown_user", "telegram").await
+        else {
+            panic!("expected access guidance")
+        };
+        assert!(reply.contains("allowlist"));
+        assert!(!reply.contains("code") && !reply.contains("unknown_user"));
+        assert_eq!(dm.handle_dm("", "telegram").await, DmDecision::Deny);
+        assert_eq!(dm.handle_dm("user", " ").await, DmDecision::Deny);
     }
 
     #[tokio::test]
@@ -651,7 +629,7 @@ mod tests {
         let first = dm.handle_dm("15551234567@s.whatsapp.net", "whatsapp").await;
         assert!(matches!(
             first,
-            DmDecision::Pair { message: Some(ref message) } if message.contains("pairing code")
+            DmDecision::Pair { message: Some(ref message) } if message.contains("allowlist") && !message.contains("code")
         ));
 
         dm.record_pairing_rate_limit("whatsapp", "15551234567@s.whatsapp.net");
