@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     outputs:
@@ -70,11 +71,43 @@ jobs:
         run: |
           set -o pipefail
           rustc --edition 2021 -Dwarnings control/.github/sonar/main.rs -o "$RUNNER_TEMP/reader"
-          "$RUNNER_TEMP/reader" target | tee "$RUNNER_TEMP/target" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/reader" target > "$RUNNER_TEMP/target"
           producer="$(gh api "repos/yungSNAT/reformed-agent/actions/runs/$RUN_ID" --jq .path)"
           if [[ "$producer" == .github/workflows/ci-ready.yml ]]; then
             echo 'merged=true' >> "$GITHUB_OUTPUT"
           fi
+          # Marking a draft ready leaves its commit unchanged. Skip a second analysis
+          # only if one passed every step for this same target (pull request, branch,
+          # base, base commit and head). The Actions API gives a pull request's current
+          # base, not the one a past run used, so read the record that the analyse job
+          # keeps. The newest check must be this pull request's pass and no newer than
+          # that record. Any doubt, or a failure to look, runs the analysis.
+          number=$(sed -n 's/^number=//p' "$RUNNER_TEMP/target")
+          sha=$(sed -n 's/^sha=//p' "$RUNNER_TEMP/target")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$MODE" == live && "$producer" == .github/workflows/ci-ready.yml &&
+                $number =~ ^[1-9][0-9]*$ && $sha =~ ^[0-9a-f]{40}$ ]]; then
+            record="sonar-analysed-$(sha256sum < "$RUNNER_TEMP/target" | cut -d' ' -f1)"
+            checked=$(gh api "repos/yungSNAT/reformed-agent/commits/$sha/check-runs?check_name=SonarCloud%20Code%20Analysis&per_page=100" |
+              jq -r --arg url "https://sonarcloud.io/dashboard?id=yungSNAT_reformed-agent&pullRequest=$number" '
+                select(.total_count == (.check_runs | length) and all(.check_runs[]; .status == "completed")) |
+                [.check_runs[] | select(.app.slug == "sonarqubecloud")] | sort_by([.completed_at, .id]) | last |
+                select(.conclusion == "success" and .details_url == $url) | .completed_at') || checked=''
+            # Other workflows on main can upload the same name. Verify the producing run.
+            if [[ -n "$checked" ]] &&
+              run=$(gh api "repos/yungSNAT/reformed-agent/actions/artifacts?name=$record&per_page=100" |
+                jq -er --arg name "$record" --arg checked "$checked" 'first(.artifacts[] |
+                  select(.name == $name and .expired == false and .created_at >= $checked) |
+                  .workflow_run | select(.head_branch == "main" and .repository_id != null and
+                    .head_repository_id == .repository_id) | .id | numbers)') &&
+              [[ $run =~ ^[1-9][0-9]*$ ]] &&
+              gh api "repos/yungSNAT/reformed-agent/actions/runs/$run" |
+                jq -e --argjson id "$run" '.id == $id and .path == ".github/workflows/sonar.yml" and
+                  .event == "workflow_run" and .status == "completed" and .conclusion == "success"' > /dev/null; then
+              echo "Skipped a duplicate analysis: SonarCloud already passed PR #$number at $sha against the same base" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          cat "$RUNNER_TEMP/target" >> "$GITHUB_OUTPUT"
       - name: Export verified sources without running checkout hooks
         if: steps.target.outputs.sha
         env:
@@ -323,3 +356,18 @@ jobs:
           SHA: ${{ needs.prepare.outputs.sha }}
         shell: bash
         run: '"$RUNNER_TEMP/reader" measure | tee -a "$GITHUB_STEP_SUMMARY"'
+      # Reached only after every check above passed. The first job reads this
+      # record before it repeats an analysis.
+      - name: Name the record of this analysis
+        id: record
+        if: env.MODE == 'live' && needs.prepare.outputs.number
+        run: |
+          echo "name=sonar-analysed-$(sha256sum < "$RUNNER_TEMP/current" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.record.outputs.name
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ runner.temp }}/current
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

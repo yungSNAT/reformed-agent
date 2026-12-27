@@ -262,7 +262,7 @@ def http_post(url, data_str, retries=MAX_RETRIES):
             if exc.code in (429, 503, 502, 504):
                 time.sleep(RETRY_DELAY * attempt)
             else:
-                error_exit(last_error)
+                raise RuntimeError(last_error) from exc
         except urllib.error.URLError as exc:
             last_error = f"URL error: {exc.reason}"
             time.sleep(RETRY_DELAY * attempt)
@@ -270,7 +270,7 @@ def http_post(url, data_str, retries=MAX_RETRIES):
             last_error = f"JSON parse error: {exc}"
             time.sleep(RETRY_DELAY * attempt)
 
-    error_exit(f"POST failed after {retries} attempts. Last error: {last_error}")
+    raise RuntimeError(f"POST failed after {retries} attempts. Last error: {last_error}")
 
 
 def overpass_query(query):
@@ -285,10 +285,6 @@ def overpass_query(query):
     for url in OVERPASS_URLS:
         try:
             return http_post(url, post_data, retries=1)
-        except SystemExit:
-            # error_exit inside http_post — keep trying the next mirror.
-            last_error = f"mirror {url} exhausted retries"
-            continue
         except Exception as exc:
             last_error = f"{url}: {exc}"
             continue
@@ -864,7 +860,9 @@ def cmd_timezone(args):
             timezone_str = tz_data.get("timeZone")
             current_time = tz_data.get("currentLocalTime")
             # Build utc_offset from currentUtcOffset if available
-            offset_info = tz_data.get("currentUtcOffset", {})
+            offset_info = tz_data.get("currentUtcOffset")
+            if not isinstance(offset_info, dict):
+                offset_info = tz_data.get("standardUtcOffset")
             if isinstance(offset_info, dict):
                 oh = offset_info.get("hours", 0)
                 om = abs(offset_info.get("minutes", 0))
@@ -873,16 +871,6 @@ def cmd_timezone(args):
                 utc_offset = f"{sign}{abs(oh):02d}:{om:02d}"
                 if os_:
                     utc_offset = f"{utc_offset}:{os_:02d}"
-            elif tz_data.get("standardUtcOffset"):
-                offset_info2 = tz_data["standardUtcOffset"]
-                if isinstance(offset_info2, dict):
-                    oh = offset_info2.get("hours", 0)
-                    om = abs(offset_info2.get("minutes", 0))
-                    os_ = offset_info2.get("seconds", 0)
-                    sign = "+" if oh >= 0 else "-"
-                    utc_offset = f"{sign}{abs(oh):02d}:{om:02d}"
-                    if os_:
-                        utc_offset = f"{utc_offset}:{os_:02d}"
             timezone_src = "timeapi.io"
     except (RuntimeError, KeyError, TypeError):
         pass  # API may be down; continue to fallback

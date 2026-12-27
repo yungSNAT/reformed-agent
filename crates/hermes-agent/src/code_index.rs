@@ -108,35 +108,27 @@ impl CodeIndexConfig {
             );
             cfg.enabled = !off;
         }
-        if let Some(v) = env_usize("HERMES_CODE_INDEX_MAX_FILES") {
+        if let Some(v) = env_number::<usize>("HERMES_CODE_INDEX_MAX_FILES") {
             cfg.max_indexed_files = v.max(1);
         }
-        if let Some(v) = env_usize("HERMES_CODE_INDEX_MAX_FILE_BYTES") {
+        if let Some(v) = env_number::<usize>("HERMES_CODE_INDEX_MAX_FILE_BYTES") {
             cfg.max_file_bytes = v.max(4 * 1024);
         }
-        if let Some(v) = env_u64("HERMES_CODE_INDEX_REFRESH_SECS") {
+        if let Some(v) = env_number::<u64>("HERMES_CODE_INDEX_REFRESH_SECS") {
             cfg.refresh_interval = Duration::from_secs(v.max(1));
         }
-        if let Some(v) = env_usize("HERMES_REPO_MAP_MAX_FILES") {
+        if let Some(v) = env_number::<usize>("HERMES_REPO_MAP_MAX_FILES") {
             cfg.repo_map_max_files = v.max(1);
         }
-        if let Some(v) = env_usize("HERMES_REPO_MAP_MAX_SYMBOLS") {
+        if let Some(v) = env_number::<usize>("HERMES_REPO_MAP_MAX_SYMBOLS") {
             cfg.repo_map_max_symbols = v.max(8);
         }
         cfg
     }
 }
 
-fn env_usize(key: &str) -> Option<usize> {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-}
-
-fn env_u64(key: &str) -> Option<u64> {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
+fn env_number<T: std::str::FromStr>(key: &str) -> Option<T> {
+    std::env::var(key).ok()?.trim().parse().ok()
 }
 
 /// Summary stats from a refresh pass.

@@ -14,6 +14,7 @@ tests/test_shipped_script_hardening.py``.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sqlite3
@@ -23,8 +24,10 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -504,6 +507,41 @@ class MeetLifecycleTests(unittest.TestCase):
         self.pump.terminate.assert_called_once()
         self.pump.wait.assert_called_once()
         self.assert_unloaded()
+
+
+class MapResultTests(unittest.TestCase):
+    def test_nearby_prints_one_json_value_across_mirrors(self):
+        maps = _load("skills/productivity/maps/scripts/maps_client.py")
+        maps.OVERPASS_URLS = ["https://one.invalid", "https://two.invalid"]
+        args = types.SimpleNamespace(lat=1, lon=2, category="cafe", radius=300, limit=5)
+        missing = HTTPError(maps.OVERPASS_URLS[0], 404, "missing", {}, None)
+        self.addCleanup(missing.close)
+        failures = [missing, URLError("offline")]
+        for count in range(3):
+            replies = failures[:count] + [io.BytesIO(b'{"elements":[]}')]
+            with self.subTest(failures=count), redirect_stdout(io.StringIO()) as output, \
+                    mock.patch.object(maps.urllib.request, "urlopen", side_effect=replies) as send, \
+                    mock.patch.object(maps.time, "sleep"):
+                if count == 2:
+                    with self.assertRaises(SystemExit) as error:
+                        maps.cmd_nearby(args)
+                    self.assertEqual(error.exception.code, 1)
+                    self.assertEqual(json.loads(output.getvalue())["status"], "error")
+                else:
+                    maps.cmd_nearby(args)
+                    self.assertEqual(json.loads(output.getvalue())["count"], 0)
+                self.assertEqual([call.args[0].full_url for call in send.call_args_list], maps.OVERPASS_URLS[:count + 1])
+
+    def test_timezone_prefers_current_offset_and_falls_back_to_standard(self):
+        maps = _load("skills/productivity/maps/scripts/maps_client.py")
+        info = {"timeZone": "Australia/Adelaide", "standardUtcOffset": {"hours": 9, "minutes": 30}}
+        for extra, expected in [({}, "+09:30"), ({"currentUtcOffset": None}, "+09:30"),
+                                ({"currentUtcOffset": {"hours": 10, "minutes": 30}}, "+10:30"),
+                                ({"currentUtcOffset": {"hours": 0}}, "+00:00")]:
+            maps.http_get = mock.Mock(return_value={**info, **extra})
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()) as output:
+                maps.cmd_timezone(types.SimpleNamespace(lat=-35, lon=139))
+                self.assertEqual(json.loads(output.getvalue())["utc_offset"], expected)
 
 
 class MapsRouteTests(unittest.TestCase):

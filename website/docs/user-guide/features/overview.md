@@ -15,7 +15,7 @@ Hermes Agent includes a rich set of capabilities that extend far beyond basic ch
 - **[Persistent Memory](memory.md)** — Bounded, curated memory that persists across sessions. Hermes remembers your preferences, projects, environment, and things it has learned via `MEMORY.md` and `USER.md`.
 - **[Context Files](context-files.md)** — Hermes automatically discovers and loads project context files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `SOUL.md`, `.cursorrules`) that shape how it behaves in your project.
 - **[Context References](context-references.md)** — Type `@` followed by a reference to inject files, folders, git diffs, and URLs directly into your messages. Hermes expands the reference inline and appends the content automatically.
-- **[Checkpoints](../checkpoints-and-rollback.md)** — Hermes automatically snapshots your working directory before making file changes, giving you a safety net to roll back with `/rollback` if something goes wrong.
+- **[Undo and rollback](../checkpoints-and-rollback.md)** — Undo turns, or save and reload a conversation. File changes are not undone, so keep your work in Git.
 
 ## Automation
 
@@ -45,5 +45,5 @@ Hermes Agent includes a rich set of capabilities that extend far beyond basic ch
 ## Customization
 
 - **[Personality & SOUL.md](personality.md)** — Fully customizable agent personality. `SOUL.md` is the primary identity file — the first thing in the system prompt — and you can swap in built-in or custom `/personality` presets per session.
-- **[Skins & Themes](skins.md)** — Choose 1 of 16 built-in colour skins for the terminal.
+- **[Skins & Themes](skins.md)** — Choose 1 of 16 built-in colour skins for the terminal or add your own.
 - **[Plugins](plugins.md)** — Add custom tools, hooks, and integrations without modifying core code. Three plugin types: general plugins (tools/hooks), memory providers (cross-session knowledge), and context engines (alternative context management). Managed via the unified `hermes plugins` interactive UI.

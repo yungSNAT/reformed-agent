@@ -571,9 +571,56 @@ pub fn build_tool_preview_from_value(
     Some(truncate_chars(&preview, max_len))
 }
 
-fn fenced_code_block(language: &str, body: &str) -> String {
+fn max_backtick_run(text: &str) -> usize {
+    let (mut best, mut run) = (0_usize, 0_usize);
+    for byte in text.bytes() {
+        if byte == b'`' {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    best
+}
+
+fn is_fixed_three_backtick_platform(platform: &str) -> bool {
+    matches!(
+        platform
+            .trim()
+            .to_ascii_lowercase()
+            .replace('-', "_")
+            .as_str(),
+        "telegram" | "slack"
+    )
+}
+
+fn escape_triple_backticks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0_usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            if run == 2 {
+                out.push('\u{200b}');
+                run = 0;
+            }
+            out.push('`');
+            run += 1;
+        } else {
+            run = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn fenced_code_block(platform: &str, language: &str, body: &str) -> String {
     let body = body.trim_end();
-    let fence = if body.contains("```") { "````" } else { "```" };
+    if is_fixed_three_backtick_platform(platform) {
+        let safe_body = escape_triple_backticks(body);
+        return format!("```{language}\n{safe_body}\n```");
+    }
+    let fence = "`".repeat(max_backtick_run(body).max(2) + 1);
     format!("{fence}{language}\n{body}\n{fence}")
 }
 
@@ -627,7 +674,7 @@ pub fn build_gateway_tool_progress_message_with_labels(
             .map(str::trim)
             .filter(|command| !command.is_empty())
         {
-            return Some(fenced_code_block("bash", command));
+            return Some(fenced_code_block(platform, "bash", command));
         }
     }
 
@@ -637,7 +684,7 @@ pub fn build_gateway_tool_progress_message_with_labels(
         if supports_code_blocks && rendered_args.trim() != "null" {
             return Some(format!(
                 "{emoji} {tool_name}:\n{}",
-                fenced_code_block("json", &rendered_args)
+                fenced_code_block(platform, "json", &rendered_args)
             ));
         }
         let cap = max_len.max(40);
@@ -893,6 +940,49 @@ mod tests {
 
         assert!(msg.starts_with("💻 terminal:\n```json"));
         assert!(msg.contains("\"command\""));
+    }
+
+    #[test]
+    fn fenced_code_block_prevents_four_and_five_backtick_breakout() {
+        let discord = build_gateway_tool_progress_message(
+            "discord",
+            "terminal",
+            &json!({"command": "echo ````\necho `````"}),
+            "all",
+            80,
+        )
+        .unwrap();
+        assert!(discord.starts_with("``````bash\n"), "{discord}");
+        assert!(discord.ends_with("\n``````"), "{discord}");
+
+        for platform in ["telegram", "slack"] {
+            let fixed = build_gateway_tool_progress_message(
+                platform,
+                "terminal",
+                &json!({"command": "echo ``` ```` `````"}),
+                "all",
+                80,
+            )
+            .unwrap();
+            assert!(fixed.starts_with("```bash\n"), "{platform}: {fixed}");
+            assert!(fixed.ends_with("\n```"), "{platform}: {fixed}");
+            let inner = &fixed["```bash\n".len()..fixed.len() - "\n```".len()];
+            assert!(
+                !inner.contains("```"),
+                "{platform}: inner leaked fence: {inner}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_runs_of_three_or_more_backticks_are_split() {
+        for (text, expected) in [
+            ("`a` ``b``", "`a` ``b``"),
+            ("```", "``\u{200b}`"),
+            ("`````", "``\u{200b}``\u{200b}`"),
+        ] {
+            assert_eq!(escape_triple_backticks(text), expected, "{text}");
+        }
     }
 
     #[test]
