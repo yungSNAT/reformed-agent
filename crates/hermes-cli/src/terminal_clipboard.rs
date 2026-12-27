@@ -24,7 +24,7 @@ pub(crate) fn copy(text: &str) -> Result<Copied, String> {
     let mut stdout = std::io::stdout();
     let env = |key: &str| std::env::var(key).ok();
     if uses_terminal(stdout.is_terminal(), env) {
-        return send(text, tmux_command(env), &mut stdout).map_err(|err| err.to_string());
+        return send(text, tmux_command(env)?, &mut stdout).map_err(|err| err.to_string());
     }
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set_text(text))
@@ -57,12 +57,19 @@ fn over_ssh(env: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// By default tmux drops the sequence when a program inside it sends one, but
-/// sends its own for `load-buffer -w` (3.2 and later).
-fn tmux_command(env: impl Fn(&str) -> Option<String>) -> Option<Command> {
-    env("TMUX").filter(|socket| !socket.is_empty())?;
-    let mut command = Command::new("tmux");
-    command.args(["load-buffer", "-w", "-"]);
-    Some(command)
+/// sends its own for `load-buffer -w` (3.2 and later). GNU screen drops it too
+/// and has no such command.
+fn tmux_command(env: impl Fn(&str) -> Option<String>) -> Result<Option<Command>, String> {
+    let set = |key| env(key).is_some_and(|value| !value.is_empty());
+    if set("TMUX") {
+        let mut command = Command::new("tmux");
+        command.args(["load-buffer", "-w", "-"]);
+        return Ok(Some(command));
+    }
+    if set("STY") {
+        return Err("GNU screen does not pass copies on to your terminal".to_string());
+    }
+    Ok(None)
 }
 
 /// Gives `text` to tmux, or to the terminal when there is no tmux or it fails.

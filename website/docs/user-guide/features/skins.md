@@ -106,8 +106,9 @@ ANSI index (for example `"7"`).
 ```
 
 A file that does not parse as a skin, or that has a colour the terminal does not
-know, is not listed. If `display.skin` or `HERMES_THEME` selects one, the
-terminal uses the default skin and logs the reason. A custom skin is responsible for its own colour contrast.
+know, is not listed. If `display.skin` or `HERMES_THEME` selects one, the chat
+opens with the default skin and says why. `/skin <name>` gives the reason too. A
+custom skin is responsible for its own colour contrast.
 
 ## What skins do not cover
 

@@ -85,14 +85,28 @@ pub fn resolve_skin_name(home: &Path, requested: &str) -> Option<String> {
         return Some(canonical.to_string());
     }
     let (key, path) = custom_skin_path(home, requested)?;
-    load_custom_skin(&key, &path).map(|_| key)
+    Theme::load_theme(&path).ok().map(|_| key)
 }
 
-/// The skin at `path`, or `None` with the reason logged.
-fn load_custom_skin(key: &str, path: &Path) -> Option<Theme> {
-    Theme::load_theme(path)
-        .inspect_err(|error| tracing::warn!(skin = %key, %error, "could not load custom skin"))
+/// Why the custom skin called `requested` cannot be used, or `None` when it
+/// can or there is no such file.
+pub fn skin_refusal(home: &Path, requested: &str) -> Option<String> {
+    if canonical_skin_name(requested).is_some() {
+        return None;
+    }
+    let (key, path) = custom_skin_path(home, requested)?;
+    let error = Theme::load_theme(&path).err()?;
+    Some(format!("Skin `{key}` cannot be used. {error}"))
+}
+
+/// Why the selected skin gave way to [`DEFAULT_SKIN`], for the chat to show.
+pub fn active_skin_refusal() -> Option<String> {
+    let home = hermes_config::hermes_home();
+    let requested = std::env::var("HERMES_THEME")
         .ok()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| configured_skin_name(&home))?;
+    skin_refusal(&home, &requested)
 }
 
 /// Names of custom skin files in `<home>/skins/`, sorted and excluding names
@@ -178,9 +192,16 @@ pub fn resolve_theme_in(home: &Path, name: &str) -> Theme {
     if let Some(canonical) = canonical_skin_name(name) {
         return builtin_theme(canonical);
     }
-    custom_skin_path(home, name)
-        .and_then(|(key, path)| load_custom_skin(&key, &path))
-        .unwrap_or_else(crate::theme::reformation_theme)
+    let Some((key, path)) = custom_skin_path(home, name) else {
+        return crate::theme::reformation_theme();
+    };
+    match Theme::load_theme(&path) {
+        Ok(theme) => theme,
+        Err(error) => {
+            tracing::warn!(skin = %key, %error, "could not load custom skin; using the default");
+            crate::theme::reformation_theme()
+        }
+    }
 }
 
 fn builtin_theme(name: &str) -> Theme {
@@ -363,30 +384,30 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_display_skin_is_logged_with_its_reason() {
-        // Alone in its process, so that no other test shares the log's callsites.
-        if !crate::isolated_test_profile::enter(
-            "skin_engine::tests::a_refused_display_skin_is_logged_with_its_reason",
-        ) {
+    fn a_refused_skin_says_why() {
+        if !crate::isolated_test_profile::enter("skin_engine::tests::a_refused_skin_says_why") {
             return;
         }
-        let dir = tempfile::tempdir().expect("tempdir");
-        let home = dir.path();
+        std::env::remove_var("HERMES_THEME");
+        let home = hermes_config::hermes_home();
+        assert_eq!(active_skin_refusal(), None);
         let mut theme = custom_theme("odd");
+        write_skin(&home, "fine.json", &theme);
+        write_skin(&home, "dark.json", &theme);
         theme.colors.primary = "octarine".to_string();
-        write_skin(home, "odd.json", &theme);
-        write_config(home, "display:\n  skin: odd\n");
+        write_skin(&home, "odd.json", &theme);
 
-        let log_path = home.join("log");
-        let log = std::sync::Mutex::new(std::fs::File::create(&log_path).expect("create log"));
-        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(log);
-        let active = tracing::subscriber::with_default(subscriber.finish(), || {
-            active_skin_name_from(home, None)
-        });
-        assert_eq!(active, DEFAULT_SKIN);
-        let log = std::fs::read_to_string(log_path).expect("read log");
-        assert!(log.contains("skin=odd"), "{log}");
-        assert!(log.contains(r#"unknown colour "octarine""#), "{log}");
+        let reason = "Skin `odd` cannot be used. Validation error: unknown colour \"octarine\"";
+        assert_eq!(skin_refusal(&home, " ODD ").as_deref(), Some(reason));
+        for usable_or_absent in ["fine", "dark", "missing", "../odd"] {
+            assert_eq!(skin_refusal(&home, usable_or_absent), None);
+        }
+        write_config(&home, "display:\n  skin: odd\n");
+        assert_eq!(active_skin_refusal().as_deref(), Some(reason));
+        std::env::set_var("HERMES_THEME", " ");
+        assert_eq!(active_skin_refusal().as_deref(), Some(reason));
+        std::env::set_var("HERMES_THEME", "fine");
+        assert_eq!(active_skin_refusal(), None);
     }
 
     #[test]

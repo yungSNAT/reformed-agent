@@ -1005,6 +1005,24 @@ async fn native_tui_copies_a_reply_through_tmux_over_ssh() {
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
+#[tokio::test]
+async fn native_tui_says_why_the_selected_skin_is_not_used() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let skins = sandbox.path().join("hermes").join("skins");
+    std::fs::create_dir_all(&skins).unwrap();
+    std::fs::write(skins.join("odd.json"), "{").unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("HERMES_THEME", "odd");
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"cannot be used").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
 /// A saved conversation, and a command that opens the chat as if over SSH.
 fn copy_fixture() -> (tempfile::TempDir, tokio::process::Command) {
     let sandbox = tempfile::tempdir().unwrap();

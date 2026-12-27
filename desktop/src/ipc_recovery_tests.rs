@@ -25,6 +25,7 @@ use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::rpc::resolve_loopback_target;
+use crate::sessions::CancelTurnAck;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
 use crate::sessions::StreamAccumulator;
@@ -199,11 +200,18 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
     let webview = attached_app(home.path(), &server);
     invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
 
-    let stopped: SendMessageAck = invoke_ok(
+    let held: SendMessageAck = invoke_ok(
         &webview,
         "send_message",
-        json!({ "sessionId": null, "text": "__stopped__" }),
+        json!({ "sessionId": null, "text": "__hold__" }),
     );
+    assert!(path.exists(), "the turn is still running");
+    let stopped: CancelTurnAck = invoke_ok(
+        &webview,
+        "cancel_turn",
+        json!({ "sessionId": held.session_id }),
+    );
+    assert!(stopped.cancelled);
     wait_until_absent(&path);
     assert_eq!(
         notice(&webview),
@@ -213,7 +221,7 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
     let next: SendMessageAck = invoke_ok(
         &webview,
         "send_message",
-        json!({ "sessionId": stopped.session_id, "text": "next" }),
+        json!({ "sessionId": held.session_id, "text": "next" }),
     );
     assert_eq!(next.status, "started");
     wait_until_absent(&path);

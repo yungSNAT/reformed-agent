@@ -59,6 +59,25 @@ fn a_skin_with_an_unknown_colour_in_any_field_does_not_load() {
 }
 
 #[test]
+fn common_spellings_of_a_colour_are_known() {
+    for (name, color) in [
+        (" Dark_Gray ", Some(Color::DarkGray)),
+        ("dark-grey", Some(Color::DarkGray)),
+        ("light red", Some(Color::LightRed)),
+        ("bright-white", Some(Color::White)),
+        ("lightgray", Some(Color::White)),
+        ("grey", Some(Color::Gray)),
+        ("7", Some(Color::Indexed(7))),
+        ("#f00", Some(Color::Rgb(255, 0, 0))),
+        ("256", None),
+        ("reset", None),
+        ("", None),
+    ] {
+        assert_eq!(ThemeColors::known_color(name), color, "{name:?}");
+    }
+}
+
+#[test]
 fn hex_parser_rejects_non_ascii_and_unsupported_lengths() {
     assert_eq!(parse_hex("aé123"), Err(()));
     assert_eq!(parse_hex("1234"), Err(()));

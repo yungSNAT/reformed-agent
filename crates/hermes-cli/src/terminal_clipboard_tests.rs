@@ -24,12 +24,27 @@ fn only_a_terminal_over_ssh_gets_the_text() {
 
 #[test]
 fn tmux_loads_its_buffer_only_inside_tmux() {
-    let inside = |key: &str| (key == "TMUX").then(|| "/tmp/tmux-1000/default,1,0".to_string());
-    let command = tmux_command(inside).expect("inside tmux");
-    assert_eq!(command.get_program(), "tmux");
-    assert!(command.get_args().eq(["load-buffer", "-w", "-"]));
-    assert!(tmux_command(|_| None).is_none());
-    assert!(tmux_command(|_| Some(String::new())).is_none());
+    // Both are set when screen runs inside tmux, and tmux can still be reached.
+    for names in [&["TMUX"][..], &["TMUX", "STY"]] {
+        let inside = |key: &str| names.contains(&key).then(|| "set".to_string());
+        let command = tmux_command(inside).unwrap().expect("inside tmux");
+        assert_eq!(command.get_program(), "tmux");
+        assert!(command.get_args().eq(["load-buffer", "-w", "-"]));
+    }
+    assert!(tmux_command(|_| None).unwrap().is_none());
+    assert!(tmux_command(|_| Some(String::new())).unwrap().is_none());
+}
+
+#[test]
+fn gnu_screen_is_named_as_the_reason_nothing_was_copied() {
+    let inside = |key: &str| (key == "STY").then(|| "1234.pts-0".to_string());
+    let error = tmux_command(inside).expect_err("inside screen");
+    let text = report(Err(error), 4);
+    assert!(
+        text.contains("GNU screen does not pass copies on"),
+        "{text}"
+    );
+    assert!(text.contains("Copy directly from transcript"), "{text}");
 }
 
 #[test]

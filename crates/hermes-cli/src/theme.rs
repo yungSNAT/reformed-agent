@@ -74,34 +74,12 @@ impl ThemeColors {
     }
 
     fn known_color(s: &str) -> Option<Color> {
-        let lower = s.trim().to_lowercase();
-        let color = match lower.as_str() {
-            "black" => Color::Black,
-            "red" => Color::Red,
-            "green" => Color::Green,
-            "yellow" => Color::Yellow,
-            "blue" => Color::Blue,
-            "magenta" => Color::Magenta,
-            "cyan" => Color::Cyan,
-            "white" => Color::White,
-            "gray" | "grey" => Color::Gray,
-            "darkgray" | "dark_gray" | "dark-gray" | "darkgrey" | "dark_grey" | "dark-grey" => {
-                Color::DarkGray
-            }
-            "lightred" | "light_red" | "light-red" => Color::LightRed,
-            "lightgreen" | "light_green" | "light-green" => Color::LightGreen,
-            "lightyellow" | "light_yellow" | "light-yellow" => Color::LightYellow,
-            "lightblue" | "light_blue" | "light-blue" => Color::LightBlue,
-            "lightmagenta" | "light_magenta" | "light-magenta" => Color::LightMagenta,
-            "lightcyan" | "light_cyan" | "light-cyan" => Color::LightCyan,
-            other => {
-                return match other.strip_prefix('#') {
-                    Some(hex) => parse_hex(hex).ok().map(|(r, g, b)| Color::Rgb(r, g, b)),
-                    None => other.parse().ok().map(Color::Indexed),
-                }
-            }
-        };
-        Some(color)
+        let s = s.trim();
+        if let Some(hex) = s.strip_prefix('#') {
+            return parse_hex(hex).ok().map(|(r, g, b)| Color::Rgb(r, g, b));
+        }
+        // `reset` names no colour: each terminal shows its own.
+        s.parse().ok().filter(|color| *color != Color::Reset)
     }
 
     /// Convert the entire color palette to ratatui Colors.
