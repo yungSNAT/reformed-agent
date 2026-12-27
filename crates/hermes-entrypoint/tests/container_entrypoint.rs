@@ -78,7 +78,7 @@ fn rejects_root_uid_and_gid_overrides() {
         .output()
         .expect("run with HERMES_UID=0");
     assert_eq!(uid_zero.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&uid_zero.stderr).contains("must be between 1 and"));
+    assert!(String::from_utf8_lossy(&uid_zero.stderr).contains("must be between 1 and 4294967294"));
 
     let gid_zero = fixture
         .entrypoint()
@@ -87,13 +87,14 @@ fn rejects_root_uid_and_gid_overrides() {
         .output()
         .expect("run with HERMES_GID=0");
     assert_eq!(gid_zero.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&gid_zero.stderr).contains("must be between 1 and"));
+    assert!(String::from_utf8_lossy(&gid_zero.stderr).contains("must be between 1 and 4294967294"));
 }
 
 #[test]
 fn non_root_entrypoint_handles_empty_command_and_preserves_exit_status() {
     let fixture = Fixture::new();
-    fixture.executable("id", "printf '1201\\n'\n");
+    // An `id` on PATH that claims root must not be believed.
+    fixture.executable("id", "printf '0\\n'\n");
     fixture.executable(
         "fixture-program",
         "printf '<%s>\\n' \"$$\" \"$@\"\nexit 7\n",
@@ -135,4 +136,24 @@ fn entrypoint_reports_home_creation_failure() {
         fs::read(home).expect("preserved home file"),
         b"existing file"
     );
+}
+
+#[test]
+fn created_home_is_not_writable_by_other_users_under_an_open_umask() {
+    let fixture = Fixture::new();
+    let home = fixture.0.join("home");
+    let status = Command::new("/bin/sh")
+        .args(["-c", "umask 000 && exec \"$0\""])
+        .arg(env!("CARGO_BIN_EXE_hermes-entrypoint"))
+        .env("HERMES_HOME", &home)
+        .env_remove("HERMES_UID")
+        .env_remove("HERMES_GID")
+        .status()
+        .expect("run entrypoint with an open umask");
+    assert!(status.success());
+    let mode = fs::metadata(&home)
+        .expect("home metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
 }

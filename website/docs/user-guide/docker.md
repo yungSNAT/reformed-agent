@@ -91,10 +91,10 @@ docker run -it --rm \
   reformed-agent
 ```
 
-Or if you have already opened a terminal in your running container, just run:
+To chat inside a container that is already running, name the `hermes` user. `docker exec` skips the entrypoint, so without `--user` the agent runs as root:
 
 ```sh
-reformed
+docker exec -it --user hermes reformed-agent reformed
 ```
 
 ## Persistent volumes
@@ -194,11 +194,34 @@ Direct `-e` flags override values from `.env`. This is useful for CI/CD or secre
 
 ## Docker Compose example
 
-The repository's `docker-compose.yml` runs the gateway alone. To run both services, use this example. The dashboard shares the gateway's data volume and PID namespace so it can check the recorded gateway PID.
+The repository's `docker-compose.yml` runs the gateway alone, on its own network. The host's `localhost` does not reach the gateway's ports until you publish them. For the API server, set `host: 0.0.0.0` and a token of 32 to 512 bytes in `config.yaml`, then create `docker-compose.override.yml` next to the Compose file:
 
 ```yaml
 services:
   gateway:
+    ports:
+      - "127.0.0.1:8642:8642"
+```
+
+To run the dashboard as well, use this example instead. Both services use the host network because the dashboard listens on loopback only. The dashboard shares the gateway's data volume and PID namespace so it can check the recorded gateway PID.
+
+```yaml
+x-hardening: &hardening
+  cap_drop:
+    - ALL
+  cap_add:
+    - CHOWN
+    - DAC_OVERRIDE
+    - FOWNER
+    - KILL
+    - SETGID
+    - SETUID
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  gateway:
+    <<: *hardening
     build: .
     image: reformed-agent
     container_name: reformed-agent
@@ -216,6 +239,7 @@ services:
     command: ["reformed", "gateway", "run"]
 
   dashboard:
+    <<: *hardening
     image: reformed-agent
     container_name: reformed-agent-dashboard
     restart: unless-stopped
@@ -281,6 +305,8 @@ The entrypoint (`/usr/local/bin/hermes-entrypoint`, built from `crates/hermes-en
 - Remaps the `hermes` user/group to `HERMES_UID` / `HERMES_GID` when the container starts as root. A value that is not a whole number between `1` and `4294967294` stops the container with an error instead of being passed on.
 - Recursively repairs ownership only for the mounted data directory when needed.
 - Drops privileges with `gosu` before running the requested command.
+- Stops with an error instead of running the command as root. This happens if it cannot read its own user ID, cannot give the `hermes` account the requested IDs or cannot find `gosu`.
+- Refuses to start as a non-root user in the root group. With `docker run --user`, give both IDs, such as `--user 1000:1000`.
 
 :::warning
 Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entrypoint` in the command chain. The entrypoint drops root privileges to the `hermes` user before gateway state files are created. Starting `reformed gateway run` as root can leave root-owned files in `/data` and break later dashboard or gateway starts.

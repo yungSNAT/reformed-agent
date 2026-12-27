@@ -55,6 +55,31 @@ def test_compose_mounts_the_selected_profile_once(tmp_path: Path) -> None:
         assert not volume.get("bind", {}).get("create_host_path", False)
 
 
+def test_compose_limits_what_the_container_can_do() -> None:
+    settings = [line for line in COMPOSE.read_text().splitlines() if not line.lstrip().startswith("#")]
+    text = "\n".join(settings)
+    hardening = """    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+"""
+
+    assert hardening in text
+    for setting in ("network_mode:", "privileged:", "pid:", "user:", "entrypoint:"):
+        assert setting not in text
+    guide = (REPO_ROOT / "website/docs/user-guide/docker.md").read_text(encoding="utf-8")
+    shared = "".join(line[2:] for line in hardening.splitlines(keepends=True))
+    assert "x-hardening: &hardening\n" + shared in guide
+    assert guide.count("    <<: *hardening\n") == guide.count("    network_mode: host\n") == 2
+
+
 def test_compose_runs_the_gateway_with_the_api_server_off_by_default() -> None:
     text = COMPOSE.read_text()
 

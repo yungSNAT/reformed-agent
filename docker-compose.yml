@@ -11,9 +11,15 @@
 # Security notes:
 #   - The dashboard is a separate command (reformed dashboard) on 127.0.0.1 only.
 #   - The API server is off until platforms.api_server in the mounted config.yaml
-#     turns it on. Compose uses bridge networking by default; publish
-#     `127.0.0.1:<port>:<port>` if the host needs loopback access, or override
-#     `network_mode: host` only when explicitly required.
+#     turns it on.
+#   - The gateway has its own network, so localhost on the host does not reach
+#     its ports. To open one, listen on 0.0.0.0 in the container and add
+#     `127.0.0.1:<port>:<port>` under `ports` in docker-compose.override.yml,
+#     so that only this computer can use it. Use `network_mode: host` only if
+#     you need it.
+#   - The container starts as root to set the owner of /data, then runs the
+#     gateway as HERMES_UID. It stops if it cannot leave root. It keeps only the
+#     capabilities that this needs.
 #   - Other Linux users need a Bearer token, including for health checks.
 #     On every system, so do requests addressed to a host other than localhost
 #     or a loopback IP address.

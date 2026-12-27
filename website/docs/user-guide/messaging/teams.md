@@ -93,6 +93,15 @@ TEAMS_ALLOWED_USERS=<your-aad-object-id>
 
 ## Step 5: Start the Gateway
 
+The repository's Compose file gives the gateway its own network, so publish the webhook port first. Create `docker-compose.override.yml` next to `docker-compose.yml`:
+
+```yaml
+services:
+  gateway:
+    ports:
+      - "127.0.0.1:3978:3978"  # replace 3978 with TEAMS_PORT if changed
+```
+
 ```bash
 HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d gateway
 ```

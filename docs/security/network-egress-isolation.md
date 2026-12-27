@@ -129,7 +129,7 @@ docker --context orbstack compose exec gateway \
   curl -sf --max-time 5 https://example.com \
   && echo "FAIL: egress not blocked" || echo "OK: egress blocked"
 
-docker --context orbstack compose exec gateway reformed gateway status
+docker --context orbstack compose exec --user hermes gateway reformed gateway status
 
 docker --context orbstack compose exec gateway \
   curl -sf --max-time 5 --proxy http://egress-proxy:3128 https://api.openai.com/v1/models \

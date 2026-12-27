@@ -84,6 +84,8 @@ fn config_from_env() -> Result<EntryConfig, String> {
 
 const TRUSTED_BIN_DIRS: &[&str] = &["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
 
+/// A program missing from the trusted directories keeps an absolute path, so
+/// running it fails. A `PATH` search as root could find a stand-in for `gosu`.
 fn resolve_trusted_program(program: &str, tool_dir: Option<&Path>) -> PathBuf {
     if let Some(dir) = tool_dir {
         return dir.join(program);
@@ -92,7 +94,7 @@ fn resolve_trusted_program(program: &str, tool_dir: Option<&Path>) -> PathBuf {
         .iter()
         .map(|dir| Path::new(dir).join(program))
         .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| PathBuf::from(program))
+        .unwrap_or_else(|| Path::new("/usr/bin").join(program))
 }
 
 fn tool_command(program: &str, tool_dir: Option<&Path>) -> Command {
@@ -136,43 +138,43 @@ fn capture_u32(program: &str, args: &[&OsStr], tool_dir: Option<&Path>) -> Optio
     String::from_utf8(buf).ok()?.trim().parse::<u32>().ok()
 }
 
-fn parse_four_ids(line: &str, label: &str) -> Result<[u32; 4], String> {
-    let mut parts = line.split_whitespace();
-    if parts.next() != Some(label) {
-        return Err(format!(
-            "failed to determine current uid: malformed {label} line"
-        ));
-    }
+/// The real, effective, saved and filesystem IDs on the `label` line.
+#[cfg(any(target_os = "linux", test))]
+fn parse_four_ids(status: &str, label: &str) -> Result<[u32; 4], String> {
+    let mut parts = status
+        .lines()
+        .map(str::split_whitespace)
+        .find_map(|mut parts| (parts.next() == Some(label)).then_some(parts))
+        .ok_or_else(|| format!("failed to determine current ids: missing {label} line"))?;
     let mut ids = [0u32; 4];
     for slot in &mut ids {
         let raw = parts
             .next()
-            .ok_or_else(|| format!("failed to determine current uid: incomplete {label} line"))?;
+            .ok_or_else(|| format!("failed to determine current ids: incomplete {label} line"))?;
         *slot = raw
             .parse::<u32>()
-            .map_err(|_| format!("failed to determine current uid: invalid {label} entry"))?;
+            .map_err(|_| format!("failed to determine current ids: invalid {label} entry"))?;
     }
     Ok(ids)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn parse_proc_self_euid(status: &str) -> Result<u32, String> {
-    let uid_line = status
-        .lines()
-        .find(|line| line.starts_with("Uid:"))
-        .ok_or_else(|| "failed to determine current uid: missing Uid line".to_string())?;
-    let [ruid, euid, suid, _fsuid] = parse_four_ids(uid_line, "Uid:")?;
+    let [ruid, euid, suid, _fsuid] = parse_four_ids(status, "Uid:")?;
+    let [rgid, egid, sgid, _fsgid] = parse_four_ids(status, "Gid:")?;
     if euid != 0 && (ruid == 0 || suid == 0) {
         return Err("refusing mixed-privilege startup with root ruid/suid".to_string());
     }
-    if let Some(gid_line) = status.lines().find(|line| line.starts_with("Gid:")) {
-        let [_rgid, egid, _sgid, _fsgid] = parse_four_ids(gid_line, "Gid:")?;
-        if euid != 0 && egid == 0 {
-            return Err("refusing mixed-privilege startup with root egid".to_string());
-        }
+    if euid != 0 && (rgid == 0 || egid == 0 || sgid == 0) {
+        return Err(
+            "refusing to start in the root group; set both ids, for example --user 1000:1000"
+                .to_string(),
+        );
     }
     Ok(euid)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn read_euid_from(path: &Path) -> Result<u32, String> {
     let status =
         fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
@@ -300,6 +302,21 @@ fn exec_command(program: &OsString, args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Creates the home directory if it is missing. The mode stops other users
+/// writing to it when the container starts with an open umask.
+fn create_home(path: &Path) -> Result<(), String> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o755);
+    }
+    builder
+        .create(path)
+        .map_err(|e| format!("failed to create {}: {e}", path.display()))
+}
+
 fn prepare_command_for(
     argv: &[OsString],
     cfg: &EntryConfig,
@@ -308,8 +325,7 @@ fn prepare_command_for(
 ) -> Result<Option<(OsString, Vec<OsString>)>, String> {
     if euid == 0 {
         let (actual_uid, actual_gid) = reconcile_hermes_identity(cfg, tool_dir)?;
-        fs::create_dir_all(&cfg.app_home)
-            .map_err(|e| format!("failed to create {}: {e}", cfg.app_home.display()))?;
+        create_home(&cfg.app_home)?;
         if should_chown(
             cfg.explicit_non_default_uid,
             dir_owner_uid(&cfg.app_home),
@@ -333,8 +349,7 @@ fn prepare_command_for(
         return Ok(Some((gosu, gosu_args)));
     }
 
-    fs::create_dir_all(&cfg.app_home)
-        .map_err(|e| format!("failed to create {}: {e}", cfg.app_home.display()))?;
+    create_home(&cfg.app_home)?;
     Ok(argv
         .split_first()
         .map(|(program, rest)| (program.clone(), rest.to_vec())))
@@ -361,242 +376,4 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{build_config, capture_u32, exec_failure_code, parse_proc_self_euid, should_chown};
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
-
-    #[test]
-    fn defaults_and_overrides_match_entrypoint_contract() {
-        let def = build_config(None, None, None).expect("default config");
-        assert_eq!(def.app_home, PathBuf::from("/data"));
-        assert_eq!(def.target_uid, 10_000);
-        assert_eq!(def.target_gid, 10_000);
-        assert!(!def.explicit_non_default_uid);
-
-        let custom = build_config(
-            Some(OsStr::new("/srv/hermes")),
-            Some(OsStr::new("1001")),
-            None,
-        )
-        .expect("custom uid");
-        assert_eq!(custom.app_home, PathBuf::from("/srv/hermes"));
-        assert_eq!(custom.target_uid, 1001);
-        assert_eq!(custom.target_gid, 1001);
-        assert!(custom.explicit_non_default_uid);
-
-        let split_gid = build_config(
-            Some(OsStr::new("")),
-            Some(OsStr::new("10000")),
-            Some(OsStr::new("2000")),
-        )
-        .expect("split gid");
-        assert_eq!(split_gid.app_home, PathBuf::from("/data"));
-        assert_eq!(split_gid.target_uid, 10_000);
-        assert_eq!(split_gid.target_gid, 2000);
-        assert!(!split_gid.explicit_non_default_uid);
-    }
-
-    #[test]
-    fn preserves_non_empty_whitespace_home_and_rejects_bad_ids() {
-        let ws = build_config(Some(OsStr::new(" /srv/hermes ")), None, None).expect("ws home");
-        assert_eq!(ws.app_home, PathBuf::from(" /srv/hermes "));
-        for bad in [
-            "0",
-            "000",
-            "4294967295",
-            "not-a-uid",
-            "  ",
-            " 1001 ",
-            "+1000",
-            "-1",
-            "4294967296",
-        ] {
-            assert!(
-                build_config(None, Some(OsStr::new(bad)), None).is_err(),
-                "{bad:?}"
-            );
-        }
-        assert!(build_config(None, Some(OsStr::new("1000")), Some(OsStr::new("0"))).is_err());
-        assert!(build_config(None, Some(OsStr::new("1000")), Some(OsStr::new("bad-gid"))).is_err());
-        let padded = build_config(None, Some(OsStr::new("010000")), None).expect("leading zero");
-        assert_eq!(padded.target_uid, 10_000);
-        assert!(
-            padded.explicit_non_default_uid,
-            "shell compares the text, not the number"
-        );
-    }
-
-    #[test]
-    fn exec_failures_use_the_shell_status() {
-        use std::io::{Error, ErrorKind};
-        assert_eq!(exec_failure_code(&Error::from(ErrorKind::NotFound)), 127);
-        assert_eq!(
-            exec_failure_code(&Error::from(ErrorKind::PermissionDenied)),
-            126
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn non_utf8_ids_are_rejected_not_defaulted() {
-        use std::os::unix::ffi::OsStrExt;
-        let bad = OsStr::from_bytes(b"10\xff01");
-        assert!(build_config(None, Some(bad), None).is_err());
-        assert!(build_config(None, Some(OsStr::new("1000")), Some(bad)).is_err());
-    }
-
-    #[test]
-    fn chown_predicate_matches_shell_branches() {
-        assert!(should_chown(true, Some(10_000), 10_000));
-        assert!(should_chown(false, Some(0), 10_000));
-        assert!(should_chown(false, None, 10_000));
-        assert!(!should_chown(false, Some(10_000), 10_000));
-    }
-
-    #[test]
-    fn parses_proc_self_euid_and_fails_closed() {
-        use super::read_euid_from;
-        assert_eq!(
-            parse_proc_self_euid("Name:\thermes\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n"),
-            Ok(0)
-        );
-        assert_eq!(
-            parse_proc_self_euid("Uid:\t1000\t1001\t1001\t1001\nGid:\t1000\t1000\t1000\t1000\n"),
-            Ok(1001)
-        );
-        for bad in [
-            "",
-            "Name:\thermes\n",
-            "Uid:extra\t1000\t1000\t1000\t1000\n",
-            "Uid:\t1000\n",
-            "Uid:\t1000\troot\t1000\t1000\n",
-            "Uid:\t0\t1000\t1000\t1000\n",
-            "Uid:\t1000\t1000\t0\t1000\n",
-            "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t0\t1000\t1000\n",
-        ] {
-            assert!(parse_proc_self_euid(bad).is_err(), "{bad:?}");
-        }
-        let missing = std::env::temp_dir().join(format!(
-            "hermes-entrypoint-missing-status-{}",
-            std::process::id()
-        ));
-        assert!(read_euid_from(&missing).is_err());
-        let ok_file =
-            std::env::temp_dir().join(format!("hermes-entrypoint-status-{}", std::process::id()));
-        std::fs::write(&ok_file, "Uid:\t1201\t1201\t1201\t1201\n").expect("write fixture");
-        assert_eq!(read_euid_from(&ok_file), Ok(1201));
-        let _ = std::fs::remove_file(&ok_file);
-    }
-
-    #[cfg(unix)]
-    struct TempFixture(PathBuf);
-
-    #[cfg(unix)]
-    impl TempFixture {
-        fn new() -> Self {
-            use std::os::unix::fs::DirBuilderExt;
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "hermes-entrypoint-unit-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&root)
-                .expect("fixture dir");
-            std::fs::create_dir(root.join("bin")).expect("bin dir");
-            std::fs::create_dir(root.join("state")).expect("state dir");
-            Self(root)
-        }
-
-        fn stub(&self, name: &str, body: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            let p = self.0.join("bin").join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}")).expect("stub");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).expect("chmod");
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for TempFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn root_reconcile_prepares_gosu_and_refuses_bad_identity() {
-        use super::{prepare_command_for, EntryConfig};
-        use std::ffi::OsString;
-        use std::os::unix::fs::symlink;
-
-        let fx = TempFixture::new();
-        let (bin, state, home) = (fx.0.join("bin"), fx.0.join("state"), fx.0.join("home"));
-        fx.stub(
-            "id",
-            "d=$(dirname \"$0\")/../state\ncase \"$*\" in\n  \"-u hermes\") [ -f \"$d/u\" ] && printf '1201\\n' ;;\n  \"-g hermes\") [ -f \"$d/g\" ] && printf '1301\\n' ;;\n  *) exit 1 ;;\nesac\n",
-        );
-        fx.stub("getent", "exit 2\n");
-        fx.stub(
-            "groupadd",
-            "d=$(dirname \"$0\")/../state\nn=${0##*/}\nprintf '%s %s\\n' \"$n\" \"$*\" >> \"$d/calls\"\ncase \"$n\" in groupmod) : > \"$d/g\" ;; usermod) : > \"$d/u\" ;; esac\n",
-        );
-        for name in ["useradd", "groupmod", "usermod", "chown"] {
-            symlink("groupadd", bin.join(name)).expect("alias");
-        }
-        let cfg = EntryConfig {
-            app_home: home.clone(),
-            target_uid: 1201,
-            target_gid: 1301,
-            explicit_non_default_uid: true,
-        };
-        let argv = vec![OsString::from("reformed"), OsString::from("gateway")];
-        let cmd = prepare_command_for(&argv, &cfg, 0, Some(&bin)).expect("root prepare");
-        assert_eq!(
-            cmd,
-            Some((
-                bin.join("gosu").into_os_string(),
-                vec![
-                    OsString::from("1201:1301"),
-                    argv[0].clone(),
-                    argv[1].clone()
-                ]
-            ))
-        );
-        let calls = std::fs::read_to_string(state.join("calls")).expect("calls");
-        assert_eq!(
-            calls.lines().collect::<Vec<_>>(),
-            [
-                "groupadd -o -g 1301 hermes",
-                "useradd -m -o -u 1201 -g 1301 -s /bin/sh hermes",
-                "groupmod -o -g 1301 hermes",
-                "usermod -o -u 1201 -g 1301 hermes",
-                &format!("chown -RP -- 1201:1301 {}", home.display()),
-            ]
-        );
-        for (uid, gid, needle) in [
-            (0, 1301, "refusing to run as root"),
-            (1201, 0, "refusing to run as root"),
-            (10_000, 1301, "does not match requested"),
-        ] {
-            fx.stub(
-                "id",
-                &format!("case \"$*\" in \"-u hermes\") printf '{uid}\\n' ;; \"-g hermes\") printf '{gid}\\n' ;; *) exit 1 ;; esac\n"),
-            );
-            let err = prepare_command_for(&argv, &cfg, 0, Some(&bin)).unwrap_err();
-            assert!(err.contains(needle), "{uid}:{gid} -> {err}");
-        }
-    }
-
-    #[test]
-    fn missing_id_command_returns_none() {
-        assert_eq!(
-            capture_u32("__nonexistent_entrypoint_tool__", &[OsStr::new("-u")], None),
-            None
-        );
-    }
-}
+mod tests;
