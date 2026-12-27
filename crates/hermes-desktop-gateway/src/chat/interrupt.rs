@@ -81,7 +81,7 @@ pub(super) fn stopped(error: &str, streamed: &str) -> Option<Value> {
         "" => None,
         _ => {
             let warning = rest.strip_prefix(" (")?.strip_suffix(')')?;
-            warning.strip_prefix("the prompt was not saved: ")?;
+            warning.strip_prefix("the turn was not saved: ")?;
             Some(warning)
         }
     };

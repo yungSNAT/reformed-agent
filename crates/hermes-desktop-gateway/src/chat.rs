@@ -458,6 +458,10 @@ const MAX_TURNS: usize = 8;
 /// the turn's end however slowly the client reads.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Longest a turn waits for its prompt to be saved before it asks the model, so another
+/// process's hold on the sessions database (an index rebuild) does not hold up the turn.
+const PROMPT_SAVE_WAIT: Duration = Duration::from_secs(1);
+
 /// Longest session id a request may name.
 const MAX_SESSION_ID: usize = 128;
 
@@ -1581,29 +1585,40 @@ impl Turn {
         }
     }
 
+    /// Saves `transcript` as the session's rows.
+    async fn save(&self, transcript: Arc<Vec<Message>>, model: String) -> Result<(), String> {
+        let id = self.id.clone();
+        self.chat
+            .write_store(move |store| {
+                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
+            })
+            .await
+            .and_then(|saved| saved.map_err(|e| e.to_string()))
+    }
+
+    /// Saves `transcript`, which ends with the prompt about to be asked. The turn's end saves it
+    /// again, so a prompt that cannot be saved yet still runs.
+    async fn save_prompt(&self, transcript: Arc<Vec<Message>>, model: String) {
+        if let Err(error) = self.save(transcript, model).await {
+            tracing::warn!("a desktop prompt was not saved before its turn: {error}");
+        }
+    }
+
     // Keep the prompt and any reply already streamed, even on failure. The
     // caller holds the publication lock until the terminal event is recorded.
     async fn save_failed_turn(
         &self,
-        mut transcript: Vec<Message>,
+        mut transcript: Arc<Vec<Message>>,
         model: String,
         partial: String,
         error: String,
     ) -> String {
         if !partial.is_empty() {
-            transcript.push(Message::assistant(partial));
+            Arc::make_mut(&mut transcript).push(Message::assistant(partial));
         }
-        let id = self.id.clone();
-        let saved = self
-            .chat
-            .write_store(move |store| {
-                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
-            })
-            .await
-            .and_then(|saved| saved.map_err(|e| e.to_string()));
-        match saved {
+        match self.save(transcript, model).await {
             Ok(()) => error,
-            Err(e) => format!("{error} (the prompt was not saved: {e})"),
+            Err(e) => format!("{error} (the turn was not saved: {e})"),
         }
     }
 
@@ -1642,6 +1657,11 @@ impl Turn {
             .count();
         let mut messages = transcript[prompt_rows..].to_vec();
         transcript.push(Message::user(text.clone()));
+        // Share the transcript with the writer until we know whether the turn needs it again.
+        let transcript = Arc::new(transcript);
+        let save = self.save_prompt(Arc::clone(&transcript), model.clone());
+        let mut prompt_save = std::pin::pin!(futures::future::maybe_done(save));
+        let _ = tokio::time::timeout(PROMPT_SAVE_WAIT, prompt_save.as_mut()).await;
         // The model gets the images; the session keeps the prompt's words, also when an image
         // can no longer be read.
         let content = if sent_images {
@@ -1658,6 +1678,8 @@ impl Turn {
             }
             Err(error) => Err(error),
         };
+        // A save still under way ends first: run last, it would cut the reply from the history.
+        prompt_save.await;
         // A partial reply is also saved on failure. Keep the transcript, the
         // admission receipt and the replay cursor together through finish().
         *publication = Some(session.publication.lock().await);
@@ -1712,7 +1734,7 @@ impl Turn {
         if stopped {
             return Err(match unsaved {
                 None => interrupt::STOPPED.to_string(),
-                Some(e) => format!("{} (the prompt was not saved: {e})", interrupt::STOPPED),
+                Some(e) => format!("{} (the turn was not saved: {e})", interrupt::STOPPED),
             });
         }
         Ok((
@@ -2449,7 +2471,7 @@ mod tests {
                 .ask("hello".into(), Vec::new(), &bsession, &mut None)
                 .await
                 .unwrap_err();
-            assert!(err.contains("the prompt was not saved:"), "{err}");
+            assert!(err.contains("the turn was not saved:"), "{err}");
         }
     }
 }
