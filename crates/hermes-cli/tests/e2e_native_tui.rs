@@ -1006,6 +1006,17 @@ async fn native_tui_copies_a_reply_through_tmux_over_ssh() {
 }
 
 #[tokio::test]
+async fn native_tui_reports_a_local_copy_that_fails() {
+    let (_sandbox, mut command) = copy_fixture();
+    // The cleared environment names no display, so there is no clipboard to reach.
+    command.env_remove("SSH_TTY");
+    let (child, mut terminal, initial_flags) = resume_and_copy(command).await;
+    read_until(&mut terminal, b"Clipboard unavailable").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
 async fn native_tui_says_why_the_selected_skin_is_not_used() {
     let sandbox = tempfile::tempdir().unwrap();
     let skins = sandbox.path().join("hermes").join("skins");
