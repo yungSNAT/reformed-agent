@@ -616,15 +616,28 @@ class LinearCreateTests(unittest.TestCase):
         api.gql = mock.Mock(side_effect=[teams, label, user, {"issueCreate": {}}, teams, {"issueCreate": {}}])
         api.main(argv + options)
         calls = api.gql.call_args_list
-        self.assertEqual(calls[1].args[1], {"name": "Bug"})
-        self.assertEqual(calls[2].args[1], {"name": "Alex"})
+        expected_label = {
+            "name": {"eq": "Bug"},
+            "isGroup": {"eq": False},
+            "or": [{"team": {"id": {"eq": "team"}}}, {"team": {"null": True}}],
+        }
+        self.assertEqual(calls[1].args[1], {"filter": expected_label})
+        self.assertEqual(calls[2].args[1], {"filter": {"name": {"eq": "Alex"}}})
         fields = {"teamId": "team", "title": "Example"}
         self.assertEqual(calls[3].args[1]["input"], {**fields, "labelIds": ["label"], "assigneeId": "user"})
         api.main(argv)
         self.assertEqual(api.gql.call_args.args[1]["input"], fields)
-        for flag, kind, nodes in [("--label", "issueLabels", []), ("--assignee", "users", [{"id": "a"}, {"id": "b"}])]:
+        for flag, kind, nodes in [
+            ("--label", "issueLabels", []),
+            ("--label", "issueLabels", [{"id": "a"}, {"id": "b"}]),
+            ("--label", "issueLabels", [{"name": "Bug"}]),
+            ("--label", "issueLabels", [None]),
+            ("--assignee", "users", [{"id": "a"}, {"id": "b"}]),
+            ("--assignee", "users", [{"id": ""}]),
+            ("--assignee", "users", [{"id": 1}]),
+        ]:
             api.gql = mock.Mock(side_effect=[teams, {kind: {"nodes": nodes}}])
-            with self.subTest(flag=flag), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.subTest(flag=flag, nodes=nodes), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 with self.assertRaises(SystemExit):
                     api.main(argv + [flag, "Example"])
                 self.assertIn(flag, err.getvalue())

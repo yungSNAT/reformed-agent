@@ -220,16 +220,28 @@ def cmd_search_issues(args: argparse.Namespace) -> None:
     emit(gql(q, {"term": args.query, "first": args.limit}).get("searchIssues", {}).get("nodes", []))
 
 
-def _resolve_choice(collection: str, name: str, flag: str) -> str:
-    # Two exact matches are enough to reject an ambiguous choice.
-    query = f"""query($name: String!) {{
-      {collection}(first: 2, filter: {{name: {{eq: $name}}}}) {{ nodes {{ id }} }}
+def _resolve_choice(name: str, *, team_id: str | None = None) -> str:
+    conditions: dict[str, Any] = {"name": {"eq": name}}
+    if team_id is None:
+        flag, collection, kind = "--assignee", "users", "UserFilter"
+    else:
+        flag, collection, kind = "--label", "issueLabels", "IssueLabelFilter"
+        # Include workspace labels and labels available to this team, but no groups.
+        conditions["isGroup"] = {"eq": False}
+        conditions["or"] = [{"team": {"id": {"eq": team_id}}}, {"team": {"null": True}}]
+
+    # Filter before limiting the result. Two eligible matches make the name ambiguous.
+    query = f"""query($filter: {kind}!) {{
+      {collection}(first: 2, filter: $filter) {{ nodes {{ id }} }}
     }}"""
-    matches = (gql(query, {"name": name}).get(collection) or {}).get("nodes") or []
-    if len(matches) != 1 or not matches[0] or not matches[0].get("id"):
+    result = gql(query, {"filter": conditions}).get(collection)
+    nodes = result.get("nodes") if isinstance(result, dict) else None
+    match = nodes[0] if isinstance(nodes, list) and len(nodes) == 1 else None
+    choice_id = match.get("id") if isinstance(match, dict) else None
+    if not isinstance(choice_id, str) or not choice_id.strip():
         sys.stderr.write(f"{flag} must match exactly one name: {name!r}\n")
         sys.exit(1)
-    return matches[0]["id"]
+    return choice_id
 
 
 def cmd_create_issue(args: argparse.Namespace) -> None:
@@ -245,9 +257,9 @@ def cmd_create_issue(args: argparse.Namespace) -> None:
     if args.parent:
         inp["parentId"] = args.parent
     if args.label is not None:
-        inp["labelIds"] = [_resolve_choice("issueLabels", args.label, "--label")]
+        inp["labelIds"] = [_resolve_choice(args.label, team_id=tid)]
     if args.assignee is not None:
-        inp["assigneeId"] = _resolve_choice("users", args.assignee, "--assignee")
+        inp["assigneeId"] = _resolve_choice(args.assignee)
 
     q = """mutation($input: IssueCreateInput!) {
       issueCreate(input: $input) {
