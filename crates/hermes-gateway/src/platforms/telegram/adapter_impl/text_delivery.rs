@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::draft_stream::is_telegram_parse_error;
 use super::*;
 
 impl TelegramAdapter {
@@ -69,7 +70,20 @@ impl TelegramAdapter {
         .await
     }
 
-    pub(super) async fn send_text_chunks(
+    pub(in super::super) fn split_telegram_text(
+        text: &str,
+        parse_mode: Option<&str>,
+    ) -> Vec<String> {
+        if parse_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("MarkdownV2")) {
+            // Keeps a code block that spans two messages a code block in both,
+            // and bounds each chunk to Telegram's UTF-16 limit after escaping.
+            crate::telegram_markdown::split_telegram_markdown_v2(text, MAX_MESSAGE_LENGTH)
+        } else {
+            split_message(text, MAX_MESSAGE_LENGTH)
+        }
+    }
+
+    pub(in super::super) async fn send_text_chunks(
         &self,
         chat_id: &str,
         text: &str,
@@ -78,7 +92,7 @@ impl TelegramAdapter {
         keyboard: Option<InlineKeyboardMarkup>,
         message_thread_id: Option<i64>,
     ) -> Result<Vec<i64>, GatewayError> {
-        let chunks = split_message(text, MAX_MESSAGE_LENGTH);
+        let chunks = Self::split_telegram_text(text, parse_mode);
         let mut message_ids = Vec::new();
 
         for (i, chunk) in chunks.iter().enumerate() {
@@ -114,9 +128,8 @@ impl TelegramAdapter {
                 }
             }
 
-            let resp: TelegramResponse<SentMessage> = self
-                .send_json_with_thread_fallback("sendMessage", body)
-                .await?;
+            let resp: TelegramResponse<SentMessage> =
+                self.send_formatted_text("sendMessage", body, chunk).await?;
 
             if let Some(msg) = resp.result {
                 message_ids.push(msg.message_id);
@@ -204,7 +217,7 @@ impl TelegramAdapter {
             .await
     }
 
-    pub(super) async fn edit_text_message(
+    pub(in super::super) async fn edit_text_message(
         &self,
         chat_id: &str,
         message_id: &str,
@@ -212,13 +225,19 @@ impl TelegramAdapter {
         parse_mode: Option<&str>,
         message_thread_id: Option<i64>,
     ) -> Result<(), GatewayError> {
-        let rendered_text = self.outgoing_text_for_parse_mode(text, parse_mode);
-        let rendered_text = truncate_chars(&rendered_text, MAX_MESSAGE_LENGTH);
-
+        // Shorten first: a cut through the rendered text could split an escape or a pair of marks.
+        let text = if parse_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("MarkdownV2")) {
+            crate::telegram_markdown::split_telegram_markdown_v2(text, MAX_MESSAGE_LENGTH)
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+        } else {
+            truncate_chars(text, MAX_MESSAGE_LENGTH)
+        };
         let mut body = serde_json::json!({
             "chat_id": chat_id,
             "message_id": message_id.parse::<i64>().unwrap_or(0),
-            "text": rendered_text,
+            "text": self.outgoing_text_for_parse_mode(&text, parse_mode),
         });
 
         if let Some(thread_id) = message_thread_id {
@@ -230,9 +249,33 @@ impl TelegramAdapter {
         }
 
         let _resp: TelegramResponse<serde_json::Value> = self
-            .send_json_with_thread_fallback("editMessageText", body)
+            .send_formatted_text("editMessageText", body, &text)
             .await?;
         Ok(())
+    }
+
+    /// Post `body`. If Telegram cannot parse its formatting, post it again as `plain` text, so that
+    /// a reply is never lost to a formatting error.
+    async fn send_formatted_text<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        mut body: serde_json::Value,
+        plain: &str,
+    ) -> Result<TelegramResponse<T>, GatewayError> {
+        let sent = self
+            .send_json_with_thread_fallback(method, body.clone())
+            .await;
+        let Some(err) = sent.as_ref().err().filter(|err| {
+            body.get("parse_mode").is_some_and(|v| !v.is_null()) && is_telegram_parse_error(err)
+        }) else {
+            return sent;
+        };
+        warn!(method, error = %err, "Telegram could not parse the formatting; sending plain text");
+        body["text"] = serde_json::Value::String(plain.to_string());
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("parse_mode");
+        }
+        self.send_json_with_thread_fallback(method, body).await
     }
 
     /// Answer a callback query (acknowledges the button press to the user).

@@ -431,7 +431,7 @@ fn handle_log_command(app: &mut App) -> Result<CommandResult, AgentError> {
             path.file_name().unwrap_or_default().to_string_lossy()
         );
     }
-    out.push_str("Use `hermes logs` for full tail output.");
+    out.push_str("Use `reformed logs` for full tail output.");
     emit_command_output(app, out.trim_end());
     Ok(CommandResult::Handled)
 }
@@ -449,7 +449,7 @@ fn handle_debug_dump_command(app: &mut App, _args: &[&str]) -> Result<CommandRes
         .filter(|entry| entry.path().is_file())
         .count();
     let out = format!(
-        "Debug snapshot written.\n  session_id: {}\n  model: {}\n  messages: {}\n  snapshot: {}\n  logs_dir: {} ({} files)\nTip: run `hermes debug share --local` for a support bundle.",
+        "Debug snapshot written.\n  session_id: {}\n  model: {}\n  messages: {}\n  snapshot: {}\n  logs_dir: {} ({} files)\nTip: run `reformed debug share --local` for a support bundle.",
         app.session_id,
         app.current_model,
         app.messages.len(),
@@ -763,7 +763,7 @@ fn handle_approve_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         if pending.is_empty() {
             emit_command_output(
                 app,
-                "No pending devices to approve. Use `hermes pairing list` for full inventory.",
+                "No pending devices to approve. Use `reformed pairing list` for full inventory.",
             );
             return Ok(CommandResult::Handled);
         }
@@ -803,7 +803,7 @@ fn handle_approve_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         Err(err) => emit_command_output(
             app,
             format!(
-                "Approve failed: {}. Use `/approve list` or `hermes pairing list`.",
+                "Approve failed: {}. Use `/approve list` or `reformed pairing list`.",
                 err
             ),
         ),
@@ -850,7 +850,7 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
         Err(err) => emit_command_output(
             app,
             format!(
-                "Deny failed: {}. Use `/deny list` or `hermes pairing list`.",
+                "Deny failed: {}. Use `/deny list` or `reformed pairing list`.",
                 err
             ),
         ),
