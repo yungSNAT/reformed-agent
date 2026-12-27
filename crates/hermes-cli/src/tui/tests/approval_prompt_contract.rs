@@ -304,6 +304,7 @@ fn a_long_command_is_shown_whole_before_it_can_be_allowed() {
         assert!(screen.shows("▶ Refuse"), "allowed unread");
         screen.press(KeyCode::Down);
         rows.push(body(&mut screen).pop().unwrap());
+        assert!(rows.len() <= screen.view().rows, "Down does not scroll");
     }
     assert_eq!(rows.len(), screen.view().rows);
     let heading = rows.iter().position(|row| row == "Command").unwrap();
