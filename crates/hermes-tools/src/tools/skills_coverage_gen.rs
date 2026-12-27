@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use hermes_core::{AgentError, Skill, SkillMeta};
 use std::collections::HashMap;
@@ -230,7 +233,8 @@ fn collect_available_skill_files_categorizes() {
     fs::write(d.join("README.MD"), "r").unwrap();
     fs::write(d.join("image.png"), "i").unwrap();
 
-    let out = collect_available_skill_files(d);
+    let none_revoked = hermes_skills::RevokedInstalls::read(&[d]);
+    let out = collect_available_skill_files(d, &none_revoked);
     assert_eq!(
         out,
         json!({
@@ -246,7 +250,9 @@ fn collect_available_skill_files_categorizes() {
 #[test]
 fn collect_available_skill_files_empty_dir() {
     let tmp = tempdir().unwrap();
-    assert_eq!(collect_available_skill_files(tmp.path()), json!({}));
+    let none_revoked = hermes_skills::RevokedInstalls::read(&[tmp.path()]);
+    let out = collect_available_skill_files(tmp.path(), &none_revoked);
+    assert_eq!(out, json!({}));
 }
 
 #[test]

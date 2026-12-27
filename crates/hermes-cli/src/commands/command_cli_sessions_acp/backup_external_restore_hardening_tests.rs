@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::confined_fs::{ConfinedFsError, RestoredFileMeta};
 use super::tests::{open_tar_gz, write_tar_gz};
 use super::*;
@@ -96,11 +99,11 @@ fn s6_newline_external_names_escape_to_single_line_and_reject_bad_confined_paths
     let archive = open_tar_gz(&archive_path);
     let report = restore_backup_archive_with_roots(archive, &hermes, &roots).unwrap();
     assert_eq!(
-        report.skipped_external,
+        report.skipped,
         vec!["external/.ssh/a\\n  - forged"]
     );
     assert!(report
-        .skipped_external
+        .skipped
         .iter()
         .all(|line| !line.contains('\n') && !line.contains('\r')));
 

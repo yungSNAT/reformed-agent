@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `run-repo-ci` against stand-in tools: the steps, their order and the exit codes.
 #![cfg(unix)]
 

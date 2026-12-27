@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "Mostra statistiche e analisi di utilizzo"
   reload_mcp:
-    description: "Ricarica i server MCP dalla configurazione"
+    description: "/reload mcp"
   resume:
     description: "Riprendi una sessione a cui hai dato un nome"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "Bacheca di collaborazione multi-profilo (attività, collegamenti, commenti)"
   reload:
-    description: "Ricarica .env, i server MCP (mcp) o le skill (skills)"
+    description: "Aggiorna .env, gli strumenti MCP (mcp) o le skill (skills)"
   browser:
     description: "Collega gli strumenti browser al tuo browser Chromium attivo via CDP"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "/browser connect collega gli strumenti browser al tuo browser della famiglia Chromium già in esecuzione tramite CDP."
   t023: "/plugins elenca i plugin installati e il loro stato."
   t024: "/cron gestisce le attività pianificate: configura prompt ricorrenti con consegna su qualsiasi piattaforma."
-  t025: "/reload mcp ricarica a caldo la configurazione dei server MCP senza riavviare."
+  t025: "Nella CLI, /reload mcp aggiorna l’elenco degli strumenti. Riavvia la CLI per riconnetterti ai server."
   t026: "/usage mostra l'utilizzo dei token, la ripartizione dei costi e la durata della sessione."
   t027: "/insights mostra le statistiche di utilizzo degli ultimi 30 giorni."
   t028: "/paste controlla se negli appunti c'è un'immagine e la allega al tuo prossimo messaggio."
@@ -3662,7 +3662,6 @@ tips:
   t064: "hermes sessions browse apre un selettore interattivo di sessioni con ricerca."
   t065: "hermes sessions stats mostra il numero di sessioni per piattaforma e la dimensione del database."
   t066: "hermes sessions prune --older-than 30 elimina le sessioni vecchie."
-  t067: "hermes skills search react --source skills-sh cerca nella directory pubblica skills.sh."
   t068: "hermes skills check controlla se le skill installate dall'hub hanno aggiornamenti upstream."
   t069: "hermes skills tap add myorg/skills-repo aggiunge una sorgente GitHub personalizzata per le skill."
   t070: "hermes skills snapshot export setup.json esporta la configurazione delle tue skill per backup o condivisione."
@@ -4019,4 +4018,4 @@ commands:
   retired: "`/{old}` ora è `/{new}`."
   platforms_messaging_only: "`/platforms {action}` agisce sull'adattatore di un gateway in esecuzione: invialo da una chat di messaggistica."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — snapshot dello stato e della configurazione di Hermes\n/backup export [profile] [-o output.tar.gz] — esporta un profilo in un archivio condivisibile\n/backup import <archive.tar.gz> [--name <name>] — importa un archivio di profilo condiviso come nuovo profilo"
-  reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Ricarica i server MCP dalla configurazione\n/reload skills — Riesamina ~/.hermes/skills/ per trovare skill installate o rimosse di recente"
+  reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp: Registra una richiesta senza riconnetterti ai server\n/reload skills — Riesamina ~/.hermes/skills/ per trovare skill installate o rimosse di recente"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -362,12 +365,14 @@ async fn dns_stall_and_zero_budget_fail_closed() {
 
 #[tokio::test]
 async fn token_closed_port_and_body_cap_fail_closed() {
-    let closed_port = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let reserved = tokio::net::TcpSocket::new_v4().expect("socket");
+    reserved
+        .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("bind");
+    let closed_port = reserved.local_addr().unwrap().port();
+    // macOS drops, not refuses, a connection to a port that is not listening.
+    #[cfg(target_os = "macos")]
+    drop(reserved);
     let closed_ep =
         validate_oauth_endpoint_url(&format!("http://127.0.0.1:{closed_port}/token")).unwrap();
     assert_eq!(

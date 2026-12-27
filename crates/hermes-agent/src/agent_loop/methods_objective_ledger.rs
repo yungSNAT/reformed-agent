@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn objective_ledger_decision(objective_state: &str) -> &'static str {
     match objective_state {
         "advancing" => "promote",

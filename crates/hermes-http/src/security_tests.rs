@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::net::{IpAddr, SocketAddr};
 use std::process::Command;
 use std::sync::Arc;
@@ -34,6 +37,7 @@ fn security_with_allowlist(allowed_ips: Option<Vec<IpAddr>>, rate_limit: u32) ->
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::None,
             oidc: None,
+            basic: None,
             config_error: None,
         },
     }

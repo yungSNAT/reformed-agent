@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `/worktree`: isolated git worktrees (upstream `_handle_worktree_command`
 //! in `hermes_cli/cli_commands_mixin.py`, with `_setup_worktree` and the
 //! `worktree_gc` pruner).
@@ -33,8 +36,9 @@ pub(crate) struct Active {
 const USAGE: &str = "Usage: /worktree [new [name] | list | prune [--dry-run]]";
 const NOT_IN_REPO: &str = "Not inside a git repository.";
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-/// A checkout of a large tree takes a while; upstream allows 120 seconds.
-const ADD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Writing or deleting a large tree takes a while; upstream allows 120 seconds. Git stopped
+/// part way through a removal leaves a tree with files missing, which prune then keeps.
+const TREE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Records the branch in the tree's Git admin folder until `worktree remove`.
 const OWNER_MARK: &str = "hermes-worktree";
 /// Trunks a tree's commits are judged against, in upstream's order.
@@ -47,7 +51,7 @@ const TRUNKS: [&str; 5] = [
 ];
 
 /// `/worktree [status|new [name]|list|prune [--dry-run]]`. Git runs on the
-/// blocking pool, as `worktree add` may take up to [`ADD_TIMEOUT`].
+/// blocking pool, as `worktree add` may take up to [`TREE_TIMEOUT`].
 pub(super) async fn handle_worktree_command(
     app: &mut App,
     args: &[&str],
@@ -100,7 +104,7 @@ fn worktree(args: &[String], cwd: &Path, active: Option<&Active>) -> Result<Outc
         }
         ("list" | "ls" | "prune" | "gc" | "clean", None) => NOT_IN_REPO.to_string(),
         ("list" | "ls", Some(root)) => {
-            let (ok, out) = write(&root, WorktreeOp::List { porcelain: false }, GIT_TIMEOUT)?;
+            let (ok, out) = write(&root, WorktreeOp::List { porcelain: false })?;
             let out = ok.then_some(out).ok_or("  Could not list worktrees.")?;
             let shown: Vec<String> = out.lines().map(|l| format!("  {l}")).collect();
             shown.join("\n")
@@ -175,9 +179,16 @@ where
 }
 
 /// Hook-free `op` in `dir`, as [`read`] reports it.
-fn write(dir: &Path, op: WorktreeOp, timeout: Duration) -> Result<(bool, String), String> {
+fn write(dir: &Path, op: WorktreeOp) -> Result<(bool, String), String> {
     let git = hermes_core::git::worktree_git(dir).ok_or(UNSAFE)?;
-    finish(git.output(op, timeout))
+    finish(git.output(op, time_limit(op)))
+}
+
+fn time_limit(op: WorktreeOp) -> Duration {
+    match op {
+        WorktreeOp::Add { .. } | WorktreeOp::Remove(_) => TREE_TIMEOUT,
+        WorktreeOp::List { .. } | WorktreeOp::DeleteBranch(_) => GIT_TIMEOUT,
+    }
 }
 
 fn finish(out: Option<Output>) -> Result<(bool, String), String> {
@@ -198,7 +209,7 @@ fn repo_root(cwd: &Path) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     let top = git_bash_path(&top, cfg!(windows));
-    let (ok, listed) = write(&top, WorktreeOp::List { porcelain: true }, GIT_TIMEOUT)?;
+    let (ok, listed) = write(&top, WorktreeOp::List { porcelain: true })?;
     let main = ok
         .then(|| {
             let mut first_stanza = listed.lines().take_while(|line| !line.is_empty());
@@ -299,7 +310,7 @@ fn create(root: &Path, raw: &str) -> Result<(Active, String), String> {
         branch: &branch,
         path: &path,
     };
-    if !write(root, add, ADD_TIMEOUT).is_ok_and(|(ok, _)| ok) {
+    if !write(root, add).is_ok_and(|(ok, _)| ok) {
         // Another process may have created the branch since our preflight.
         return Err(format!(
             "✗ Failed to create worktree: git worktree add failed or timed out. \

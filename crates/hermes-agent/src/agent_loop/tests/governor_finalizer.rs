@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn google_workspace_finaliser_checks_probe_evidence_before_accepting_the_answer() {
     let request = Message::user("Summarise recent Gmail messages.");
@@ -663,11 +666,11 @@ fn test_finalizer_claim_retry_for_research_without_explicit_evidence() {
         "Conduct read-only research in /tmp/algotraderV2_rust and report back with evidence-rich recommendations.",
     )];
     let answer = "Profitability can be improved by 60.2% based on local research.";
-    assert!(finalizer_claim_requires_evidence_retry(&msgs, answer, 0));
+    assert!(finalizer_claim_requires_evidence_retry(&msgs, answer, 0, Path::new(".")));
 
     let grounded =
         "confidence=medium\nfile=Cargo.toml\ncmd=rg -n profit src\nObserved facts only.";
-    assert!(!finalizer_claim_requires_evidence_retry(&msgs, grounded, 0));
+    assert!(!finalizer_claim_requires_evidence_retry(&msgs, grounded, 0, Path::new(".")));
 }
 
 #[test]
@@ -713,7 +716,7 @@ fn reporting_a_file_value_does_not_require_a_repo_research_plan() {
         assert!(detect_repo_review_intent(&msgs), "{prompt}");
         assert!(!detect_research_evidence_intent(&msgs), "{prompt}");
         assert!(exploratory_problem_solving_system_hint(&msgs).is_none(), "{prompt}");
-        assert!(!finalizer_repo_research_plan_requires_retry(&msgs, "The value is 42.", 0));
+        assert!(!finalizer_repo_research_plan_requires_retry(&msgs, "The value is 42.", 0, Path::new(".")));
     }
 }
 
@@ -740,7 +743,7 @@ fn a_repo_report_still_requires_research_evidence() {
             let msgs = [Message::user(prompt)];
             assert!(exploratory_problem_solving_system_hint(&msgs).is_some(), "{msgs:?}");
             assert!(detect_research_evidence_intent(&msgs));
-            assert!(finalizer_repo_research_plan_requires_retry(&msgs, "Looks fine.", 0));
+            assert!(finalizer_repo_research_plan_requires_retry(&msgs, "Looks fine.", 0, Path::new(".")));
         }
     }
     let scoped = |request: &str| {
@@ -768,11 +771,11 @@ fn reporting_a_value_keeps_checks_for_completion_claims_and_requested_evidence()
     let _lock = env_test_lock();
     let _verifier = EnvVarGuard::set("HERMES_CLAIM_VERIFIER_ENABLED", "1");
     let msgs = [Message::user("Patch src/lib.rs and report the value.")];
-    assert!(!finalizer_claim_requires_evidence_retry(&msgs, "The value in src/lib.rs is 42.", 0));
-    assert!(finalizer_claim_requires_evidence_retry(&msgs, "I fixed src/lib.rs.", 0));
+    assert!(!finalizer_claim_requires_evidence_retry(&msgs, "The value in src/lib.rs is 42.", 0, Path::new(".")));
+    assert!(finalizer_claim_requires_evidence_retry(&msgs, "I fixed src/lib.rs.", 0, Path::new(".")));
 
     let msgs = [Message::user("Report the value in src/lib.rs with evidence.")];
-    assert!(finalizer_claim_requires_evidence_retry(&msgs, "The value in src/lib.rs is 42.", 0));
+    assert!(finalizer_claim_requires_evidence_retry(&msgs, "The value in src/lib.rs is 42.", 0, Path::new(".")));
 }
 
 #[test]
@@ -784,7 +787,7 @@ fn test_repo_research_plan_finalizer_requires_workstream_evidence() {
 
     let shallow = "confidence=medium\nfile=Cargo.toml\ncmd=rg -n planning crates";
     assert!(finalizer_repo_research_plan_requires_retry(
-        &msgs, shallow, 0
+        &msgs, shallow, 0, Path::new(".")
     ));
 
     let grounded = "REPO_RESEARCH_PLAN: complete\n\
@@ -793,7 +796,7 @@ confidence=medium\n\
 - workstream=agent-loop status=complete file=src/agent_loop.rs cmd=rg -n finalizer src/agent_loop.rs\n\
 - workstream=tests status=unproven file=Cargo.toml cmd=cargo test -p hermes-agent finalizer";
     assert!(!finalizer_repo_research_plan_requires_retry(
-        &msgs, grounded, 0
+        &msgs, grounded, 0, Path::new(".")
     ));
 }
 
@@ -805,7 +808,7 @@ fn test_repo_research_plan_finalizer_accepts_explicit_blocker() {
     let blocked =
         "REPO_RESEARCH_PLAN: blocked\nblocker=path missing\ncmd=rg --files /tmp/does-not-exist";
     assert!(!finalizer_repo_research_plan_requires_retry(
-        &msgs, blocked, 0
+        &msgs, blocked, 0, Path::new(".")
     ));
 }
 
@@ -1408,6 +1411,64 @@ fn test_finalizer_retries_need_tools() {
         assert_eq!(calls_for("remote hello", Vec::new(), stream), 1);
         assert!(calls_for("remote hello", echo(), stream) > 1);
         assert!(calls_for("U1-abc: see [URL](URL)", Vec::new(), stream) > 1);
+    }
+}
+
+/// An answer naming files that exist only in the session's workspace stands; without that
+/// workspace the same paths are missing and the answer is re-asked.
+#[test]
+fn evidence_paths_are_checked_in_the_sessions_workspace() {
+    let _lock = env_test_lock();
+    let _verifier = EnvVarGuard::set("HERMES_CLAIM_VERIFIER_ENABLED", "1");
+    let workspace = tempfile::tempdir().expect("workspace");
+    std::fs::create_dir(workspace.path().join("src")).expect("create src");
+    for name in ["src/tree-alpha.rs", "src/tree-beta.rs"] {
+        std::fs::write(workspace.path().join(name), "// new\n").expect("write evidence");
+    }
+    let reply = "REPO_RESEARCH_PLAN: complete\nconfidence=medium\n\
+        - workstream=alpha status=complete file=src/tree-alpha.rs cmd=rg -n new src/tree-alpha.rs\n\
+        - workstream=beta status=complete file=src/tree-beta.rs cmd=rg -n new src/tree-beta.rs\n\
+        - workstream=tests status=unproven file=src/tree-beta.rs cmd=cargo test";
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let calls_in = |workspace_dir: Option<PathBuf>, stream: bool| {
+        let mut config = AgentConfig {
+            skip_context_files: true,
+            skip_memory: true,
+            workspace_dir,
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(FinalizerReplyProvider {
+                calls: calls.clone(),
+                first_reply: None,
+                reply: reply.to_owned(),
+                retry_contract: None,
+            }),
+        );
+        let messages = vec![Message::user(
+            "Research the repo path src/tree-alpha.rs and report back.",
+        )];
+        let tools = Some(vec![ToolSchema::new(
+            "read_fixture",
+            "Read fixture notes",
+            JsonSchema::new("object"),
+        )]);
+        if stream {
+            rt.block_on(agent.run_stream(messages, tools, Some(Box::new(|_| {}))))
+        } else {
+            rt.block_on(agent.run(messages, tools))
+        }
+        .expect("agent run should succeed");
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    for stream in [false, true] {
+        let selected = Some(workspace.path().to_owned());
+        assert_eq!(calls_in(selected, stream), 1, "stream={stream}");
+        assert!(calls_in(None, stream) > 1, "stream={stream}");
     }
 }
 

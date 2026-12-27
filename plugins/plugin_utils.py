@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Shared concurrency helpers for plugin authors.
 
 The most common plugin footgun is the lazy process-wide singleton:

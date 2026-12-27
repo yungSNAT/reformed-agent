@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's tool guard decides before `patch` changes a file, and stays
 //! in force when the config loses it mid-run. One test, as it sets
 //! `HERMES_HOME` for this process.

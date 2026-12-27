@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `x_search`: read-only search of public X posts through the `x_search` tool
 //! of xAI's Responses API (upstream `plugins/web/xai/x_search.py`).
 //!
@@ -13,6 +16,7 @@ use reqwest::{redirect, Client};
 use serde_json::{json, Value};
 
 use crate::backends::video_gen::{XaiVideoCredentials, NO_XAI_CREDENTIALS};
+use crate::cloud_guard::client_for;
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 #[path = "x_search_filters.rs"]
@@ -148,10 +152,16 @@ impl XSearchHandler {
         payload: &Value,
     ) -> Result<String, ToolError> {
         let url = format!("{}/responses", credentials.base_url);
+        let client = client_for(
+            "X search",
+            &url,
+            &[&self.settings.model],
+            self.http_client(),
+            None,
+        )?;
         let mut attempt = 0;
         loop {
-            let sent = self
-                .http_client()
+            let sent = client
                 .post(&url)
                 .bearer_auth(&credentials.api_key)
                 .header("User-Agent", "hermes-agent/x_search")

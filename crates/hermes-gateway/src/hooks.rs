@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway event-hook system.
 //!
 //! Mirrors Python's `gateway/hooks.py` event registry while remaining
@@ -194,7 +197,7 @@ impl HookRegistry {
     }
 
     /// Register hard-coded built-in hooks. Call this once before
-    /// [`discover_and_load`].
+    /// [`Self::discover_and_load`].
     pub fn register_builtins(&mut self) {
         // boot-md: run ~/.hermes/BOOT.md on gateway:startup.
         let boot = Arc::new(BootMdHook::with_default_path());
@@ -497,7 +500,11 @@ impl HookHandler for CommandHookHandler {
 
         let mut cmd = tokio::process::Command::new(&self.argv[0]);
         cmd.env_clear()
-            .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+            .envs(
+                hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(
+                    &hermes_tools::tools::env_passthrough::get_all_passthrough(),
+                ),
+            )
             .args(&self.argv[1..])
             .current_dir(&self.cwd)
             .env("HERMES_HOOK_EVENT", &event.event_type);

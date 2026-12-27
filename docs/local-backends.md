@@ -36,6 +36,8 @@ Reformed Agent supports OpenAI-compatible local or private inference endpoints d
 - `TEXT_GENERATION_WEBUI_BASE_URL` (default `http://127.0.0.1:5000/v1`)
 - `TABBYAPI_BASE_URL` (default `http://127.0.0.1:5000/v1`)
 
+These variables may name any host over HTTP or HTTPS, such as `http://gpu-box:8000/v1`, except cloud metadata and link-local addresses. For a local provider's `base_url` in `config.yaml`, live model discovery over plain HTTP accepts loopback and private addresses, `*.local`, `ollama` and `host.docker.internal`; use the variable for any other host. Keep a password out of the URL and use the API-key variable. When discovery refuses the URL and `/model` cannot find the model you asked for, its message gives the reason.
+
 Optional API-key env vars are also supported if your server enforces auth:
 
 - `OLLAMA_LOCAL_API_KEY`, `LLAMA_CPP_API_KEY`, `VLLM_API_KEY`, `MLX_API_KEY`,

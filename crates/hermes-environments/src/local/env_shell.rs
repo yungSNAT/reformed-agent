@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct ForegroundChildGuard {
     child: Option<tokio::process::Child>,
     tree: ProcessTree,
@@ -53,12 +56,6 @@ impl Drop for ForegroundChildGuard {
     }
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-}
-
 fn hermes_home_dir() -> Option<PathBuf> {
     hermes_config::paths::explicit_home()
 }
@@ -112,7 +109,7 @@ fn passwd_home_for_username(username: &str) -> Option<PathBuf> {
 #[cfg(unix)]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
-        return home_dir();
+        return env_home_dir();
     }
     passwd_home_for_username(username)
 }
@@ -120,7 +117,7 @@ fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
 #[cfg(not(unix))]
 fn lookup_home_for_username(username: &str) -> Option<PathBuf> {
     if current_username().as_deref() == Some(username) {
-        return home_dir();
+        return env_home_dir();
     }
     None
 }
@@ -135,7 +132,7 @@ fn real_home_dir() -> Option<PathBuf> {
             .as_deref()
             .and_then(passwd_home_for_username)
     });
-    home.or_else(home_dir)
+    home.or_else(env_home_dir)
 }
 
 fn ensure_profile_home_dir() -> Option<PathBuf> {
@@ -220,11 +217,12 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
 
     let rest = &input[1..];
     if rest.is_empty() {
-        return home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()));
+        return env_home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()));
     }
 
     if rest.starts_with('/') {
-        let home = home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()))?;
+        let home =
+            env_home_dir().ok_or_else(|| AgentError::Io("Failed to resolve home dir".into()))?;
         let suffix = rest.trim_start_matches('/');
         return Ok(if suffix.is_empty() {
             home
@@ -255,16 +253,16 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
     Ok(PathBuf::from(input))
 }
 
-use hermes_core::subprocess_env::{
-    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
-    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX,
-    SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
-};
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
-    is_always_strip_env_key, normalize_subprocess_path, OP_SESSION_ENV_PREFIX,
-    SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
+    is_always_strip_env_key, normalize_subprocess_path, CREDENTIAL_PATTERN_EXCEPTIONS,
+    OP_SESSION_ENV_PREFIX, SUBPROCESS_ALWAYS_STRIP_KEYS, SUBPROCESS_ENV_BLOCKLIST_EXACT,
     SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
+};
+use hermes_core::subprocess_env::{
+    is_forceable_subprocess_env_key, normalize_env_passthrough_name,
+    parse_subprocess_env_passthrough, should_strip_subprocess_env_key, warn_withheld_by_pattern,
+    SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_FORCE_TARGETS_VAR, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 
 fn should_strip_subprocess_env(key: &str) -> bool {
@@ -277,7 +275,7 @@ fn is_forceable_subprocess_env(target: &str) -> bool {
     is_forceable_subprocess_env_key(target)
 }
 
-fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
+pub(crate) fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
     let mut values = std::env::var(SUBPROCESS_ENV_PASSTHROUGH_VAR)
         .ok()
         .map(|raw| parse_subprocess_env_passthrough(&raw))
@@ -313,6 +311,19 @@ fn append_shell_prefix_cleanup(snippet: &mut String) {
         snippet.push('*');
     }
     snippet.push_str(") case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac ;; esac; done; unset __hermes_env; ");
+}
+
+/// The credential name pattern of `should_strip_subprocess_env_key` as shell, for names an init
+/// file exported. In the C locale, so a value that is not UTF-8 does not stop `sed`.
+#[cfg(unix)]
+fn append_shell_pattern_cleanup(snippet: &mut String) {
+    snippet.push_str(
+        r"for __hermes_env in $(env | LC_ALL=C sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' ",
+    );
+    snippet.push_str("| command grep -E '(KEY|TOKEN|SECRET|PASSWORD)(_|$)|(^|_)(PASSWD|PASSPHRASE|CREDENTIALS?|PAT)(_|$)|(^|_)(PASS|AUTH|AUTHORIZATION|COOKIE)_*$|[A-Z0-9]_+PWD_*$' ");
+    snippet.push_str("| command grep -Ev '(^|_)(PATH|FILE|DIR|ENV|URL|ID|ENDPOINT|TYPE|SECONDS|STDOUT|AT|IN)_*$|^GIT_CONFIG_KEY_[0-9]+$|^HERMES_SESSION_KEY$|^(");
+    snippet.push_str(&CREDENTIAL_PATTERN_EXCEPTIONS.join("|"));
+    snippet.push_str(")$'); do case \" ${HERMES_SUBPROCESS_FORCE_TARGETS:-} ${HERMES_SUBPROCESS_ENV_PASSTHROUGH:-} \" in *\" $__hermes_env \"*) ;; *) unset \"$__hermes_env\" ;; esac; done; unset __hermes_env; ");
 }
 
 // Shell init files and the in-shell cleanup run only on Unix; see
@@ -352,6 +363,7 @@ fn shell_env_cleanup_snippet(configured_passthrough: &[String]) -> String {
         snippet.push_str(key);
         snippet.push_str(" ;; esac; ");
     }
+    append_shell_pattern_cleanup(&mut snippet);
     snippet.push_str("unset ");
     snippet.push_str(SUBPROCESS_ENV_FORCE_TARGETS_VAR);
     snippet.push(' ');
@@ -444,7 +456,7 @@ fn expand_env_refs(input: &str) -> String {
 
 #[cfg(unix)]
 fn shell_home_dir(home_override: Option<&std::path::Path>) -> Option<PathBuf> {
-    home_override.map(PathBuf::from).or_else(home_dir)
+    home_override.map(PathBuf::from).or_else(env_home_dir)
 }
 
 #[cfg(unix)]
@@ -593,6 +605,7 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
             && !is_subprocess_env_passthrough(&name, &passthrough)
         {
             cmd.env_remove(&key);
+            warn_withheld_by_pattern(&name);
         }
     }
     let forced_targets: Vec<String> = forced.iter().map(|(target, _)| target.clone()).collect();
@@ -714,7 +727,15 @@ fn create_temp_script_in(
 /// `sh -c <script>`, or on Windows `sh <file>` when the script is too long
 /// for a command line. Keep the returned file until the shell has exited.
 fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPath>), AgentError> {
-    let mut cmd = TokioCommand::new("sh");
+    shell_command_from(posix_shell("sh"), script)
+}
+
+fn shell_command_from(
+    shell: std::io::Result<String>,
+    script: &str,
+) -> Result<(TokioCommand, Option<tempfile::TempPath>), AgentError> {
+    let shell = shell.map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
+    let mut cmd = TokioCommand::new(shell);
     #[cfg(windows)]
     if script.encode_utf16().count() > WINDOWS_INLINE_SCRIPT_MAX_UTF16 {
         let path = create_temp_script_in(&std::env::temp_dir(), script)?;
@@ -727,15 +748,168 @@ fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPat
 
 fn rewrite_compound_background(command: &str) -> String {
     let mut out = String::with_capacity(command.len());
+    let mut pending_heredocs: std::collections::VecDeque<(String, bool)> =
+        std::collections::VecDeque::new();
+    let mut quote = None;
+    let mut arith_parens = 0usize;
     for line in command.split_inclusive('\n') {
         let (body, newline) = line
             .strip_suffix('\n')
             .map(|body| (body, "\n"))
             .unwrap_or((line, ""));
+        if let Some((delim, strip_tabs)) = pending_heredocs.front() {
+            let trimmed = body.trim_end_matches('\r');
+            let candidate = if *strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if candidate == delim {
+                pending_heredocs.pop_front();
+            }
+            out.push_str(body);
+            out.push_str(newline);
+            continue;
+        }
+        collect_heredoc_delimiters(body, &mut quote, &mut arith_parens, &mut pending_heredocs);
         out.push_str(&rewrite_compound_background_line(body));
         out.push_str(newline);
     }
     out
+}
+
+fn parse_heredoc_operator(
+    bytes: &[u8],
+    mut i: usize,
+    pending: &mut std::collections::VecDeque<(String, bool)>,
+) -> usize {
+    if bytes.get(i + 2) == Some(&b'<') {
+        return i + 3;
+    }
+    i += 2;
+    let strip_tabs = bytes.get(i) == Some(&b'-');
+    i += usize::from(strip_tabs);
+    while bytes.get(i).is_some_and(|c| matches!(c, b' ' | b'\t')) {
+        i += 1;
+    }
+    let (delim, next_i) = parse_heredoc_word(bytes, i);
+    if !delim.is_empty() {
+        pending.push_back((delim, strip_tabs));
+    }
+    next_i
+}
+
+fn step_heredoc_quote(bytes: &[u8], i: usize, quote: &mut Option<u8>) -> Option<usize> {
+    let b = bytes[i];
+    if let Some(q) = *quote {
+        if q == b'"' && b == b'\\' && i + 1 < bytes.len() {
+            return Some(i + 2);
+        }
+        if b == q {
+            *quote = None;
+        }
+        return Some(i + 1);
+    }
+    if b == b'\\' && i + 1 < bytes.len() {
+        return Some(i + 2);
+    }
+    if matches!(b, b'\'' | b'"') {
+        *quote = Some(b);
+        return Some(i + 1);
+    }
+    None
+}
+
+fn is_shell_token_boundary(bytes: &[u8], i: usize) -> bool {
+    i == 0
+        || bytes[i - 1].is_ascii_whitespace()
+        || matches!(bytes[i - 1], b';' | b'&' | b'|' | b'(' | b')')
+}
+
+fn collect_heredoc_delimiters(
+    line: &str,
+    quote: &mut Option<u8>,
+    arith_parens: &mut usize,
+    pending: &mut std::collections::VecDeque<(String, bool)>,
+) {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(next_i) = step_heredoc_quote(bytes, i, quote) {
+            i = next_i;
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'#' && is_shell_token_boundary(bytes, i) {
+            break;
+        }
+        if bytes[i..].starts_with(b"$((") {
+            *arith_parens += 2;
+            i += 3;
+            continue;
+        }
+        if bytes[i..].starts_with(b"((") && is_shell_token_boundary(bytes, i) {
+            *arith_parens += 2;
+            i += 2;
+            continue;
+        }
+        if *arith_parens > 0 {
+            if b == b'(' {
+                *arith_parens += 1;
+            } else if b == b')' {
+                *arith_parens -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'<' && bytes.get(i + 1) == Some(&b'<') {
+            i = parse_heredoc_operator(bytes, i, pending);
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn parse_heredoc_word(bytes: &[u8], mut i: usize) -> (String, usize) {
+    let mut word = Vec::new();
+    let mut quote = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if q == b'"'
+                && b == b'\\'
+                && i + 1 < bytes.len()
+                && matches!(bytes[i + 1], b'"' | b'\\')
+            {
+                word.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            } else {
+                word.push(b);
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            word.push(bytes[i + 1]);
+            i += 2;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"') {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() || matches!(b, b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')') {
+            break;
+        }
+        word.push(b);
+        i += 1;
+    }
+    (String::from_utf8_lossy(&word).into_owned(), i)
 }
 
 fn rewrite_compound_background_line(line: &str) -> String {

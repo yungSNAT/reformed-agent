@@ -1,0 +1,62 @@
+---
+title: Story filter checks
+---
+
+import Stories from '@site/src/components/UserStoriesCollage';
+import styles from '@site/src/components/UserStoriesCollage/styles.module.css';
+import {useRef, useState} from 'react';
+
+export function FilterCheck() {
+  const stories = useRef(null);
+  const [result, setResult] = useState('Ready');
+  async function run() {
+    setResult('Running');
+    const buttons = stories.current.querySelectorAll('button[aria-pressed]');
+    const groups = new Set(Array.from(buttons, button => button.parentElement));
+    if (groups.size !== 2) return setResult('Missing category or source filters');
+    for (const group of groups) {
+      const [all, option] = group.querySelectorAll('button');
+      if (!option) return setResult('No filter option');
+      for (const selected of [option, all]) {
+        selected.click();
+        await new Promise(requestAnimationFrame);
+        const pressed = group.querySelectorAll('[aria-pressed="true"]');
+        if (pressed.length !== 1 || pressed[0] !== selected) {
+          return setResult('Incorrect selection for ' + selected.textContent);
+        }
+        const style = getComputedStyle(selected);
+        if (style.backgroundColor !== 'rgb(102, 2, 60)' || style.color !== 'rgb(229, 228, 226)') {
+          return setResult('Incorrect highlight for ' + selected.textContent);
+        }
+        const count = selected.querySelector('span');
+        if (count && getComputedStyle(count).color !== style.color) {
+          return setResult('Unreadable count for ' + selected.textContent);
+        }
+      }
+    }
+    const tiles = stories.current.getElementsByClassName(styles.tile);
+    if (!tiles.length) return setResult('No stories after reset');
+    for (const tile of tiles) {
+      const tag = tile.getElementsByClassName(styles.catTag)[0].getBoundingClientRect();
+      const arrow = tile.getElementsByClassName(styles.external)[0].getBoundingClientRect();
+      if (tag.left < arrow.right && arrow.left < tag.right &&
+          tag.top < arrow.bottom && arrow.top < tag.bottom) {
+        return setResult('Arrow obscures a category');
+      }
+    }
+    setResult('Both filters passed');
+  }
+  return (
+    <>
+      <div className="docs-actions">
+        <button className="button" type="button" disabled={result === 'Running'} onClick={run}>
+          Check filters
+        </button>
+        <output>{result}</output>
+      </div>
+      <div ref={stories}><Stories /></div>
+    </>
+  );
+}
+
+<FilterCheck />

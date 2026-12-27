@@ -277,21 +277,15 @@ Hermes discovers MCP servers at startup and registers their tools into the norma
 
 ### Dynamic Tool Discovery
 
-MCP servers can notify Hermes when their available tools change at runtime by sending a `notifications/tools/list_changed` notification. When Hermes receives this notification, it automatically re-fetches the server's tool list and updates the registry — no manual `/reload-mcp` required.
-
-This is useful for MCP servers whose capabilities change dynamically (e.g. a server that adds tools when a new database schema is loaded, or removes tools when a service goes offline).
-
-The refresh is lock-protected so rapid-fire notifications from the same server don't cause overlapping refreshes. Prompt and resource change notifications (`prompts/list_changed`, `resources/list_changed`) are received but not yet acted on.
+Hermes does not yet act on the notifications that a server sends when its tools, prompts or resources change (`notifications/tools/list_changed` and similar). Restart the CLI to pick up a server's new or changed tools.
 
 ### Reloading
 
-If you change MCP config, use:
+Restart the CLI after changing the MCP server configuration. To refresh the current session's list of the tools already registered, without contacting any server, run:
 
 ```text
-/reload-mcp
+/reload mcp
 ```
-
-This reloads MCP servers from config and refreshes the available tool list. For runtime tool changes pushed by the server itself, see [Dynamic Tool Discovery](#dynamic-tool-discovery) above.
 
 ### Toolsets
 

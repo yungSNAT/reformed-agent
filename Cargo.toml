@@ -29,11 +29,10 @@ members = [
     "crates/hermes-parity-tools",
     "crates/hermes-entrypoint",
     "crates/hermes-py",
-    "crates/reformed-desktop",
 ]
 
 [workspace.package]
-version = "0.25.2"
+version = "0.25.3"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/yungSNAT/reformed-agent"

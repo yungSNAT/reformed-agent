@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Kanban dashboard plugin — backend API routes.
 
 Mounted at /api/plugins/kanban/ by the dashboard plugin system.

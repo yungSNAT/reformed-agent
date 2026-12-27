@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Conservative deterministic token budgeting for portable handoffs (`T3C-2`).
 
 use serde::{Deserialize, Serialize};

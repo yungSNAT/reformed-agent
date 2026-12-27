@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Keep the requested test filter working when cron_webhook.rs is included
 // directly into main rather than compiled as a named module.
 mod cron_webhook {
@@ -156,6 +159,14 @@ mod cron_webhook {
                 ("signal", Target::Signal, Some("signal")),
                 ("matrix", Target::Matrix, Some("matrix")),
                 ("mattermost", Target::Mattermost, Some("mattermost")),
+                ("google_chat", Target::GoogleChat, Some("google_chat")),
+                ("line", Target::Line, Some("line")),
+                ("irc", Target::Irc, Some("irc")),
+                (
+                    "whatsapp_cloud",
+                    Target::WhatsAppCloud,
+                    Some("whatsapp_cloud"),
+                ),
                 ("dingtalk", Target::DingTalk, Some("dingtalk")),
                 ("feishu", Target::Feishu, Some("feishu")),
                 ("wecom", Target::WeCom, Some("wecom")),
@@ -201,6 +212,10 @@ mod cron_webhook {
                 ("whatsapp", "WHATSAPP_HOME_CHANNEL"),
                 ("signal", "SIGNAL_HOME_CHANNEL"),
                 ("mattermost", "MATTERMOST_HOME_CHANNEL"),
+                ("google_chat", "GOOGLE_CHAT_HOME_CHANNEL"),
+                ("line", "LINE_HOME_CHANNEL"),
+                ("irc", "IRC_HOME_CHANNEL"),
+                ("whatsapp_cloud", "WHATSAPP_CLOUD_HOME_CHANNEL"),
                 ("dingtalk", "DINGTALK_HOME_CHANNEL"),
                 ("feishu", "FEISHU_HOME_CHANNEL"),
                 ("wecom", "WECOM_HOME_CHANNEL"),
@@ -214,7 +229,7 @@ mod cron_webhook {
             }
             assert_eq!(
                 cron_home_channel_env_vars("matrix"),
-                &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL"]
+                &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL", "MATRIX_ROOM_ID"]
             );
             assert!(cron_home_channel_env_vars("unknown").is_empty());
 

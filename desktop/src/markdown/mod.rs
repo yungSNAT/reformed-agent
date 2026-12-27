@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pure-Rust Markdown parser, URL sanitiser, and XSS-safe HTML renderer.
 
 mod block;
@@ -59,6 +62,8 @@ pub enum MarkdownBlock {
     },
     List {
         ordered: bool,
+        /// The number of the first item, for an ordered list. HTML allows an `i32`.
+        start: i32,
         items: Vec<Vec<InlineNode>>,
     },
     Table {
@@ -75,11 +80,17 @@ pub struct RenderedMarkdown {
     pub blocks: Vec<MarkdownBlock>,
 }
 
+/// Parses Markdown into structured safe AST blocks without rendering HTML.
+#[must_use]
+pub fn parse_blocks(input: &str) -> Vec<MarkdownBlock> {
+    block::parse_blocks(input)
+}
+
 /// Parses Markdown into structured safe blocks and renders sanitised HTML with raw HTML escaped
 /// and unsafe URL schemes stripped.
 #[must_use]
 pub fn render_markdown(input: &str) -> RenderedMarkdown {
-    let blocks = block::parse_blocks(input);
+    let blocks = parse_blocks(input);
     let rendered_html = html::render_blocks(&blocks);
     RenderedMarkdown {
         html: rendered_html,

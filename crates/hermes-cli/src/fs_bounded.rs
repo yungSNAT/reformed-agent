@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded reads of regular files that never follow a leaf symlink or junction.
 
 use std::path::Path;

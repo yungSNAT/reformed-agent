@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #![cfg_attr(
     not(test),
     deny(
@@ -41,6 +44,7 @@ const COMMAND_CATALOG_SECTIONS: &[CommandCatalogSection] = &[
             "/snapshot",
             "/rollback",
             "/diff",
+            "/worktree",
             "/queue",
             "/background",
             "/save",
@@ -105,7 +109,6 @@ const COMMAND_CATALOG_SECTIONS: &[CommandCatalogSection] = &[
             "/platforms",
             "/integrations",
             "/reload",
-            "/reload-mcp",
             "/runbook",
             "/ops",
             "/telemetry",
@@ -183,8 +186,6 @@ pub fn canonical_command(cmd: &str) -> &str {
         "/gateway" => "/platforms",
         "/onboard" => "/walkthrough",
         "/learning" | "/memory-graph" => "/journey",
-        "/reload-skills" | "/reload_skills" => "/reload-skills",
-        "/reload_mcp" => "/reload-mcp",
         "/fork" => "/branch",
         "/tt" => "/timetravel",
         "/snap" => "/snapshot",

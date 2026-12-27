@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// The 5 default entries every release that wrote the defaults wrote.
 const WRITTEN_DEFAULTS_YAML: &str = "platform_toolsets:\n  cli: [hermes-cli]\n  telegram: [hermes-telegram]\n  discord: [hermes-discord]\n  whatsapp: [hermes-whatsapp]\n  slack: [hermes-slack]\n";
 

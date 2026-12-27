@@ -1508,7 +1508,7 @@ slash:
   insights:
     description: "Taispeáin léargais úsáide agus anailísíocht"
   reload_mcp:
-    description: "Athlódáil freastalaithe MCP ón gcumraíocht"
+    description: "/reload mcp"
   resume:
     description: "Atosaigh seisiún a ainmníodh roimhe seo"
   sethome:
@@ -1664,7 +1664,7 @@ slash:
   kanban:
     description: "Clár comhoibrithe ilphróifíle (tascanna, naisc, tráchtanna)"
   reload:
-    description: "Athluchtaigh .env, freastalaithe MCP (mcp) nó scileanna (skills)"
+    description: "Athluchtaigh .env, uirlisí MCP (mcp) nó scileanna (skills)"
   browser:
     description: "Ceangail uirlisí brabhsálaí le do bhrabhsálaí beo den teaghlach Chromium trí CDP"
   plugins:
@@ -3620,7 +3620,7 @@ tips:
   t022: "Ceanglaíonn /browser connect uirlisí brabhsálaí le do bhrabhsálaí de chlann Chromium atá ag rith, trí CDP."
   t023: "Liostaíonn /plugins na breiseáin shuiteáilte agus a stádas."
   t024: "Bainistíonn /cron tascanna sceidealta — socraigh leideanna athfhillteacha le seachadadh chuig ardán ar bith."
-  t025: "Athlódálann /reload mcp cumraíocht na bhfreastalaithe MCP go beo gan atosú."
+  t025: "Sa CLI, nuashonraíonn /reload mcp liosta na n-uirlisí. Atosaigh an CLI chun ceangal leis na freastalaithe arís."
   t026: "Taispeánann /usage úsáid comharthaí, miondealú costais, agus fad an tseisiúin."
   t027: "Taispeánann /insights anailísíocht úsáide don 30 lá is déanaí."
   t028: "Seiceálann /paste do ghearrthaisce le haghaidh íomhá agus ceanglaíonn í le do chéad teachtaireacht eile."
@@ -3662,7 +3662,6 @@ tips:
   t064: "Osclaíonn hermes sessions browse roghnóir seisiún idirghníomhach le cuardach."
   t065: "Taispeánann hermes sessions stats líon na seisiún de réir ardáin agus méid an bhunachair sonraí."
   t066: "Glanann hermes sessions prune --older-than 30 seanseisiúin."
-  t067: "Cuardaíonn hermes skills search react --source skills-sh eolaire poiblí skills.sh."
   t068: "Scanann hermes skills check scileanna mol suiteáilte le haghaidh nuashonruithe ón bhfoinse."
   t069: "Cuireann hermes skills tap add myorg/skills-repo foinse scileanna GitHub shaincheaptha leis."
   t070: "Easpórtálann hermes skills snapshot export setup.json do chumraíocht scileanna le haghaidh cúltaca nó roinnte."
@@ -4019,4 +4018,4 @@ commands:
   retired: "Is é `/{new}` atá in ionad `/{old}` anois."
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
-  reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+  reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp: Cláraigh iarratas gan ceangal arís leis na freastalaithe\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Output verification for benchmark tasks.
 //!
 //! A [`Verifier`] is the component that decides whether an agent's final

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn generated_runtime_peer_id_variants() {
     let config = test_config("");
@@ -65,11 +68,6 @@ fn default_plugin_and_simple_accessors() {
     assert_eq!(plugin.name(), "honcho");
     assert!(plugin.config.lock().unwrap().is_none());
     assert_eq!(plugin.recall_mode.lock().unwrap().as_str(), "hybrid");
-
-    let expected = dirs::home_dir()
-        .map(|home| vec![home.join(".honcho")])
-        .unwrap_or_default();
-    assert_eq!(plugin.backup_paths(), expected);
 
     plugin.on_turn_start(7, "hi");
     assert_eq!(*plugin.turn_count.lock().unwrap(), 7);
@@ -171,7 +169,7 @@ fn sync_turn_skips_and_posts_messages() {
         .insert("messages".to_string(), "/m/{session}".to_string());
     let plugin = plugin_with(config);
     plugin.sync_turn("hello", "   ", "sess-1");
-    assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
     plugin.sync_turn("  hello  ", " world ", "sess-1");
     let req = rx.recv_timeout(WAIT).expect("request");

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /**
  * GitNexus reverse proxy — serves production web UI + proxies /api/* to backend.
  * Zero dependencies, Node.js built-ins only.

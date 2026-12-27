@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `generate-skill-docs`: writes one docs page per skill under
 //! `website/docs/user-guide/skills/<bundled|optional>/<category>/`, the 2
 //! catalog pages under `website/docs/reference/`, and the Skills block of
@@ -206,8 +209,14 @@ fn escape_text(text: &str, tag: &Regex) -> String {
     out
 }
 
-/// Escapes MDX metacharacters outside fenced code blocks and wraps fenced
-/// blocks holding box-drawing characters in ascii-guard ignore markers.
+/// The page title is the only H1, so an H1 in the text becomes an H2.
+fn lower_h1(text: &str) -> String {
+    format!("\n{text}").replace("\n# ", "\n## ")[1..].to_string()
+}
+
+/// Escapes MDX metacharacters and lowers H1 headings outside fenced code
+/// blocks, and wraps fenced blocks holding box-drawing characters in
+/// ascii-guard ignore markers.
 fn mdx_escape_body(body: &str, tag: &Regex) -> String {
     let mut segments: Vec<(bool, String)> = Vec::new();
     let mut buf: Vec<&str> = Vec::new();
@@ -245,7 +254,7 @@ fn mdx_escape_body(body: &str, tag: &Regex) -> String {
             if *code {
                 wrap_ascii_art(text)
             } else {
-                escape_text(text, tag)
+                lower_h1(&escape_text(text, tag))
             }
         })
         .collect::<Vec<_>>()
@@ -297,6 +306,30 @@ fn ticked(value: &Py) -> String {
         .join(", ")
 }
 
+/// Words whose usual spelling is not a capital followed by small letters. Each entry may differ
+/// from the skill's own name only in its capitals, so [`drop_title_h1`] still finds the title.
+const PROPER_WORDS: &str = "\
+    AI arXiv ASCII AudioCraft BCI CLI CLIP ComfyUI DCF debugpy DevOps DSPy DuckDuckGo EVM FAISS \
+    FastMCP FindMy FSDP GIF GitHub GitNexus GPU GraphQL here.now HuggingFace iMessage IP \
+    LBO LLaVA LLM LLMs macOS MCP MCPorter MLOps NeMo NeuroSkill OAuth OCR OpenClaw OpenCode \
+    OpenHands OpenHue OSINT OSS p5js PDF PEFT PowerPoint PPTX PR PyTorch QMD REST RL SDLC \
+    SearXNG SimPO SiYuan TensorRT TorchTitan TouchDesigner TRL TUI UX vLLM xurl YouTube";
+
+/// The name that readers see: `github-pr-workflow` becomes `GitHub PR Workflow`. The site's menu
+/// names its folders the same way: see `folderLabel` in `docusaurus.config.ts`.
+fn display_name(name: &str) -> String {
+    title(&name.replace(['-', '_'], " "))
+        .split(' ')
+        .map(|word| {
+            PROPER_WORDS
+                .split(' ')
+                .find(|proper| proper.eq_ignore_ascii_case(word))
+                .unwrap_or(word)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The page prints `# {label}` itself, so a body that opens with the same H1
 /// would repeat it; drop that one line and keep everything else.
 fn drop_title_h1(body: &str, label: &str) -> String {
@@ -320,7 +353,7 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     if short.chars().count() > 160 {
         short = format!("{}...", take_chars(&short, 157));
     }
-    let display = title(&name.replace(['-', '_'], " "));
+    let display = display_name(&name);
     let hermes = fm
         .get("metadata")
         .filter(|m| truthy(m))
@@ -402,9 +435,9 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     let body = mdx_escape_body(&body, &p.tag);
     let description = mdx_escape_body(&description, &p.tag);
     format!(
-        "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\n---\n\n\
+        "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\ntoc_max_heading_level: 2\n---\n\n\
          {GENERATED_NOTE}\n\n# {display}\n\n{description}\n\n## Skill metadata\n\n\
-         | | |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
+         | Field | Value |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
          The following is the complete skill definition that Reformed Agent loads when this skill is triggered. \
          This is what the agent sees as instructions when the skill is active.\n:::\n\n\
          The commands, `~/.hermes` paths and Python below are the skill's own instructions, \
@@ -515,7 +548,8 @@ fn catalog_rows(skills: &[Skill], bundled: bool, tag: &Regex) -> BTreeMap<String
 fn catalog(head: &str, header: &str, rows: BTreeMap<String, Vec<String>>, tail: &str) -> String {
     let mut out = head.to_string();
     for (category, lines) in rows {
-        out.push_str(&format!("## {category}\n\n{header}\n"));
+        let heading = display_name(&category);
+        out.push_str(&format!("## {heading}\n\n{header}\n"));
         for line in lines {
             out.push_str(&line);
             out.push('\n');
@@ -621,6 +655,20 @@ mod tests;
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    #[test]
+    fn skill_names_use_the_usual_capitals() {
+        for (name, shown) in [
+            ("github-pr-workflow", "GitHub PR Workflow"),
+            ("serving_llms-vllm", "Serving LLMs vLLM"),
+            ("here.now", "here.now"),
+            ("apple-notes", "Apple Notes"),
+            ("price-list", "Price List"),
+            ("mlops", "MLOps"),
+        ] {
+            assert_eq!(display_name(name), shown);
+        }
+    }
 
     #[test]
     fn skill_docs_edge_cases_cover_scalar_items_deep_layout_and_unclosed_sidebar() {

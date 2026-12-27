@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::process::Command;
 
 use super::*;
@@ -507,6 +510,16 @@ fn prune_removes_only_clean_merged_trees_it_made_and_their_branches() {
     for branch in ["feature", "hermes/hand", "hermes/switched", "elsewhere"] {
         assert!(left.lines().any(|line| line == branch), "{branch}: {left}");
     }
+}
+
+/// Git stopped part way through deleting a tree leaves files missing, so a removal gets as long
+/// as a checkout.
+#[test]
+fn removing_a_tree_may_take_as_long_as_making_it() {
+    let path = Path::new("tree");
+    let add = time_limit(WorktreeOp::Add { branch: "b", path });
+    assert_eq!(time_limit(WorktreeOp::Remove(path)), add);
+    assert!(add > time_limit(WorktreeOp::List { porcelain: true }));
 }
 
 #[path = "worktree_command_prune_tests.rs"]

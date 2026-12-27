@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Convenience builders for the most common auxiliary tasks.
 //!
 //! These wrap [`AuxiliaryClient`](super::client::AuxiliaryClient) with the

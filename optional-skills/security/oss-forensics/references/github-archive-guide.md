@@ -170,7 +170,7 @@ ORDER BY event_count DESC
 bq query --use_legacy_sql=false --format=json "YOUR QUERY"
 ```
 
-**Option B: Python** (via `execute_code`)
+**Option B: Python** (through the `terminal` tool)
 ```python
 from google.cloud import bigquery
 client = bigquery.Client()

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! SQLite WAL transactional storage backend for the durable cron Inbox.
 
 use std::path::Path;

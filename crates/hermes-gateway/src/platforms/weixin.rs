@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! WeChat **iLink Bot** adapter (`ilinkai.weixin.qq.com`).
 //!
 //! Aligns with Python `gateway/platforms/weixin.py`: long-poll `getupdates`,
@@ -13,7 +16,7 @@ use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, Mutex, Notify, RwLock};
+use tokio::sync::{mpsc, Mutex, Notify, RwLock, Semaphore};
 use tracing::{debug, info, warn};
 use url::Url;
 use uuid::Uuid;
@@ -25,10 +28,13 @@ use aes::Aes128;
 use hermes_core::errors::GatewayError;
 use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
-use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter, MAX_PLATFORM_REDIRECTS};
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::{download_media_url, split_long_message};
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::may_have_arrived;
+
+mod delivery;
 
 const ILINK_BASE_URL: &str = "https://ilinkai.weixin.qq.com";
 const WEIXIN_CDN_BASE: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -41,6 +47,7 @@ const EP_SEND_MESSAGE: &str = "ilink/bot/sendmessage";
 
 const LONG_POLL_TIMEOUT_MS: u64 = 35_000;
 const API_TIMEOUT_MS: u64 = 15_000;
+const MAX_MEDIA_TIMEOUT: Duration = Duration::from_secs(120);
 const SESSION_EXPIRED: i64 = -14;
 const MSG_TYPE_BOT: i32 = 2;
 const MSG_STATE_FINISH: i32 = 2;
@@ -305,6 +312,9 @@ impl WeixinConfig {
 struct WeixinInner {
     config: WeixinConfig,
     client: Client,
+    media: Client,
+    media_checks: Arc<Semaphore>,
+    literal_checks: Arc<Semaphore>,
     base: BasePlatformAdapter,
     context_tokens: Mutex<HashMap<String, String>>,
     seen: Mutex<HashMap<String, Instant>>,
@@ -337,10 +347,16 @@ impl WeChatAdapter {
         }
         let base = BasePlatformAdapter::new(&config.token).with_proxy(config.proxy.clone());
         base.validate_token()?;
-        let client = base.build_client()?;
+        let client = delivery::client(&base)?;
+        let media =
+            base.build_no_redirect_client_with_timeouts(MAX_MEDIA_TIMEOUT, MAX_MEDIA_TIMEOUT)?;
         let inner = Arc::new(WeixinInner {
             config,
             client,
+            media,
+            // Reserve one of the four workers for URLs that never need DNS.
+            media_checks: Arc::new(Semaphore::new(3)),
+            literal_checks: Arc::new(Semaphore::new(1)),
             base,
             context_tokens: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
@@ -414,24 +430,69 @@ impl WeChatAdapter {
         url: &str,
         timeout: Duration,
     ) -> Result<Vec<u8>, GatewayError> {
-        let resp = inner
-            .client
-            .get(url)
-            .timeout(timeout)
-            .send()
+        tokio::time::timeout(timeout, Self::fetch_media(inner, url))
             .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin GET: {e}")))?;
+            .map_err(|_| GatewayError::ConnectionFailed("Weixin media download timed out".into()))?
+    }
+
+    async fn fetch_media(inner: &WeixinInner, url: &str) -> Result<Vec<u8>, GatewayError> {
+        let invalid =
+            || GatewayError::ConnectionFailed("Weixin media URL failed validation".into());
+        let mut target = url.to_owned();
+        let mut redirects = 0;
+        let mut checks = tokio::task::JoinSet::new();
+        let resp = loop {
+            // The redirect callback cannot await DNS. Dropping the set cancels
+            // queued checks. A running lookup keeps its permit until it ends.
+            // Classification only chooses the queue. Every target still goes
+            // through the same policy, including IP literals after redirects.
+            let literal = url::Url::parse(&target).is_ok_and(|parsed| {
+                matches!(parsed.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+            });
+            let queue = if literal {
+                &inner.literal_checks
+            } else {
+                &inner.media_checks
+            };
+            let permit = queue.clone().acquire_owned().await;
+            let Ok(permit) = permit else {
+                return Err(invalid());
+            };
+            checks.spawn_blocking(move || {
+                let _permit = permit;
+                crate::media::check_media_url(&target).map(|()| target)
+            });
+            let Some(Ok(Ok(url))) = checks.join_next().await else {
+                return Err(invalid());
+            };
+            let resp = inner.media.get(url).send().await.map_err(|e| {
+                GatewayError::ConnectionFailed(format!("weixin GET: {}", e.without_url()))
+            })?;
+            if !matches!(resp.status().as_u16(), 301..=303 | 307 | 308) {
+                break resp;
+            }
+            if redirects == MAX_PLATFORM_REDIRECTS {
+                return Err(GatewayError::ConnectionFailed(
+                    "Weixin media: too many redirects".into(),
+                ));
+            }
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(invalid)?;
+            target = resp.url().join(location).map_err(|_| invalid())?.into();
+            redirects += 1;
+        };
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin read body: {e}")))?;
         if !status.is_success() {
-            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]);
             return Err(GatewayError::ConnectionFailed(format!(
-                "weixin CDN HTTP {status}: {head}"
+                "weixin CDN HTTP {status}"
             )));
         }
+        let bytes = resp.bytes().await.map_err(|e| {
+            GatewayError::ConnectionFailed(format!("weixin read body: {}", e.without_url()))
+        })?;
         Ok(bytes.to_vec())
     }
 
@@ -526,14 +587,7 @@ impl WeChatAdapter {
                 let enc = media.get("encrypt_query_param").and_then(|v| v.as_str());
                 let full = media.get("full_url").and_then(|v| v.as_str());
                 let key_b64 = media.get("aes_key").and_then(|v| v.as_str());
-                Self::download_and_decrypt_media(
-                    inner,
-                    enc,
-                    key_b64,
-                    full,
-                    Duration::from_secs(120),
-                )
-                .await
+                Self::download_and_decrypt_media(inner, enc, key_b64, full, MAX_MEDIA_TIMEOUT).await
             }
             ITEM_FILE => {
                 let file_item = item.get("file_item")?;
@@ -638,14 +692,26 @@ impl WeChatAdapter {
             .send()
             .await
             .map_err(|e| GatewayError::ConnectionFailed(format!("weixin CDN upload: {e}")))?;
+        Self::upload_reference(resp, None).await
+    }
+
+    async fn upload_reference(
+        resp: reqwest::Response,
+        fallback: Option<String>,
+    ) -> Result<String, GatewayError> {
         let status = resp.status();
+        if !status.is_success() {
+            return Err(GatewayError::ConnectionFailed(format!(
+                "weixin CDN upload failed (HTTP {status})"
+            )));
+        }
         let enc = resp
             .headers()
             .get("x-encrypted-param")
             .and_then(|h| h.to_str().ok())
             .map(String::from);
         let _ = resp.bytes().await;
-        enc.ok_or_else(|| {
+        enc.or(fallback).ok_or_else(|| {
             GatewayError::ConnectionFailed(format!(
                 "weixin CDN upload missing x-encrypted-param (HTTP {status})"
             ))
@@ -824,14 +890,8 @@ impl WeChatAdapter {
             .timeout(Duration::from_millis(timeout_ms.max(1000)))
             .send()
             .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin POST {endpoint}: {e}")))?;
-        let txt = resp
-            .text()
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("weixin read: {e}")))?;
-        serde_json::from_str(&txt).map_err(|e| {
-            GatewayError::ConnectionFailed(format!("weixin JSON {endpoint}: {e} [{txt}]"))
-        })
+            .map_err(|e| delivery::request_error(endpoint, &e))?;
+        delivery::read_reply(endpoint, resp).await
     }
 
     fn guess_chat(message: &Value, account_id: &str) -> (&'static str, String) {
@@ -991,6 +1051,26 @@ impl WeChatAdapter {
         }
     }
 
+    fn poll_retry_delay(resp: &Value, failures: &mut u32) -> Option<Duration> {
+        let ret = resp.get("ret").and_then(Value::as_i64).unwrap_or(0);
+        let errcode = resp.get("errcode").and_then(Value::as_i64).unwrap_or(0);
+        if ret == SESSION_EXPIRED || errcode == SESSION_EXPIRED {
+            warn!("Weixin iLink session expired; sleeping 10m");
+            return Some(Duration::from_secs(600));
+        }
+        if ret != 0 || errcode != 0 {
+            warn!(ret, errcode, errmsg = ?resp.get("errmsg"), "weixin getupdates error");
+            return Some(Self::poll_backoff(failures));
+        }
+        *failures = 0;
+        None
+    }
+
+    fn poll_backoff(failures: &mut u32) -> Duration {
+        *failures = failures.saturating_add(1);
+        Duration::from_secs(if *failures >= 3 { 30 } else { 2 })
+    }
+
     async fn poll_loop(inner: Arc<WeixinInner>) {
         let mut sync_buf = Self::load_sync_buf(&inner.config.account_id);
         let mut timeout_ms = LONG_POLL_TIMEOUT_MS;
@@ -1001,22 +1081,11 @@ impl WeChatAdapter {
                 res = Self::get_updates(&inner, &sync_buf, timeout_ms) => {
                     match res {
                         Ok(resp) => {
-                            failures = 0;
                             if let Some(ms) = resp.get("longpolling_timeout_ms").and_then(|v| v.as_u64()) {
                                 if ms > 0 { timeout_ms = ms; }
                             }
-                            let ret = resp.get("ret").and_then(|v| v.as_i64()).unwrap_or(0);
-                            let errcode = resp.get("errcode").and_then(|v| v.as_i64()).unwrap_or(0);
-                            if ret == SESSION_EXPIRED || errcode == SESSION_EXPIRED {
-                                warn!("Weixin iLink session expired; sleeping 10m");
-                                tokio::time::sleep(Duration::from_secs(600)).await;
-                                continue;
-                            }
-                            if ret != 0 || errcode != 0 {
-                                failures += 1;
-                                warn!(ret, errcode, errmsg = ?resp.get("errmsg"), "weixin getupdates error");
-                                let delay = if failures >= 3 { 30 } else { 2 };
-                                tokio::time::sleep(Duration::from_secs(delay)).await;
+                            if let Some(delay) = Self::poll_retry_delay(&resp, &mut failures) {
+                                tokio::time::sleep(delay).await;
                                 continue;
                             }
                             if let Some(nb) = resp.get("get_updates_buf").and_then(|v| v.as_str()) {
@@ -1037,10 +1106,8 @@ impl WeChatAdapter {
                             }
                         }
                         Err(e) => {
-                            failures += 1;
                             warn!(error = %e, "weixin getupdates");
-                            let delay = if failures >= 3 { 30 } else { 2 };
-                            tokio::time::sleep(Duration::from_secs(delay)).await;
+                            tokio::time::sleep(Self::poll_backoff(&mut failures)).await;
                         }
                     }
                 }
@@ -1171,14 +1238,7 @@ impl WeChatAdapter {
                 .map_err(|e| {
                     GatewayError::ConnectionFailed(format!("weixin CDN PUT upload_full_url: {e}"))
                 })?;
-            let _status = resp.status();
-            let ep = resp
-                .headers()
-                .get("x-encrypted-param")
-                .and_then(|h| h.to_str().ok())
-                .map(String::from);
-            let _ = resp.bytes().await;
-            ep.unwrap_or_else(|| filekey.clone())
+            Self::upload_reference(resp, Some(filekey)).await?
         } else {
             return Err(GatewayError::SendFailed(format!(
                 "weixin getuploadurl missing upload_param and upload_full_url: {upload_resp}"
@@ -1186,7 +1246,9 @@ impl WeChatAdapter {
         };
 
         if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
-            self.send_ilink_text(to_user_id, cap).await?;
+            self.send_ilink_text(to_user_id, cap)
+                .await
+                .map_err(delivery::caption_error)?;
         }
 
         let ctx_key = format!("{}:{}", self.inner.config.account_id, to_user_id);
@@ -1334,6 +1396,7 @@ impl PlatformAdapter for WeChatAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,

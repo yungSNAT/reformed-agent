@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Refusal-path tests for tokenless loopback peer checks: the explained 403,
 //! ordering before any request read, half-closed clients and the live lookup.
 
@@ -35,7 +38,8 @@ async fn refusal_names_remedy_without_leaking_uid_path_or_address() {
     );
     let message = refusal_message(&response);
     assert!(
-        message.contains("API_SERVER_KEY") && message.contains("user"),
+        message.contains("platforms.api_server.auth_token in config.yaml")
+            && message.contains("user"),
         "refusal must name the same-user rule and the remedy: {message}"
     );
     assert!(

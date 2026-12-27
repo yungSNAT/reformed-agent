@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Kanban tools: the structured surface a dispatched worker uses for its own
 //! task, and an opted-in orchestrator session uses to route work.
 //!
@@ -322,8 +325,8 @@ fn background_jobs_path() -> PathBuf {
     hermes_config::hermes_home().join("background_jobs")
 }
 
-/// The checks `hermes kanban done`, `block` and `move` make before changing
-/// `task`. No caller may change a doing task whose run is live unless it
+/// The checks `hermes kanban done`, `block`, `move` and `dispatch` make before
+/// changing `task`. No caller may change a doing task whose run is live unless it
 /// passes `force`, as upstream's CLI refuses a live claim (`LiveClaimError`,
 /// `--force`). A process holding a worker binding or marker is also held to
 /// the worker's own task and may not pass `force`, so a binding or marker
@@ -362,11 +365,12 @@ pub fn check_cli_verb(action: &str) -> Result<(), String> {
 }
 
 fn check_cli_verb_with(action: &str, in_worker_tree: bool) -> Result<(), String> {
-    const WORKER_TREE_VERBS: [&str; 9] = [
+    const WORKER_TREE_VERBS: [&str; 10] = [
         "status",
         "show",
         "boards",
         "list",
+        "view",
         "attachments",
         "help",
         "done",
@@ -447,6 +451,9 @@ fn check_cli_lifecycle_with(
         if !force && task.lane == KanbanLane::Doing && run_is_live(&caller.jobs_dir, run) {
             let next = if in_worker_tree {
                 "Let the worker finish it through its kanban tools, or stop that job."
+            } else if verb == "dispatch" {
+                // A later --force is part of the worker's instruction.
+                "Wait for the worker, stop that job, or put --force straight after the task."
             } else {
                 "Wait for the worker, stop that job, or re-run with --force."
             };

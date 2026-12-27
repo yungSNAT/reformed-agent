@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use hermes_config::managed_gateway::test_lock;
 
@@ -151,6 +154,39 @@ fn from_env_or_managed_errors_when_neither_configured() {
     let err = FalImageGenBackend::from_env_or_managed().unwrap_err();
     assert!(err.to_string().contains("FAL_KEY"));
     assert!(err.to_string().contains("fal-queue"));
+}
+
+#[tokio::test]
+async fn image_tool_reports_missing_fal_configuration_before_submitting() {
+    use hermes_core::ToolHandler;
+
+    for key in [None, Some("   ")] {
+        let backend = {
+            let _g = EnvScope::new();
+            if let Some(value) = key {
+                std::env::set_var("FAL_KEY", value);
+            }
+            ImageGenRuntimeBackend::from_env_or_managed()
+        };
+        let ImageGenRuntimeBackend::Fal(fal) = &backend else {
+            panic!("expected the default fal backend");
+        };
+        // Keep any accidental submission on loopback, even if the guard regresses.
+        let client = Client::builder()
+            .no_proxy()
+            .resolve("fal.run", ([127, 0, 0, 1], 9).into())
+            .build()
+            .unwrap();
+        fal.client.set(client).unwrap();
+        let tool = crate::ImageGenerateHandler::new(std::sync::Arc::new(backend));
+        let err = tool
+            .execute(json!({"prompt": "fixture"}))
+            .await
+            .unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("FAL_KEY"), "{message}");
+        assert!(message.contains("fal-queue"), "{message}");
+    }
 }
 
 #[test]

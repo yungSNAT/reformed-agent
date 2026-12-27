@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Fail-closed uninstall and filesystem deletion safety for Reformed Agent.
 //!
 //! Enforces substantive Reformed ownership (validated `.reformed-install`

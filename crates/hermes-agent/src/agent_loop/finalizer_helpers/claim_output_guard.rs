@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn objective_eval_score(state: &str) -> f64 {
     match state.trim().to_ascii_lowercase().as_str() {
         "advancing" => 1.0,
@@ -104,15 +107,12 @@ fn assistant_references_missing_evidence_paths_from_base(
         })
 }
 
-fn assistant_references_missing_evidence_paths(assistant_text: &str) -> bool {
-    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    assistant_references_missing_evidence_paths_from_base(assistant_text, &base)
-}
-
+/// `base` is where relative evidence paths start.
 fn finalizer_claim_requires_evidence_retry(
     messages: &[Message],
     assistant_text: &str,
     retry_count: u32,
+    base: &Path,
 ) -> bool {
     if !claim_verifier_enabled_runtime() {
         return false;
@@ -153,7 +153,7 @@ fn finalizer_claim_requires_evidence_retry(
         if !(has_explicit_path_evidence && has_explicit_command_evidence && has_confidence) {
             return true;
         }
-        if assistant_references_missing_evidence_paths(assistant_text) {
+        if assistant_references_missing_evidence_paths_from_base(assistant_text, base) {
             return true;
         }
         return false;

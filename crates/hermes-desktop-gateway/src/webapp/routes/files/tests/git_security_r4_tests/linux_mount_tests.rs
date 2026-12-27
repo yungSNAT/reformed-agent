@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::super::git::open_repo;
 use super::super::super::git_mount::{
     mount_overlaps_refused, parse_mountinfo, read_self_mountinfo, MountInfo,

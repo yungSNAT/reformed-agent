@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Agent-facing runtime telemetry snapshots.
 //!
 //! The TUI exposes a compact view through `/telemetry`; this tool makes the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::path::{Path, PathBuf};
 
 use hermes_core::git::{GitRead, WorktreeOp};
@@ -24,7 +27,7 @@ struct PruneCtx<'a> {
 }
 
 fn registered(root: &Path) -> Result<Vec<Registered>, String> {
-    let (ok, out) = write(root, WorktreeOp::List { porcelain: true }, GIT_TIMEOUT)?;
+    let (ok, out) = write(root, WorktreeOp::List { porcelain: true })?;
     let out = ok
         .then_some(out)
         .ok_or("✗ Could not list registered worktrees.")?;
@@ -269,10 +272,10 @@ pub(super) fn remove(root: &Path, tree: &Path, name: &str, branch: &str) -> Resu
     if !clean(tree)? {
         return Err(DIRTY.into());
     }
-    if !write(root, WorktreeOp::Remove(tree), GIT_TIMEOUT)?.0 {
+    if !write(root, WorktreeOp::Remove(tree))?.0 {
         return Err("failed to remove worktree".into());
     }
-    let deleted = write(root, WorktreeOp::DeleteBranch(branch), GIT_TIMEOUT);
+    let deleted = write(root, WorktreeOp::DeleteBranch(branch));
     Ok(removal_report(name, branch, deleted))
 }
 

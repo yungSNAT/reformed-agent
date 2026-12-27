@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::dm::DmManager;
 use crate::gateway::{Gateway, GatewayConfig, IncomingMessage};
@@ -259,6 +262,11 @@ fn bind_guard_requires_token_only_for_network_accessible_hosts() {
     assert!(validate_bind_auth_token("127.0.0.1", Some("short-local")).is_ok());
     assert!(validate_bind_auth_token("127.0.0.1", Some("bad\x1btoken")).is_err());
     assert!(validate_bind_auth_token("127.0.0.1", Some("bad token")).is_err());
+    assert!(validate_bind_auth_token("127.0.0.1", Some("${API_SERVER_KEY}")).is_err());
+    let embedded = format!("{}${{MISSING}}", "x".repeat(32));
+    let reason = validate_bind_auth_token("0.0.0.0", Some(&embedded)).unwrap_err();
+    assert!(reason.contains("referenced variable"));
+    assert!(!reason.contains("MISSING"));
 
     assert!(validate_bind_auth_token("0.0.0.0", None).is_err());
     assert!(validate_bind_auth_token("::", Some("")).is_err());
@@ -477,6 +485,10 @@ fn api_discovery_bodies_expose_capabilities_toolsets_and_headers() {
         .expect("tools")
         .iter()
         .any(|tool| tool == "terminal"));
+    for withheld in hermes_tools::WITHHELD_TOOLS {
+        let named = format!("\"{withheld}\"");
+        assert!(!toolsets.to_string().contains(&named), "{withheld} listed");
+    }
 
     let response =
         json_http_response(HTTP_OK, &serde_json::json!({"status": "ok"})).expect("json response");
@@ -502,7 +514,8 @@ fn skill_discovery_reads_nested_skill_dirs() {
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    collect_skill_entries(tmp.path(), tmp.path(), &mut seen, &mut entries);
+    let revoked = RevokedInstalls::read(&[tmp.path()]);
+    collect_skill_entries(tmp.path(), tmp.path(), &revoked, &mut seen, &mut entries);
 
     assert_eq!(
         entries,
@@ -512,6 +525,25 @@ fn skill_discovery_reads_nested_skill_dirs() {
             category: "creative".into(),
         }]
     );
+}
+
+#[test]
+fn skill_discovery_leaves_out_a_revoked_skill() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for dir in ["kit", "notes", ".hub"] {
+        std::fs::create_dir(tmp.path().join(dir)).expect("create dir");
+        std::fs::write(tmp.path().join(dir).join("SKILL.md"), "Notes.\n").expect("write skill");
+    }
+    let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+    std::fs::write(tmp.path().join(".hub/lock.json"), record).expect("write record");
+
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    let revoked = RevokedInstalls::read(&[tmp.path()]);
+    collect_skill_entries(tmp.path(), tmp.path(), &revoked, &mut seen, &mut entries);
+
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["notes"]);
 }
 
 #[test]
@@ -529,7 +561,8 @@ fn skill_discovery_skips_hidden_dirs() {
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    collect_skill_entries(tmp.path(), tmp.path(), &mut seen, &mut entries);
+    let revoked = RevokedInstalls::read(&[tmp.path()]);
+    collect_skill_entries(tmp.path(), tmp.path(), &revoked, &mut seen, &mut entries);
 
     assert_eq!(entries, Vec::new());
 }
@@ -1140,8 +1173,7 @@ async fn chat_completion_returns_final_reply_when_gateway_streams() {
         .set_streaming_handler_with_context(Arc::new(|_messages, _ctx, on_chunk| {
             Box::pin(async move {
                 on_chunk("partial preview text long enough to flush the stream buffer".to_string());
-                // Let the spawned preview send reach the adapter before the
-                // turn ends, as it would during a real streamed turn.
+                // A partial text sent by mistake would reach the adapter in this time.
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 Ok("final assistant reply".to_string())
             })

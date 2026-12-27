@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Best-effort LaTeX → Unicode for inline / display math captured by the
 // markdown renderer. The terminal can't typeset LaTeX, but Unicode covers
 // most of what models actually emit: Greek letters, blackboard / fraktur /

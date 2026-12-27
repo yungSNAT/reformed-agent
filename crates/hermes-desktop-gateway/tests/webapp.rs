@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The Webapp on the local runtime's listener, as upstream Hermes v0.23.2's `reformed webapp` and
 //! browser use it: `webapp-launch` on the control socket gives a one-use link; the launch page
 //! posts its ticket to `/webapp/window-session` for the browser credential; the page mints one
@@ -76,11 +79,18 @@ fn control(home: &Path, verb: &str, params: Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
-/// A served runtime and its Webapp origin.
+/// A served runtime and its Webapp origin. Another process can take the free port before the
+/// runtime binds it, so this then starts again on another port.
 fn serving(home: &Path) -> (LocalRuntime, String) {
-    let port = free_port();
-    let runtime = start(home, &format!("webapp:\n  enabled: true\n  port: {port}\n"));
-    (runtime, format!("http://127.0.0.1:{port}"))
+    let mut status = Value::Null;
+    for port in std::iter::repeat_with(free_port).take(20) {
+        let runtime = start(home, &format!("webapp:\n  enabled: true\n  port: {port}\n"));
+        status = control(home, "webapp-status", json!({}));
+        if status["result"]["state"] == "serving" {
+            return (runtime, format!("http://127.0.0.1:{port}"));
+        }
+    }
+    panic!("the Webapp bound none of the ports; last webapp-status: {status}");
 }
 
 fn launch_ticket(home: &Path) -> String {

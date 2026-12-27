@@ -2,6 +2,7 @@
 title: "Draw Your Font — Turn a handwriting photo into an installable TTF font"
 sidebar_label: "Draw Your Font"
 description: "Turn a handwriting photo into an installable TTF font"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Turn a handwriting photo into an installable TTF font.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/draw-your-font` |
 | Path | `optional-skills/creative/draw-your-font` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# draw-your-font
+## draw-your-font
 
 Photo of handwritten letters in → installable font out. You do the seeing
 (find and label letters, judge quality); the CLI does all geometry (trace,

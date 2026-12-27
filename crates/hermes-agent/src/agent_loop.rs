@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Core agent loop engine.
 //!
 //! The `AgentLoop` orchestrates the autonomous agent cycle:
@@ -41,27 +44,31 @@ use crate::budget;
 use crate::code_index::CodeIndex;
 use crate::coding_context::resolve_runtime_mode;
 use crate::context::{
-    load_builtin_memory_snapshot, load_soul_md_from_home, refill_watch::RefillWatch,
-    resolve_personality, tool_result_prune, ContextManager, SystemPromptBuilder,
+    is_built_system_prompt, is_runtime_system_hint, load_builtin_memory_snapshot,
+    load_soul_md_from_home, refill_watch::RefillWatch, resolve_personality, tool_result_prune,
+    ContextManager, SystemPromptBuilder,
 };
 use crate::context_files::{load_hermes_context_files, load_workspace_context};
 use crate::context_references::preprocess_context_references_async;
 use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
+use crate::local_policy::{
+    is_strict_loopback_url, validate_cloud_escalation, CloudEscalationPolicy,
+};
 use crate::lsp_context::{build_lsp_context_note, LspContextConfig};
 use crate::memory_manager::{MemoryManager, StreamingContextScrubber};
 use crate::plugins::{HookResult, HookType, PluginManager, ToolExecutionMiddlewareContext};
 use crate::provider::{
     is_codex_chatgpt_token, is_openai_dynamic_model_alias, AnthropicProvider, GenericProvider,
-    OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    HttpTransportPolicy, OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
+    minimax_provider, CopilotProvider, KimiProvider, NousProvider, QwenProvider,
 };
 use crate::python_alignment::{
     budget_pressure_text, inject_budget_pressure_into_last_tool_result,
     looks_like_codex_intermediate_ack, sanitize_surrogates, strip_budget_warnings_from_messages,
-    strip_think_blocks_for_ack, CODEX_CONTINUE_USER_MESSAGE,
+    strip_think_blocks_for_ack, CODEX_CONTINUE_USER_MESSAGE, COMPLETION_REMINDER,
 };
 use crate::skill_orchestrator::SkillOrchestrator;
 use crate::smart_model_routing::{
@@ -73,6 +80,7 @@ use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
 mod compaction_gate;
+pub(crate) mod cut_reply;
 mod delegation_origin;
 mod otel_genai;
 mod repo_report_intent;
@@ -115,6 +123,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/skill_view_budget.rs");
     include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
+    include!("agent_loop/tests/tool_result_order.rs");
 }
 
 #[cfg(test)]
@@ -130,8 +139,16 @@ mod read_file_focus;
 mod unified_run_parity_tests;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/next_turn_history.rs"]
+mod next_turn_history_tests;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/repo_report_intent.rs"]
 mod repo_report_intent_tests;
+
+#[cfg(test)]
+#[path = "agent_loop/tests/refused_as_too_long.rs"]
+mod refused_as_too_long_tests;
 
 #[cfg(test)]
 mod delegation_origin_tests;

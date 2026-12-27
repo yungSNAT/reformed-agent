@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Native Spotify tools for Hermes (registered via plugins/spotify)."""
 
 from __future__ import annotations

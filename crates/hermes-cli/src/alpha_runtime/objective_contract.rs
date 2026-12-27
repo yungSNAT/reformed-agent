@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn objective_id(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     format!("obj-{}", &hex::encode(digest)[..12])

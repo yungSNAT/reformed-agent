@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 mod coverage_agent_loop_part2 {
     use super::coverage_agent_loop::{
         base_cfg, make_schema, make_tc, poisoned_mutex, with_trace, QueueProvider,
@@ -18,7 +21,8 @@ mod coverage_agent_loop_part2 {
             assert!(!finalizer_claim_requires_evidence_retry(
                 &[Message::user("review src/lib.rs")],
                 "done",
-                0
+                0,
+                Path::new(".")
             ));
         }
         let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
@@ -39,12 +43,14 @@ mod coverage_agent_loop_part2 {
         assert!(!finalizer_claim_requires_evidence_retry(
             &[Message::user("fix src/lib.rs")],
             "still investigating",
-            0
+            0,
+            Path::new(".")
         ));
         assert!(finalizer_claim_requires_evidence_retry(
             &[Message::user("research src/lib.rs")],
             &format!("file={} cmd=rg confidence=high", missing_abs.display()),
-            0
+            0,
+            Path::new(".")
         ));
         assert_eq!(strip_list_prefix("12. numbered item"), "numbered item");
 
@@ -204,24 +210,27 @@ mod coverage_agent_loop_part2 {
             "research and investigate src/lib.rs root cause",
         )];
         assert!(!finalizer_repo_research_plan_requires_retry(
-            &repo_msgs, "   ", 0
+            &repo_msgs, "   ", 0, Path::new(".")
         ));
         assert!(!finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
             "REPO_RESEARCH_PLAN: blocked\nblocker: missing\npath=src/lib.rs",
-            0
+            0,
+            Path::new(".")
         ));
         // < 2 commands triggers retry
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
             "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg",
-            0
+            0,
+            Path::new(".")
         ));
         // >= 2 commands passes command check, fails < 3 workstreams check
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
             "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg\ncommand=git status",
-            0
+            0,
+            Path::new(".")
         ));
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
@@ -229,7 +238,8 @@ mod coverage_agent_loop_part2 {
              workstream=a status=complete file=Cargo.toml cmd=c1\n\
              workstream=b status=complete file=Cargo.toml cmd=c2\n\
              workstream=c status=complete file=Cargo.toml cmd=c3",
-            0
+            0,
+            Path::new(".")
         ));
         // >= 2 commands, >= 3 workstreams, >= 2 unique existing files passes
         let f1 = home.path().join("evidence_a.rs");
@@ -247,7 +257,8 @@ mod coverage_agent_loop_part2 {
                 f2.display(),
                 f1.display()
             ),
-            0
+            0,
+            Path::new(".")
         ));
 
         // tool_budget.rs
@@ -454,25 +465,41 @@ mod coverage_agent_loop_part2 {
                 // Unmatched middleware ToolResult skips post-tool hook/callback without panicking
                 let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
                 let seen_ref = seen_tools.clone();
+                let outcomes = Arc::new(Mutex::new(Vec::new()));
+                let outcomes_ref = outcomes.clone();
                 let post_agent =
                     AgentLoop::new(base_cfg(home.path()), reg.clone(), Arc::new(DummyProvider))
                         .with_callbacks(AgentCallbacks {
                             on_tool_complete: Some(Box::new(move |name, _| {
                                 seen_ref.lock().unwrap().push(name.to_string());
                             })),
+                            on_tool_outcome: Some(Box::new(move |_, result, failed| {
+                                outcomes_ref
+                                    .lock()
+                                    .expect("outcomes")
+                                    .push((result.to_string(), failed));
+                            })),
                             ..Default::default()
                         });
                 post_agent.notify_post_tool_results(
-                    &[make_tc("m1", "skill_manage", "{}")],
+                    &[
+                        make_tc("m1", "skill_manage", "{}"),
+                        make_tc("m2", "skill_manage", "{}"),
+                    ],
                     &[
                         ToolResult::ok("unmatched-middleware-id", "ignored"),
                         ToolResult::ok("m1", "ok"),
+                        ToolResult::err("m2", "refused"),
                     ],
                     1,
                 );
                 assert_eq!(
                     *seen_tools.lock().unwrap(),
-                    vec!["skill_manage".to_string()]
+                    vec!["skill_manage".to_string(); 2]
+                );
+                assert_eq!(
+                    *outcomes.lock().expect("outcomes"),
+                    [("ok".to_string(), false), ("refused".to_string(), true)]
                 );
 
                 // Code index refresh JoinError logs warning cleanly

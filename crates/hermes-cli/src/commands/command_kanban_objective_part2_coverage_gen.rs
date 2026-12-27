@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn planner_modes_parse_aliases_and_emit_canonical_names() {
     if run_isolated("planner_modes_parse_aliases_and_emit_canonical_names") {
@@ -293,7 +296,7 @@ async fn graph_diagnostics_report_rejected_urls_without_network() {
     let lines = contextlattice_embedding_diagnostics_lines().await;
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(
-        lines[0].starts_with("health_status: unreachable ("),
+        lines[0].starts_with("health_status: unreachable (<invalid-url>: "),
         "{lines:?}"
     );
     assert!(
@@ -303,6 +306,10 @@ async fn graph_diagnostics_report_rejected_urls_without_network() {
     assert_eq!(lines[2], "embedding_diagnostics: fallback=recall_telemetry");
     assert!(
         lines[3].starts_with("recall_telemetry: unreachable ("),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.concat().contains("coverage-diagnostics"),
         "{lines:?}"
     );
 }
@@ -415,6 +422,7 @@ async fn plan_graph_and_objective_edge_branches_are_covered() {
     assert!(diag1
         .iter()
         .any(|l| l.contains("recall_telemetry: invalid_json")));
+    assert!(!diag1.concat().contains("http://"), "{diag1:?}");
 
     let recall_error_server = MockServer::start().await;
     Mock::given(method("GET"))

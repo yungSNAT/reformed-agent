@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! E2E: cron 完成事件经 `webhooks.json` POST 到外部 HTTP（WireMock 收 webhook）。
 
 use hermes_cli::webhook_delivery::{
@@ -55,10 +58,8 @@ async fn webhook_cli_test_sends_its_default_and_custom_payloads_to_loopback() {
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{args:?}: {stdout}");
         if args[0] == "test" {
-            assert!(stdout.contains(&format!(
-                "Test POST {}/webhooks/fixture -> 202 Accepted",
-                server.uri()
-            )));
+            assert!(stdout.contains(&format!("Test POST {} -> 202 Accepted", server.uri())));
+            assert!(!stdout.contains("/webhooks/fixture"));
             assert!(stdout.contains("fixture accepted"));
         }
         assert!(!stdout.contains(signing_value));

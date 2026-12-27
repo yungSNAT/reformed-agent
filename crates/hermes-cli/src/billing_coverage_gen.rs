@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::auth::{save_nous_auth_state, DEFAULT_NOUS_CLIENT_ID, DEFAULT_NOUS_INFERENCE_URL};
 use crate::test_env_lock;
@@ -157,7 +160,7 @@ fn auth_error_maps_to_login_hint() {
 
     let rendered = billing_error_to_agent_error(BillingError::auth("Login needed.")).to_string();
     assert!(rendered.contains("Login needed. (401)"));
-    assert!(rendered.contains("Run `hermes portal` to log in."));
+    assert!(rendered.contains("Run `reformed portal` to log in."));
 }
 
 #[test]
@@ -222,7 +225,7 @@ async fn simple_actions_return_usage_text() {
         .await
         .expect("help");
     assert_eq!(help, billing_usage());
-    assert!(help.starts_with("Usage:\n  hermes billing"));
+    assert!(help.starts_with("Usage:\n  reformed billing"));
 
     let unknown = handle_billing_slash_args(&["bogus"])
         .await
@@ -235,20 +238,20 @@ async fn simple_actions_return_usage_text() {
         .expect("charge");
     assert_eq!(
         charge,
-        "Usage: hermes billing charge <amount-usd> --confirm"
+        "Usage: reformed billing charge <amount-usd> --confirm"
     );
 
     let status = handle_billing_args(&["charge-status".to_string()])
         .await
         .expect("charge status");
-    assert_eq!(status, "Usage: hermes billing charge-status <charge-id>");
+    assert_eq!(status, "Usage: reformed billing charge-status <charge-id>");
 
     let reload = handle_billing_slash_args(&["auto-reload", "20"])
         .await
         .expect("auto reload");
     assert_eq!(
         reload,
-        "Usage: hermes billing auto-reload <threshold-usd> <top-up-usd> --confirm"
+        "Usage: reformed billing auto-reload <threshold-usd> <top-up-usd> --confirm"
     );
 }
 
@@ -341,6 +344,11 @@ async fn step_up_charge_missing_id_and_portal_env_override() {
 
     let granted_msg = run_billing_step_up().await.expect("step-up granted");
     assert!(granted_msg.contains("Billing permission granted"));
+    let saved = read_nous_auth_state()
+        .expect("read state")
+        .expect("saved state");
+    assert_eq!(saved.access_token, granted_jwt);
+    assert_eq!(saved.refresh_token.as_deref(), Some("ref-1"));
 
     let ungranted_msg = run_billing_step_up().await.expect("step-up ungranted");
     assert!(ungranted_msg.contains("billing:manage was not granted"));

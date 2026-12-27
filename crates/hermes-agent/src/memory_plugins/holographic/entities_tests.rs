@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::entities::{
     add_fact_tx, find_entity_id, increment_retrieval_counts, insert_or_fetch_entity,
     list_facts_query, record_feedback_tx, remove_fact_tx, resolve_entity, update_fact_tx,
     FactUpdate,
 };
-use super::{HolographicMemoryPlugin, FTS_SCHEMA, SCHEMA};
+use super::{fts::FTS_SCHEMA, HolographicMemoryPlugin, SCHEMA};
 use crate::memory_manager::MemoryProviderPlugin;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};

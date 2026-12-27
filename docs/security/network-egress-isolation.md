@@ -22,7 +22,7 @@ traffic is explicitly routed through an allowlisted path.
 ```text
 Docker network: internal, no internet
 
-  gateway (includes the local dashboard)
+  gateway
           |
           v
 
@@ -37,8 +37,9 @@ Use two Docker networks:
 - `egress`: bridge network with outbound access; attach only services that need
   platform APIs, model APIs, or update endpoints.
 
-The dashboard runs inside the gateway and listens on its loopback interface.
-It does not require a second service.
+The `gateway` service runs the gateway only. The dashboard is a separate
+command, `reformed dashboard`, run when needed; it listens on loopback only and
+needs no service of its own.
 
 ## Upgrading an existing override
 
@@ -120,17 +121,15 @@ messaging platforms.
 
 ## Validation
 
-After starting the stack, verify that internet access is blocked where expected
-and internal service traffic still works:
+After starting the stack, check that the gateway is running and that only
+allowlisted traffic can leave through the proxy.
 
 ```bash
 docker --context orbstack compose exec gateway \
   curl -sf --max-time 5 https://example.com \
   && echo "FAIL: egress not blocked" || echo "OK: egress blocked"
 
-docker --context orbstack compose exec gateway \
-  curl -sf --max-time 5 http://127.0.0.1:9119/health \
-  && echo "OK: internal reachable" || echo "FAIL: dashboard unreachable"
+docker --context orbstack compose exec gateway reformed gateway status
 
 docker --context orbstack compose exec gateway \
   curl -sf --max-time 5 --proxy http://egress-proxy:3128 https://api.openai.com/v1/models \

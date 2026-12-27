@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     command_on_path, handle_cli_mcp, remove_reliquary_mcp_profile, upsert_reliquary_mcp_profile,
     upsert_sentrux_mcp_profile, write_mcp_servers_with_yaml_rollback, RELIQUARY_MCP_COMMAND,
@@ -175,7 +178,7 @@ fn mcp_missing_arguments_and_missing_config() {
     for action in ["remove", "test", "configure", "login"] {
         expect_error(
             &mut sandbox.cli(Some(action)),
-            &format!("config: Missing server name. Usage: hermes mcp {action} <name>"),
+            &format!("config: Missing server name. Usage: reformed mcp {action} <name>"),
         );
     }
 

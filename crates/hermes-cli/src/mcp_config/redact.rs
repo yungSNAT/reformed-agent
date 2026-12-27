@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Credential masking for MCP server details printed by `hermes mcp`.
 
 use std::sync::LazyLock;

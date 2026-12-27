@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenViking memory provider — REST context database.
 //!
 //! Mirrors Python `plugins/memory/openviking/__init__.py` (HTTP subset).
@@ -606,9 +609,7 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
     }
 
     fn backup_paths(&self) -> Vec<PathBuf> {
-        dirs::home_dir()
-            .map(|home| vec![home.join(".openviking")])
-            .unwrap_or_default()
+        crate::account_files::in_each_home(".openviking")
     }
 
     fn is_available(&self) -> bool {

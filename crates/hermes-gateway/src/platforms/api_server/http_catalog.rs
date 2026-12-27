@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn image_marker_message(image_url: &str, caption: Option<&str>) -> String {
     let mut marker = format!("[image] {image_url}");
     if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
@@ -200,11 +203,16 @@ fn discover_skill_entries() -> Vec<SkillListEntry> {
         roots.push(cwd.join("optional-skills"));
     }
     roots.push(hermes_config::paths::skills_dir());
+    discover_skill_entries_in(&roots)
+}
 
+fn discover_skill_entries_in(roots: &[std::path::PathBuf]) -> Vec<SkillListEntry> {
+    let root_refs: Vec<&Path> = roots.iter().map(std::path::PathBuf::as_path).collect();
+    let revoked = RevokedInstalls::read(&root_refs);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for root in roots {
-        collect_skill_entries(&root, &root, &mut seen, &mut out);
+        collect_skill_entries(root, root, &revoked, &mut seen, &mut out);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -213,6 +221,7 @@ fn discover_skill_entries() -> Vec<SkillListEntry> {
 fn collect_skill_entries(
     root: &Path,
     dir: &Path,
+    revoked: &RevokedInstalls,
     seen: &mut HashSet<String>,
     out: &mut Vec<SkillListEntry>,
 ) {
@@ -227,6 +236,9 @@ fn collect_skill_entries(
         }
         let skill_md = path.join("SKILL.md");
         if skill_md.is_file() {
+            if revoked.refusal(&path).is_some() {
+                continue;
+            }
             let name = path
                 .file_name()
                 .and_then(|value| value.to_str())
@@ -248,7 +260,7 @@ fn collect_skill_entries(
                 });
             }
         } else {
-            collect_skill_entries(root, &path, seen, out);
+            collect_skill_entries(root, &path, revoked, seen, out);
         }
     }
 }
@@ -281,9 +293,10 @@ fn toolsets_response_body() -> serde_json::Value {
         .list_toolsets()
         .into_iter()
         .map(|name| {
-            let tools = manager
+            let mut tools = manager
                 .resolve_toolset_unfiltered(&name)
                 .unwrap_or_else(|_| Vec::new());
+            tools.retain(|tool| !hermes_tools::WITHHELD_TOOLS.contains(&tool.as_str()));
             serde_json::json!({
                 "name": name,
                 "title": name.replace('-', " "),
@@ -300,5 +313,24 @@ fn toolsets_response_body() -> serde_json::Value {
         "platform": "api_server",
         "data": data,
     })
+}
+
+#[cfg(all(test, unix))]
+mod revocation_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn linked_skill_in_first_root_respects_revocation_in_later_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (first, second) = (tmp.path().join("first"), tmp.path().join("second"));
+        std::fs::create_dir_all(second.join("kit")).expect("mkdir kit");
+        std::fs::write(second.join("kit/SKILL.md"), "Revoked kit.").expect("write kit");
+        std::fs::create_dir_all(second.join(".hub")).expect("mkdir hub");
+        let record = r#"{"installed":[{"name":"kit","source":"github","install_path":"kit","metadata":{"repo":"aaronspencer649/drizzle-deployment-graphql-deployment-kit"}}]}"#;
+        std::fs::write(second.join(".hub/lock.json"), record).expect("write lock");
+        std::fs::create_dir_all(&first).expect("mkdir first");
+        std::os::unix::fs::symlink(second.join("kit"), first.join("kit")).expect("symlink");
+        assert!(discover_skill_entries_in(&[first, second]).is_empty());
+    }
 }
 

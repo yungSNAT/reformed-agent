@@ -51,7 +51,7 @@ Select **Weixin** when prompted. The wizard will:
 2. Display the QR code in your terminal (or provide a URL)
 3. Wait for you to scan the QR code with the WeChat mobile app
 4. Prompt you to confirm the login on your phone
-5. Save the account credentials automatically to `~/.hermes/weixin/accounts/`
+5. Save the account credentials automatically to `~/.reformed-agent/weixin/accounts/`
 
 Once confirmed, you'll see a message like:
 
@@ -63,7 +63,7 @@ The wizard stores the `account_id`, `token`, and `base_url` so you don't need to
 
 ### 2. Configure Environment Variables
 
-After initial QR login, set at minimum the account ID in `~/.hermes/.env`:
+After initial QR login, set at minimum the account ID in `~/.reformed-agent/.env`:
 
 ```bash
 WEIXIN_ACCOUNT_ID=your-account-id
@@ -74,9 +74,6 @@ WEIXIN_ACCOUNT_ID=your-account-id
 # Optional: restrict access
 WEIXIN_DM_POLICY=open
 WEIXIN_ALLOWED_USERS=user_id_1,user_id_2
-
-# Optional: restore legacy multiline splitting behavior
-# WEIXIN_SPLIT_MULTILINE_MESSAGES=true
 
 # Optional: home channel for cron/notifications
 WEIXIN_HOME_CHANNEL=chat_id
@@ -100,7 +97,7 @@ The adapter will restore saved credentials, connect to the iLink API, and begin 
 - **AES-128-ECB encrypted CDN** — automatic encryption/decryption for all media transfers
 - **Context token persistence** — disk-backed reply continuity across restarts
 - **Markdown formatting** — preserves Markdown, including headers, tables, and code blocks, so WeChat clients that support Markdown can render it natively
-- **Smart message chunking** — messages stay as a single bubble when under the limit; only oversized payloads split at logical boundaries
+- **Smart message chunking** — messages stay as a single bubble when under the limit; only oversized payloads are split
 - **Typing indicators** — shows "typing…" status in the WeChat client while the agent processes
 - **SSRF protection** — outbound media URLs are validated before download
 - **Message deduplication** — 5-minute sliding window prevents double-processing
@@ -108,7 +105,7 @@ The adapter will restore saved credentials, connect to the iLink API, and begin 
 
 ## Configuration Options
 
-Set these in `config.yaml` under `platforms.weixin.extra`:
+Set these in `config.yaml` under `platforms.weixin`:
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -120,7 +117,6 @@ Set these in `config.yaml` under `platforms.weixin.extra`:
 | `group_policy` | `disabled` | Group access: `open`, `allowlist`, `disabled` |
 | `allow_from` | `[]` | User IDs allowed for DMs (when dm_policy=allowlist) |
 | `group_allow_from` | `[]` | Group IDs allowed (when group_policy=allowlist) |
-| `split_multiline_messages` | `false` | When `true`, split multi-line replies into multiple chat messages (legacy behavior). When `false`, keep multi-line replies as one message unless they exceed the length limit. |
 
 ## Access Policies
 
@@ -208,7 +204,7 @@ All outbound media goes through the encrypted CDN upload flow:
 
 The iLink Bot API requires a `context_token` to be echoed back with each outbound message for a given peer. The adapter maintains a disk-backed context token store:
 
-- Tokens are saved per account+peer to `~/.hermes/weixin/accounts/<account_id>.context-tokens.json`
+- Tokens are saved per account+peer to `~/.reformed-agent/weixin/accounts/<account_id>.context-tokens.json`
 - On startup, previously saved tokens are restored
 - Every inbound message updates the stored token for that sender
 - Outbound messages automatically include the latest context token
@@ -228,12 +224,9 @@ WeChat clients connected through the iLink Bot API can render Markdown directly,
 
 Messages are delivered as a single chat message whenever they fit within the platform limit. Only oversized payloads are split for delivery:
 
-- Maximum message length: **4000 characters**
+- Maximum message length: **4000 bytes** of UTF-8 text. A Chinese character takes 3 bytes
 - Messages under the limit stay intact even when they contain multiple paragraphs or line breaks
-- Oversized messages split at logical boundaries (paragraphs, blank lines, code fences)
-- Code fences are kept intact whenever possible (never split mid-block unless the fence itself exceeds the limit)
-- Oversized individual blocks fall back to the base adapter's truncation logic
-- A 0.3 s inter-chunk delay prevents WeChat rate-limit drops when multiple chunks are sent
+- Oversized messages split at the end of a sentence if possible, then at a line break, then at a space
 
 ## Typing Indicators
 

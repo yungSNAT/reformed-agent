@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use clap::Parser;
 
@@ -8,6 +11,32 @@ fn format_skills_cli_output_covers_failure_without_output() {
         out,
         "(exit: exit status: 1)\nCommand failed with status exit status: 1."
     );
+}
+
+#[test]
+fn skills_cli_gets_yes_only_when_the_user_typed_it() {
+    for (typed, passed) in [
+        ("uninstall field notes", &["uninstall", "field notes"][..]),
+        ("reset notes", &["reset", "notes"][..]),
+        ("reset --yes", &["reset", "--yes"][..]),
+        (
+            "uninstall notes --yes",
+            &["uninstall", "notes", "--yes"][..],
+        ),
+        ("uninstall -Y notes", &["uninstall", "notes", "--yes"][..]),
+        ("reset --YES notes -y", &["reset", "notes", "--yes"][..]),
+        ("update notes --force", &["update", "notes", "--force"][..]),
+        ("update notes --apply", &["update", "notes", "--apply"][..]),
+        ("opt-out --remove", &["opt-out", "--remove"][..]),
+        ("tap add a/b", &["tap", "add", "--extra", "a/b"][..]),
+    ] {
+        let args: Vec<_> = typed.split(' ').collect();
+        let invocation = parse_skills_slash_invocation(&args).expect("valid /skills arguments");
+        let command = skills_cli_command(Path::new("reformed"), &invocation);
+        let mut expected = vec!["skills"];
+        expected.extend(passed);
+        assert!(command.as_std().get_args().eq(expected), "{typed}");
+    }
 }
 
 #[tokio::test]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use serde_json::json;
 
@@ -315,7 +318,7 @@ fn missing_home_prevents_external_backup_discovery() {
     let sandbox = tempfile::tempdir().unwrap();
     assert!(collect_memory_provider_external_backup_files(
         &sandbox.path().join("hermes"),
-        &sandbox.path().join("missing-home"),
+        &[sandbox.path().join("missing-home")],
     )
     .is_empty());
 

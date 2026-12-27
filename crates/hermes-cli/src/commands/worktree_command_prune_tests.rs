@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[cfg(unix)]
@@ -350,6 +353,7 @@ async fn non_local_terminal_and_failed_enter_preserve_selection() {
     assert!(app.active_worktree.is_none());
     let out = enter(&mut app, tree.clone(), "made".into());
     assert!(out.contains("✅ Worktree ready:") && out.contains("Terminal and file tools"));
+    let agent = app.agent.clone();
     app.force_model_rebuild_failure_for_test(&app.current_model.clone());
     assert!(app
         .enter_worktree(Active {
@@ -361,6 +365,7 @@ async fn non_local_terminal_and_failed_enter_preserve_selection() {
     let current = app.active_worktree.as_ref().expect("restored selection");
     assert_eq!(current.path, tree.path);
     assert_eq!(current.branch, tree.branch);
+    assert!(std::sync::Arc::ptr_eq(&app.agent, &agent), "same tools");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -490,6 +495,10 @@ fn assert_worktree_tools(app: &App, wt: &Path, root: &Path) {
     assert!(files.contains("a.txt"), "{files}");
     let shell = call("terminal", json!({"command": "git branch --show-current"}));
     assert!(shell.contains("hermes/e2e"), "{shell}");
+    app.interrupt_controller.interrupt(None);
+    let stopped = call("terminal", json!({"command": "git branch --show-current"}));
+    app.interrupt_controller.clear_interrupt();
+    assert!(stopped.contains("stopped by the user"), "{stopped}");
     let wrote = call(
         "write_file",
         json!({"path":"worktree-only.txt","content":"new"}),

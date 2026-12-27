@@ -13,10 +13,10 @@ import Link from '@docusaurus/Link';
 
 Reformed Agent is an autonomous agent runtime, ported to Rust from [Hermes Agent](https://github.com/NousResearch/hermes-agent), that you run from the command line or through chat platforms. It installs as Rust binaries and needs no Python or Node.js runtime. Its command is `reformed`.
 
-<div style={{display: 'flex', gap: '1rem', marginBottom: '2rem', flexWrap: 'wrap'}}>
-  <Link to="/getting-started/installation" style={{display: 'inline-block', padding: '0.6rem 1.2rem', backgroundColor: '#FFD700', color: '#07070d', borderRadius: '8px', fontWeight: 600, textDecoration: 'none'}}>Get Started →</Link>
-  <Link to="/getting-started/install-scripts" style={{display: 'inline-block', padding: '0.6rem 1.2rem', border: '1px solid rgba(255,215,0,0.2)', borderRadius: '8px', textDecoration: 'none'}}>Verify downloads</Link>
-  <a href="https://github.com/yungSNAT/reformed-agent" style={{display: 'inline-block', padding: '0.6rem 1.2rem', border: '1px solid rgba(255,215,0,0.2)', borderRadius: '8px', textDecoration: 'none'}}>View on GitHub</a>
+<div className="docs-actions">
+  <Link className="button button--primary" to="/getting-started/installation">Get started →</Link>
+  <Link className="button" to="/getting-started/install-scripts">Verify downloads</Link>
+  <a className="button" href="https://github.com/yungSNAT/reformed-agent">View on GitHub</a>
 </div>
 
 :::note
@@ -38,7 +38,7 @@ The [installation guide](/getting-started/installation) covers Homebrew, the `.d
 ## What it does
 
 - **One binary.** No Python or Node.js at run time. Tools that call another program, such as FFmpeg or `npx` for some MCP servers, still need that program.
-- **Terminal and chat.** An interactive terminal UI, one-shot queries (`reformed -z "<prompt>"`) and a messaging gateway with 17 built-in platforms: BlueBubbles, DingTalk, Discord, Email, Feishu, Home Assistant, Matrix, Mattermost, ntfy, QQ Bot, Signal, Slack, SMS, Telegram, WeCom, Weixin and WhatsApp. An OpenAI-compatible API server and webhooks are also built in.
+- **Terminal and chat.** An interactive terminal UI, one-shot queries (`reformed -z "<prompt>"`) and a messaging gateway with 21 built-in platforms: BlueBubbles, DingTalk, Discord, Email, Feishu, Google Chat, Home Assistant, IRC, LINE, Matrix, Mattermost, ntfy, QQ Bot, Signal, Slack, SMS, Telegram, WeCom, Weixin, WhatsApp and WhatsApp Cloud. An OpenAI-compatible API server and webhooks are also built in.
 - **Terminal backends.** Local, Docker, SSH and Singularity. Modal and Daytona are left out of the build; configuring one stops commands with an error rather than running them locally.
 - **Memory, skills and automation.** Persistent memory, skills, cron jobs, subagents, MCP and ACP.
 - **Local-first workflows and governance.** 13 built-in local OpenAI-compatible model presets (including Ollama and `llama.cpp`), in-process PDF, XLSX and DOCX extraction via `read_file`, dangerous command approval gates, automatic credential redaction, AES-256-GCM sealed local token storage and offline audit ledger verification. See [Local-First Workflows for Australian Accounting Practices](./guides/local-first-accounting-workflows.md).

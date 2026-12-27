@@ -1,18 +1,19 @@
 ---
-title: "Native Mcp — MCP client: connect servers, register tools (stdio/HTTP)"
-sidebar_label: "Native Mcp"
+title: "Native MCP — MCP client: connect servers, register tools (stdio/HTTP)"
+sidebar_label: "Native MCP"
 description: "MCP client: connect servers, register tools (stdio/HTTP)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Native Mcp
+# Native MCP
 
 MCP client: connect servers, register tools (stdio/HTTP).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mcp/native-mcp` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Native MCP Client
+## Native MCP Client
 
 Hermes Agent has a built-in MCP client that connects to MCP servers at startup, discovers their tools, and makes them available as first-class tools the agent can call directly. No bridge CLI needed -- tools from MCP servers appear alongside built-in tools like `terminal`, `read_file`, etc.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! SQLite-backed, owner-scoped durable profile Inbox for scheduled cron jobs.
 //!
 //! Enforces strict `(profile_id, owner_key)` isolation derived from a

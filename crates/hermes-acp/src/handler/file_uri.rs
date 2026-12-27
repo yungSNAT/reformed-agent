@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local paths named by ACP resource URIs.
 
 use std::path::PathBuf;
@@ -101,6 +104,19 @@ mod tests {
             (" \t ", None),
             ("https://example.invalid/report.txt", None),
         ]);
+    }
+
+    #[test]
+    fn native_path_and_file_uri_resolve_to_the_same_attachment() {
+        let path = if cfg!(windows) {
+            r"C:\Work\notes with spaces.md"
+        } else {
+            "/work/notes with spaces.md"
+        };
+        let uri = url::Url::from_file_path(path).unwrap();
+        let native = path_from_file_uri(path);
+        assert_eq!(native, Some(PathBuf::from(path)));
+        assert_eq!(path_from_file_uri(uri.as_str()), native);
     }
 
     #[test]

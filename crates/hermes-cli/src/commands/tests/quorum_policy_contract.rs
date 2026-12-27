@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn quorum_and_claim_commands_persist_policy_without_dispatching_a_turn() {
     if !crate::isolated_test_profile::enter(

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_cron::{FileJobPersistence, JobPersistence};
 
 #[test]
@@ -14,6 +17,10 @@ fn api_job_delivery_targets_roundtrip_with_canonical_names() {
         ("signal", DeliverTarget::Signal, None),
         ("matrix", DeliverTarget::Matrix, None),
         ("mattermost", DeliverTarget::Mattermost, None),
+        ("google_chat", DeliverTarget::GoogleChat, None),
+        ("line", DeliverTarget::Line, None),
+        ("irc", DeliverTarget::Irc, None),
+        ("whatsapp_cloud", DeliverTarget::WhatsAppCloud, None),
         ("dingtalk", DeliverTarget::DingTalk, None),
         ("feishu", DeliverTarget::Feishu, None),
         ("wecom", DeliverTarget::WeCom, None),
@@ -31,7 +38,7 @@ fn api_job_delivery_targets_roundtrip_with_canonical_names() {
         ),
         ("ntfy", DeliverTarget::Ntfy, None),
     ] {
-        assert_eq!(deliver_target_name(&target), wire_name);
+        assert_eq!(target.name(), wire_name);
         for name in std::iter::once(wire_name).chain(alias) {
             let input = serde_json::json!(format!(" {} ", name.to_ascii_uppercase()));
             let deliver = parse_api_deliver_config(Some(&input))

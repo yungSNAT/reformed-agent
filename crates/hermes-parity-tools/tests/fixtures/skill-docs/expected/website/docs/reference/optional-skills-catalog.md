@@ -31,7 +31,7 @@ To uninstall:
 reformed skills uninstall <skill-name>
 ```
 
-## blockchain
+## Blockchain
 
 | Skill | Description |
 |-------|-------------|

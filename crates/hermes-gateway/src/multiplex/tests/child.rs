@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 
@@ -53,6 +56,20 @@ fn a_child_keeps_the_managed_directory_unless_the_default_profile_set_it() {
     assert!(kept.contains(&directory));
     let root_keys = BTreeSet::from(["hermes_managed_dir".into()]);
     assert!(!strings(child_env(current(), &root_keys, home, "t")).contains(&directory));
+}
+
+/// The launch environment may have set it too, and it can only make a profile stricter.
+#[test]
+fn a_child_keeps_the_cloud_rule_even_if_the_default_profile_set_it() {
+    let current = || env(&[("HERMES_CLOUD_ESCALATION", "never")]);
+    let rule = ("HERMES_CLOUD_ESCALATION".to_string(), "never".to_string());
+    for root_keys in [
+        BTreeSet::new(),
+        BTreeSet::from(["HERMES_CLOUD_ESCALATION".to_string()]),
+    ] {
+        let kept = strings(child_env(current(), &root_keys, Path::new("work"), "t"));
+        assert!(kept.contains(&rule), "{root_keys:?}: {kept:?}");
+    }
 }
 
 #[test]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use serde_json::Value;
@@ -71,18 +74,8 @@ pub trait ToolHandler: Send + Sync {
 
 tokio::task_local! {
     static TOOL_CALL_DELEGATE_DEPTH: u32;
+    static TOOL_CALL_FORBIDS_CLOUD: bool;
     static TOOL_WORKTREE: std::path::PathBuf;
-}
-
-/// Resolve local paths inside this tool dispatch without changing the host process.
-pub fn with_tool_worktree<R>(root: std::path::PathBuf, call: impl FnOnce() -> R) -> R {
-    TOOL_WORKTREE.sync_scope(root, call)
-}
-
-/// The local working tree selected by this call's interactive session.
-#[must_use]
-pub fn tool_worktree() -> Option<std::path::PathBuf> {
-    TOOL_WORKTREE.try_with(Clone::clone).ok()
 }
 
 /// Run `call` as a tool call of the agent at `depth` delegations below the
@@ -96,6 +89,32 @@ pub fn with_tool_call_delegate_depth<R>(depth: u32, call: impl FnOnce() -> R) ->
 /// when the call did not come through an agent loop.
 pub fn tool_call_delegate_depth() -> Option<u32> {
     TOOL_CALL_DELEGATE_DEPTH.try_with(|depth| *depth).ok()
+}
+
+/// Run `call` as a tool call of an agent that may not use the cloud when `forbidden`. A tool that
+/// calls a model service itself then keeps to this computer. The mark reaches as far as that of
+/// [`with_tool_call_delegate_depth`], and not into a task the tool spawns.
+pub fn with_tool_call_cloud_forbidden<R>(forbidden: bool, call: impl FnOnce() -> R) -> R {
+    TOOL_CALL_FORBIDS_CLOUD.sync_scope(forbidden, call)
+}
+
+/// Whether the agent whose tool call is running may not use the cloud. `false` says nothing of the
+/// profile's own rule, nor of a call that did not come through an agent loop.
+pub fn tool_call_forbids_cloud() -> bool {
+    TOOL_CALL_FORBIDS_CLOUD
+        .try_with(|forbidden| *forbidden)
+        .unwrap_or(false)
+}
+
+/// Resolve local paths inside this tool dispatch without changing the host process.
+pub fn with_tool_worktree<R>(root: std::path::PathBuf, call: impl FnOnce() -> R) -> R {
+    TOOL_WORKTREE.sync_scope(root, call)
+}
+
+/// The local working tree selected by this call's interactive session.
+#[must_use]
+pub fn tool_worktree() -> Option<std::path::PathBuf> {
+    TOOL_WORKTREE.try_with(Clone::clone).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -200,7 +219,7 @@ pub trait PlatformAdapter: Send + Sync {
     /// Stop the platform adapter gracefully.
     async fn stop(&self) -> Result<(), GatewayError>;
 
-    /// Replace the usual streaming anchor and partial sends in a direct chat.
+    /// Show a reply in a direct chat while it is written. `None` leaves only the finished reply.
     fn direct_reply_draft(
         &self,
         _chat_id: &str,
@@ -306,6 +325,19 @@ pub trait PlatformAdapter: Send + Sync {
         let content = image_fallback_text(image_url, caption);
         self.send_message(chat_id, &content, Some(ParseMode::Plain))
             .await
+    }
+
+    /// Send an image by URL into a thread when the platform supports it.
+    ///
+    /// Adapters that do not override this ignore the thread.
+    async fn send_image_url_threaded(
+        &self,
+        chat_id: &str,
+        image_url: &str,
+        caption: Option<&str>,
+        _thread_id: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        self.send_image_url(chat_id, image_url, caption).await
     }
 
     /// Delete a previously sent message when the platform supports it.
@@ -628,7 +660,13 @@ mod tests {
             .send_image_url("chat-7", url, Some(" Daily chart "))
             .await
             .unwrap();
-        let sent = adapter.sent.lock().unwrap();
+        adapter
+            .send_image_url_threaded("chat-7", url, Some(" Daily chart "), Some("topic-1"))
+            .await
+            .unwrap();
+        let mut sent = adapter.sent.lock().unwrap();
+        let threaded = sent.pop();
+        assert_eq!(sent.last(), threaded.as_ref());
         assert_eq!(sent.len(), 1, "the fallback must send exactly one message");
         assert_eq!(sent[0].0, "chat-7");
         assert_eq!(sent[0].1, format!("Daily chart\n{url}"));
