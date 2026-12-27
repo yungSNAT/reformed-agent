@@ -4,7 +4,7 @@
 use crossterm::event::{KeyModifiers, MouseEventKind};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::sync::oneshot::{error::TryRecvError, Receiver};
 
 use super::*;

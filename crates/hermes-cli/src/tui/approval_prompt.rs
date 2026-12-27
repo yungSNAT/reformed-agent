@@ -19,7 +19,6 @@ use std::collections::VecDeque;
 
 use crossterm::event::KeyModifiers;
 use hermes_tools::approval::detect_dangerous_command;
-use serde_json::Value;
 
 use super::*;
 use crate::app::ApprovalRequest;
