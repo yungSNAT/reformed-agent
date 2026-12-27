@@ -43,8 +43,9 @@ hermes --resume <session_id>  # Resume a specific session by ID (-r)
 hermes chat --verbose
 
 # Isolated git worktree (for running multiple agents in parallel)
-hermes -w                         # Interactive mode in worktree
-hermes -w -q "Fix issue #123"     # Single query in worktree
+hermes -w                          # Interactive mode in a new worktree
+hermes -w=fix-login                # Name the worktree, or return to it
+hermes -w chat -q "Fix issue #123" # Single query in a new worktree
 ```
 
 ## Interface Layout

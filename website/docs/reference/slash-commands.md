@@ -104,6 +104,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/disk-cleanup [status\|dry-run\|quick\|deep]` | Manages temporary files. `dry-run` shows which files would go. `quick` and `deep` delete at once without asking, and `deep` then lists items to review by hand. `track <path> <category>` marks a path for clean-up, and the next `quick` or `deep` deletes a path tracked as `test` whatever its age. `forget <path>` removes the mark. |
 | `/init [notes]` | Asks the agent to write or update `AGENTS.md` from a scan of the project. |
 | `/diff [staged\|all] [--stat] [path...]` | Prints the git changes in the working directory. |
+| `/worktree [new [name]\|list\|prune [--dry-run]]` | Shows whether the session is in a [git worktree](../user-guide/git-worktrees.md#using-worktree-in-a-session) that the program made. `new` creates one and prints the command that continues the conversation there. `prune` removes those that are clean and merged. |
 | `/lsp [status\|refresh]` | Only prints the code index status. |
 | `/graph [status\|embeddings\|repo [path] [--max-files N]]` | Prints the memory graph, embedding or repository graph status. |
 | `/heatmap [repo-path]` | Prints which files in a repository the recorded evidence covers. |
