@@ -380,24 +380,22 @@ async fn new_saves_the_conversation_and_a_non_local_terminal_is_refused() {
     assert!(!is_local(config));
 
     let saved = app.state_root.join("sessions");
-    let saved = || std::fs::read_dir(&saved).map_or(0, Iterator::count);
-    let before = saved();
+    let saved = saved.join(format!("{}.json", app.session_id));
+    let holds = || std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("paper lantern"));
     let dispatch = super::super::super::handle_slash_command;
     dispatch(&mut app, "/worktree", &["new"])
         .await
         .expect("no messages");
-    app.messages.push(hermes_core::Message::user("hi"));
+    app.messages
+        .push(hermes_core::Message::user("paper lantern"));
     dispatch(&mut app, "/worktree", &["list"])
         .await
         .expect("list");
-    assert_eq!(saved(), before);
+    assert!(!holds());
     dispatch(&mut app, "/worktree", &["NEW", "x"])
         .await
         .expect("new");
-    assert!(
-        saved() > before,
-        "the printed command resumes a saved session"
-    );
+    assert!(holds(), "the printed command resumes a saved session");
     let refused = app.ui_messages.iter().filter(|shown| {
         let text = shown.message.content.as_deref().unwrap_or_default();
         text.contains("/worktree requires a local terminal.")
