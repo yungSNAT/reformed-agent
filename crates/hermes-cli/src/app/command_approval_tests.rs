@@ -105,7 +105,7 @@ async fn an_allowed_command_runs_once_and_the_next_one_asks_again() {
     let (refused, ()) = tokio::join!(approval.run(new_session_key(), call(CONFIRM)), async {
         drop(requests.recv().await.unwrap());
     });
-    let refused = error(refused);
+    let refused = refused.unwrap();
     assert!(refused.contains("did not allow this command"), "{refused}");
     assert_eq!(backend.ran(), [CONFIRM]);
 }
@@ -127,7 +127,7 @@ async fn an_answer_reaches_only_its_own_call() {
             drop(first);
         }
     );
-    assert!(error(first).contains("did not allow this command"));
+    assert!(first.unwrap().contains("did not allow this command"));
     assert!(second.is_ok());
     assert_eq!(backend.ran(), [CONFIRM]);
 }
@@ -141,7 +141,10 @@ async fn silence_refuses_and_a_late_answer_changes_nothing() {
     }
     let (approval, backend, mut requests) = asking();
     let start = tokio::time::Instant::now();
-    let refused = error(approval.run(new_session_key(), call(CONFIRM)).await);
+    let refused = approval
+        .run(new_session_key(), call(CONFIRM))
+        .await
+        .unwrap();
     assert!(refused.contains("did not allow this command"), "{refused}");
     let waited = start.elapsed();
     assert!(
@@ -157,7 +160,7 @@ async fn silence_refuses_and_a_late_answer_changes_nothing() {
         late.allow_once();
         drop(next);
     });
-    assert!(next.is_err());
+    assert_eq!(next.unwrap(), REFUSED);
     assert!(backend.ran().is_empty());
 }
 
@@ -170,11 +173,17 @@ async fn a_closed_interface_refuses() {
     }
     let (approval, backend, requests) = asking();
     drop(requests);
-    let refused = error(approval.run(new_session_key(), call(CONFIRM)).await);
+    let refused = approval
+        .run(new_session_key(), call(CONFIRM))
+        .await
+        .unwrap();
     assert!(refused.contains("did not allow this command"), "{refused}");
     // The listener left after the call had looked for one.
     approval.ask_through(None);
-    let refused = error(approval.run(new_session_key(), call(CONFIRM)).await);
+    let refused = approval
+        .run(new_session_key(), call(CONFIRM))
+        .await
+        .unwrap();
     assert!(refused.contains("did not allow this command"), "{refused}");
     assert!(backend.ran().is_empty());
 }
@@ -238,13 +247,69 @@ async fn a_call_that_is_dropped_whilst_it_waits_leaves_nothing_pending() {
 fn the_folder_is_the_one_the_tool_uses() {
     let (approval, _backend, _requests) = asking();
     let remote = "the default folder of a terminal that is not on this computer";
-    assert_eq!(approval.folder(&json!({"workdir": "/srv"})), "/srv");
+    for folder in ["/srv", "build", "~/build"] {
+        assert_eq!(approval.folder(&json!({ "workdir": folder })), folder);
+    }
     assert_eq!(approval.folder(&json!({"workdir": ["/srv"]})), remote);
 
     let config = hermes_config::GatewayConfig::default();
     let local = CommandApproval::new(crate::terminal_backend::build_terminal_backend(&config));
     let here = std::env::current_dir().unwrap().display().to_string();
     assert_eq!(local.folder(&json!({})), here);
+}
+
+#[tokio::test]
+async fn a_local_folder_is_the_one_the_command_runs_in() {
+    // The profile hides PATH, which leads to the shell on Windows.
+    if !crate::isolated_test_profile::enter_with_input(
+        "app::command_approval::tests::a_local_folder_is_the_one_the_command_runs_in",
+        std::env::var("PATH").unwrap_or_default().as_bytes(),
+    ) {
+        return;
+    }
+    std::env::set_var("PATH", std::io::read_to_string(std::io::stdin()).unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let start = temp.path().join("start");
+    let project = temp.path().join("project");
+    let home = std::env::home_dir().unwrap();
+    for folder in [&start, &project, &home] {
+        std::fs::create_dir_all(folder.join("build")).unwrap();
+    }
+    std::env::set_current_dir(&start).unwrap();
+    let config = hermes_config::GatewayConfig::default();
+    let local = CommandApproval::new(crate::terminal_backend::build_terminal_backend(&config));
+    let absolute = project.join("build").display().to_string();
+    for (base, workdir, expected) in [
+        (None, Some("build"), start.join("build")),
+        (None, Some(".."), start.join("..")),
+        (None, None, start.clone()),
+        (Some(&project), Some("build"), project.join("build")),
+        (Some(&project), Some("~"), home.clone()),
+        (Some(&project), Some("~/build"), home.join("build")),
+        (Some(&start), Some(absolute.as_str()), project.join("build")),
+        // Without a folder of its own, a local call stays in the process's folder.
+        (Some(&project), None, start.clone()),
+    ] {
+        match base {
+            Some(base) => std::env::set_var("TERMINAL_CWD", base),
+            None => std::env::remove_var("TERMINAL_CWD"),
+        }
+        let params = workdir.map_or(json!({}), |workdir| json!({ "workdir": workdir }));
+        let shown = std::path::PathBuf::from(local.folder(&params));
+        assert_eq!(shown, expected, "{base:?} {workdir:?}");
+        let ran = local
+            .backend
+            .execute_command("echo here > ran-here", Some(20), workdir, false, false)
+            .await
+            .unwrap();
+        assert_eq!(ran.exit_code, 0, "{ran:?}");
+        std::fs::remove_file(shown.join("ran-here")).expect("the command ran in that folder");
+    }
+
+    // The command could not run, so the prompt shows what the call says.
+    std::env::remove_var("HOME");
+    std::env::remove_var("USERPROFILE");
+    assert_eq!(local.folder(&json!({ "workdir": "~/build" })), "~/build");
 }
 
 #[test]
@@ -262,6 +327,14 @@ fn bridged_run(
     backend: &Arc<Recorder>,
     stop: &InterruptController,
 ) -> tokio::task::JoinHandle<String> {
+    run_confirm(&bridged_tools(approval, backend, stop))
+}
+
+fn bridged_tools(
+    approval: &CommandApproval,
+    backend: &Arc<Recorder>,
+    stop: &InterruptController,
+) -> Arc<crate::app::AgentToolRegistry> {
     let tools = ToolRegistry::new();
     let terminal = TerminalHandler::new(backend.clone());
     let schema = terminal.schema();
@@ -277,7 +350,11 @@ fn bridged_run(
         "",
         None,
     );
-    let bridged = bridge_stoppable_tools(&tools, &[schema], stop, approval);
+    Arc::new(bridge_stoppable_tools(&tools, &[schema], stop, approval))
+}
+
+fn run_confirm(bridged: &Arc<crate::app::AgentToolRegistry>) -> tokio::task::JoinHandle<String> {
+    let bridged = Arc::clone(bridged);
     tokio::spawn(async move {
         let entry = bridged.get("terminal").expect("terminal offered");
         match (entry.handler)(call(CONFIRM)) {
@@ -309,6 +386,27 @@ async fn a_turn_asks_and_a_stop_withdraws_the_question() {
     assert!(output.contains("stopped by the user"), "{output}");
     assert!(request.is_abandoned());
     request.allow_once();
+    assert_eq!(backend.ran(), [CONFIRM]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refusing_many_commands_does_not_block_the_terminal() {
+    if !crate::isolated_test_profile::enter(
+        "app::command_approval::tests::refusing_many_commands_does_not_block_the_terminal",
+    ) {
+        return;
+    }
+    let (approval, backend, mut requests) = asking();
+    let tools = bridged_tools(&approval, &backend, &InterruptController::new());
+    for round in 0..8 {
+        let turn = run_confirm(&tools);
+        let asked = tokio::time::timeout(Duration::from_secs(10), requests.recv()).await;
+        drop(asked.unwrap_or_else(|_| panic!("round {round} was not asked")));
+        assert!(turn.await.unwrap().contains(REFUSED));
+    }
+    let turn = run_confirm(&tools);
+    requests.recv().await.unwrap().allow_once();
+    assert!(turn.await.unwrap().contains("ran chmod 777"));
     assert_eq!(backend.ran(), [CONFIRM]);
 }
 

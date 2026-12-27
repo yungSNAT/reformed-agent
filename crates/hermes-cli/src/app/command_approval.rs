@@ -19,6 +19,7 @@ use hermes_agent::InterruptController;
 use hermes_core::sync::MutexExt;
 use hermes_core::traits::tool_call_delegate_depth;
 use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
+use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{approval_state_from_env, resolve_authority_from_env};
 use hermes_tools::gateway_approval::{
     approve, clear, notify_with, GatewayApprovalBinding, Resolution, SessionGeneration, PENDING_TTL,
@@ -106,13 +107,19 @@ impl CommandApproval {
 
     /// The folder that a call with `params` runs in, as the `terminal` tool picks it.
     fn folder(&self, params: &Value) -> String {
-        if let Some(folder) = params.get("workdir").and_then(Value::as_str) {
-            folder.to_string()
-        } else if self.backend.is_local_backend() {
-            let folder = std::env::current_dir().unwrap_or_default();
-            folder.display().to_string()
+        let named = params.get("workdir").and_then(Value::as_str);
+        if self.backend.is_local_backend() {
+            let here = std::env::current_dir().unwrap_or_default();
+            match named.map(resolve_path) {
+                None => here.display().to_string(),
+                Some(Ok(folder)) => here.join(folder).display().to_string(),
+                // The command will not run either.
+                Some(Err(_)) => named.unwrap_or_default().to_string(),
+            }
         } else {
-            "the default folder of a terminal that is not on this computer".to_string()
+            named
+                .unwrap_or("the default folder of a terminal that is not on this computer")
+                .to_string()
         }
     }
 
@@ -163,7 +170,8 @@ impl CommandApproval {
         match answer.get() {
             None => unasked,
             Some(true) => terminal.execute(params).await,
-            Some(false) => Err(ToolError::ExecutionFailed(REFUSED.to_string())),
+            // Not an error: repeated ones would make the registry block the tool for a while.
+            Some(false) => Ok(REFUSED.to_string()),
         }
     }
 }
