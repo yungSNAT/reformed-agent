@@ -15,6 +15,14 @@ fn any_ssh_variable_means_the_user_is_elsewhere() {
 }
 
 #[test]
+fn only_a_terminal_over_ssh_gets_the_text() {
+    let ssh = |_: &str| Some("set".to_string());
+    assert!(uses_terminal(true, ssh));
+    assert!(!uses_terminal(false, ssh));
+    assert!(!uses_terminal(true, |_| None));
+}
+
+#[test]
 fn text_reaches_the_terminal_as_osc_52() {
     let mut output = Vec::new();
     assert_eq!(send("λ🦀", None, &mut output).unwrap(), Copied::Terminal);

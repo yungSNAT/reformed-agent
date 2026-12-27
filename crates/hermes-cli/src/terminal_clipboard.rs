@@ -19,7 +19,7 @@ pub(crate) enum Copied {
 pub(crate) fn copy(text: &str) -> Result<Copied, String> {
     let mut stdout = std::io::stdout();
     let env = |key: &str| std::env::var(key).ok();
-    if stdout.is_terminal() && over_ssh(env) {
+    if uses_terminal(stdout.is_terminal(), env) {
         let tmux = env("TMUX").map(|_| {
             let mut command = Command::new("tmux");
             command.args(["load-buffer", "-w", "-"]);
@@ -31,6 +31,11 @@ pub(crate) fn copy(text: &str) -> Result<Copied, String> {
         .and_then(|mut clipboard| clipboard.set_text(text))
         .map(|()| Copied::Clipboard)
         .map_err(|err| err.to_string())
+}
+
+/// Output that is not a terminal, such as a file, cannot set a clipboard.
+fn uses_terminal(is_terminal: bool, env: impl Fn(&str) -> Option<String>) -> bool {
+    is_terminal && over_ssh(env)
 }
 
 pub(crate) fn report(outcome: Result<Copied, String>, chars: usize) -> String {
