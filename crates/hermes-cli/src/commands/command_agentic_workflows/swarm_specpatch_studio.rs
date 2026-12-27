@@ -123,29 +123,30 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 emit_command_output(app, "No swarm/quorum artifact exists in this scope.");
                 return Ok(CommandResult::Handled);
             };
-            let summary = tokio::fs::read_to_string(&path).await
+            let artifact: Option<serde_json::Value> = tokio::fs::read_to_string(&path)
+                .await
                 .ok()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .map(|v| {
-                    let session_id = v
-                        .get("session_id")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("unknown");
-                    let saved_at = v
-                        .get("saved_at")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("unknown");
-                    let voters = v
-                        .get("voters")
-                        .and_then(|x| x.as_array())
-                        .map(|arr| arr.len())
-                        .unwrap_or(0);
-                    if !global && session_id != app.session_id {
-                        return "Artifact belongs to a different or unknown session.".to_owned();
-                    }
-                    format!("session_id={session_id}\nsaved_at={saved_at}\nvoters={voters}")
-                })
-                .unwrap_or_else(|| "(unable to parse artifact summary)".to_string());
+                .and_then(|raw| serde_json::from_str(&raw).ok());
+            let summary = if let Some(value) = artifact {
+                let session = value.get("session_id").and_then(|id| id.as_str());
+                if !global && session != Some(app.session_id.as_str()) {
+                    emit_command_output(app, "Artifact belongs to a different or unknown session.");
+                    return Ok(CommandResult::Handled);
+                }
+                let session_id = session.unwrap_or("unknown");
+                let saved_at = value
+                    .get("saved_at")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("unknown");
+                let voters = value
+                    .get("voters")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| arr.len())
+                    .unwrap_or(0);
+                format!("session_id={session_id}\nsaved_at={saved_at}\nvoters={voters}")
+            } else {
+                "(unable to parse artifact summary)".to_string()
+            };
             emit_command_output(
                 app,
                 format!("Latest swarm artifact\npath={}\n{}", path.display(), summary),

@@ -187,6 +187,8 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
     };
 
     let other = write_artifact(&format!("{}-other-123.json", app.session_id), 1_700_000_003);
+    write_artifact("orphan.json", 1_700_000_004);
+    std::fs::create_dir(output.join("foreign-999.json")).expect("non-file artifact");
     handle_swarm_command(&mut app, &["status"])
         .await
         .expect("session status");
@@ -233,7 +235,10 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
     handle_swarm_command(&mut app, &["artifact"])
         .await
         .expect("check payload");
-    assert!(latest_ui_assistant_text(&app).contains("different or unknown session"));
+    let mismatch = latest_ui_assistant_text(&app);
+    assert!(mismatch.contains("different or unknown session"));
+    assert!(!mismatch.contains(&latest.display().to_string()));
+    assert!(!mismatch.contains("voters="));
 
     std::fs::write(&latest, b"incomplete artifact").unwrap();
     handle_swarm_command(&mut app, &["artifact"]).await.unwrap();
