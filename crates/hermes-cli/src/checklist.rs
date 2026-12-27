@@ -224,7 +224,7 @@ fn render_current_row(out: &mut impl Write, colors: &RatatuiColors, text: &str) 
 fn render_rows(
     out: &mut impl Write,
     colors: &RatatuiColors,
-    shown: std::ops::Range<usize>,
+    shown: impl Iterator<Item = usize>,
     cursor_pos: usize,
     max_x: usize,
     label: impl Fn(usize) -> String,
@@ -386,7 +386,7 @@ fn curses_checklist_inner(
         render_note(&mut stdout, &colors, &hint)?;
 
         // Items
-        let shown = scroll_offset..items.len().min(scroll_offset + visible_rows);
+        let shown = (scroll_offset..items.len()).take(visible_rows);
         let label = |i: usize| {
             let check = if chosen.contains(&i) { "✓" } else { " " };
             format!("[{check}] {}", sanitize_display_text(&items[i]))
@@ -532,7 +532,7 @@ fn curses_select_inner(
         execute!(stdout, cursor::MoveTo(0, 1))?;
         render_select_hint(&mut stdout, &colors, items.len())?;
 
-        let shown = scroll_offset..items.len().min(scroll_offset + visible_rows);
+        let shown = (scroll_offset..items.len()).take(visible_rows);
         let label = |i: usize| sanitize_display_text(&items[i]);
         render_rows(&mut stdout, &colors, shown, cursor_pos, max_x, label)?;
 
