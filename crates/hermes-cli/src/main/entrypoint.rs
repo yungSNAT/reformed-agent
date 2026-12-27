@@ -260,9 +260,13 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
         }
         hermes_config::normalize_hermes_home_env();
         // Entering a worktree changes the process folder, and a relative home with it.
+        // A home that still needs a profile choice stays unnamed, so the check below
+        // refuses it.
         let home = hermes_config::hermes_home();
-        if let (true, Ok(home)) = (home.is_relative(), std::path::absolute(&home)) {
-            std::env::set_var("HERMES_HOME", home);
+        if home.is_relative() && !hermes_config::paths::needs_profile_choice() {
+            if let Ok(home) = std::path::absolute(&home) {
+                std::env::set_var("HERMES_HOME", home);
+            }
         }
         // The flag's later readers get the folder the environment now names, so a
         // quoted `~/x` is one folder for the configuration and for the state.
