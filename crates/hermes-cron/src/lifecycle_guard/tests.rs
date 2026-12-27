@@ -337,6 +337,19 @@ fn msys_drive_paths_name_the_windows_drive() {
 
 #[cfg(windows)]
 #[test]
+fn a_local_link_to_a_share_is_refused_when_the_job_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("link");
+    let share = dir.path().display().to_string().replacen(':', "$", 1);
+    // Making the link and opening the administrative share both need rights that hosted runners have.
+    let _ = std::os::windows::fs::symlink_dir(format!(r"\\localhost\{share}"), &link);
+    let refusal = ["does not exist", "network share"][usize::from(link.is_dir())];
+    let err = crate::job::normalize_workdir(Some(&link.to_string_lossy())).unwrap_err();
+    assert!(err.contains(refusal), "{err}");
+}
+
+#[cfg(windows)]
+#[test]
 fn git_bash_tmp_names_the_user_temporary_directory() {
     let temp = std::env::temp_dir();
     assert_eq!(expand_candidate_path("/tmp/x.sh"), Some(temp.join("x.sh")));
