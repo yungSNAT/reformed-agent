@@ -238,8 +238,10 @@ fn a_frame_shows_a_waiting_approval_so_that_it_can_be_answered() {
     }
     let app = build_test_app(&hermes_config::hermes_home());
     let mut state = TuiState::default();
-    let (request, mut answered) =
-        crate::app::ApprovalRequest::new(serde_json::json!({"command": "chmod 777 fixture"}));
+    let (request, mut answered) = crate::app::ApprovalRequest::new(
+        serde_json::json!({"command": "chmod 777 fixture"}),
+        "/srv".to_string(),
+    );
     state.approvals.push(request);
     let mut tab = tab_status::TabStatus::new(std::io::stdout(), |_| None);
     draw_frame_now(&mut Tui::for_test(), &mut tab, &app, &mut state).unwrap();
