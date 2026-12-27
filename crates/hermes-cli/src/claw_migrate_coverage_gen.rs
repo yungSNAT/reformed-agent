@@ -2,26 +2,12 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::*;
-use std::ffi::OsString;
 use std::fs;
 
 fn migrate_in_home(home: &Path, options: &MigrateOptions) -> MigrationResult {
-    struct RestoreEnv([(&'static str, Option<OsString>); 3]);
-
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (key, value) in &self.0 {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     let _lock = crate::test_env_lock::lock();
     let keys = ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"];
-    let _restore = RestoreEnv(keys.map(|key| (key, std::env::var_os(key))));
+    let _restore = crate::test_env_lock::EnvGuard::capture(&keys);
     for key in keys {
         std::env::set_var(key, home);
     }

@@ -21,9 +21,10 @@ jobs:
   # Classifies a pull request's changed paths, as in ci-ready.yml. The real-engine
   # tests run the reformed engine built from the root workspace and the Windows
   # build links hermes-config, so any crate, root manifest, lockfile, toolchain
-  # or cargo configuration change can break the app. Pushes, manual runs and
-  # diff failures fail open (desktop=true).
+  # or cargo configuration change can break the app. Pushes and manual runs
+  # go straight to all builds. Diff failures also select every build.
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
