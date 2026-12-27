@@ -188,6 +188,7 @@ async fn a_failed_managed_turn_keeps_its_prompt_once() {
     assert_eq!(state.managed_prompt.as_deref(), Some("two"));
     assert_eq!(queue_draft(&app), None);
     queue_enter(&mut app, &mut state, "three");
+    app.pending_image_hint = Some("heron.png".to_string());
 
     let failed = Event::ManagedAppRunComplete {
         result: Err("the voters failed".to_string()),
@@ -198,7 +199,8 @@ async fn a_failed_managed_turn_keeps_its_prompt_once() {
         .into_iter()
         .map(|entry| entry.1)
         .collect();
-    assert_eq!(prompts, ["one", "two"]);
+    assert_eq!(prompts, ["one", "[IMAGE_HINT] path=heron.png\ntwo"]);
+    assert_eq!(app.pending_image_hint, None);
     assert_eq!(app.input_history, ["two"]);
     assert_eq!(app.history_index, 1);
     assert_eq!(state.managed_prompt, None);
@@ -256,10 +258,17 @@ async fn enter_rests_after_a_command_returns_messages_to_the_composer() {
     // A second or a held Enter would send them, and Esc would clear them.
     for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Enter] {
         now += soon;
-        assert!(key_passes(&mut state, KeyCode::Char('a'), now));
         assert!(!key_passes(&mut state, code, now));
     }
+    // So would the Enter that ends a line typed straight after the command.
+    for _ in 0..3 {
+        now += soon;
+        assert!(key_passes(&mut state, KeyCode::Char('a'), now));
+    }
+    now += soon;
+    assert!(!key_passes(&mut state, KeyCode::Enter, now));
     now += rest;
+    assert!(key_passes(&mut state, KeyCode::Char('a'), now));
     assert!(key_passes(&mut state, KeyCode::Enter, now));
 
     // Nothing changed, so nothing rests.
@@ -310,8 +319,10 @@ async fn an_undone_prompt_returns_to_the_composer_alone() {
         return;
     }
     let (mut app, _server, _) = queue_app().await;
-    let mut state = settle_command(&mut app, "/undo", Instant::now()).await;
+    let now = Instant::now();
+    let mut state = settle_command(&mut app, "/undo", now).await;
     assert!(app.messages.is_empty());
+    assert!(!key_passes(&mut state, KeyCode::Enter, now));
     assert_eq!((state.input.as_str(), state.cursor_position), ("one", 3));
     assert_eq!(
         state.status_message,
@@ -319,6 +330,16 @@ async fn an_undone_prompt_returns_to_the_composer_alone() {
     );
     assert!(queue_shows(&state, "1 not sent: two"));
     assert_eq!(queue_draft(&app).as_deref(), Some("two\n\none"));
+
+    // Loading a conversation over the empty one gives the waiting message back.
+    let earlier = queued_messages::Conversation::of(&app);
+    let mut loaded = TuiState::default();
+    loaded.begin_processing_cycle("fixture");
+    queue_enter(&mut app, &mut loaded, "two");
+    app.messages = vec![Message::user("elsewhere")];
+    finish_slash_command(&mut app, &mut loaded, Ok(()), &earlier, true, now);
+    assert_eq!(loaded.input, "two");
+    assert_eq!(queued_messages::summary(&loaded), None);
 
     // In another session, the waiting messages stay behind all the same.
     let mut earlier = queued_messages::Conversation::of(&app);
@@ -363,6 +384,7 @@ async fn a_draft_returns_only_when_a_command_changed_the_session() {
     app.persist_current_composer_draft("half a thought")
         .unwrap();
     let mut earlier = queued_messages::Conversation::of(&app);
+    let now = Instant::now();
     for (session, input, status) in [
         (app.session_id.clone(), "", ""),
         (
@@ -375,11 +397,13 @@ async fn a_draft_returns_only_when_a_command_changed_the_session() {
         let mut state = TuiState::default();
         state.begin_processing_cycle("fixture");
         state.status_message = "Running /resume…".to_string();
-        finish_slash_command(&mut app, &mut state, Ok(()), &earlier, true, Instant::now());
+        finish_slash_command(&mut app, &mut state, Ok(()), &earlier, true, now);
         assert!(!state.processing);
         assert_eq!(
             (state.input.as_str(), state.status_message.as_str()),
             (input, status)
         );
+        let rests = !key_passes(&mut state, KeyCode::Enter, now);
+        assert_eq!(rests, !input.is_empty());
     }
 }

@@ -546,9 +546,11 @@ async fn stop_running_turn(
 fn keep_managed_prompt(app: &mut App, state: &mut TuiState) {
     if let Some(prompt) = state.managed_prompt.take() {
         app.ui_messages.pop();
-        app.input_history.push(prompt.clone());
+        // The copy that failed took the image hint of this prompt with it.
+        let message = app.prepare_user_message(&prompt);
+        app.messages.push(Message::user(message));
+        app.input_history.push(prompt);
         app.history_index = app.input_history.len();
-        app.messages.push(Message::user(prompt));
         app.abandon_quorum_turn();
     }
 }

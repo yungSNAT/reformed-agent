@@ -51,6 +51,8 @@ pub(super) struct ApprovalPrompts {
     queue: VecDeque<Prompt>,
     /// When a prompt was last open, or Enter or Esc last came too soon after that.
     resting_from: Option<Instant>,
+    /// Whether any key starts the rest again, not only Enter and Esc.
+    typing_restarts_rest: bool,
 }
 
 struct Prompt {
@@ -89,6 +91,14 @@ impl ApprovalPrompts {
     /// Makes Enter and Esc wait until the keyboard has rested from `now`.
     pub(super) fn rest_keys(&mut self, now: Instant) {
         self.resting_from = Some(now);
+        self.typing_restarts_rest = false;
+    }
+
+    /// After a command put text in the composer: as `rest_keys`, but typing starts the rest again,
+    /// so that an Enter meant for the command or for new text does not send what came back.
+    pub(super) fn composer_filled(&mut self, now: Instant) {
+        self.resting_from = Some(now);
+        self.typing_restarts_rest = true;
     }
 
     /// Whether the keyboard has rested. If not, the rest starts again.
@@ -97,7 +107,7 @@ impl ApprovalPrompts {
             .resting_from
             .is_none_or(|from| now.duration_since(from) >= REST);
         if !rested {
-            self.rest_keys(now);
+            self.resting_from = Some(now);
         }
         rested
     }
@@ -217,7 +227,10 @@ pub(super) fn intercept(
     if state.approvals.queue.is_empty() {
         let must_rest = matches!(&event, TerminalEvent::Key(key)
             if key.code == KeyCode::Esc || is_submit_shortcut(key, &state.input));
-        return (!must_rest || state.approvals.keys_rested(now)).then_some(event);
+        let counts = must_rest
+            || state.approvals.typing_restarts_rest && matches!(event, TerminalEvent::Key(_));
+        let rested = !counts || state.approvals.keys_rested(now);
+        return (!must_rest || rested).then_some(event);
     }
     state.approvals.rest_keys(now);
     match event {

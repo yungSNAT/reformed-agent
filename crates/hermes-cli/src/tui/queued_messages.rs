@@ -270,7 +270,7 @@ impl Conversation {
         let shared = self.prompts.len().min(earlier.prompts.len());
         self.session_id == earlier.session_id
             && self.prompts[..shared] == earlier.prompts[..shared]
-            && (!self.prompts.is_empty() || earlier.prompts.is_empty())
+            && self.prompts.is_empty() == earlier.prompts.is_empty()
     }
 }
 
@@ -296,8 +296,7 @@ pub(super) fn settle_conversation(
     if same_session || !draft_saved {
         state.input = unsent_text(state);
         state.cursor_position = state.input.len();
-        // An Enter meant for the command must not send them.
-        state.approvals.rest_keys(now);
+        state.approvals.composer_filled(now);
     }
     state.queued = QueuedMessages::default();
     state.status_message = status.to_string();

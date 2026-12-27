@@ -298,11 +298,14 @@ fn finish_slash_command(
                 persist_tui_composer_draft(app, state);
                 state.status_message =
                     "Prompt restored for editing. Press Enter to send.".to_string();
+                state.approvals.composer_filled(now);
                 if same_session {
                     // An undone turn leaves the waiting messages where they are.
                     return;
                 }
-            } else if same_session || !restore_tui_composer_draft(app, state) {
+            } else if !same_session && restore_tui_composer_draft(app, state) {
+                state.approvals.composer_filled(now);
+            } else {
                 state.status_message.clear();
             }
         }
