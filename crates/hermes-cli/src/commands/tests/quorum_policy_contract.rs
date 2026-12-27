@@ -166,8 +166,11 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
             .map(|note| format!("- {note}"))
             .collect::<Vec<_>>()
     );
-    handle_swarm_command(&mut app, &["artifact"]).await.unwrap();
-    assert!(latest_ui_assistant_text(&app).contains("No swarm/quorum artifact exists"));
+    let empty = "No swarm/quorum artifact exists in this scope.";
+    for args in [&["artifact"][..], &["artifact", "global"]] {
+        handle_swarm_command(&mut app, args).await.unwrap();
+        assert_eq!(latest_ui_assistant_text(&app), empty);
+    }
 
     let output = app.state_root.join("quorum");
     std::fs::create_dir_all(&output).unwrap();
@@ -186,19 +189,36 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
         path
     };
 
-    let other = write_artifact("other-session.json", 1_700_000_003);
-    handle_swarm_command(&mut app, &["status"]).await.unwrap();
-    assert!(
-        latest_ui_assistant_text(&app).contains(&format!("latest_artifact={}", other.display()))
-    );
+    let other = write_artifact(&format!("{}-other-123.json", app.session_id), 1_700_000_003);
+    write_artifact("orphan.json", 1_700_000_004);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(output.join("orphan.json"), output.join("foreign-link.json"))
+        .expect("symlinked artifact");
+    std::fs::create_dir(output.join("foreign-999.json")).expect("non-file artifact");
+    handle_swarm_command(&mut app, &["status"])
+        .await
+        .expect("session status");
+    assert!(latest_ui_assistant_text(&app).contains("latest_artifact=(none yet)"));
+    handle_swarm_command(&mut app, &["artifact"])
+        .await
+        .expect("session scope");
+    assert_eq!(latest_ui_assistant_text(&app), empty);
+    handle_swarm_command(&mut app, &["artifact", "global"])
+        .await
+        .expect("global scope");
+    assert!(latest_ui_assistant_text(&app).contains(&other.display().to_string()));
+    handle_swarm_command(&mut app, &["artifact", "unknown"])
+        .await
+        .expect("invalid scope");
+    assert!(latest_ui_assistant_text(&app).contains("Usage:"));
 
     write_artifact(&format!("{}-older.json", app.session_id), 1_700_000_000);
     let latest = write_artifact(&format!("{}-latest.json", app.session_id), 1_700_000_001);
     write_artifact(&format!("{}-notes.txt", app.session_id), 1_700_000_005);
     handle_swarm_command(&mut app, &["status"]).await.unwrap();
-    assert!(
-        latest_ui_assistant_text(&app).contains(&format!("latest_artifact={}", latest.display()))
-    );
+    let missing = latest_ui_assistant_text(&app);
+    assert!(missing.contains("different or unknown session"));
+    assert!(!missing.contains(&latest.display().to_string()));
 
     std::fs::write(
         &latest,
@@ -210,14 +230,40 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
         .to_string(),
     )
     .unwrap();
+    handle_swarm_command(&mut app, &["status"]).await.unwrap();
+    assert!(
+        latest_ui_assistant_text(&app).contains(&format!("latest_artifact={}", latest.display()))
+    );
     handle_swarm_command(&mut app, &["artifact"]).await.unwrap();
     let summary = latest_ui_assistant_text(&app);
     assert!(summary.contains(&format!("path={}", latest.display())));
     assert!(summary.contains(&format!("session_id={}", app.session_id)));
     assert!(summary.contains("saved_at=2026-01-02T03:04:05Z\nvoters=2"));
 
+    std::fs::write(&latest, r#"{"session_id":"another","voters":[1]}"#)
+        .expect("mismatched session");
+    for command in ["status", "artifact"] {
+        handle_swarm_command(&mut app, &[command]).await.unwrap();
+        let mismatch = latest_ui_assistant_text(&app);
+        assert!(mismatch.contains("different or unknown session"));
+        assert!(!mismatch.contains(&latest.display().to_string()));
+        assert!(!mismatch.contains("voters="));
+    }
+    handle_swarm_command(&mut app, &["artifact", "global"])
+        .await
+        .unwrap();
+    assert!(latest_ui_assistant_text(&app).contains("session_id=another"));
+
     std::fs::write(&latest, b"incomplete artifact").unwrap();
-    handle_swarm_command(&mut app, &["artifact"]).await.unwrap();
+    for command in ["status", "artifact"] {
+        handle_swarm_command(&mut app, &[command]).await.unwrap();
+        let summary = latest_ui_assistant_text(&app);
+        assert!(!summary.contains(&latest.display().to_string()));
+        assert!(summary.contains("(unable to parse artifact summary)"));
+    }
+    handle_swarm_command(&mut app, &["artifact", "global"])
+        .await
+        .unwrap();
     let summary = latest_ui_assistant_text(&app);
     assert!(summary.contains(&format!("path={}", latest.display())));
     assert!(summary.contains("(unable to parse artifact summary)"));

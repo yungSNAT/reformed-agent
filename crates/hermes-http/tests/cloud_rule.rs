@@ -69,7 +69,12 @@ fn isolate(home: &Path) {
 
 async fn server(home: &Path) -> Router {
     let config = hermes_config::load_config(home.to_str()).unwrap();
-    hermes_http::router(hermes_http::HttpServerState::build(config).await.unwrap())
+    let mut security = hermes_http::HttpSecurity::from_env();
+    security.allow_unauthenticated = true;
+    hermes_http::router_with_security(
+        hermes_http::HttpServerState::build(config).await.unwrap(),
+        security,
+    )
 }
 
 async fn send(server: &Router, uri: &str, body: &Value) -> String {

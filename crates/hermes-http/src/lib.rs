@@ -9,9 +9,12 @@
 //! Policy HTTP routes are intentionally omitted (Hermes Python does not expose them).
 
 use hermes_core::sync::MutexExt;
+mod browser_origin;
 pub mod dashboard_basic;
 pub mod dashboard_oidc;
+mod rpc_cwd;
 mod security;
+pub use security::HttpSecurity;
 
 pub use security::parse_allowed_ips;
 pub use security::PolicyGuardConfig;
@@ -57,6 +60,7 @@ use hermes_provider_runtime::{
     validate_cloud_escalation, validate_zdr_provider, ProviderRuntimeDiagnostic, ZdrPolicy,
 };
 use hermes_tools::ToolRegistry;
+use rpc_cwd::{canonical_root, default_workspace_root, resolve_rpc_cwd};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -141,9 +145,16 @@ pub struct HttpServerState {
     pub tool_registry: Arc<ToolRegistry>,
     gateway: Arc<Gateway>,
     outbound: ChatOutboundBuffer,
+    workspace_root: PathBuf,
 }
 
 impl HttpServerState {
+    /// Restrict workspace-inspecting RPC `cwd` parameters to `root`.
+    pub fn with_workspace_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.workspace_root = canonical_root(root.into());
+        self
+    }
+
     pub async fn build(config: GatewayConfig) -> Result<Self, AgentError> {
         run_sessions_db_auto_maintenance(&config);
         let runtime_gateway_config = RuntimeGatewayConfig {
@@ -213,6 +224,7 @@ impl HttpServerState {
             tool_registry,
             gateway,
             outbound,
+            workspace_root: default_workspace_root(),
         })
     }
 }
@@ -365,12 +377,27 @@ fn max_request_body_bytes() -> usize {
         .unwrap_or(DEFAULT)
 }
 
+#[derive(Clone)]
+struct WsContext {
+    rate: Arc<security::RateLimiter>,
+    max_body_bytes: usize,
+}
+
 pub fn router(state: HttpServerState) -> Router {
-    let security = Arc::new(security::HttpSecurity::from_env());
+    router_with_security(state, security::HttpSecurity::from_env())
+}
+
+pub fn router_with_security(state: HttpServerState, security: security::HttpSecurity) -> Router {
+    let security = Arc::new(security);
     let rate = Arc::new(security::RateLimiter::new(security.rate_limit_per_minute));
     let sec_guard = security.clone();
     let rate_guard = rate.clone();
     let body_limit = max_request_body_bytes();
+    let cors = browser_origin::build_cors_layer(&security.allowed_origins);
+    let ws_context = WsContext {
+        rate: rate.clone(),
+        max_body_bytes: body_limit,
+    };
 
     Router::new()
         .route("/health", get(health))
@@ -396,6 +423,7 @@ pub fn router(state: HttpServerState) -> Router {
         .route("/v1/ws/{session_id}", get(ws_upgrade))
         .with_state(state)
         .layer(axum::Extension(security))
+        .layer(axum::Extension(ws_context))
         .layer(middleware::from_fn(move |req, next| {
             let sec = sec_guard.clone();
             let rl = rate_guard.clone();
@@ -403,7 +431,7 @@ pub fn router(state: HttpServerState) -> Router {
         }))
         .layer(tower_http::limit::RequestBodyLimitLayer::new(body_limit))
         .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(tower_http::cors::CorsLayer::permissive())
+        .layer(cors)
 }
 
 pub async fn run_server(addr: SocketAddr, config: GatewayConfig) -> Result<(), AgentError> {
@@ -668,13 +696,9 @@ fn rpc_param_variables(params: &Value) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn rpc_harness_autonomy_payload(params: &Value) -> Value {
-    let cwd = rpc_param_str(params, "cwd").map(PathBuf::from);
-    hermes_tools::tools::harness_cockpit::harness_cockpit_action_snapshot(
-        "autonomy",
-        cwd.as_deref(),
-    )
-    .expect("autonomy is a built-in cockpit action")
+fn rpc_harness_autonomy_payload(cwd: &std::path::Path) -> Value {
+    hermes_tools::tools::harness_cockpit::harness_cockpit_action_snapshot("autonomy", Some(cwd))
+        .expect("autonomy is a built-in cockpit action")
 }
 
 /// Whether the cloud and data retention limits, with those of the `managed` policy, let a turn use
@@ -748,21 +772,30 @@ async fn exec_rpc(
     let method = method.trim();
     match method {
         "project.facts" => {
-            let cwd = rpc_param_str(&params, "cwd").map(PathBuf::from);
-            let facts =
-                hermes_tools::tools::project_workspace::project_facts_snapshot(cwd.as_deref());
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
+            let facts = hermes_tools::tools::project_workspace::project_facts_snapshot_within(
+                Some(&cwd),
+                &state.workspace_root,
+            );
             rpc_ok(id, serde_json::json!({ "facts": facts }))
         }
         "project.tree" => {
-            let cwd = rpc_param_str(&params, "cwd").map(PathBuf::from);
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
             let max_depth = rpc_param_u32(&params, "max_depth", 3) as usize;
             let max_entries = rpc_param_u32(&params, "max_entries", 200) as usize;
             let include_hidden = params
                 .get("include_hidden")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let tree = hermes_tools::tools::project_workspace::project_tree_snapshot(
-                cwd.as_deref(),
+            let tree = hermes_tools::tools::project_workspace::project_tree_snapshot_within(
+                Some(&cwd),
+                &state.workspace_root,
                 max_depth,
                 max_entries,
                 include_hidden,
@@ -770,17 +803,25 @@ async fn exec_rpc(
             rpc_ok(id, serde_json::json!({ "tree": tree }))
         }
         "verification.status" => {
-            let cwd = rpc_param_str(&params, "cwd").map(PathBuf::from);
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
             let session_id = rpc_param_str(&params, "session_id")
                 .or_else(|| rpc_param_str(&params, "session_key"));
-            let verification = hermes_tools::verification_evidence::verification_status(
+            let verification = hermes_tools::verification_evidence::verification_status_within(
                 session_id.as_deref(),
-                cwd.as_deref(),
+                Some(&cwd),
+                &state.workspace_root,
             );
             rpc_ok(id, serde_json::json!({ "verification": verification }))
         }
         "harness.autonomy" => {
-            let payload = rpc_harness_autonomy_payload(&params);
+            let cwd = match resolve_rpc_cwd(&params, &state.workspace_root) {
+                Ok(cwd) => cwd,
+                Err(msg) => return rpc_err(id, 4032, msg),
+            };
+            let payload = rpc_harness_autonomy_payload(&cwd);
             rpc_ok(id, serde_json::json!({ "autonomy": payload }))
         }
         "llm.oneshot" => {
@@ -843,15 +884,33 @@ async fn ws_upgrade(
     ws: WebSocketUpgrade,
     Path(session_id): Path<String>,
     State(state): State<HttpServerState>,
+    axum::Extension(ctx): axum::Extension<WsContext>,
+    connect: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
 ) -> Response {
+    let client_key = security::client_key_from_ip(connect.map(|axum::Extension(info)| info.0.ip()));
     let session_key_override = session_key_from_headers(&headers);
-    ws.on_upgrade(move |socket| handle_ws(socket, state, session_id, session_key_override))
+    let max_body_bytes = ctx.max_body_bytes;
+    let rate = ctx.rate;
+    ws.max_message_size(max_body_bytes)
+        .max_frame_size(max_body_bytes)
+        .on_upgrade(move |socket| {
+            handle_ws(
+                socket,
+                state,
+                rate,
+                client_key,
+                session_id,
+                session_key_override,
+            )
+        })
 }
 
 async fn handle_ws(
     mut socket: WebSocket,
     state: HttpServerState,
+    rate: Arc<security::RateLimiter>,
+    client_key: String,
     session_id: String,
     session_key_override: Option<String>,
 ) {
@@ -861,9 +920,20 @@ async fn handle_ws(
             format!("connected session={}", effective_session_id).into(),
         ))
         .await;
-    while let Some(Ok(msg)) = socket.next().await {
+    while let Some(item) = socket.next().await {
+        let Ok(msg) = item else {
+            hermes_telemetry::record_http_reject();
+            break;
+        };
         match msg {
             WsMessage::Text(text) => {
+                if !rate.allow(client_key.clone()).await {
+                    hermes_telemetry::record_http_reject();
+                    let _ = socket
+                        .send(WsMessage::Text("rate limit exceeded".into()))
+                        .await;
+                    continue;
+                }
                 let parsed: Option<SendMessageRequest> = serde_json::from_str(&text).ok();
                 let request = parsed.unwrap_or_else(|| SendMessageRequest {
                     text: text.to_string(),
@@ -888,8 +958,23 @@ async fn handle_ws(
                     }
                 }
             }
+            WsMessage::Binary(_) => {
+                if !rate.allow(client_key.clone()).await {
+                    hermes_telemetry::record_http_reject();
+                    let _ = socket
+                        .send(WsMessage::Text("rate limit exceeded".into()))
+                        .await;
+                }
+            }
+            WsMessage::Ping(_) | WsMessage::Pong(_) => {
+                // A ping is answered on the next read, whatever happens here. Reading slowly once
+                // the budget is gone stops a flood without closing an idle client's connection.
+                if !rate.allow(client_key.clone()).await {
+                    hermes_telemetry::record_http_reject();
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
             WsMessage::Close(_) => break,
-            _ => {}
         }
     }
 }
@@ -1414,7 +1499,8 @@ mod tests {
 
     #[test]
     fn rpc_harness_autonomy_exposes_dashboard_surface() {
-        let payload = rpc_harness_autonomy_payload(&serde_json::json!({}));
+        let cwd = std::env::current_dir().expect("cwd");
+        let payload = rpc_harness_autonomy_payload(&cwd);
         let rendered = serde_json::to_string(&payload).expect("render");
         assert!(rendered.contains("ultra_autonomy"));
         assert!(rendered.contains("contextlattice"));
@@ -1504,6 +1590,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ws_limits_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lib_coverage_gen.rs"]

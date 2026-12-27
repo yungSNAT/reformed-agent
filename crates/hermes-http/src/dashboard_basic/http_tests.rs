@@ -45,7 +45,7 @@ fn login_payload(user: &str, input: &str) -> String {
     serde_json::json!({ "username": user, "password": input }).to_string()
 }
 
-fn sample_input() -> &'static str {
+pub(super) fn sample_input() -> &'static str {
     static INPUT: OnceLock<String> = OnceLock::new();
     INPUT.get_or_init(|| {
         let mut bytes = [0u8; 16];
@@ -54,7 +54,11 @@ fn sample_input() -> &'static str {
     })
 }
 
-fn build_basic_security(dir: &TempDir, cookie_secure: bool, api_key: Option<&str>) -> HttpSecurity {
+pub(super) fn build_basic_security(
+    dir: &TempDir,
+    cookie_secure: bool,
+    api_key: Option<&str>,
+) -> HttpSecurity {
     let settings = ResolvedBasicAuthSettings {
         username: "admin".to_string(),
         password_hash: fast_hash(sample_input()),
@@ -70,6 +74,8 @@ fn build_basic_security(dir: &TempDir, cookie_secure: bool, api_key: Option<&str
         metrics_require_auth: false,
         rate_limit_per_minute: 0,
         allowed_ips: None,
+        allowed_origins: Vec::new(),
+        allow_unauthenticated: false,
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::Basic,
             oidc: None,
@@ -337,6 +343,8 @@ async fn refresh_accepts_json_body_and_unconfigured_basic_fails_closed() {
         metrics_require_auth: false,
         rate_limit_per_minute: 0,
         allowed_ips: None,
+        allowed_origins: Vec::new(),
+        allow_unauthenticated: false,
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::Basic,
             oidc: None,
@@ -401,6 +409,8 @@ async fn router_status_handles_oidc_and_debug_redacts_request_bodies() {
         metrics_require_auth: false,
         rate_limit_per_minute: 0,
         allowed_ips: None,
+        allowed_origins: Vec::new(),
+        allow_unauthenticated: false,
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::Oidc,
             oidc: Some(oidc),
