@@ -29,7 +29,7 @@
             "review canary 7f3a: {}",
             "the conversation so far ".repeat(50_000)
         );
-        let child = spawn_background_child(&exe, &task, None, None).expect("spawn");
+        let child = spawn_background_child(&exe, &task, None).expect("spawn");
         let output = child.wait_with_output().await.expect("wait");
         assert!(output.status.success(), "{output:?}");
 
@@ -176,7 +176,7 @@
     fn kanban_env_of(
         kanban: Option<&crate::kanban::KanbanWorkerBinding>,
     ) -> Vec<(String, Option<String>)> {
-        let cmd = background_child_command(std::path::Path::new("hermes"), kanban, None);
+        let cmd = background_child_command(std::path::Path::new("hermes"), kanban);
         let mut envs: Vec<(String, Option<String>)> = cmd
             .as_std()
             .get_envs()

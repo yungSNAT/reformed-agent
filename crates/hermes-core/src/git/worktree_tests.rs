@@ -42,7 +42,7 @@ fn new_repo(repo: &Path) {
 }
 
 #[test]
-fn worktree_git_lists_repo_and_tool_worktree_scopes_root() {
+fn worktree_git_lists_the_repository() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo = tmp.path().join("repo");
     new_repo(&repo);
@@ -55,75 +55,134 @@ fn worktree_git_lists_repo_and_tool_worktree_scopes_root() {
         .expect("worktree list output");
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("worktree "), "{text}");
+    assert!(text.starts_with("worktree "), "{text}");
+}
 
-    assert!(crate::traits::tool_worktree().is_none());
-    let got = crate::traits::with_tool_worktree(repo.clone(), crate::traits::tool_worktree);
-    assert_eq!(got, Some(repo));
-    assert!(crate::traits::tool_worktree().is_none());
+/// A folder `tree` that is the worktree `t` of a repository in `base`, with its
+/// admin folder in `kind`. Both hold only the files git links them with.
+fn linked_tree(base: &Path, kind: &str) -> (PathBuf, PathBuf) {
+    let tree = base.join(format!("{kind}-tree"));
+    let admin = base.join("repo/.git").join(kind).join("t");
+    std::fs::create_dir_all(tree.join("docs")).expect("create tree");
+    std::fs::create_dir_all(&admin).expect("create admin folder");
+    let gitfile = tree.join(".git");
+    std::fs::write(&gitfile, format!("gitdir: {}\n", admin.display())).expect("write gitfile");
+    std::fs::write(admin.join("gitdir"), format!("{}\n", gitfile.display())).expect("write gitdir");
+    (tree, admin)
 }
 
 #[test]
-fn a_folder_of_a_linked_worktree_maps_to_the_main_checkout() {
+fn a_worktree_and_its_admin_folder_must_name_each_other() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let base = canonicalize_clean(tmp.path()).expect("canonical tempdir");
-    let repo = base.join("repo");
-    new_repo(&repo);
-    std::fs::create_dir(repo.join("docs")).expect("create docs");
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "i",
-        ],
-    );
-    let tree = base.join("side");
-    let tree_arg = tree.to_str().expect("utf8 tree path");
-    git(&repo, &["worktree", "add", "-q", "-b", "side", tree_arg]);
-    for folder in ["docs", "only-here"] {
-        std::fs::create_dir(tree.join(folder)).expect("create folder in tree");
-    }
+    let (tree, admin) = linked_tree(&base, "worktrees");
+    assert_eq!(worktree_admin(&tree), Some(admin.clone()));
+    assert_eq!(worktree_admin(&tree.join("docs")), None);
+    std::fs::write(admin.join("gitdir"), "../../../../worktrees-tree/.git\n")
+        .expect("write relative gitdir");
+    assert_eq!(worktree_admin(&tree), Some(admin));
 
-    let (top, admin) = linked_worktree(&tree.join("docs")).expect("linked worktree");
-    assert_eq!(top, tree);
-    assert!(admin.starts_with(repo.join(".git")), "{admin:?}");
-    for (folder, main) in [
-        (tree.clone(), repo.clone()),
-        (tree.join("docs"), repo.join("docs")),
-        (tree.join("only-here"), repo.clone()),
-    ] {
-        assert_eq!(main_checkout_folder(&folder), Some(main), "{folder:?}");
-    }
-    assert_eq!(linked_worktree(&repo), None);
-    assert_eq!(main_checkout_folder(&repo), None);
-    let nested = tree.join("nested");
-    new_repo(&nested);
-    assert_eq!(linked_worktree(&nested), Some((tree.clone(), admin)));
-    assert_eq!(main_checkout_folder(&nested), None);
-
-    // A folder that only claims another repository's worktree is not one.
     let copy = base.join("copy");
     std::fs::create_dir(&copy).expect("create copy");
     std::fs::copy(tree.join(".git"), copy.join(".git")).expect("copy gitfile");
-    assert_eq!(linked_worktree(&copy), None);
+    assert_eq!(worktree_admin(&copy), None);
+    let (submodule, _) = linked_tree(&base, "modules");
+    assert_eq!(worktree_admin(&submodule), None);
+}
+
+#[test]
+fn a_marked_tree_is_shared_unless_it_is_being_removed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = canonicalize_clean(tmp.path()).expect("canonical tempdir");
+    let (tree, admin) = linked_tree(&base, "worktrees");
+    let docs = tree.join("docs");
+    assert!(share_worktree(&docs).expect("unmarked tree").is_none());
+    assert!(share_worktree(&base).expect("no tree").is_none());
+
+    let mark = admin.join(WORKTREE_MARK);
+    std::fs::write(&mark, "hermes/t\n").expect("write marker");
+    let other = std::fs::File::open(&mark).expect("open marker");
+    let first = share_worktree(&docs)
+        .expect("share")
+        .expect("a marked tree");
+    let second = share_worktree(&tree)
+        .expect("share")
+        .expect("a marked tree");
+    drop(first);
+    assert!(other.try_lock().is_err(), "the second process holds it");
+    drop(second);
+
+    other.try_lock().expect("lock as prune does");
+    let err = share_worktree(&docs).expect_err("the tree is going");
+    assert!(err.to_string().contains("being removed"), "{err}");
+    other.unlock().expect("prune ends");
+    std::fs::remove_file(&mark).expect("remove marker");
+    let err = worktree::share(&mark, other).expect_err("the tree went");
+    assert!(err.to_string().contains("being removed"), "{err}");
+}
+
+/// Run in a child of this test binary, whose folder and environment are its own.
+#[test]
+fn a_process_holds_the_trees_it_works_in_until_it_ends() {
+    const MARKS: &str = "WORKTREE_TEST_MARKS";
+    const NAME: &str = "git::worktree_tests::a_process_holds_the_trees_it_works_in_until_it_ends";
+    if let Some(marks) = std::env::var_os(MARKS) {
+        hold_current_worktree().expect("hold both trees");
+        for mark in std::env::split_paths(&marks) {
+            let file = std::fs::File::open(&mark).expect("open marker");
+            assert!(file.try_lock().is_err(), "{mark:?} is not held");
+        }
+        return;
+    }
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let trees = ["one", "two"].map(|name| {
+        let base = tmp.path().join(name);
+        std::fs::create_dir(&base).expect("create base");
+        let base = canonicalize_clean(&base).expect("canonical base");
+        let (tree, admin) = linked_tree(&base, "worktrees");
+        let mark = admin.join(WORKTREE_MARK);
+        std::fs::write(&mark, "hermes/t\n").expect("write marker");
+        (tree, mark)
+    });
+    let mut child = Command::new(std::env::current_exe().expect("test binary"));
+    child
+        .args(["--exact", NAME, "--nocapture"])
+        .env(
+            MARKS,
+            std::env::join_paths(trees.iter().map(|(_, mark)| mark)).expect("join markers"),
+        )
+        .env("TERMINAL_CWD", &trees[0].0)
+        .current_dir(&trees[1].0);
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        let here = std::env::current_dir().expect("current folder");
+        child.env("LLVM_PROFILE_FILE", here.join(profile));
+    }
+    let out = output_within_timeout(&mut child, Duration::from_secs(30)).expect("child test");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{out:?}");
+    for (_, mark) in &trees {
+        let file = std::fs::File::open(mark).expect("open marker");
+        file.try_lock().expect("free once the process has ended");
+    }
 }
 
 /// `worktree add` runs `post-checkout` and `reference-transaction` from the
 /// hooks folder the repository names and checks files out through its smudge
 /// filter, and `branch -d` runs `reference-transaction`, and git 2.54 also
-/// runs the hook that config defines for them; a [`WorktreeGit`]
-/// runs none of them, and git still refuses to remove a dirty tree.
+/// runs the hook that config defines for them, and `worktree remove` cleans a
+/// changed file through the filter that the tree's own config names; a
+/// [`WorktreeGit`] runs none of them, and git still refuses to remove a dirty
+/// tree.
 #[cfg(unix)]
 fn install_worktree_hooks_and_filter(tmp: &Path, repo: &Path, log: &Path) {
-    std::fs::write(repo.join(".gitattributes"), "f.txt filter=x\n").expect("write gitattributes");
-    std::fs::write(repo.join("f.txt"), "data\n").expect("write tracked file");
+    std::fs::write(
+        repo.join(".gitattributes"),
+        "f.txt filter=x\ng.txt filter=own\n",
+    )
+    .expect("write gitattributes");
+    for name in ["f.txt", "g.txt"] {
+        std::fs::write(repo.join(name), "data\n").expect("write tracked file");
+    }
     git(repo, &["add", "-A"]);
     git(
         repo,
@@ -190,14 +249,15 @@ fn a_worktree_git_runs_no_hook_or_filter_and_never_forces() {
     new_repo(&repo);
     let log = tmp.path().join("ran");
     install_worktree_hooks_and_filter(tmp.path(), &repo, &log);
-    let run = |op: WorktreeOp| {
-        let git = workspace_git(&repo, LazyFetchGuard::NoPromisorRemote).expect("workspace git");
+    let run_in = |dir: &Path, op: WorktreeOp| {
+        let git = workspace_git(dir, LazyFetchGuard::NoPromisorRemote).expect("workspace git");
         WorktreeGit::new(git)
             .output(op, Duration::from_secs(30))
             .expect("git output")
             .status
             .success()
     };
+    let run = |op: WorktreeOp| run_in(&repo, op);
     let side = tmp.path().join("side");
     assert!(run(WorktreeOp::Add {
         branch: "side",
@@ -207,11 +267,25 @@ fn a_worktree_git_runs_no_hook_or_filter_and_never_forces() {
         std::fs::read_to_string(side.join("f.txt")).expect("read f.txt"),
         "data\n"
     );
+    git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let filter = tmp.path().join("filter");
+    let filter = filter.to_str().expect("utf8 filter path");
+    git(&side, &["config", "--worktree", "filter.own.clean", filter]);
+    let remove = || {
+        let op = WorktreeOp::Remove {
+            root: &repo,
+            tree: &side,
+        };
+        run_in(&side, op)
+    };
     std::fs::write(side.join("new.txt"), "work").expect("write dirty file");
-    assert!(!run(WorktreeOp::Remove(&side)), "removed a dirty tree");
+    assert!(!remove(), "removed a dirty tree");
     assert!(side.join("new.txt").exists());
     std::fs::remove_file(side.join("new.txt")).expect("remove dirty file");
-    assert!(run(WorktreeOp::Remove(&side)));
+    // The same text in a new file, which git has to read to see it is clean.
+    std::fs::remove_file(side.join("g.txt")).expect("remove tracked file");
+    std::fs::write(side.join("g.txt"), "data\n").expect("rewrite tracked file");
+    assert!(remove());
     assert!(run(WorktreeOp::DeleteBranch("side")));
     assert!(!side.exists());
     let ran = std::fs::read_to_string(&log).unwrap_or_default();

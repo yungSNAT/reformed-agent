@@ -107,12 +107,15 @@ fn assistant_references_missing_evidence_paths_from_base(
         })
 }
 
-/// `base` is where relative evidence paths start.
+fn assistant_references_missing_evidence_paths(assistant_text: &str) -> bool {
+    let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    assistant_references_missing_evidence_paths_from_base(assistant_text, &base)
+}
+
 fn finalizer_claim_requires_evidence_retry(
     messages: &[Message],
     assistant_text: &str,
     retry_count: u32,
-    base: &Path,
 ) -> bool {
     if !claim_verifier_enabled_runtime() {
         return false;
@@ -153,7 +156,7 @@ fn finalizer_claim_requires_evidence_retry(
         if !(has_explicit_path_evidence && has_explicit_command_evidence && has_confidence) {
             return true;
         }
-        if assistant_references_missing_evidence_paths_from_base(assistant_text, base) {
+        if assistant_references_missing_evidence_paths(assistant_text) {
             return true;
         }
         return false;

@@ -51,6 +51,8 @@ mod cli_setup;
 mod cli_skills;
 #[path = "cli_teams_pipeline.rs"]
 mod cli_teams_pipeline;
+#[path = "cli_worktree.rs"]
+mod cli_worktree;
 #[path = "cloud_rule.rs"]
 mod cloud_rule;
 #[path = "desktop_gateway_private.rs"]

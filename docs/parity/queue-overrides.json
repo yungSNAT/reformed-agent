@@ -7282,7 +7282,7 @@
     },
     "b6d107240819": {
       "disposition": "superseded",
-      "notes": "Upstream fixes Python CLI --worktree branching from stale local HEAD. The Rust CLI has no --worktree flag. Its `/worktree new` command branches from the current HEAD and names that base in its report, so there is no remote base resolver to patch.",
+      "notes": "Upstream fixes Python CLI --worktree branching from stale local HEAD. Rust `--worktree` and `/worktree new` branch from the current HEAD by design, and the guides and the report name that base, so there is no remote base resolver to patch.",
       "owner": "rust-runtime"
     },
     "b6d2ac176e27": {

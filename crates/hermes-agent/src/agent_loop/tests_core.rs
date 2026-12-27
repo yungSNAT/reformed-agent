@@ -2026,7 +2026,6 @@ fn test_unknown_personality_name_does_not_add_overlay_block() {
 
 #[test]
 fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
-    let _lock = env_test_lock();
     let home = tempfile::tempdir().expect("tempdir");
     let ws = tempfile::tempdir().expect("workspace");
     let pm_dir = ws.path().join(".hermes").join("project-memory");
@@ -2044,76 +2043,6 @@ fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
     );
     let prompt = agent.build_system_prompt("", &[], "gpt-4o");
     assert!(prompt.contains("Project invariant alpha"));
-
-    let selected = tempfile::tempdir().expect("selected tempdir");
-    let memory = selected.path().join(".hermes/project-memory");
-    std::fs::create_dir_all(&memory).expect("create selected memory dir");
-    std::fs::write(memory.join("MEMORY.md"), "Worktree invariant beta")
-        .expect("write selected memory");
-    let mut config = agent.config.clone();
-    // Desktop chats that allow workspace instructions supply this folder.
-    std::fs::write(selected.path().join("Cargo.toml"), "[workspace]\n").unwrap();
-    config.platform = Some("desktop".into());
-    config.coding_context = "auto".into();
-    config.workspace_dir = Some(selected.path().to_owned());
-    config.code_index_enabled = true;
-    let mut scoped = AgentLoop::new(
-        config,
-        Arc::new(ToolRegistry::new()),
-        Arc::new(DummyProvider),
-    );
-    let index = scoped.reuse_code_index(None).expect("reuse code index");
-    assert_eq!(
-        index.lock().expect("lock code index").workspace_root(),
-        selected.path()
-    );
-    let tools = [ToolSchema::new(
-        "read_file",
-        "Read",
-        JsonSchema::new("object"),
-    )];
-    let prompt = scoped.build_system_prompt("", &tools, "gpt-4o");
-    assert!(prompt.contains("You are a coding agent pairing"));
-    assert!(prompt.contains("Cargo.toml"));
-    assert!(prompt.contains("Worktree invariant beta"));
-    assert!(!prompt.contains("Project invariant alpha"));
-}
-
-#[test]
-fn a_linked_worktree_shows_the_main_checkouts_project_memory() {
-    let _lock = env_test_lock();
-    let home = tempfile::tempdir().expect("tempdir");
-    let repo = home.path().join("repo");
-    let tree = repo.join(".worktrees").join("task");
-    // The files by which git links a worktree to its repository.
-    let admin = repo.join(".git").join("worktrees").join("task");
-    let memory = std::path::Path::new(".hermes").join("project-memory");
-    for folder in [&admin, &repo.join(&memory), &tree.join(&memory)] {
-        std::fs::create_dir_all(folder).expect("create folder");
-    }
-    let dot_git = tree.join(".git");
-    std::fs::write(&dot_git, format!("gitdir: {}\n", admin.display())).expect("write .git");
-    std::fs::write(admin.join("gitdir"), dot_git.to_str().unwrap()).expect("write gitdir");
-    for (folder, note) in [(&repo, "Shared note"), (&tree, "Stray note")] {
-        std::fs::write(folder.join(&memory).join("MEMORY.md"), note).expect("write memory");
-    }
-
-    // A session that entered the tree, then one that started inside it.
-    for (terminal_cwd, workspace_dir) in [(&repo, Some(tree.clone())), (&tree, None)] {
-        let _cwd = EnvVarGuard::set("TERMINAL_CWD", terminal_cwd.to_str().unwrap());
-        let agent = AgentLoop::new(
-            AgentConfig {
-                hermes_home: Some(home.path().to_string_lossy().into_owned()),
-                workspace_dir,
-                ..AgentConfig::default()
-            },
-            Arc::new(ToolRegistry::new()),
-            Arc::new(DummyProvider),
-        );
-        let prompt = agent.build_system_prompt("", &[], "gpt-4o");
-        assert!(prompt.contains("Shared note"), "{terminal_cwd:?}");
-        assert!(!prompt.contains("Stray note"), "{terminal_cwd:?}");
-    }
 }
 
 #[test]
@@ -2517,20 +2446,11 @@ fn streamed_and_plain_runs_both_expand_file_references() {
 /// Runs `messages` through `run` and then `run_stream` and returns the user messages each
 /// sent to the model, in order.
 fn user_messages_sent(messages: Vec<Message>) -> Vec<Vec<String>> {
-    user_messages_sent_from(None, messages)
-}
-
-/// [`user_messages_sent`] for a session in `workspace_dir`.
-fn user_messages_sent_from(
-    workspace_dir: Option<PathBuf>,
-    messages: Vec<Message>,
-) -> Vec<Vec<String>> {
     // Tests run in the crate's folder, which holds this Cargo.toml.
     let _lock = env_test_lock();
     let mut config = AgentConfig {
         skip_memory: true,
         skip_context_files: true,
-        workspace_dir,
         ..AgentConfig::default()
     };
     let _home = isolate_route_learning_home(&mut config);
@@ -2553,25 +2473,6 @@ fn user_messages_sent_from(
                 .collect()
         })
         .collect()
-}
-
-#[test]
-fn file_references_expand_from_the_sessions_workspace() {
-    let workspace = tempfile::tempdir().expect("workspace");
-    std::fs::write(
-        workspace.path().join("Cargo.toml"),
-        "name = \"selected-tree\"\n",
-    )
-    .expect("write workspace manifest");
-    let sent = user_messages_sent_from(
-        Some(workspace.path().to_owned()),
-        vec![Message::user("what is this package? @file:Cargo.toml")],
-    );
-    for (users, run) in sent.iter().zip(["run", "run_stream"]) {
-        let asked = users.last().expect("user message");
-        assert!(asked.contains("name = \"selected-tree\""), "{run}: {asked}");
-        assert!(!asked.contains("name = \"hermes-agent\""), "{run}: {asked}");
-    }
 }
 
 #[test]

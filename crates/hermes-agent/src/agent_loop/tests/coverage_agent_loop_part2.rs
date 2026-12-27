@@ -21,8 +21,7 @@ mod coverage_agent_loop_part2 {
             assert!(!finalizer_claim_requires_evidence_retry(
                 &[Message::user("review src/lib.rs")],
                 "done",
-                0,
-                Path::new(".")
+                0
             ));
         }
         let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
@@ -43,14 +42,12 @@ mod coverage_agent_loop_part2 {
         assert!(!finalizer_claim_requires_evidence_retry(
             &[Message::user("fix src/lib.rs")],
             "still investigating",
-            0,
-            Path::new(".")
+            0
         ));
         assert!(finalizer_claim_requires_evidence_retry(
             &[Message::user("research src/lib.rs")],
             &format!("file={} cmd=rg confidence=high", missing_abs.display()),
-            0,
-            Path::new(".")
+            0
         ));
         assert_eq!(strip_list_prefix("12. numbered item"), "numbered item");
 
@@ -210,27 +207,24 @@ mod coverage_agent_loop_part2 {
             "research and investigate src/lib.rs root cause",
         )];
         assert!(!finalizer_repo_research_plan_requires_retry(
-            &repo_msgs, "   ", 0, Path::new(".")
+            &repo_msgs, "   ", 0
         ));
         assert!(!finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
             "REPO_RESEARCH_PLAN: blocked\nblocker: missing\npath=src/lib.rs",
-            0,
-            Path::new(".")
+            0
         ));
         // < 2 commands triggers retry
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
             "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg",
-            0,
-            Path::new(".")
+            0
         ));
         // >= 2 commands passes command check, fails < 3 workstreams check
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
             "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg\ncommand=git status",
-            0,
-            Path::new(".")
+            0
         ));
         assert!(finalizer_repo_research_plan_requires_retry(
             &repo_msgs,
@@ -238,8 +232,7 @@ mod coverage_agent_loop_part2 {
              workstream=a status=complete file=Cargo.toml cmd=c1\n\
              workstream=b status=complete file=Cargo.toml cmd=c2\n\
              workstream=c status=complete file=Cargo.toml cmd=c3",
-            0,
-            Path::new(".")
+            0
         ));
         // >= 2 commands, >= 3 workstreams, >= 2 unique existing files passes
         let f1 = home.path().join("evidence_a.rs");
@@ -257,8 +250,7 @@ mod coverage_agent_loop_part2 {
                 f2.display(),
                 f1.display()
             ),
-            0,
-            Path::new(".")
+            0
         ));
 
         // tool_budget.rs

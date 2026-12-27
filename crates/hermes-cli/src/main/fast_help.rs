@@ -91,6 +91,7 @@ Options:
   -v, --verbose                    Enable verbose / debug logging
   -C, --config-dir <CONFIG_DIR>    Override the configuration directory path
       --profile <NAME>             Use a Hermes profile home: `default` is the root home, another name its `profiles/<name>` folder (upstream Hermes's profiles; `-p` is `--personality` here)
+  -w, --worktree[=<NAME>]          Start the conversation in a git worktree of its own, new unless `-w=NAME` names an earlier one
   -m, --model <MODEL>              Override the default model (e.g. "openai:gpt-4o")
       --provider <PROVIDER>        Override the provider for this invocation (e.g. "nous", "anthropic")
   -z, --oneshot <ONESHOT>          One-shot prompt mode (non-interactive), aliasing upstream `-z`
@@ -116,6 +117,9 @@ Options:
 
       --profile <NAME>
           Use a Hermes profile home: `default` is the root home, another name its `profiles/<name>` folder (upstream Hermes's profiles; `-p` is `--personality` here)
+
+  -w, --worktree[=<NAME>]
+          Start the conversation in a git worktree of its own, new unless `-w=NAME` names an earlier one
 
   -m, --model <MODEL>
           Override the default model (e.g. "openai:gpt-4o")

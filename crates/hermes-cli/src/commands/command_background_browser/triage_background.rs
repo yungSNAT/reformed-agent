@@ -816,8 +816,7 @@ fn queue_background_job(task: &str) -> Result<QueuedBackgroundJob, AgentError> {
 
 /// Queue a background job. `kanban` names the board and task of a kanban
 /// worker run: the job id becomes the run id, and the status file keeps all 3
-/// so a job recovered after a restart starts bound the same way. A session's
-/// worktree is kept in the same file, as the folder the job runs in.
+/// so a job recovered after a restart starts bound the same way.
 fn queue_background_job_bound(
     task: &str,
     kanban: Option<(&str, &str)>,
@@ -828,19 +827,6 @@ fn queue_background_job_bound(
             "Background task cannot be empty.".to_string(),
         ));
     }
-    let worktree = hermes_core::traits::tool_worktree();
-    let cwd = worktree
-        .as_deref()
-        .map(|root| {
-            root.to_str().ok_or_else(|| {
-                AgentError::Config(format!(
-                    "A background job cannot run in {}, as its path is not UTF-8. \
-                     Leave the worktree with /new first.",
-                    root.display()
-                ))
-            })
-        })
-        .transpose()?;
     let job_id = format!(
         "{}-{}",
         jiff::Timestamp::now().strftime("%Y%m%d%H%M%S"),
@@ -863,9 +849,6 @@ fn queue_background_job_bound(
     });
     if let Some((board, task_id)) = kanban {
         status["kanban"] = serde_json::json!({"board": board, "task": task_id, "run": job_id});
-    }
-    if let Some(cwd) = cwd {
-        status["cwd"] = cwd.into();
     }
     std::fs::write(
         &status_path,
@@ -939,21 +922,6 @@ fn kanban_binding_from_status(
     Ok(Some(binding))
 }
 
-/// The worktree a job's status file records, if any. A job never runs
-/// anywhere else once that folder is gone.
-fn background_job_cwd(
-    status: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Option<&Path>, String> {
-    let Some(cwd) = status.get("cwd") else {
-        return Ok(None);
-    };
-    let folder = cwd.as_str().map(Path::new);
-    folder
-        .filter(|folder| folder.is_absolute() && folder.is_dir())
-        .map(Some)
-        .ok_or_else(|| format!("the job's worktree {cwd} is no longer available"))
-}
-
 /// A kanban worker's child gets its binding and the worker-tree marker; any
 /// other child gets no binding, even when this process is itself a bound
 /// worker, and keeps whatever marker this process inherited.
@@ -982,9 +950,8 @@ fn spawn_background_child(
     exe: &std::path::Path,
     task: &str,
     kanban: Option<&crate::kanban::KanbanWorkerBinding>,
-    cwd: Option<&Path>,
 ) -> std::io::Result<tokio::process::Child> {
-    let mut child = background_child_command(exe, kanban, cwd).spawn()?;
+    let mut child = background_child_command(exe, kanban).spawn()?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let task = task.to_string();
     // Written alongside the wait, so a child that stops reading cannot
@@ -999,7 +966,6 @@ fn spawn_background_child(
 fn background_child_command(
     exe: &std::path::Path,
     kanban: Option<&crate::kanban::KanbanWorkerBinding>,
-    cwd: Option<&Path>,
 ) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("chat")
@@ -1014,17 +980,6 @@ fn background_child_command(
 
     if let Ok(home) = std::env::var("HERMES_HOME") {
         cmd.env("HERMES_HOME", home);
-    }
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd).env("TERMINAL_CWD", cwd);
-        // A relative home would name another folder from there.
-        let home = hermes_config::hermes_home();
-        if let Some(home) = std::path::absolute(&home)
-            .ok()
-            .filter(|_| home.is_relative())
-        {
-            cmd.env("HERMES_HOME", home);
-        }
     }
     apply_kanban_binding_env(&mut cmd, kanban);
     cmd
@@ -1396,9 +1351,9 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
             .to_string();
 
         let child = match std::env::current_exe().and_then(|exe| {
-            let cwd = background_job_cwd(&queued).map_err(std::io::Error::other)?;
-            let kanban = kanban_binding_from_status(&queued).map_err(std::io::Error::other)?;
-            spawn_background_child(&exe, &task, kanban.as_ref(), cwd)
+            kanban_binding_from_status(&queued)
+                .map_err(std::io::Error::other)
+                .and_then(|kanban| spawn_background_child(&exe, &task, kanban.as_ref()))
         }) {
             Ok(child) => child,
             Err(e) => {

@@ -93,7 +93,6 @@ impl App {
             &tool_registry,
             &tool_schemas,
             &interrupt_controller,
-            None,
         ));
 
         let session_id = Uuid::new_v4().to_string();
@@ -133,7 +132,6 @@ impl App {
             messages: Vec::new(),
             ui_messages: Vec::new(),
             session_id,
-            active_worktree: None,
             running: true,
             current_model,
             last_usage: None,

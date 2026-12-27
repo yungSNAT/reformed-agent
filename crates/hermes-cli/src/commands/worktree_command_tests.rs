@@ -69,32 +69,57 @@ fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
 
-fn text(words: &[&str], cwd: &Path, active: Option<&Active>) -> String {
-    match worktree(&args(words), cwd, active).expect("worktree text outcome") {
-        Outcome::Text(text) => text,
-        other => panic!("expected text, got {other:?}"),
+fn text(words: &[&str], cwd: &Path) -> String {
+    worktree(&args(words), cwd, "").expect("worktree text")
+}
+
+struct Tree {
+    path: PathBuf,
+    branch: String,
+}
+
+fn new_tree(cwd: &Path, name: &str) -> Tree {
+    let created = text(&["new", name], cwd);
+    let after = |label: &str| {
+        let found = created.lines().find_map(|line| line.strip_prefix(label));
+        found.unwrap_or_else(|| panic!("no {label:?} in {created}"))
+    };
+    Tree {
+        path: PathBuf::from(after("✓ Worktree created: ")),
+        branch: after("  Branch: ").to_string(),
     }
 }
 
-fn new_tree(root: &Path, name: &str) -> Active {
-    match worktree(&args(&["new", name]), root, None).expect("worktree enter outcome") {
-        Outcome::Enter(mut tree, created) => {
-            assert!(created.contains("✓ Worktree created:"), "{created}");
-            // These fixtures model completed sessions.
-            drop(tree._lease.take().expect("locked ownership marker"));
-            tree
-        }
-        other => panic!("expected a new tree, got {other:?}"),
+fn add_hand_worktrees(root: &Path) -> Vec<PathBuf> {
+    let other = root.join(".worktrees/other");
+    let hand = root.join(".worktrees/hand");
+    for (tree, branch) in [(&other, "feature"), (&hand, "hermes/hand")] {
+        let path = tree.to_str().expect("utf8 tree path");
+        run_git(root, &["worktree", "add", "-q", "-b", branch, path]);
     }
+    std::fs::create_dir(root.join(".worktrees/stray")).expect("mkdir stray");
+    std::fs::write(root.join(".worktrees/file"), "").expect("write stray file");
+    vec![other, hand]
+}
+
+/// The marker of the tree `name`, open but not locked.
+fn marker(root: &Path, name: &str) -> std::fs::File {
+    let admin = root.join(".git/worktrees").join(name);
+    std::fs::File::open(admin.join(WORKTREE_MARK)).expect("open marker")
+}
+
+/// The same folder in the form the tests compare.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().expect("canonical path")
 }
 
 #[test]
 fn outside_a_repository_each_subcommand_says_so() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    assert!(text(&[], tmp.path(), None).contains("(not inside a git repository)"));
-    assert!(text(&["new"], tmp.path(), None).contains("requires being inside a git repository"));
+    assert!(text(&[], tmp.path()).contains(NOT_IN_REPO));
+    assert!(text(&["new"], tmp.path()).contains("requires being inside a git repository"));
     for sub in ["list", "prune"] {
-        assert_eq!(text(&[sub], tmp.path(), None), NOT_IN_REPO);
+        assert_eq!(text(&[sub], tmp.path()), NOT_IN_REPO);
     }
 }
 
@@ -102,31 +127,54 @@ fn outside_a_repository_each_subcommand_says_so() {
 fn a_repository_whose_config_names_a_user_gets_no_git() {
     let (_tmp, root) = repo();
     run_git(&root, &["config", "core.excludesFile", "~r2058-croft/x"]);
-    let err = worktree(&args(&["list"]), &root, None).expect_err("refuse user config");
+    let err = worktree(&args(&["list"]), &root, "").expect_err("refuse user config");
     assert!(err.contains("could not be run safely"), "{err}");
 }
 
 #[test]
-fn status_shows_the_active_tree_and_unknown_subcommands_show_usage() {
+fn status_names_the_tree_only_inside_one_made_here() {
     let (_tmp, root) = repo();
-    let none = text(&["status"], &root, None);
-    assert!(none.contains("No active worktree") && none.contains("/worktree new [name]:"));
-    assert!(!none.contains('—'), "{none}");
-    let tree = Active {
-        path: root.join("t"),
-        branch: "hermes/t".into(),
-        _lease: None,
-    };
-    let shown = text(&["SHOW"], &root, Some(&tree));
-    assert!(shown.contains("Active worktree:") && shown.contains("Branch: hermes/t"));
-    let unknown = text(&["frob"], &root, None);
+    let none = text(&["status"], &root);
+    assert!(none.contains("not in a worktree made by"), "{none}");
+    assert!(none.contains("/worktree new [name]:"), "{none}");
+    let tree = new_tree(&root, "t");
+    let shown = text(&["SHOW"], &tree.path);
+    assert!(shown.contains("works in the worktree"), "{shown}");
+    assert!(shown.contains("Made on branch: hermes/t\n"), "{shown}");
+    add_hand_worktrees(&root);
+    assert_eq!(text(&[], &root.join(".worktrees/hand")), none);
+    let unknown = text(&["frob"], &root);
     assert!(unknown.contains("Unknown /worktree subcommand: frob") && unknown.contains(USAGE));
+}
+
+#[test]
+fn new_prints_the_command_that_continues_the_conversation_there() {
+    use clap::Parser;
+    let (_tmp, root) = repo();
+    let cli = |words: &[&str]| Cli::try_parse_from(words).ok();
+    let options = continue_options(cli(&["reformed", "--profile", "work"]), Some("s-1"));
+    let created = worktree(&args(&["add", "fix", "login"]), &root, &options).expect("create");
+    let command = "reformed --worktree=fix-login --profile work resume s-1";
+    assert!(created.ends_with(&format!("\n    {command}")), "{created}");
+    let words: Vec<_> = command.split(' ').collect();
+    let parsed = cli(&words).expect("a command the program accepts");
+    assert_eq!(parsed.worktree.as_deref(), Some("fix-login"));
+    assert_eq!(parsed.profile.as_deref(), Some("work"));
+    assert!(matches!(
+        parsed.effective_command(),
+        crate::cli::CliCommand::Resume(_)
+    ));
+    assert_eq!(
+        continue_options(cli(&["reformed", "--config-dir", "a b"]), None),
+        " --config-dir \"a b\""
+    );
+    assert_eq!(continue_options(None, None), "");
 }
 
 #[test]
 fn list_shows_the_repository() {
     let (_tmp, root) = repo();
-    let out = text(&["ls"], &root, None);
+    let out = text(&["ls"], &root);
     assert!(out.starts_with("  ") && out.contains("[main]"), "{out}");
 }
 
@@ -135,7 +183,7 @@ fn new_creates_a_named_tree_on_a_hermes_branch_and_ignores_the_folder() {
     let (_tmp, root) = repo();
     std::fs::write(root.join(".gitignore"), "target").expect("write gitignore");
     let tree = new_tree(&root, "fix login");
-    assert_eq!(tree.path, root.join(".worktrees").join("fix-login"));
+    assert_eq!(real(&tree.path), real(&root.join(".worktrees/fix-login")));
     assert_eq!(tree.branch, "hermes/fix-login");
     assert_eq!(
         std::fs::read_to_string(tree.path.join("a.txt")).expect("read worktree a.txt"),
@@ -159,17 +207,17 @@ fn new_creates_a_named_tree_on_a_hermes_branch_and_ignores_the_folder() {
     );
     // Creating a second tree from inside the first must stay under `<repo>/.worktrees`.
     let second = new_tree(&tree.path, "second");
-    assert_eq!(second.path, root.join(".worktrees").join("second"));
+    assert_eq!(real(&second.path), real(&root.join(".worktrees/second")));
     assert!(!tree.path.join(".worktrees").exists());
     assert!(!tree.path.join(".gitignore").exists());
     let ignore = std::fs::read_to_string(root.join(".gitignore")).expect("read gitignore");
     assert_eq!(ignore.matches(".worktrees/").count(), 1);
-    let listed = text(&["list"], &tree.path, Some(&tree));
+    let listed = text(&["list"], &tree.path);
     assert!(
         listed.contains("fix-login") && listed.contains("second"),
         "{listed}"
     );
-    let pruned = text(&["prune", "--dry-run"], &tree.path, Some(&tree));
+    let pruned = text(&["prune", "--dry-run"], &tree.path);
     assert!(pruned.contains("would remove second"), "{pruned}");
 }
 
@@ -245,7 +293,7 @@ fn names_are_cleaned_so_they_stay_in_the_worktree_folder() {
 
     let (_tmp, root) = repo();
     let tree = new_tree(&root, "../../outside");
-    assert_eq!(tree.path, root.join(".worktrees").join("outside"));
+    assert_eq!(real(&tree.path), real(&root.join(".worktrees/outside")));
     assert!(!root.parent().expect("parent").join("outside").exists());
 }
 
@@ -253,7 +301,7 @@ fn names_are_cleaned_so_they_stay_in_the_worktree_folder() {
 fn a_taken_name_or_branch_or_bad_ref_is_refused_and_leaves_nothing() {
     let (_tmp, root) = repo();
     new_tree(&root, "dup");
-    let err = worktree(&args(&["new", "dup"]), &root, None).expect_err("duplicate worktree");
+    let err = worktree(&args(&["new", "dup"]), &root, "").expect_err("duplicate worktree");
     assert!(err.contains("Worktree already exists"), "{err}");
 
     run_git(&root, &["branch", "hermes/taken"]);
@@ -347,169 +395,97 @@ fn a_gitignore_with_another_hard_link_or_that_is_no_file_is_left_alone() {
     assert!(root.join(".gitignore").is_dir());
 }
 
+/// A configuration whose includes can change names other filters once git has
+/// made the tree, or whilst it removes one.
 #[test]
-fn an_inactive_malformed_config_is_not_copied_into_a_worktree() {
-    let (_tmp, root) = repo();
-    std::fs::write(root.join(".git/config.worktree"), "[broken\n").expect("write bad config");
-    let err = create(&root, "refused").expect_err("cannot copy malformed config");
-    assert!(
-        err.contains("Cannot read the repository's worktree config"),
-        "{err}"
-    );
-    assert!(!root.join(".worktrees/refused").exists());
-}
-
-#[test]
-fn worktree_config_checks_relative_non_utf8_and_corrupt_files() {
+fn a_repository_config_that_can_change_is_refused() {
     let (tmp, root) = repo();
-    run_git(&root, &["config", "extensions.worktreeConfig", "true"]);
-    let absolute = tmp.path().join("abs.cfg");
-    std::fs::write(&absolute, "").expect("write abs.cfg");
-    let cfg = root.join(".git/config.worktree");
-    std::fs::write(&cfg, "").expect("write empty config.worktree");
-    copied_config_is_safe(&root).expect("empty config.worktree is safe");
-    let abs = absolute.to_str().expect("utf8 absolute path");
-    run_git(&root, &["config", "--worktree", "include.path", abs]);
-    new_tree(&root, "fine");
-    run_git(
-        &root,
-        &[
-            "config",
-            "--worktree",
-            "--add",
-            "includeIf.onbranch:x.path",
-            "rel.cfg",
-        ],
-    );
-    let err = create(&root, "refused").expect_err("refuse relative include");
-    assert!(err.contains("relative path"), "{err}");
-    assert!(!root.join(".worktrees/refused").exists());
-
-    std::fs::write(&cfg, "[broken\n").expect("write corrupt config.worktree");
-    let err = copied_config_is_safe(&root).expect_err("corrupt config fails closed");
-    assert!(
-        err.contains("configuration could not be read") || err.contains("Cannot read"),
-        "{err}"
-    );
-
-    assert!(has_relative_include(
-        b"includeif.onbranch:\xff.path\nrel.cfg\0"
-    ));
-    assert!(has_relative_include(b"include.path\n\xff\0"));
-    assert!(has_relative_include(b"include.path\0"));
-    assert!(!has_relative_include(b"nodot\nval\0"));
-    assert!(!has_relative_include(
-        format!("include.path\n{abs}\0other.key\nval\0").as_bytes()
-    ));
-    assert!(mark_note(None).is_empty());
-    assert!(mark_note(Some("disk full")).contains("Could not mark"));
-}
-
-struct PruneFixture {
-    _tmp: tempfile::TempDir,
-    root: PathBuf,
-    clean: Active,
-    active: Active,
-    kept_paths: Vec<PathBuf>,
-}
-
-fn add_hand_worktrees(root: &Path) -> Vec<PathBuf> {
-    let other = root.join(".worktrees/other");
-    let hand = root.join(".worktrees/hand");
-    for (tree, branch) in [(&other, "feature"), (&hand, "hermes/hand")] {
-        let path = tree.to_str().expect("utf8 tree path");
-        run_git(root, &["worktree", "add", "-q", "-b", branch, path]);
-    }
-    std::fs::create_dir(root.join(".worktrees/stray")).expect("mkdir stray");
-    std::fs::write(root.join(".worktrees/file"), "").expect("write stray file");
-    vec![other, hand]
-}
-
-fn setup_prune_fixture() -> PruneFixture {
-    let (_tmp, root) = repo();
-    assert!(text(&["prune"], &root, None).contains("Nothing to reclaim:"));
-    let clean = new_tree(&root, "clean");
-    let dirty = new_tree(&root, "dirty");
-    std::fs::write(dirty.path.join("new.txt"), "work").expect("write dirty");
-    let edited = new_tree(&root, "edited");
-    std::fs::write(edited.path.join("a.txt"), "changed").expect("write edited");
-    let ahead = new_tree(&root, "ahead");
-    run_git(
-        &ahead.path,
-        &["commit", "-q", "--allow-empty", "-m", "work"],
-    );
-    let active = new_tree(&root, "active");
-    let locked = new_tree(&root, "locked");
-    let locked_arg = locked.path.to_str().expect("utf8 locked path");
-    run_git(&root, &["worktree", "lock", locked_arg]);
-    let switched = new_tree(&root, "switched");
-    run_git(&switched.path, &["checkout", "-q", "-b", "elsewhere"]);
-    let mut kept_paths = vec![
-        dirty.path,
-        edited.path,
-        ahead.path,
-        locked.path,
-        switched.path,
-    ];
-    kept_paths.extend(add_hand_worktrees(&root));
-    PruneFixture {
-        _tmp,
-        root,
-        clean,
-        active,
-        kept_paths,
-    }
-}
-
-#[test]
-fn prune_removes_only_clean_merged_trees_it_made_and_their_branches() {
-    let f = setup_prune_fixture();
-    for words in [
-        &["prune", "--dryrun"][..],
-        &["clean", "one"],
-        &["gc", "-n", "extra"],
-    ] {
-        assert_eq!(text(words, &f.root, Some(&f.active)), USAGE);
-    }
-    let planned = text(&["prune", "--dry-run"], &f.root, Some(&f.active));
-    assert!(
-        planned.contains("would remove clean (clean and merged)"),
-        "{planned}"
-    );
-    assert!(planned.contains("1 action(s) planned.") && f.clean.path.exists());
-    assert_eq!(text(&["gc", "-n"], &f.root, Some(&f.active)), planned);
-
-    let done = text(&["clean"], &f.root, Some(&f.active));
-    assert!(
-        done.contains("removed clean and branch hermes/clean"),
-        "{done}"
-    );
-    assert!(done.contains("1 action(s) done."), "{done}");
-    for (name, reason) in [
-        ("dirty", "uncommitted, untracked or ignored files"),
-        ("edited", "uncommitted, untracked or ignored files"),
-        ("ahead", "commits not on main"),
-        ("locked", "locked"),
-        ("switched", "not on the branch /worktree new made"),
-        ("other", "not made by /worktree new"),
-        ("hand", "not made by /worktree new"),
-        ("stray", "not a registered worktree"),
-    ] {
+    let include = tmp.path().join("extra.cfg");
+    std::fs::write(&include, "").expect("write included file");
+    let include = include.to_str().expect("utf8 include path");
+    let tree = new_tree(&root, "earlier");
+    let refused = |key: &str| {
+        let err = create(&root, "refused").expect_err("refuse an include");
+        assert!(err.contains(&format!("sets {key},")), "{err}");
+        assert!(!root.join(".worktrees/refused").exists());
+        let kept = text(&["prune"], &root);
         assert!(
-            done.contains(&format!("    {name}: {reason}\n"))
-                || done.ends_with(&format!("    {name}: {reason}")),
-            "{name}: {done}"
+            kept.contains(&format!(
+                "earlier: ✗ Refused: the repository's configuration sets {key},"
+            )),
+            "{kept}"
+        );
+        assert!(tree.path.join("a.txt").exists());
+    };
+
+    run_git(&root, &["config", "include.path", include]);
+    new_tree(&root, "plain-include");
+    let key = "includeif.onbranch:x.path";
+    run_git(&root, &["config", key, include]);
+    refused(key);
+    run_git(&root, &["config", "--unset", key]);
+
+    run_git(&root, &["config", "extensions.worktreeConfig", "true"]);
+    let per_tree = |key: &str, unset: bool| {
+        for dir in [&root, &tree.path] {
+            let value = if unset {
+                ["--unset", key]
+            } else {
+                [key, include]
+            };
+            run_git(dir, &[&["config", "--worktree"][..], &value].concat());
+        }
+    };
+    for key in ["include.path", key] {
+        per_tree(key, false);
+        refused(key);
+        per_tree(key, true);
+    }
+    new_tree(&root, "refused");
+
+    std::fs::write(root.join(".git/config.worktree"), "[broken\n").expect("break config");
+    let err = create(&root, "broken").expect_err("a config git cannot read");
+    assert!(err.contains("could not be run safely"), "{err}");
+}
+
+/// Git lists the git folder as the main worktree for both kinds of repository.
+#[test]
+fn a_repository_with_its_git_folder_elsewhere_keeps_trees_in_its_own_folder() {
+    let (tmp, module) = repo();
+    let outer = tmp.path().join("outer");
+    let apart = tmp.path().join("apart");
+    for dir in [&outer, &apart] {
+        std::fs::create_dir(dir).expect("create repository folder");
+    }
+    run_git(&outer, &["init", "-q", "-b", "main"]);
+    let url = module.to_str().expect("utf8 module path");
+    let allow = "protocol.file.allow=always";
+    run_git(&outer, &["-c", allow, "submodule", "add", "-q", url, "sub"]);
+    let git_dir = tmp.path().join("apart-git");
+    let git_dir = git_dir.to_str().expect("utf8 git folder");
+    run_git(&apart, &["init", "-q", "--separate-git-dir", git_dir]);
+    run_git(&apart, &["commit", "-q", "--allow-empty", "-m", "i"]);
+    for root in [outer.join("sub"), apart] {
+        let tree = new_tree(&root, "here");
+        assert_eq!(real(&tree.path), real(&root.join(".worktrees/here")));
+        assert_eq!(
+            repo_root(&root).unwrap().map(|root| real(&root)),
+            Some(real(&root))
         );
     }
-    assert!(!done.contains("active") && !f.clean.path.exists(), "{done}");
-    for kept in f.kept_paths.iter().chain(std::iter::once(&f.active.path)) {
-        assert!(kept.join("a.txt").exists(), "{kept:?}");
-    }
-    let left = branches(&f.root);
-    assert!(!left.contains("hermes/clean"), "{left}");
-    for branch in ["feature", "hermes/hand", "hermes/switched", "elsewhere"] {
-        assert!(left.lines().any(|line| line == branch), "{branch}: {left}");
-    }
+}
+
+#[test]
+fn a_tree_that_cannot_be_marked_is_reported() {
+    let (_tmp, root) = repo();
+    assert!(mark(&root, "main").unwrap_err().contains("was not found"));
+    let tree = new_tree(&root, "once");
+    assert!(
+        mark(&tree.path, "main").is_err(),
+        "a marker is never replaced"
+    );
+    assert!(mark_note(None).is_empty());
+    assert!(mark_note(Some("disk full".into())).contains("will keep it: disk full"));
 }
 
 /// Git stopped part way through deleting a tree leaves files missing, so a removal gets as long
@@ -518,12 +494,15 @@ fn prune_removes_only_clean_merged_trees_it_made_and_their_branches() {
 fn removing_a_tree_may_take_as_long_as_making_it() {
     let path = Path::new("tree");
     let add = time_limit(WorktreeOp::Add { branch: "b", path });
-    assert_eq!(time_limit(WorktreeOp::Remove(path)), add);
+    assert_eq!(
+        time_limit(WorktreeOp::Remove {
+            root: path,
+            tree: path
+        }),
+        add
+    );
     assert!(add > time_limit(WorktreeOp::List { porcelain: true }));
 }
 
 #[path = "worktree_command_prune_tests.rs"]
 mod prune_tests;
-
-#[path = "worktree_command_session_tests.rs"]
-mod session_tests;

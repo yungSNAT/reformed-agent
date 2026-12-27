@@ -3,6 +3,106 @@
 
 use super::*;
 
+struct PruneFixture {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    clean: Tree,
+    active: (Tree, std::fs::File),
+    kept_paths: Vec<PathBuf>,
+}
+
+fn setup_prune_fixture() -> PruneFixture {
+    let (_tmp, root) = repo();
+    assert!(text(&["prune"], &root).contains("Nothing to reclaim:"));
+    let clean = new_tree(&root, "clean");
+    let dirty = new_tree(&root, "dirty");
+    std::fs::write(dirty.path.join("new.txt"), "work").expect("write dirty");
+    let edited = new_tree(&root, "edited");
+    std::fs::write(edited.path.join("a.txt"), "changed").expect("write edited");
+    let ahead = new_tree(&root, "ahead");
+    run_git(
+        &ahead.path,
+        &["commit", "-q", "--allow-empty", "-m", "work"],
+    );
+    let active = new_tree(&root, "active");
+    let in_use = marker(&root, "active");
+    in_use
+        .lock_shared()
+        .expect("hold the tree as a process does");
+    let locked = new_tree(&root, "locked");
+    let locked_arg = locked.path.to_str().expect("utf8 locked path");
+    run_git(&root, &["worktree", "lock", locked_arg]);
+    let switched = new_tree(&root, "switched");
+    run_git(&switched.path, &["checkout", "-q", "-b", "elsewhere"]);
+    let mut kept_paths = vec![
+        dirty.path,
+        edited.path,
+        ahead.path,
+        locked.path,
+        switched.path,
+    ];
+    kept_paths.extend(add_hand_worktrees(&root));
+    PruneFixture {
+        _tmp,
+        root,
+        clean,
+        active: (active, in_use),
+        kept_paths,
+    }
+}
+
+#[test]
+fn prune_removes_only_clean_merged_trees_it_made_and_their_branches() {
+    let f = setup_prune_fixture();
+    for words in [
+        &["prune", "--dryrun"][..],
+        &["clean", "one"],
+        &["gc", "-n", "extra"],
+    ] {
+        assert_eq!(text(words, &f.root), USAGE);
+    }
+    let planned = text(&["prune", "--dry-run"], &f.root);
+    assert!(
+        planned.contains("would remove clean (clean and merged)"),
+        "{planned}"
+    );
+    assert!(planned.contains("1 action(s) planned.") && f.clean.path.exists());
+    assert_eq!(text(&["gc", "-n"], &f.root), planned);
+
+    let done = text(&["clean"], &f.root);
+    assert!(
+        done.contains("removed clean and branch hermes/clean"),
+        "{done}"
+    );
+    assert!(done.contains("1 action(s) done."), "{done}");
+    for (name, reason) in [
+        ("active", "in use or cannot lock ownership marker"),
+        ("dirty", "uncommitted, untracked or ignored files"),
+        ("edited", "uncommitted, untracked or ignored files"),
+        ("ahead", "commits not on main"),
+        ("locked", "locked"),
+        ("switched", "not on the branch /worktree new made"),
+        ("other", "not made by /worktree new"),
+        ("hand", "not made by /worktree new"),
+        ("stray", "not a registered worktree"),
+    ] {
+        assert!(
+            done.contains(&format!("    {name}: {reason}\n"))
+                || done.ends_with(&format!("    {name}: {reason}")),
+            "{name}: {done}"
+        );
+    }
+    assert!(!done.contains("file:") && !f.clean.path.exists(), "{done}");
+    for kept in f.kept_paths.iter().chain(std::iter::once(&f.active.0.path)) {
+        assert!(kept.join("a.txt").exists(), "{kept:?}");
+    }
+    let left = branches(&f.root);
+    assert!(!left.contains("hermes/clean"), "{left}");
+    for branch in ["feature", "hermes/hand", "hermes/switched", "elsewhere"] {
+        assert!(left.lines().any(|line| line == branch), "{branch}: {left}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_swapped_in_after_open_cannot_receive_the_ignore_rule() {
@@ -25,7 +125,7 @@ fn prune_preserves_a_clean_unfinished_merge() {
     run_git(&tree.path, &["merge", "--no-ff", "--no-commit", "main"]);
     assert_eq!(run_git(&tree.path, &["status", "--porcelain"]), "");
     for args in [&["prune", "--dry-run"][..], &["prune"]] {
-        let result = text(args, &root, None);
+        let result = text(args, &root);
         assert!(result.contains("Git operation in progress"), "{result}");
         assert_eq!(
             run_git(&tree.path, &["rev-parse", "MERGE_HEAD"]),
@@ -43,7 +143,7 @@ fn prune_preserves_edits_hidden_by_index_flags() {
         let file = tree.path.join("a.txt");
         std::fs::write(&file, "edited").expect("write hidden edit");
         assert_eq!(run_git(&tree.path, &["status", "--porcelain"]), "");
-        let result = text(&["prune"], &root, None);
+        let result = text(&["prune"], &root);
         assert!(
             result.contains("cannot verify all tracked files"),
             "{result}"
@@ -82,7 +182,7 @@ fn prune_keeps_a_tree_with_ignored_or_hidden_untracked_files() {
     run_git(&root, &["config", "status.showUntrackedFiles", "no"]);
     std::fs::write(hidden.path.join("notes.txt"), "work").expect("write hidden file");
 
-    let done = text(&["prune"], &root, None);
+    let done = text(&["prune"], &root);
 
     assert!(done.contains("Nothing to reclaim:"), "{done}");
     assert!(!done.contains('—'), "{done}");
@@ -103,14 +203,14 @@ fn prune_never_follows_a_linked_worktrees_folder_or_tree() {
     run_git(&root, &["worktree", "move", from, to]);
     std::os::unix::fs::symlink(&moved, &victim.path).expect("symlink victim");
 
-    let done = text(&["prune"], &root, None);
+    let done = text(&["prune"], &root);
     assert!(done.contains("victim: a link, not a folder"), "{done}");
     assert!(moved.join("a.txt").exists());
 
     std::fs::remove_file(&victim.path).expect("remove victim symlink");
     std::fs::remove_dir(root.join(".worktrees")).expect("remove .worktrees");
     std::os::unix::fs::symlink(&outside, root.join(".worktrees")).expect("symlink .worktrees");
-    let err = worktree(&args(&["prune"]), &root, None).expect_err("refuse symlinked .worktrees");
+    let err = worktree(&args(&["prune"]), &root, "").expect_err("refuse symlinked .worktrees");
     assert!(err.contains("is not a folder in the repository"), "{err}");
     assert!(moved.join("a.txt").exists());
     assert!(branches(&root).contains("hermes/victim"));
@@ -142,7 +242,7 @@ fn prune_keeps_a_branch_git_calls_unmerged_and_every_tree_without_a_trunk() {
     run_git(&root, &["checkout", "-q", "dev"]);
     let tree = new_tree(&root, "x");
     run_git(&tree.path, &["reset", "-q", "--hard", "main"]);
-    let done = text(&["prune"], &root, None);
+    let done = text(&["prune"], &root);
     assert!(
         done.contains("removed x (branch hermes/x kept: not fully merged)"),
         "{done}"
@@ -151,74 +251,58 @@ fn prune_keeps_a_branch_git_calls_unmerged_and_every_tree_without_a_trunk() {
     let (_tmp, root) = repo();
     run_git(&root, &["branch", "-m", "main", "dev"]);
     new_tree(&root, "y");
-    let done = text(&["prune"], &root, None);
+    let done = text(&["prune"], &root);
     assert!(done.contains("y: no trunk to compare with"), "{done}");
 }
 
 #[test]
-fn prune_helpers_refuse_missing_admin_uncontained_and_dirty_removals() {
-    let (tmp, root) = repo();
-    let missing_admin = worktree_command_prune::not_made_here(&[], &root, Some("main"));
-    assert_eq!(missing_admin, Some("not made by /worktree new"));
-
-    let outside = tmp.path().join("outside");
-    std::fs::create_dir(&outside).expect("mkdir outside");
-    assert!(!contained(&root, &outside), "no worktree directory yet");
-    let dirty = new_tree(&root, "dirty");
-    let uncontained = worktree_command_prune::remove(&root, &outside, "outside", "main");
-    assert_eq!(
-        uncontained.expect_err("uncontained kept"),
-        "no longer a folder in .worktrees"
-    );
-
-    std::fs::write(dirty.path.join("keep.txt"), "data").expect("write dirty file");
-    let failed = worktree_command_prune::remove(&root, &dirty.path, "dirty", &dirty.branch);
-    assert!(failed
-        .expect_err("dirty kept")
-        .contains("uncommitted, untracked or ignored files"));
-    assert!(dirty.path.join("keep.txt").exists());
-
-    let locked = new_tree(&root, "busy");
-    run_git(&root, &["worktree", "lock", locked.path.to_str().unwrap()]);
-    let failed = worktree_command_prune::remove(&root, &locked.path, "busy", &locked.branch);
-    assert_eq!(failed.unwrap_err(), "failed to remove worktree");
-    assert!(locked.path.join("a.txt").exists());
-}
-
-#[test]
-fn prune_rechecks_ignored_files_immediately_before_removal() {
+fn prune_reports_a_tree_git_does_not_remove() {
     let (_tmp, root) = repo();
-    let tree = new_tree(&root, "late");
-    let planned = text(&["prune", "-n"], &root, None);
-    assert!(planned.contains("would remove late"), "{planned}");
-    std::fs::write(root.join(".git/info/exclude"), "*.local\n").expect("ignore");
-    let file = tree.path.join("keep.local");
-    std::fs::write(&file, "notes").expect("late file");
-    let result = worktree_command_prune::remove(&root, &tree.path, "late", &tree.branch)
-        .expect_err("preserve ignored file");
+    let tree = new_tree(&root, "kept");
+    // Git does not remove a worktree that has submodules.
+    std::fs::create_dir(root.join(".git/worktrees/kept/modules")).expect("create modules");
+    let report = text(&["prune"], &root);
     assert!(
-        result.contains("uncommitted, untracked or ignored files"),
-        "{result}"
-    );
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "notes");
-    assert!(branches(&root).contains("hermes/late"));
-}
-
-#[test]
-fn a_session_clone_keeps_the_tree_in_use_until_it_too_closes() {
-    let (_tmp, root) = repo();
-    let (active, _) = create(&root, "live").unwrap();
-    let peer = active.clone();
-    drop(active);
-    let report = text(&["prune"], &root, None);
-    assert!(report.contains("live: in use"), "{report}");
-    assert!(peer.path.join("a.txt").exists());
-    drop(peer);
-    let report = text(&["prune"], &root, None);
-    assert!(
-        report.contains("removed live and branch hermes/live"),
+        report.contains("kept: failed to remove worktree"),
         "{report}"
     );
+    assert!(tree.path.join("a.txt").exists());
+}
+
+/// A process that starts in a tree waits for the lock, so prune must hold it
+/// until git has finished, not only whilst it looks.
+#[test]
+fn a_claim_keeps_every_other_process_out_until_it_is_dropped() {
+    let (_tmp, root) = repo();
+    let tree = new_tree(&root, "claimed");
+    let other = marker(&root, "claimed");
+    let held = claim(&root, &tree.path).expect("an unused tree");
+    assert!(other.try_lock_shared().is_err());
+    assert!(claim(&root, &tree.path).is_err());
+    drop(held);
+    other.try_lock_shared().expect("free again");
+    let outside = root.with_file_name("outside");
+    std::fs::create_dir(&outside).expect("mkdir outside");
+    let refused = claim(&root, &outside).err();
+    assert_eq!(refused.as_deref(), Some("a link, not a folder"));
+}
+
+#[test]
+fn prune_keeps_files_in_a_submodule_folder_that_is_not_initialised() {
+    let (_tmp, root) = repo();
+    let head = run_git(&root, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{head},sub");
+    run_git(&root, &["update-index", "--add", "--cacheinfo", &entry]);
+    run_git(&root, &["commit", "-q", "-m", "submodule"]);
+    let tree = new_tree(&root, "sub");
+    let file = tree.path.join("sub/notes.txt");
+    std::fs::write(&file, "work").expect("write in the submodule folder");
+    let report = text(&["prune"], &root);
+    assert!(
+        report.contains("sub: uncommitted, untracked or ignored files"),
+        "{report}"
+    );
+    assert!(file.exists());
 }
 
 #[test]
@@ -230,32 +314,6 @@ fn only_missing_directories_count_as_empty() {
         err.contains("Cannot list") && err.contains("a.txt"),
         "{err}"
     );
-    // Git may prune a stale admin directory unless its worktree is locked.
-    let tree = new_tree(&root, "gone");
-    run_git(&root, &["worktree", "lock", tree.path.to_str().unwrap()]);
-    let admin = root.join(".git/worktrees/gone");
-    std::fs::write(admin.join("gitdir"), "missing/.git\n").unwrap();
-    assert!(admin_dirs(&root).unwrap().is_empty());
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("missing", admin.join("missing")).unwrap();
-        let error = admin_dirs(&root).unwrap_err();
-        assert!(error.contains("Cannot resolve"), "{error}");
-    }
-}
-
-#[test]
-fn prune_reports_unreadable_admin_records() {
-    let (_tmp, root) = repo();
-    new_tree(&root, "bad");
-    let gitdir = root.join(".git/worktrees/bad/gitdir");
-    std::fs::write(&gitdir, [0xff]).expect("invalid record");
-    let err = admin_dirs(&root).expect_err("invalid admin");
-    assert!(err.contains("gitdir"), "{err}");
-    std::fs::remove_file(gitdir).unwrap();
-    let err = worktree(&args(&["prune"]), &root, None).expect_err("missing admin");
-    assert!(err.contains("gitdir"), "{err}");
-    assert!(root.join(".worktrees/bad/a.txt").exists());
 }
 
 #[cfg(unix)]
@@ -269,7 +327,7 @@ fn prune_reports_unreadable_tree_between_successes() {
     let path = bad.path.join(OsStr::from_bytes(b"bad\xff"));
     std::fs::write(&path, "saved").expect("write file");
     run_git(&bad.path, &["add", "-A"]);
-    let result = text(&["prune"], &root, None);
+    let result = text(&["prune"], &root);
     for want in [
         "removed first",
         "middle: Git output is not UTF-8.",
@@ -297,217 +355,52 @@ fn git_bash_paths_become_drive_paths_on_windows_only() {
     assert_eq!(git_bash_path("/c/x", false), PathBuf::from("/c/x"));
 }
 
-pub(super) async fn fixture_app(tmp: &Path) -> App {
+#[tokio::test]
+async fn new_saves_the_conversation_and_a_non_local_terminal_is_refused() {
     use clap::Parser;
-    let cfg = tmp.join("config");
-    tokio::fs::create_dir_all(&cfg)
-        .await
-        .expect("create config dir");
-    let cli = crate::cli::Cli::try_parse_from([
-        "hermes",
-        "-C",
-        &cfg.display().to_string(),
-        "--ignore-user-config",
-        "--ignore-rules",
-    ])
-    .expect("parse cli");
-    let mut app = App::new(cli).await.expect("create app");
+    let _lock = test_env_lock::lock_async().await;
+    let _env = test_env_lock::EnvGuard::capture(&["TERMINAL_ENV", "TERMINAL_BACKEND"]);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().display().to_string();
+    let flags = ["--ignore-user-config", "--ignore-rules"];
+    let cli = Cli::try_parse_from([&["hermes", "-C", &home][..], &flags].concat());
+    let mut app = App::new(cli.expect("parse cli")).await.expect("create app");
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     app.set_stream_handle(Some(tx.into()));
-    app
-}
 
-#[tokio::test]
-async fn non_local_terminal_and_failed_enter_preserve_selection() {
-    let _lock = test_env_lock::lock_async().await;
-    let (tmp, root) = repo();
-    let mut app = fixture_app(tmp.path()).await;
-    std::sync::Arc::make_mut(&mut app.config).terminal.backend =
-        hermes_config::TerminalBackendType::Docker;
-    handle_worktree_command(&mut app, &[])
+    // Never local below, as the process folder is this program's own checkout.
+    let config = std::sync::Arc::make_mut(&mut app.config);
+    std::env::remove_var("TERMINAL_ENV");
+    std::env::remove_var("TERMINAL_BACKEND");
+    assert!(is_local(config));
+    std::env::set_var("TERMINAL_ENV", "ssh");
+    assert!(!is_local(config));
+    std::env::remove_var("TERMINAL_ENV");
+    config.terminal.backend = hermes_config::TerminalBackendType::Docker;
+    assert!(!is_local(config));
+
+    let saved = app.state_root.join("sessions");
+    let saved = || std::fs::read_dir(&saved).map_or(0, Iterator::count);
+    let before = saved();
+    let dispatch = super::super::super::handle_slash_command;
+    dispatch(&mut app, "/worktree", &["new"])
         .await
-        .expect("non-local worktree");
-    assert!(app.ui_messages.iter().any(|m| m
-        .message
-        .content
-        .as_deref()
-        .is_some_and(|t| t.contains("/worktree requires a local terminal."))));
-    std::sync::Arc::make_mut(&mut app.config).terminal.backend =
-        hermes_config::TerminalBackendType::Local;
-
-    let tree = Active {
-        path: root,
-        branch: "hermes/here".into(),
-        _lease: None,
-    };
-    let missing = Active {
-        path: tmp.path().join("gone"),
-        branch: "hermes/gone".into(),
-        _lease: None,
-    };
-    let out = enter(&mut app, missing, "made".into());
+        .expect("no messages");
+    app.messages.push(hermes_core::Message::user("hi"));
+    dispatch(&mut app, "/worktree", &["list"])
+        .await
+        .expect("list");
+    assert_eq!(saved(), before);
+    dispatch(&mut app, "/worktree", &["NEW", "x"])
+        .await
+        .expect("new");
     assert!(
-        out.starts_with("made\n  ⚠ Created worktree but could not enter it:"),
-        "{out}"
+        saved() > before,
+        "the printed command resumes a saved session"
     );
-    assert!(app.active_worktree.is_none());
-    let out = enter(&mut app, tree.clone(), "made".into());
-    assert!(out.contains("✅ Worktree ready:") && out.contains("Terminal and file tools"));
-    let agent = app.agent.clone();
-    app.force_model_rebuild_failure_for_test(&app.current_model.clone());
-    assert!(app
-        .enter_worktree(Active {
-            path: tmp.path().into(),
-            branch: "other".into(),
-            _lease: None,
-        })
-        .is_err());
-    let current = app.active_worktree.as_ref().expect("restored selection");
-    assert_eq!(current.path, tree.path);
-    assert_eq!(current.branch, tree.branch);
-    assert!(std::sync::Arc::ptr_eq(&app.agent, &agent), "same tools");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_command_creates_enters_and_scopes_tools_in_the_session_folder() {
-    let _lock = test_env_lock::lock_async().await;
-    let before = std::env::current_dir().expect("current dir");
-    let (tmp, root) = repo();
-    let _env = test_env_lock::EnvGuard::capture(&["TERMINAL_CWD"]);
-    std::env::set_var("TERMINAL_CWD", tmp.path());
-    let mut app = fixture_app(tmp.path()).await;
-    let other = app.clone();
-    app.enter_worktree(Active {
-        path: root.clone(),
-        branch: "main".into(),
-        _lease: None,
-    })
-    .expect("enter root");
-
-    super::super::super::handle_slash_command(&mut app, "/worktree", &["new", "e2e"])
-        .await
-        .expect("worktree new");
-    super::super::super::handle_slash_command(&mut app, "/worktree", &[])
-        .await
-        .expect("worktree status");
-    let wt = root.join(".worktrees").join("e2e");
-    assert_eq!(std::env::current_dir().expect("current dir"), before);
-    assert_eq!(
-        std::env::var_os("TERMINAL_CWD").as_deref(),
-        Some(tmp.path().as_os_str())
-    );
-    assert!(other.active_worktree.is_none());
-    assert_eq!(app.agent.config.workspace_dir.as_ref(), Some(&wt));
-    assert_eq!(
-        super::super::super::diff_command::session_cwd(&app).expect("session cwd"),
-        wt
-    );
-    assert_eq!(app.active_worktree.as_ref().expect("active").path, wt);
-    assert_eq!(
-        app.active_worktree.as_ref().map(|t| t.branch.as_str()),
-        Some("hermes/e2e")
-    );
-    assert!(super::super::super::SLASH_COMMANDS
-        .iter()
-        .any(|(name, _)| *name == "/worktree"));
-    // A second session must not reclaim this clean tree, even in a dry run.
-    for args in [&["prune", "-n"][..], &["prune"]] {
-        let report = text(args, &root, None);
-        assert!(report.contains("e2e: in use"), "{report}");
-        assert!(wt.join("a.txt").exists());
-    }
-    assert_worktree_tools(&app, &wt, &root);
-    app.new_session();
-    let report = text(&["prune"], &root, None);
-    assert!(
-        report.contains("e2e: uncommitted, untracked or ignored files"),
-        "{report}"
-    );
-    assert!(app.active_worktree.is_none());
-    assert!(app.agent.config.workspace_dir.is_none());
-    app.check_tool_snapshot_sync(true)
-        .expect("new session tools");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diff_init_and_resume_respect_the_active_worktree() {
-    let _lock = test_env_lock::lock_async().await;
-    let (tmp, root) = repo();
-    let mut app = fixture_app(tmp.path()).await;
-    let wt = new_tree(&root, "e2e");
-    app.enter_worktree(wt.clone()).expect("enter worktree");
-    std::fs::write(wt.path.join("a.txt"), "only-in-linked-tree\n").expect("write a.txt");
-    super::super::super::handle_slash_command(&mut app, "/diff", &["a.txt"])
-        .await
-        .expect("diff");
-    assert!(app.ui_messages.iter().any(|m| m
-        .message
-        .content
-        .as_deref()
-        .is_some_and(|text| text.contains("only-in-linked-tree"))));
-    tokio::fs::write(wt.path.join("AGENTS.md"), "linked project instructions")
-        .await
-        .expect("write AGENTS.md");
-    super::super::super::handle_slash_command(&mut app, "/init", &[])
-        .await
-        .expect("init");
-    assert!(app
-        .take_pending_agent_seed()
-        .expect("pending seed")
-        .contains("linked project instructions"));
-    let same_id = app.session_id.clone();
-    app.resume_session_id(same_id);
-    let current = app.active_worktree.as_ref().expect("same selection");
-    assert_eq!(current.path, wt.path);
-    assert_eq!(current.branch, wt.branch);
-    let mut failed = app.clone();
-    failed.force_model_rebuild_failure_for_test(&failed.current_model.clone());
-    failed.resume_session_id("failed".into());
-    assert!(failed.check_tool_snapshot_sync(true).is_err());
-    app.active_worktree = None;
-    let err = app
-        .check_tool_snapshot_sync(false)
-        .expect_err("stale workspace");
-    assert!(err.to_string().contains("agent workspace is out of sync"));
-    app.active_worktree = Some(wt);
-    app.resume_session_id("fresh".into());
-    assert!(app.active_worktree.is_none());
-    assert!(app.agent.config.workspace_dir.is_none());
-}
-
-fn assert_worktree_tools(app: &App, wt: &Path, root: &Path) {
-    use serde_json::json;
-    let call = |name: &str, params| {
-        let entry = app.agent.tool_registry.get(name).expect(name);
-        (entry.handler)(params).expect("tool call")
-    };
-    std::fs::write(wt.join("a.txt"), "only-in-linked-tree\n").expect("write a.txt");
-    let read = call("read_file", json!({"path": "a.txt"}));
-    assert!(read.contains("only-in-linked-tree"), "{read}");
-    let denied = call("read_file", json!({"path": ".env"}));
-    assert!(denied.to_lowercase().contains("denied"), "{denied}");
-    let search = call("search_files", json!({"pattern": "only-in-linked-tree"}));
-    assert!(search.contains("a.txt"), "{search}");
-    let files = call(
-        "search_files",
-        json!({"pattern": "a.txt", "target": "files"}),
-    );
-    assert!(files.contains("a.txt"), "{files}");
-    let shell = call("terminal", json!({"command": "git branch --show-current"}));
-    assert!(shell.contains("hermes/e2e"), "{shell}");
-    app.interrupt_controller.interrupt(None);
-    let stopped = call("terminal", json!({"command": "git branch --show-current"}));
-    app.interrupt_controller.clear_interrupt();
-    assert!(stopped.contains("stopped by the user"), "{stopped}");
-    let wrote = call(
-        "write_file",
-        json!({"path":"worktree-only.txt","content":"new"}),
-    );
-    assert!(wt.join("worktree-only.txt").exists(), "{wrote}");
-    assert!(!root.join("worktree-only.txt").exists());
-    assert_eq!(
-        std::fs::read_to_string(root.join("a.txt")).expect("read root a.txt"),
-        "hello\n"
-    );
-    assert!(hermes_core::traits::tool_worktree().is_none());
+    let refused = app.ui_messages.iter().filter(|shown| {
+        let text = shown.message.content.as_deref().unwrap_or_default();
+        text.contains("/worktree requires a local terminal.")
+    });
+    assert_eq!(refused.count(), 3);
 }

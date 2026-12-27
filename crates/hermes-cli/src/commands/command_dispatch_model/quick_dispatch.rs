@@ -177,22 +177,8 @@ fn handle_harness_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
 /// Handle a slash command.
 ///
 /// `cmd` is the full command token including the `/` prefix
-/// (e.g. `/model`, `/new`). `args` are the remaining tokens. The command runs
-/// in the session's worktree, if one is active.
+/// (e.g. `/model`, `/new`). `args` are the remaining tokens.
 pub async fn handle_slash_command(
-    app: &mut App,
-    cmd: &str,
-    args: &[&str],
-) -> Result<CommandResult, AgentError> {
-    let tree = app.active_worktree.as_ref().map(|tree| tree.path.clone());
-    let call = Box::pin(run_slash_command(app, cmd, args));
-    match tree {
-        Some(root) => hermes_core::traits::with_tool_worktree_async(root, call).await,
-        None => call.await,
-    }
-}
-
-async fn run_slash_command(
     app: &mut App,
     cmd: &str,
     args: &[&str],

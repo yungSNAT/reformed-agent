@@ -916,17 +916,12 @@ impl Chat {
             None => "",
             Some(_) => return Err((INVALID_PARAMS, "name must be a string".into())),
         };
-        let allowed = match self.lock_sessions().get(id) {
-            Some(session) => session.allows_workspace_instructions(),
-            None => return Err((SESSION_NOT_FOUND, "session not found".into())),
-        };
-        // The agent resolves `@file:` against the workspace the session may use, otherwise the
-        // process's working folder.
-        let workspace = match self.workspace_dir.clone().filter(|_| allowed) {
-            Some(dir) => dir,
-            None => std::env::current_dir()
-                .map_err(|e| (ATTACH_FAILED, format!("no working folder: {e}")))?,
-        };
+        if !self.lock_sessions().contains_key(id) {
+            return Err((SESSION_NOT_FOUND, "session not found".into()));
+        }
+        // The agent resolves `@file:` against the process's working folder.
+        let workspace = std::env::current_dir()
+            .map_err(|e| (ATTACH_FAILED, format!("no working folder: {e}")))?;
         // Writing up to 256 MiB blocks; on the multi-threaded runtime `hermes serve` uses, the
         // other tasks on this thread, other connections' writes among them, move meanwhile.
         let stage = || crate::attach::stage(&workspace, name, data_url);
@@ -2182,28 +2177,6 @@ mod tests {
         assert_eq!(after.events.len(), 1);
         assert_eq!(after.events[0]["type"], "message.complete");
         assert_eq!(after.events[0]["payload"]["status"], "error");
-    }
-
-    #[tokio::test]
-    async fn a_file_is_staged_in_the_workspace_its_reference_expands_from() {
-        let home = tempfile::tempdir().unwrap();
-        let workspace = tempfile::tempdir().unwrap();
-        let chat = Arc::into_inner(chat_in(home.path()))
-            .unwrap()
-            .with_workspace_dir(workspace.path().to_owned());
-        let session = chat.new_session_with_policy("allowed", true);
-        chat.lock_sessions().insert("allowed".into(), session);
-
-        let params = json!({
-            "session_id": "allowed",
-            "name": "note.txt",
-            "data_url": "data:text/plain;base64,aGk=",
-        });
-        let reply = chat.attach(params.as_object().unwrap()).unwrap();
-
-        let ref_path = reply["ref_path"].as_str().unwrap();
-        let staged = std::fs::read_to_string(workspace.path().join(ref_path)).unwrap();
-        assert_eq!(staged, "hi");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -383,28 +383,15 @@ pub fn is_link_target_write_denied(path: &Path) -> bool {
 /// that writes a file itself takes its path from here, so it judges and
 /// writes one file. None for a `~user` path, which `is_write_denied` refuses.
 pub fn local_write_path(path: &Path) -> Option<PathBuf> {
-    let terminal_cwd = hermes_core::traits::tool_worktree().or_else(|| {
-        std::env::var_os("TERMINAL_CWD")
-            .filter(|cwd| !cwd.is_empty())
-            .map(PathBuf::from)
-    });
+    let terminal_cwd = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty());
     let path = match terminal_cwd {
         Some(cwd) if path.is_relative() && !path.to_string_lossy().starts_with('~') => {
-            cwd.join(path)
+            PathBuf::from(cwd).join(path)
         }
         _ => path.to_path_buf(),
     };
     let path = expand_home(&path, hermes_config::paths::env_home_dir().as_deref())?;
     Some(std::path::absolute(&path).unwrap_or(path))
-}
-
-/// `path` as [`local_write_path`] gives it when this call's session works in
-/// a `/worktree` tree, else unchanged: for a tool that reads or writes a local
-/// file itself and otherwise takes relative paths from the process folder.
-pub(crate) fn in_tool_worktree(path: PathBuf) -> PathBuf {
-    hermes_core::traits::tool_worktree()
-        .and_then(|_| local_write_path(&path))
-        .unwrap_or(path)
 }
 
 /// Whether the write to `path` lands under `/dev`, `/proc` or `/sys`, as

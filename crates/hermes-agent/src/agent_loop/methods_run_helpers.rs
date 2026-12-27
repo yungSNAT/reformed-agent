@@ -161,7 +161,6 @@ impl AgentLoop {
                 ctx.get_messages(),
                 assistant_content,
                 *repo_research_plan_retries,
-                &self.working_folder(),
             )
         {
             *repo_research_plan_retries = repo_research_plan_retries.saturating_add(1);

@@ -602,16 +602,9 @@ worktree: true    # Always create a worktree (same as hermes -w)
 # worktree: false # Default — only when -w flag is passed
 ```
 
-When enabled, each CLI session creates a fresh worktree under `.worktrees/` with its own branch. Agents can edit files, commit, push, and create PRs without interfering with each other. Clean worktrees are removed on exit; dirty ones are kept for manual recovery.
+When enabled, each interactive session, `chat`, `resume` and `-z` run starts in a new worktree under `.worktrees/` with its own branch, unless you name an earlier one with `-w=<name>`. Agents can edit files, commit, push and create PRs without interfering with each other. Outside a git repository, or with a terminal backend other than `local`, Hermes stops with an error.
 
-You can also list gitignored files to copy into worktrees via `.worktreeinclude` in your repo root:
-
-```
-# .worktreeinclude
-.env
-.venv/
-node_modules/
-```
+Worktrees stay in place on exit. `/worktree prune` removes those that are clean and merged. See [Git Worktrees](./git-worktrees.md#using-hermes--w-automatic-worktree-mode).
 
 ## Context Compression
 

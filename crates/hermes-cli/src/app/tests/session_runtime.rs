@@ -560,7 +560,6 @@ fn write_test_snapshot(root: &Path, stem: &str) -> Result<PathBuf, AgentError> {
         personality: None,
         message_count: 1,
         created_at: String::new(),
-        worktree: None,
     };
     let source = is_oneshot_session_id(stem).then_some("oneshot");
     let messages = [hermes_core::Message::user("snapshot payload")];
@@ -977,6 +976,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_prefixed_model() {
         verbose: false,
         config_dir: None,
         profile: None,
+        worktree: None,
         model: None,
         provider: Some("nous".to_string()),
         oneshot: None,
@@ -1003,6 +1003,7 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_bare_model() {
         verbose: false,
         config_dir: None,
         profile: None,
+        worktree: None,
         model: None,
         provider: Some("anthropic".to_string()),
         oneshot: None,

@@ -103,7 +103,6 @@ impl AgentLoop {
                 state.ctx.get_messages(),
                 content,
                 state.finalizer_evidence_retries,
-                &self.working_folder(),
             )
         {
             return false;

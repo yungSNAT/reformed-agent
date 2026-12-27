@@ -26,21 +26,15 @@ pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> Age
 }
 
 /// [`bridge_offered_tools`] for a session its user can stop: an interrupt of `stop` ends the
-/// running calls and what they started, such as a terminal command. The calls, delegated ones
-/// included, resolve local paths in `worktree`, the tree the session selected.
+/// running calls and what they started, such as a terminal command.
 fn bridge_stoppable_tools(
     tools: &ToolRegistry,
     offered: &[ToolSchema],
     stop: &InterruptController,
-    worktree: Option<PathBuf>,
 ) -> AgentToolRegistry {
     let (registry, stop) = (tools.clone(), stop.clone());
     bridge_offered_schemas(tools, offered, move |name, params| {
-        let call = || registry.dispatch_until(name, params, stop.interrupted());
-        Ok(match &worktree {
-            Some(root) => hermes_core::traits::with_tool_worktree(root.clone(), call),
-            None => call(),
-        })
+        Ok(registry.dispatch_until(name, params, stop.interrupted()))
     })
 }
 

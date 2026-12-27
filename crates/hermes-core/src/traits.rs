@@ -75,7 +75,6 @@ pub trait ToolHandler: Send + Sync {
 tokio::task_local! {
     static TOOL_CALL_DELEGATE_DEPTH: u32;
     static TOOL_CALL_FORBIDS_CLOUD: bool;
-    static TOOL_WORKTREE: std::path::PathBuf;
 }
 
 /// Run `call` as a tool call of the agent at `depth` delegations below the
@@ -104,25 +103,6 @@ pub fn tool_call_forbids_cloud() -> bool {
     TOOL_CALL_FORBIDS_CLOUD
         .try_with(|forbidden| *forbidden)
         .unwrap_or(false)
-}
-
-/// Resolve local paths inside this tool dispatch without changing the host process.
-pub fn with_tool_worktree<R>(root: std::path::PathBuf, call: impl FnOnce() -> R) -> R {
-    TOOL_WORKTREE.sync_scope(root, call)
-}
-
-/// [`with_tool_worktree`] for async work, such as a slash command.
-pub async fn with_tool_worktree_async<R>(
-    root: std::path::PathBuf,
-    call: impl std::future::Future<Output = R>,
-) -> R {
-    TOOL_WORKTREE.scope(root, call).await
-}
-
-/// The local working tree selected by this call's interactive session.
-#[must_use]
-pub fn tool_worktree() -> Option<std::path::PathBuf> {
-    TOOL_WORKTREE.try_with(Clone::clone).ok()
 }
 
 // ---------------------------------------------------------------------------

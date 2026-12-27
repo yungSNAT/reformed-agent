@@ -2,18 +2,8 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 impl AgentLoop {
-    /// Where this session's relative paths start: its workspace when one is set, otherwise the
-    /// process's working folder.
-    fn working_folder(&self) -> PathBuf {
-        self.config
-            .workspace_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."))
-    }
-
     /// Expands `@file:`, `@folder:`, `@diff` and `@git` references in the user message that
-    /// opens this turn, confined to [`Self::working_folder`], for `run` and `run_stream` alike.
+    /// opens this turn, confined to the working folder, for `run` and `run_stream` alike.
     /// Earlier messages stay as the history holds them: text an earlier expansion attached
     /// can itself name a file. In an ACP prompt's parts, only the text parts are expanded.
     async fn expand_context_references(&self, messages: &mut [Message]) {
@@ -26,7 +16,7 @@ impl AgentLoop {
         let Some(content) = msg.content.clone() else {
             return;
         };
-        let cwd = self.working_folder();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let context_length = get_model_context_length(&self.config.model);
         let expand = |text: String| {
             let cwd = cwd.clone();

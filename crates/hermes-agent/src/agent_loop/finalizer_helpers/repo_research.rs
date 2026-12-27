@@ -162,12 +162,10 @@ fn repo_research_command_count(assistant_text: &str) -> usize {
         .count()
 }
 
-/// `base` is where relative evidence paths start.
 fn finalizer_repo_research_plan_requires_retry(
     messages: &[Message],
     assistant_text: &str,
     retry_count: u32,
-    base: &Path,
 ) -> bool {
     if retry_count >= FINALIZER_REPO_RESEARCH_PLAN_MAX_RETRIES
         || !detect_exploratory_repo_research_intent(messages)
@@ -210,5 +208,5 @@ fn finalizer_repo_research_plan_requires_retry(
     if extract_explicit_evidence_paths(assistant_text).len() < REPO_RESEARCH_MIN_UNIQUE_FILES {
         return true;
     }
-    assistant_references_missing_evidence_paths_from_base(assistant_text, base)
+    assistant_references_missing_evidence_paths(assistant_text)
 }

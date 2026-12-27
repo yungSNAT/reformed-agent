@@ -15,12 +15,6 @@ reformed <command> --help
 
 Run `reformed` with no command to start an interactive session.
 
-### Work in a separate Git tree
-
-In a local session, run `/worktree new fix-login` to create `.worktrees/fix-login` on branch `hermes/fix-login` from the current commit. Terminal, file and project tools now use that folder. A relative `cwd` starts there. Run `/worktree` to check the selection or `/worktree list` to see all trees.
-
-Run `/worktree prune --dry-run` to preview cleanup. Stop any programs writing to the trees before running `/worktree prune`. It skips trees in use by other sessions and keeps changed, untracked or ignored files it detects. Only clean, merged trees created by `/worktree new` qualify.
-
 ## Global options
 
 These work before or after any command.
@@ -30,6 +24,7 @@ These work before or after any command.
 | `-v`, `--verbose` | Verbose and debug logging |
 | `-C`, `--config-dir <DIR>` | Use another configuration folder |
 | `--profile <NAME>` | Use a profile: `default` is the home folder, any other name its `profiles/<name>` folder |
+| `-w`, `--worktree[=<NAME>]` | Start the conversation in a git worktree of its own. `-w=<NAME>` names it, or returns to an earlier one. See [Git Worktrees](../user-guide/git-worktrees.md#using-hermes--w-automatic-worktree-mode) |
 | `-m`, `--model <MODEL>` | Override the default model, such as `openai:gpt-4o` |
 | `--provider <PROVIDER>` | Override the provider for this run |
 | `-z`, `--oneshot <PROMPT>` | Run one prompt without an interactive session |

@@ -104,7 +104,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/disk-cleanup [status\|dry-run\|quick\|deep]` | Manages temporary files. `dry-run` shows which files would go. `quick` and `deep` delete at once without asking, and `deep` then lists items to review by hand. `track <path> <category>` marks a path for clean-up, and the next `quick` or `deep` deletes a path tracked as `test` whatever its age. `forget <path>` removes the mark. |
 | `/init [notes]` | Asks the agent to write or update `AGENTS.md` from a scan of the project. |
 | `/diff [staged\|all] [--stat] [path...]` | Prints the git changes in the working directory. |
-| `/worktree [new [name]\|list\|prune [--dry-run]]` | Prints the session's Git worktree. `new` adds `.worktrees/<name>` on branch `hermes/<name>` from the current commit and moves this session into it. `list` prints every tree. `prune` deletes the clean, merged trees that `new` made, and `--dry-run` only lists them. See [Worktree scope](#worktree-scope). |
+| `/worktree [new [name]\|list\|prune [--dry-run]]` | Shows whether the session is in a [git worktree](../user-guide/git-worktrees.md#using-worktree-in-a-session) that the program made. `new` creates one and prints the command that continues the conversation there. `prune` removes those that are clean and merged. |
 | `/lsp [status\|refresh]` | Only prints the code index status. |
 | `/graph [status\|embeddings\|repo [path] [--max-files N]]` | Prints the memory graph, embedding or repository graph status. |
 | `/heatmap [repo-path]` | Prints which files in a repository the recorded evidence covers. |
@@ -241,18 +241,6 @@ Then type `/fav`. The switch is saved as your default model, as it is when you t
 Commands do not support prefix matching, so `/h` does not run `/help`. As you type, the menu suggests matching commands. Press Tab to accept the highlighted one, then Enter to run it.
 
 Apart from the commands that the interactive screen handles itself, the command line looks for a quick command first, then a built-in command or alias, then an installed skill or bundle.
-
-### Worktree scope
-
-A name keeps only letters, digits, `.`, `_` and `-`. Without one, `new` picks a random `hermes-` name. `prune` never forces a deletion, so a branch stays when Git calls it unmerged. It keeps trees with changed, untracked or ignored files, unmerged commits or a lock. It also keeps trees made by hand and anything reached through a link.
-
-A session keeps its worktree in use until it switches trees, starts another session or closes. A session started inside a tree that `new` made also keeps it in use. Pruning skips trees in use by other sessions. It reports files or Git records it cannot check. Stop other programs writing to a tree before pruning it. Git can delete ignored files created after the final status check.
-
-Relative paths for project tools, including `cwd: "."`, start in the selected tree. Absolute paths still select the folder you name. `@file:`, `@folder:`, `@diff`, `@staged` and `@git:` references in your messages read the selected tree and nothing outside it. The integrations, ops, harness and telemetry snapshots still describe the process folder.
-
-Background jobs run in the tree that was selected when you queued them, and fail if that tree has gone. `/resume` returns a session to its tree. If the tree has gone or belongs to another repository, the session says that it is back in the original checkout. A change previewed with `transaction_preview` can only be accepted in the folder where it was previewed. A repository and its worktrees share one project memory, kept in the main checkout.
-
-Desktop chats that allow workspace instructions also use their selected workspace for automatic coding mode, project memory, the code index and `@` references. With coding tools available, a recognised project enables coding guidance and filters the skills shown.
 
 ## Messaging slash commands
 

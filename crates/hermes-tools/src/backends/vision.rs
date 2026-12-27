@@ -184,22 +184,14 @@ impl OpenAiVisionBackend {
             return validate_remote_image_url_content(trimmed, scheme);
         }
         let owned = trimmed.to_string();
-        // The blocking pool does not carry the call's worktree over.
-        let tree = hermes_core::traits::tool_worktree();
         map_blocking_join(
             tokio::task::spawn_blocking(move || {
-                let read = || {
-                    read_local_image_data_url(
-                        &owned,
-                        resolve_home_dir().as_deref(),
-                        cfg!(windows),
-                        MAX_LOCAL_IMAGE_BYTES,
-                    )
-                };
-                match tree {
-                    Some(root) => hermes_core::traits::with_tool_worktree(root, read),
-                    None => read(),
-                }
+                read_local_image_data_url(
+                    &owned,
+                    resolve_home_dir().as_deref(),
+                    cfg!(windows),
+                    MAX_LOCAL_IMAGE_BYTES,
+                )
             })
             .await,
         )

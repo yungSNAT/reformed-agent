@@ -566,10 +566,7 @@ pub fn register_builtin_tools_with_data_dir(
         .ok()
         .filter(|s| !s.trim().is_empty())
         .and_then(|p| {
-            let folder = std::path::PathBuf::from(p);
-            // A repository and its worktrees share one project memory.
-            let folder = hermes_core::git::main_checkout_folder(&folder).unwrap_or(folder);
-            crate::backends::memory_scope::WorkspaceBinding::bind(&folder).ok()
+            crate::backends::memory_scope::WorkspaceBinding::bind(std::path::Path::new(&p)).ok()
         });
     let memory_workspace_id = memory_workspace
         .as_ref()
@@ -1791,42 +1788,6 @@ pub(crate) mod tests {
 
         assert_eq!(hermes_data_dir(), home.path().join(".reformed-agent"));
         assert!(!home.path().join(".hermes").exists());
-    }
-
-    #[test]
-    fn a_linked_worktree_writes_the_main_checkouts_project_memory() {
-        let _global_env = hermes_config::managed_gateway::test_lock::lock();
-        let _lock = lock_env();
-        let home = tempfile::tempdir().expect("temp home");
-        let repo = home.path().join("repo");
-        let tree = repo.join(".worktrees").join("task");
-        // The files by which git links a worktree to its repository.
-        let admin = repo.join(".git").join("worktrees").join("task");
-        std::fs::create_dir_all(&admin).expect("create admin folder");
-        std::fs::create_dir_all(&tree).expect("create tree");
-        let dot_git = tree.join(".git");
-        std::fs::write(&dot_git, format!("gitdir: {}\n", admin.display())).expect("write .git");
-        std::fs::write(admin.join("gitdir"), dot_git.to_str().unwrap()).expect("write gitdir");
-
-        let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
-        let _hermes_home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
-        let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
-        let _cwd = EnvGuard::set("TERMINAL_CWD", tree.to_str().unwrap());
-        let registry = Arc::new(ToolRegistry::new());
-        register_builtin_tools(
-            &registry,
-            Arc::new(MockTerminalBackend),
-            Arc::new(MockSkillProvider),
-        );
-        let note = serde_json::json!({
-            "action": "add", "target": "memory", "scope": "project", "content": "Shared note",
-        });
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let out = runtime.block_on(registry.dispatch_async("memory", note));
-        let memory = repo.join(".hermes/project-memory/MEMORY.md");
-        let saved = std::fs::read_to_string(memory).unwrap_or_default();
-        assert!(saved.contains("Shared note"), "{out}");
-        assert!(!tree.join(".hermes").exists());
     }
 
     #[test]

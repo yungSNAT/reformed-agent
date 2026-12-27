@@ -136,7 +136,7 @@ Notes:
 
 ## Using `hermes -w` (Automatic Worktree Mode)
 
-Hermes has a built‑in `-w` flag that **automatically creates a disposable git worktree** with its own branch. You don't need to set up worktrees manually — just `cd` into your repo and run:
+The `-w` option **creates a git worktree** with its own branch and starts Hermes in it. You don't need to set up worktrees manually. `cd` into your repo and run:
 
 ```bash
 cd /path/to/your/repo
@@ -145,17 +145,29 @@ hermes -w
 
 Hermes will:
 
-- Create a temporary worktree under `.worktrees/` inside your repo.
-- Check out an isolated branch (e.g. `hermes/hermes-<hash>`).
-- Run the full CLI session inside that worktree.
+- Create a worktree under `.worktrees/` inside your repo and add that folder to `.gitignore`.
+- Check out a new branch from your current commit (e.g. `hermes/hermes-<id>`).
+- Run the full CLI session inside that worktree, whatever `TERMINAL_CWD` or `terminal.cwd` says.
 
-This is the easiest way to get worktree isolation. You can also combine it with a single query:
+To name the worktree, write `-w=<name>` with the equals sign. The same command returns to that worktree later, as long as nothing else is using it and it is still on its own branch. You can also combine `-w` with a single query or a saved session:
 
 ```bash
-hermes -w -q "Fix issue #123"
+hermes -w=fix-login
+hermes -w chat -q "Fix issue #123"
+hermes -w=fix-login resume <session_id>
 ```
 
-For parallel agents, open multiple terminals and run `hermes -w` in each — every invocation gets its own worktree and branch automatically.
+If Hermes cannot create or open the worktree, it stops with an error instead of working in your checkout. The option needs a git repository and the `local` terminal backend. Hermes also refuses a repository whose own configuration has a conditional include (`includeIf`), as it could change what git runs in the worktree.
+
+For parallel agents, open multiple terminals and run `hermes -w` in each. Every run gets its own worktree and branch. Interactive sessions that share a home also need `HERMES_ALLOW_PARALLEL_INTERACTIVE=1`.
+
+### Using `/worktree` in a session
+
+`/worktree new [name]` creates a worktree and prints the command that continues your conversation in it. The running session stays where it is. `/worktree` shows whether the session is in a worktree that Hermes made, and `/worktree list` shows every worktree of the repository.
+
+### Cleaning up
+
+Worktrees stay in place when you exit, and Hermes prints the path. In your main checkout, `/worktree prune` removes the worktrees that Hermes made and their branches. It keeps any worktree that is in use or locked, or that has uncommitted, untracked or ignored files or commits that are not on the main branch. `/worktree prune --dry-run` only shows what would go.
 
 ## Putting It All Together
 

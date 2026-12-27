@@ -106,9 +106,9 @@ mod query_output;
 mod skill_config_cmd;
 mod skill_sources;
 mod skills_cli_runner;
-pub(crate) mod worktree_command;
+mod worktree_command;
 pub use hermes_migrate::{default_hermes_home, migrate_hermes, MigrateReport, MigrateRequest};
-pub use worktree_command::{hold_current_worktree, resume_worktree};
+pub use worktree_command::{leave_worktree, start_in_worktree};
 
 /// `std::fs::read_dir(dir)` with its unreadable entries skipped, listed on the
 /// blocking pool so async command handlers do not block the runtime.
