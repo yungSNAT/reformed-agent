@@ -236,12 +236,8 @@ fn render_header_line(
     write_styled(stdout, style, &shown)
 }
 
-fn render_select_hint(
-    out: &mut impl Write,
-    colors: &RatatuiColors,
-    count: usize,
-) -> io::Result<()> {
-    let hint = format!("  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)");
+fn render_select_hint(out: &mut impl Write, colors: &RatatuiColors, n: usize) -> io::Result<()> {
+    let hint = format!("  ↑↓ navigate  ENTER confirm  ESC cancel  •  {n} option(s)");
     render_note(out, colors, &hint)
 }
 
