@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::providers::{canonical_provider_id, provider_capability_for};
 const NOUS_DEFAULT_INFERENCE_BASE_URL: &str = "https://inference-api.nousresearch.com/v1";
-const PROVIDER_CATALOG_CACHE_VERSION: u32 = 2;
+const PROVIDER_CATALOG_CACHE_VERSION: u32 = 3;
 pub const MOA_PROVIDER: &str = "moa";
 pub const MOA_DEFAULT_PRESET: &str = "default";
 const OLLAMA_LOCAL_DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";
@@ -1131,7 +1131,21 @@ mod tests {
     }
 
     #[test]
-    fn gemini_curated_models_expose_35_flash_for_api_key_and_oauth_pickers() {
+    fn gemini_curated_models_expose_supported_models_for_api_key_vertex_and_oauth() {
+        for provider in ["gemini", "google"] {
+            let models = provider_curated_models(provider);
+            assert_eq!(models.first().copied(), Some("gemini-4-neon"));
+            assert!(
+                models.contains(&"gemini-helium"),
+                "{provider} picker should include gemini-helium"
+            );
+            assert!(!models.contains(&"gemini-3.1-flash-lite-preview"));
+        }
+        let vertex = provider_curated_models("vertex");
+        assert_eq!(vertex.first().copied(), Some("google/gemini-4-neon"));
+        assert!(vertex.contains(&"google/gemini-helium"));
+        assert!(!vertex.contains(&"google/gemini-3.1-flash-lite-preview"));
+        assert!(!vertex.contains(&"google/gemini-3-flash-preview"));
         for provider in ["gemini", "google-gemini-cli"] {
             let models = provider_curated_models(provider);
             assert!(
