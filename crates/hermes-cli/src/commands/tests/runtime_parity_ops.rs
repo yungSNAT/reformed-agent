@@ -121,7 +121,7 @@ async fn p2_integrations_snapshot_and_repair_commands_work() {
 #[tokio::test]
 async fn p2_compress_rules_autotune_apply_updates_runtime_env() {
     if !crate::isolated_test_profile::enter(
-        "commands::tests::p2_compress_rules_autotune_apply_updates_runtime_env",
+        "commands::tests::runtime_parity_ops::p2_compress_rules_autotune_apply_updates_runtime_env",
     ) {
         return;
     }
