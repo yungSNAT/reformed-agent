@@ -457,9 +457,7 @@ pub fn normalize_workdir(raw: Option<&str>) -> Result<Option<String>, String> {
     }
 
     let expanded = expand_tilde(trimmed)?;
-    if crate::lifecycle_guard::is_device_path(&expanded) {
-        return Err("workdir must not be a network share or device path".to_string());
-    }
+    refuse_network_path(&expanded)?;
     if !expanded.is_absolute() {
         return Err("workdir must be an absolute path".to_string());
     }
@@ -475,7 +473,16 @@ pub fn normalize_workdir(raw: Option<&str>) -> Result<Option<String>, String> {
 
     let canonical = std::fs::canonicalize(&expanded)
         .map_err(|e| format!("failed to resolve workdir {}: {e}", expanded.display()))?;
+    // A link or mapped drive can lead to a share, which every run would then refuse.
+    refuse_network_path(&canonical)?;
     Ok(Some(canonical.to_string_lossy().to_string()))
+}
+
+fn refuse_network_path(path: &std::path::Path) -> Result<(), String> {
+    if crate::lifecycle_guard::is_device_path(path) {
+        return Err("workdir must not be a network share or device path".to_string());
+    }
+    Ok(())
 }
 
 fn expand_tilde(raw: &str) -> Result<PathBuf, String> {

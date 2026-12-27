@@ -1177,9 +1177,16 @@ async fn run_check_bounded<T: Send + 'static>(
         .await
         .map_err(|err| CronError::InvalidJob(format!("cron safety check failed: {err}")))?
     };
-    tokio::time::timeout(timeout, future)
-        .await
-        .map_err(|_| CronError::InvalidJob("cron safety check timed out".to_string()))?
+    tokio::time::timeout(timeout, future).await.map_err(|_| {
+        // A stuck check keeps its permit, so none left here explains later timeouts.
+        tracing::warn!(
+            free_permits = gate.available_permits(),
+            "cron safety check timed out"
+        );
+        CronError::InvalidJob(
+            "cron safety check timed out; restart the agent if this keeps happening".to_string(),
+        )
+    })?
 }
 
 #[cfg(test)]
