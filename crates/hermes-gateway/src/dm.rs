@@ -547,14 +547,15 @@ mod tests {
     #[tokio::test]
     async fn dm_manager_pair_behavior() {
         let dm = DmManager::with_pair_behavior();
-        let DmDecision::Pair {
-            message: Some(reply),
-        } = dm.handle_dm("unknown_user", "telegram").await
-        else {
-            panic!("expected access guidance")
-        };
-        assert!(reply.contains("allowlist"));
-        assert!(!reply.contains("code") && !reply.contains("unknown_user"));
+        let decision = dm.handle_dm("unknown_user", "telegram").await;
+        assert!(
+            matches!(
+                &decision,
+                DmDecision::Pair { message: Some(reply) }
+                    if reply.contains("allowlist") && !reply.contains("code") && !reply.contains("unknown_user")
+            ),
+            "{decision:?}"
+        );
         assert_eq!(dm.handle_dm("", "telegram").await, DmDecision::Deny);
         assert_eq!(dm.handle_dm("user", " ").await, DmDecision::Deny);
     }
