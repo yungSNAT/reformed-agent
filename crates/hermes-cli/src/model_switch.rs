@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::providers::{canonical_provider_id, provider_capability_for};
 const NOUS_DEFAULT_INFERENCE_BASE_URL: &str = "https://inference-api.nousresearch.com/v1";
-const PROVIDER_CATALOG_CACHE_VERSION: u32 = 2;
+const PROVIDER_CATALOG_CACHE_VERSION: u32 = 3;
 pub const MOA_PROVIDER: &str = "moa";
 pub const MOA_DEFAULT_PRESET: &str = "default";
 const OLLAMA_LOCAL_DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434/v1";

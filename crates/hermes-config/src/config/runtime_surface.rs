@@ -471,6 +471,7 @@ const FRONTIER_THIN_PROVIDERS: &[&str] = &[
     "google",
     "gemini",
     "vertex",
+    "vertex/google",
     "bedrock",
     "openrouter/openai",
     "openrouter/anthropic",
@@ -540,7 +541,8 @@ fn is_canonical_dash_tail(tail: &str) -> bool {
 }
 
 fn matches_canonical_frontier_model(model: &str) -> bool {
-    let trimmed = model.trim().to_ascii_lowercase();
+    // Setup saves `provider:model`.
+    let trimmed = model.trim().to_ascii_lowercase().replace(':', "/");
     if trimmed.is_empty() {
         return false;
     }
