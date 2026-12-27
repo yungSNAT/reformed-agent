@@ -8,8 +8,22 @@ trap 'rm -f "$tmp/paths" "$tmp/output" "$tmp/classify"; rmdir "$tmp"' EXIT
 
 # The scheduler applies these rules even if the path classifier fails.
 routing=$(tr -d '\r' < "$workflow")
-rust_job=$(sed -n '/^  analyze-rust:/,/^    runs-on:/p' <<< "$routing")
-grep -Fxq "    if: github.event_name != 'pull_request' && (github.event_name != 'push' || github.ref == 'refs/heads/main')" <<< "$rust_job" || {
+job_header() {
+    sed -n "/^  $1:/,/^    runs-on:/p" <<< "$routing"
+}
+grep -Fxq "    if: github.event_name == 'pull_request' && !github.event.pull_request.draft" <<< "$(job_header changes)" || {
+    echo "Only non-draft pull requests need a language classifier" >&2
+    exit 1
+}
+# An explicit status check lets these scans run when their dependency was skipped.
+for job in analyze-js-ts analyze-python analyze-actions; do
+    header=$(job_header "$job")
+    if [[ $header != *'!cancelled() &&'* || $header != *"(github.event_name != 'pull_request' ||"* ]]; then
+        echo "$job must still run without a classifier outside pull requests" >&2
+        exit 1
+    fi
+done
+grep -Fxq "    if: github.event_name != 'pull_request' && (github.event_name != 'push' || github.ref == 'refs/heads/main')" <<< "$(job_header analyze-rust)" || {
     echo "Rust must run on main pushes, weekly and on demand only" >&2
     exit 1
 }
@@ -45,7 +59,7 @@ check() {
     shift 2
     printf '%s\0' "$@" > "$ROUTE_PATHS"
     : > "$GITHUB_OUTPUT"
-    ROUTE_CASE=$name GITHUB_EVENT_NAME=$event bash "$tmp/classify"
+    ROUTE_CASE=$name bash "$tmp/classify"
     for key in js_ts python actions; do
         if [[ $expected == *",$key,"* ]]; then
             echo "$key=true"
@@ -58,7 +72,6 @@ check() {
     }
 }
 
-event=pull_request
 all=js_ts,python,actions
 check python python scripts/publish.py
 check type-stub python file.pyi
@@ -83,8 +96,6 @@ check deleted python old/module.py
 check other-workflow actions .github/workflows/prerelease.yml
 check workflow "$all" "$workflow"
 check unknown "$all" changed.lock
+check mixed-unknown "$all" main.rs unknown.bin docs/readme.md
 check badref "$all" unrelated.md
 check baddiff "$all" unrelated.md
-for event in push schedule workflow_dispatch; do
-    check "$event" "$all" README.md
-done
