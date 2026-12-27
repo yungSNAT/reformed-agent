@@ -22,8 +22,15 @@ pub fn start_in_worktree(
     command: &mut CliCommand,
     config: Option<&GatewayConfig>,
 ) -> Result<(), String> {
+    // A one-shot slash command, such as the `/worktree prune` that `leave_worktree`
+    // suggests, holds no conversation.
+    let slash = cli
+        .oneshot
+        .as_deref()
+        .is_some_and(|text| text.trim_start().starts_with('/'));
     // Children inherit the variable, and work in the tree of their parent.
     let by_config = cli.holds_conversation()
+        && !slash
         && config.is_some_and(|config| config.worktree)
         && std::env::var_os(WORKTREE_ENV).is_none();
     if let Some(name) = cli.worktree.as_deref().or(by_config.then_some("")) {

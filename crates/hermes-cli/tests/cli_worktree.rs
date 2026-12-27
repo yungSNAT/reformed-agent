@@ -166,7 +166,7 @@ async fn the_configuration_gives_each_conversation_a_tree_but_not_its_children()
     std::fs::write(config, "worktree: true\n").unwrap();
     let other = ["sessions", "prune", "--yes"];
     run(&mut f.hermes(&other), true).await;
-    let status = ["-z", "/worktree"];
+    let status = ["chat", "-q", "/worktree"];
     run(f.hermes(&status).env("HERMES_WORKTREE", "parent"), true).await;
     assert!(f.trees().is_empty());
 
@@ -175,4 +175,9 @@ async fn the_configuration_gives_each_conversation_a_tree_but_not_its_children()
     let trees = f.trees();
     assert_eq!(trees.len(), 1, "{trees:?}");
     assert!(trees[0].starts_with("hermes-"), "{trees:?}");
+
+    // The command that the exit line suggests makes no tree of its own.
+    let (out, _) = run(&mut f.hermes(&["-z", "/worktree prune"]), true).await;
+    assert!(out.contains(&format!("removed {}", trees[0])), "{out}");
+    assert!(f.trees().is_empty(), "{out}");
 }

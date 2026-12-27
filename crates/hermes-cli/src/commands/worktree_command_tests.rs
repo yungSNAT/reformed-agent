@@ -164,10 +164,14 @@ fn new_prints_the_command_that_continues_the_conversation_there() {
         parsed.effective_command(),
         crate::cli::CliCommand::Resume(_)
     ));
+    let home = continue_options(cli(&["reformed", "--config-dir", "a b"]), None);
     assert_eq!(
-        continue_options(cli(&["reformed", "--config-dir", "a b"]), None),
-        " --config-dir \"a b\""
+        home,
+        format!(" --config-dir {}", shell_word("a b", cfg!(windows)))
     );
+    assert_eq!(shell_word("a b", true), "\"a b\"");
+    assert_eq!(shell_word("a $b", false), "'a $b'");
+    assert_eq!(shell_word("/srv/home", false), "/srv/home");
     assert_eq!(continue_options(None, None), "");
 }
 

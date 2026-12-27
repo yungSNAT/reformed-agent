@@ -80,12 +80,22 @@ fn continue_options(cli: Option<Cli>, session: Option<&str>) -> String {
     let (profile, home) = cli.map_or((None, None), |cli| (cli.profile, cli.config_dir));
     [
         profile.map(|name| format!(" --profile {name}")),
-        home.map(|dir| format!(" --config-dir \"{dir}\"")),
+        home.map(|dir| format!(" --config-dir {}", shell_word(&dir, cfg!(windows)))),
         session.map(|id| format!(" resume {id}")),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// `text` as one word for the user's shell.
+fn shell_word(text: &str, windows: bool) -> String {
+    if windows {
+        // cmd.exe and PowerShell both take double quotes, which no Windows path holds.
+        return format!("\"{text}\"");
+    }
+    // Quoting fails only on a NUL, which no argument holds.
+    shlex::try_quote(text).unwrap_or(text.into()).into_owned()
 }
 
 fn is_local(config: &GatewayConfig) -> bool {
