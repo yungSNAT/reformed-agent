@@ -44,7 +44,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/resume [name]` | Resumes the latest saved session, or the named one, under its own ID. |
 | `/sessions [name\|doctor]` (aliases: `/session`, `/switch`) | Lists saved sessions, resumes one by name or checks the saved files for faults. |
 | `/backup <snapshot\|storage\|export\|import>` | Manages state snapshots, prints storage use and moves profiles to and from files. `/backup snapshot restore <id>` replaces the current state, so run `/backup snapshot create` first. Stop the gateway before you restore and restart Reformed Agent afterwards. `create` keeps only the newest 20 snapshots. |
-| `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. |
+| `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. Whilst a reply runs, `/steer <text>` redirects that reply instead: see [Messages Typed During a Reply](../user-guide/cli.md#messages-typed-during-a-reply). |
 | `/experiment [text\|clear]` | Works like `/steer`, but labels the instruction as an experiment. |
 | `/stop` | Sets the interrupt flag. You cannot submit it whilst a turn is running. |
 | `/copy` | Copies the latest reply to the clipboard. |
@@ -292,7 +292,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 ## Notes
 
 - In chats, commands ignore case. They also accept a bot name at the end, as in `/status@MyBot`.
-- The command line accepts no input whilst a turn is running. Press Ctrl+C to stop the turn and close the screen. If a slash command such as `/retry` or `/moa` started the turn, Ctrl+C takes effect when the turn ends.
+- Whilst a turn is running, the command line queues plain messages and accepts `/steer <text>`, but refuses other commands. Press Ctrl+C to stop the turn. The chat stays open. If a slash command such as `/retry` or `/moa` started the turn, Ctrl+C takes effect when the turn ends.
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.
 - A platform can limit commands to the people on its allowlist with `slash_requires_allowlist`.

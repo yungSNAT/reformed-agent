@@ -1482,6 +1482,134 @@ streaming:
         .is_err());
 }
 
+/// The body of the next request on `connection`.
+async fn read_request(connection: &mut tokio::io::BufReader<tokio::net::TcpStream>) -> Value {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        connection.read_line(&mut line).await.unwrap();
+        let line = line.trim_end().to_ascii_lowercase();
+        if line.is_empty() {
+            break;
+        }
+        if let Some(value) = line.strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    connection.read_exact(&mut body).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn native_tui_sends_a_message_typed_during_a_streamed_reply_once_it_ends() {
+    use tokio::io::AsyncWriteExt;
+
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let next_request = || async {
+        let (connection, _) = timeout(Duration::from_secs(12), provider.accept())
+            .await
+            .expect("the request reaches the local provider")
+            .unwrap();
+        let mut connection = tokio::io::BufReader::new(connection);
+        let request = timeout(Duration::from_secs(5), read_request(&mut connection))
+            .await
+            .unwrap();
+        let prompt = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|message| message["role"] == "user")
+            .expect("request has a user message")["content"]
+            .clone();
+        (connection, prompt)
+    };
+    let chunk = |choice: Value| {
+        let chunk = json!({
+            "id": "fixture-stream", "object": "chat.completion.chunk",
+            "created": 0, "model": "deterministic", "choices": [choice]
+        });
+        format!("data: {chunk}\n\n")
+    };
+    let begin = |text: &str| {
+        let delta = json!({"role": "assistant", "content": text});
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{}",
+            chunk(json!({"index": 0, "delta": delta}))
+        )
+    };
+    let end = format!(
+        "{}data: [DONE]\n\n",
+        chunk(json!({"index": 0, "delta": {}, "finish_reason": "stop"}))
+    );
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("config.yaml"),
+        format!(
+            r#"model: local-fixture:deterministic
+tools: []
+llm_providers:
+  local-fixture:
+    base_url: http://{}
+    api_key: fixture-inflight-value
+    discover_models: false
+    models:
+      deterministic: {{}}
+streaming:
+  enabled: true
+"#,
+            provider.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let (mut child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], true);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    let first = "Read the first synthetic fixture";
+    write!(terminal, "\x1b[200~{first}\x1b[201~\r").unwrap();
+    let (mut connection, prompt) = next_request().await;
+    assert_eq!(prompt, first);
+    connection
+        .write_all(begin("QuartzEcho").as_bytes())
+        .await
+        .unwrap();
+    read_until(&mut terminal, b"QuartzEcho").await;
+
+    let second = "Read the second synthetic fixture";
+    write!(terminal, "\x1b[200~{second}\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"1 waiting:").await;
+    assert!(
+        timeout(Duration::from_millis(300), provider.accept())
+            .await
+            .is_err(),
+        "the message was sent before the reply ended"
+    );
+
+    connection.write_all(end.as_bytes()).await.unwrap();
+    connection.shutdown().await.unwrap();
+    let (mut connection, prompt) = next_request().await;
+    assert_eq!(prompt, second);
+    let reply = format!("{}{end}", begin("AmberEcho"));
+    connection.write_all(reply.as_bytes()).await.unwrap();
+    connection.shutdown().await.unwrap();
+    read_until(&mut terminal, b"AmberEcho").await;
+
+    close_with_ctrl_c(&mut terminal).await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+    assert!(!home.join("composer-drafts.json").exists());
+}
+
 #[tokio::test]
 async fn native_tui_plan_controls_set_depth_and_block_an_unsupported_task() {
     let sandbox = tempfile::tempdir().unwrap();

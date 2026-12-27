@@ -270,15 +270,10 @@ fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
     }
 }
 
+/// Saves the text that is not sent yet: the waiting messages, then the composer's.
 fn persist_tui_composer_draft(app: &App, state: &TuiState) {
-    if let Err(err) = app.persist_current_composer_draft(&state.input) {
+    if let Err(err) = app.persist_current_composer_draft(&queued_messages::unsent_text(state)) {
         tracing::warn!(error = %err, "failed to persist composer draft");
-    }
-}
-
-fn clear_tui_composer_draft(app: &App) {
-    if let Err(err) = app.clear_current_composer_draft() {
-        tracing::warn!(error = %err, "failed to clear composer draft");
     }
 }
 

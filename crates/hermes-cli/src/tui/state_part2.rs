@@ -145,7 +145,7 @@ impl TuiState {
     fn handle_insert_key(&mut self, key: KeyEvent, app: &mut App) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         let mods = key.modifiers;
-        if self.handle_insert_control_chord(key) {
+        if self.handle_insert_control_chord(key) || queued_messages::handle_key(key, app, self) {
             return false;
         }
         let completion_nav_active = self.input.starts_with('/')

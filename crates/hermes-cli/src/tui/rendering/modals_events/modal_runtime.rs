@@ -949,14 +949,20 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
             result,
             elapsed_secs,
         } => {
+            let normally = matches!(&result, Ok(run) if run.finished_naturally && !run.interrupted);
             handle_agent_run_complete(app, state, result, elapsed_secs);
+            queued_messages::reply_ended(app, state, normally);
             true
         }
         Event::ManagedAppRunComplete {
             result,
             elapsed_secs,
         } => {
+            let normally = result
+                .as_ref()
+                .is_ok_and(|done| !done.last_run_interrupted && done.cost_guard_note().is_none());
             handle_managed_app_run_complete(app, state, result, elapsed_secs);
+            queued_messages::reply_ended(app, state, normally);
             true
         }
         _ => false,
