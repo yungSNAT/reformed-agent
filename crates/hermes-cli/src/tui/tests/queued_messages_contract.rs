@@ -202,7 +202,14 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     persist_tui_composer_draft(&app, &state);
     assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
 
+    // A search through earlier prompts takes nothing back either.
     state.input.clear();
+    queue_ctrl(&mut app, &mut state, 'r');
+    queue_ctrl(&mut app, &mut state, 'x');
+    assert!(state.input.is_empty());
+    assert!(queue_shows(&state, "2 waiting"));
+    queue_ctrl(&mut app, &mut state, 'r');
+
     queue_ctrl(&mut app, &mut state, 'x');
     assert_eq!((state.input.as_str(), state.cursor_position), ("three", 5));
     assert!(queue_shows(&state, "1 waiting: two"));
