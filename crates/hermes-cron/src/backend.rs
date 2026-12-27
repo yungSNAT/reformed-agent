@@ -67,7 +67,7 @@ impl ScheduledCronjobBackend {
         id: &str,
     ) -> Result<(&crate::CronJobOwner, CronJob), ToolError> {
         let creator = self.require_creator()?;
-        let not_found = || ToolError::ExecutionFailed(format!("cron job not found: {}", id));
+        let not_found = || cron_err_to_tool(CronError::JobNotFound(id.to_string()));
         let job = self.scheduler.get_job(id).await.ok_or_else(not_found)?;
         if !may_manage(creator, &job) {
             return Err(not_found());
