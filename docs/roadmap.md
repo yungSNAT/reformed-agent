@@ -10,12 +10,13 @@ in a stable release.
 
 ## Working rules
 
-- **No new surfaces until milestone 2 is complete.** That covers new tools, platforms, dashboards
-  and slash commands. Security fixes and provider changes that keep existing features working may land at any time.
+- **Prioritise reliability and recovery.** New tools, platforms, dashboards and commands may
+  proceed when they meet their acceptance criteria and preserve existing functionality.
 - **Finish before starting.** About 120 pull requests were open on 22 December. Land, rework or close
   the ones named below before opening another for the same item.
 - **One item for each pull request**, with the regression test named here and full coverage of changed lines.
-- **Remove first.** Several items delete code. Do that before adding its replacement.
+- **Verify replacements.** Keep existing behaviour until its replacement passes the relevant
+  checks or the maintainer explicitly approves removal.
 - **Report security problems privately** through the [security policy](../SECURITY.md). This page lists hardening goals only.
 
 ## Ranking

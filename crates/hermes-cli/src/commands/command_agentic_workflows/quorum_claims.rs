@@ -266,42 +266,29 @@ fn read_swarm_pass_cap() -> usize {
     normalized.parse::<usize>().ok().unwrap_or(6).clamp(1, 64)
 }
 
-fn latest_quorum_artifact_path(app: &App) -> Option<PathBuf> {
-    let dir = app.state_root.join("quorum");
-    let entries = std::fs::read_dir(&dir).ok()?;
-    let session_prefix = format!("{}-", app.session_id);
-    let mut best_session: Option<(SystemTime, PathBuf)> = None;
-    let mut best_any: Option<(SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        if best_any
-            .as_ref()
-            .is_none_or(|(best_time, _)| modified > *best_time)
-        {
-            best_any = Some((modified, path.clone()));
-        }
-
-        let file_name = path
-            .file_name()
-            .and_then(|v| v.to_str())
-            .unwrap_or_default();
-        if file_name.starts_with(&session_prefix)
-            && best_session
-                .as_ref()
-                .is_none_or(|(best_time, _)| modified > *best_time)
-        {
-            best_session = Some((modified, path));
-        }
-    }
-    best_session.or(best_any).map(|(_, path)| path)
+fn latest_quorum_artifact_path(app: &App, global: bool) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(app.state_root.join("quorum")).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !entry.file_type().ok()?.is_file() || path.extension()? != "json" {
+                return None;
+            }
+            // The writer appends a hyphen and a timestamp without hyphens.
+            let (session, _) = path.file_stem()?.to_str()?.rsplit_once('-')?;
+            if !global && session != app.session_id {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()?
+                .modified()
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .max()
+        .map(|(_, path)| path)
 }
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]

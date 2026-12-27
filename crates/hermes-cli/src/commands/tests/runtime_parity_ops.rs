@@ -125,6 +125,13 @@ async fn p2_compress_rules_autotune_apply_updates_runtime_env() {
     let _home_guard = TempHomeGuard::new(tmp.path());
     let mut app = build_test_app_with_stream(tmp.path()).await;
     std::env::remove_var("HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS");
+    handle_slash_command(&mut app, "/compress", &["rules", "autotune"])
+        .await
+        .expect("preview autotune");
+    let preview = latest_ui_assistant_text(&app);
+    assert!(preview.contains("across sessions and projects"));
+    assert!(preview.contains(&compression_user_rules_path().display().to_string()));
+    assert!(!compression_user_rules_path().exists());
 
     handle_slash_command(
         &mut app,

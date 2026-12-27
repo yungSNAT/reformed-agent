@@ -317,8 +317,10 @@ fn render_compression_recommendation(
         "tool_total_chars: {} -> {}",
         current.max_tool_output_total_chars, recommended.max_tool_output_total_chars
     );
-    out.push_str(
-        "\nApply with `/compress rules autotune apply` (user plane) or `/compress rules autotune apply project`.",
+    let _ = write!(
+        out,
+        "\n`/compress rules autotune apply` saves user defaults across sessions and projects in {}. Use `/compress rules autotune apply project` for this checkout only.",
+        compression_user_rules_path().display()
     );
     out
 }

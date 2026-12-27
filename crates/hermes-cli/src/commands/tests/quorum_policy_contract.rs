@@ -186,11 +186,23 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
         path
     };
 
-    let other = write_artifact("other-session.json", 1_700_000_003);
-    handle_swarm_command(&mut app, &["status"]).await.unwrap();
-    assert!(
-        latest_ui_assistant_text(&app).contains(&format!("latest_artifact={}", other.display()))
-    );
+    let other = write_artifact(&format!("{}-other-123.json", app.session_id), 1_700_000_003);
+    handle_swarm_command(&mut app, &["status"])
+        .await
+        .expect("session status");
+    assert!(latest_ui_assistant_text(&app).contains("latest_artifact=(none yet)"));
+    handle_swarm_command(&mut app, &["artifact"])
+        .await
+        .expect("session scope");
+    assert!(!latest_ui_assistant_text(&app).contains(&other.display().to_string()));
+    handle_swarm_command(&mut app, &["artifact", "global"])
+        .await
+        .expect("global scope");
+    assert!(latest_ui_assistant_text(&app).contains(&other.display().to_string()));
+    handle_swarm_command(&mut app, &["artifact", "unknown"])
+        .await
+        .expect("invalid scope");
+    assert!(latest_ui_assistant_text(&app).contains("Usage:"));
 
     write_artifact(&format!("{}-older.json", app.session_id), 1_700_000_000);
     let latest = write_artifact(&format!("{}-latest.json", app.session_id), 1_700_000_001);
@@ -215,6 +227,13 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
     assert!(summary.contains(&format!("path={}", latest.display())));
     assert!(summary.contains(&format!("session_id={}", app.session_id)));
     assert!(summary.contains("saved_at=2026-01-02T03:04:05Z\nvoters=2"));
+
+    std::fs::write(&latest, r#"{"session_id":"another","voters":[1]}"#)
+        .expect("mismatched session");
+    handle_swarm_command(&mut app, &["artifact"])
+        .await
+        .expect("check payload");
+    assert!(latest_ui_assistant_text(&app).contains("different or unknown session"));
 
     std::fs::write(&latest, b"incomplete artifact").unwrap();
     handle_swarm_command(&mut app, &["artifact"]).await.unwrap();

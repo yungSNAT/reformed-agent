@@ -13,7 +13,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         "status" => {
             let policy = load_quorum_policy()?;
             let runtime = swarm_runtime_status();
-            let artifact_path = latest_quorum_artifact_path(app)
+            let artifact_path = latest_quorum_artifact_path(app, false)
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(none yet)".to_string());
             let mut out = String::new();
@@ -111,8 +111,16 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             emit_command_output(app, "Swarm run canceled. Pending one-shot fan-out was disarmed.");
         }
         "artifact" => {
-            let Some(path) = latest_quorum_artifact_path(app) else {
-                emit_command_output(app, "No swarm/quorum artifact exists yet for this runtime.");
+            let global = match &args[1..] {
+                [] => false,
+                [scope] if scope.eq_ignore_ascii_case("global") => true,
+                _ => {
+                    emit_command_output(app, "Usage: /swarm artifact [global]");
+                    return Ok(CommandResult::Handled);
+                }
+            };
+            let Some(path) = latest_quorum_artifact_path(app, global) else {
+                emit_command_output(app, "No swarm/quorum artifact exists in this scope.");
                 return Ok(CommandResult::Handled);
             };
             let summary = tokio::fs::read_to_string(&path).await
@@ -132,6 +140,9 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                         .and_then(|x| x.as_array())
                         .map(|arr| arr.len())
                         .unwrap_or(0);
+                    if !global && session_id != app.session_id {
+                        return "Artifact belongs to a different or unknown session.".to_owned();
+                    }
                     format!("session_id={session_id}\nsaved_at={saved_at}\nvoters={voters}")
                 })
                 .unwrap_or_else(|| "(unable to parse artifact summary)".to_string());
@@ -144,7 +155,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         | "models" => return handle_quorum_command(app, args).await,
         _ => emit_command_output(
             app,
-            "Usage: /swarm [status|plan [mode]|run [passes] [mode]|cancel|artifact|on|off|voters <2..8>|models <a,b,c>]",
+            "Usage: /swarm [status|plan [mode]|run [passes] [mode]|cancel|artifact [global]|on|off|voters <2..8>|models <a,b,c>]",
         ),
     }
     Ok(CommandResult::Handled)
