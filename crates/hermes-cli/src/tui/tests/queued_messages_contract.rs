@@ -222,6 +222,11 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     assert_eq!(state.input, "two");
     assert_eq!(queued_messages::summary(&state), None);
     assert_eq!(queue_draft(&app).as_deref(), Some("two"));
+
+    // With nothing waiting, the composer stays as it is.
+    state.input.clear();
+    queue_ctrl(&mut app, &mut state, 'x');
+    assert!(state.input.is_empty());
 }
 
 #[tokio::test]
