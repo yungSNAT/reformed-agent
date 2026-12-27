@@ -33,6 +33,15 @@ engines:
     exclude_paths:
       - "tests/**"
       - "**/tests/**"
+  # The only SQL file is a SQLite schema copied verbatim from upstream for the
+  # Kanban tests. SQLint parses PostgreSQL and TSQLLint parses SQL Server, so
+  # both report valid SQLite as errors.
+  sqlint:
+    exclude_paths:
+      - "**/tests/fixtures/**"
+  tsqllint:
+    exclude_paths:
+      - "**/tests/fixtures/**"
 
 # Generated coverage tests sit beside their sources as *_coverage_gen.rs.
 # They hold fixtures and long test lists, not maintained code, so no engine
