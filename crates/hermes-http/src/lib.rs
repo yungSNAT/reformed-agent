@@ -966,8 +966,15 @@ async fn handle_ws(
                         .await;
                 }
             }
+            WsMessage::Ping(_) | WsMessage::Pong(_) => {
+                // A ping is answered on the next read, whatever happens here. Reading slowly once
+                // the budget is gone stops a flood without closing an idle client's connection.
+                if !rate.allow(client_key.clone()).await {
+                    hermes_telemetry::record_http_reject();
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
             WsMessage::Close(_) => break,
-            _ => {}
         }
     }
 }

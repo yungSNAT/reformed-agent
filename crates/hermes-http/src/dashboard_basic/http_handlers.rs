@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -30,90 +31,82 @@ const MAX_CONCURRENT_SCRYPT: usize = 4;
 const LOGIN_FAIL_LIMIT: usize = 5;
 const LOGIN_IP_FAIL_LIMIT: usize = 20;
 const LOGIN_FAIL_WINDOW: Duration = Duration::from_secs(60);
-const MAX_THROTTLE_KEYS: usize = 4_096;
-const MAX_THROTTLE_USERNAME_CHARS: usize = 128;
+const MAX_THROTTLE_PEERS: usize = 4_096;
 
 static SCRYPT_GATE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_SCRYPT);
 static LOGIN_THROTTLE: LazyLock<Mutex<LoginFailureThrottle>> =
     LazyLock::new(|| Mutex::new(LoginFailureThrottle::default()));
 
+/// One sign-in attempt, counted as failed unless its password check succeeds.
+struct Attempt {
+    id: u64,
+    user_key: u64,
+    at: Instant,
+}
+
+impl Attempt {
+    fn is_live(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.at) < LOGIN_FAIL_WINDOW
+    }
+}
+
 #[derive(Default)]
 pub(super) struct LoginFailureThrottle {
-    failures: HashMap<String, Vec<Instant>>,
+    /// Attempts of each peer, oldest first. `is_blocked` keeps a list within `LOGIN_IP_FAIL_LIMIT`.
+    peers: HashMap<String, Vec<Attempt>>,
+    next_id: u64,
 }
 
 impl LoginFailureThrottle {
-    fn prune_key(&mut self, key: &str, now: Instant) -> usize {
-        let Some(entries) = self.failures.get_mut(key) else {
-            return 0;
+    pub(super) fn is_blocked(&mut self, peer: &str, user_key: u64, now: Instant) -> bool {
+        let Some(attempts) = self.peers.get_mut(peer) else {
+            return false;
         };
-        entries.retain(|t| now.saturating_duration_since(*t) < LOGIN_FAIL_WINDOW);
-        let len = entries.len();
-        if len == 0 {
-            self.failures.remove(key);
-        }
-        len
+        attempts.retain(|attempt| attempt.is_live(now));
+        let for_user = attempts.iter().filter(|a| a.user_key == user_key).count();
+        for_user >= LOGIN_FAIL_LIMIT || attempts.len() >= LOGIN_IP_FAIL_LIMIT
     }
 
-    fn prune_all_if_full(&mut self, now: Instant) {
-        if self.failures.len() >= MAX_THROTTLE_KEYS {
-            self.failures.retain(|_, entries| {
-                entries.retain(|t| now.saturating_duration_since(*t) < LOGIN_FAIL_WINDOW);
-                !entries.is_empty()
+    /// Count an attempt that `is_blocked` let through and return its id for `record_success`.
+    ///
+    /// A new peer always gets a place, so a full table locks nobody out. It replaces the peer with
+    /// the fewest live attempts, and of those the one idle longest. A peer near its limit is
+    /// therefore the last to be forgotten.
+    pub(super) fn record_attempt(&mut self, peer: &str, user_key: u64, now: Instant) -> u64 {
+        if !self.peers.contains_key(peer) && self.peers.len() >= MAX_THROTTLE_PEERS {
+            let least_used = self.peers.iter().min_by_key(|(_, attempts)| {
+                let live = attempts.iter().filter(|a| a.is_live(now)).count();
+                (live, attempts.last().map(|a| a.at))
             });
-        }
-    }
-
-    pub(super) fn is_blocked(&mut self, peer: &str, user_key: &str, now: Instant) -> bool {
-        let user_count = self.prune_key(user_key, now);
-        let ip_count = self.prune_key(peer, now);
-        if user_count >= LOGIN_FAIL_LIMIT || ip_count >= LOGIN_IP_FAIL_LIMIT {
-            return true;
-        }
-        // Fail closed when the table stays full after pruning so failures are never dropped.
-        if !self.failures.contains_key(user_key) {
-            self.prune_all_if_full(now);
-            if self.failures.len() >= MAX_THROTTLE_KEYS {
-                return true;
+            if let Some(evicted) = least_used.map(|(peer, _)| peer.clone()) {
+                self.peers.remove(&evicted);
             }
         }
-        false
+        self.next_id += 1;
+        let id = self.next_id;
+        let attempts = self.peers.entry(peer.to_string()).or_default();
+        attempts.push(Attempt {
+            id,
+            user_key,
+            at: now,
+        });
+        id
     }
 
-    pub(super) fn record_failure(&mut self, peer: &str, user_key: String, now: Instant) {
-        self.prune_all_if_full(now);
-        for (key, limit) in [
-            (peer.to_string(), LOGIN_IP_FAIL_LIMIT),
-            (user_key, LOGIN_FAIL_LIMIT),
-        ] {
-            if !self.failures.contains_key(&key) && self.failures.len() >= MAX_THROTTLE_KEYS {
-                continue;
-            }
-            let entries = self.failures.entry(key).or_default();
-            entries.retain(|t| now.saturating_duration_since(*t) < LOGIN_FAIL_WINDOW);
-            if entries.len() < limit {
-                entries.push(now);
-            }
-        }
-    }
-
-    /// Forget the user's failures and the attempt counted against the peer before it succeeded.
-    pub(super) fn record_success(&mut self, peer: &str, user_key: &str) {
-        self.failures.remove(user_key);
-        if let Some(entries) = self.failures.get_mut(peer) {
-            entries.pop();
+    /// Take back the attempt that succeeded. Other checks may still be running or have failed since,
+    /// so every other attempt stays counted.
+    pub(super) fn record_success(&mut self, peer: &str, id: u64) {
+        if let Some(attempts) = self.peers.get_mut(peer) {
+            attempts.retain(|attempt| attempt.id != id);
         }
     }
 }
 
-fn throttle_user_key(peer: &str, username: &str) -> String {
-    let normalized: String = username
-        .trim()
-        .chars()
-        .take(MAX_THROTTLE_USERNAME_CHARS)
-        .flat_map(char::to_lowercase)
-        .collect();
-    format!("{peer}:u:{normalized}")
+/// A fixed-size stand-in for the user name, so long names cannot fill the table's memory.
+pub(super) fn throttle_user_key(username: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    username.trim().to_lowercase().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Request payload for `POST /auth/password-login`.
@@ -234,12 +227,11 @@ pub(super) async fn password_login_with_limits(
     let Some(ref provider) = security.dashboard_auth.basic else {
         return basic_unconfigured_response(security);
     };
-    let peer_key = format!("ip:{peer}");
-    let user_key = throttle_user_key(&peer, &body.username);
-    let permit = {
+    let user_key = throttle_user_key(&body.username);
+    let (permit, attempt) = {
         let mut attempts = throttle.lock().await;
         let now = Instant::now();
-        if attempts.is_blocked(&peer_key, &user_key, now) {
+        if attempts.is_blocked(&peer, user_key, now) {
             return json_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 json!({ "error": "too many failed sign-in attempts; retry shortly" }),
@@ -252,8 +244,7 @@ pub(super) async fn password_login_with_limits(
             );
         };
         // Count the attempt before the check, so a client that hangs up early is still throttled.
-        attempts.record_failure(&peer_key, user_key.clone(), now);
-        permit
+        (permit, attempts.record_attempt(&peer, user_key, now))
     };
     let provider_clone = Arc::clone(provider);
     let username = body.username;
@@ -266,7 +257,7 @@ pub(super) async fn password_login_with_limits(
     .expect("password verification task panicked");
     match result {
         Ok(session) => {
-            throttle.lock().await.record_success(&peer_key, &user_key);
+            throttle.lock().await.record_success(&peer, attempt);
             session_login_response(provider, &session)
         }
         Err(err) => json_response(

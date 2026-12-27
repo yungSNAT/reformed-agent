@@ -86,6 +86,31 @@ async fn frames_spend_the_same_rate_budget_as_requests() {
 }
 
 #[tokio::test]
+async fn pings_spend_the_rate_budget_and_are_slowed_once_it_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let exchange = async {
+        // The upgrade request and the first ping use up the budget.
+        let mut client = open_socket(home.path(), 2).await;
+        send_frame(&mut client, PING, b"in").await;
+        assert_eq!(read_frame(&mut client).await, (PONG, b"in".to_vec()));
+        for kind in [PING, PONG] {
+            let sent = std::time::Instant::now();
+            send_frame(&mut client, kind, b"over").await;
+            if kind == PING {
+                assert_eq!(read_frame(&mut client).await, (PONG, b"over".to_vec()));
+            }
+            send_frame(&mut client, BINARY, b"over").await;
+            let refusal = (TEXT, b"rate limit exceeded".to_vec());
+            assert_eq!(read_frame(&mut client).await, refusal);
+            assert!(sent.elapsed() >= Duration::from_secs(1));
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), exchange)
+        .await
+        .expect("WebSocket exchange timed out");
+}
+
+#[tokio::test]
 async fn a_frame_over_the_body_limit_closes_the_socket_before_its_payload_arrives() {
     let home = tempfile::tempdir().unwrap();
     let exchange = async {

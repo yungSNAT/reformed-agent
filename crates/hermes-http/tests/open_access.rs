@@ -59,8 +59,18 @@ async fn open_access_is_opt_in_and_stays_within_the_workspace_root() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["error"]["code"], 4032, "{body}");
     }
-    std::env::set_var(ROOT, folder.path());
+    // A server started in the root of a file system has no bound until one is set. The setting may
+    // name that root on purpose.
+    let file_system_root = folder.path().ancestors().last().unwrap();
+    std::env::set_current_dir(file_system_root).unwrap();
     let (status, body) = list_folder(folder.path(), local).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.get("error").is_none(), "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains(ROOT), "{body}");
+    for root in [folder.path(), file_system_root] {
+        std::env::set_var(ROOT, root);
+        let (status, body) = list_folder(folder.path(), local).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.get("error").is_none(), "{body}");
+    }
 }

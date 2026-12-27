@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 const OUTSIDE_ROOT: &str = "cwd must stay within the configured workspace root";
+const NO_ROOT: &str = "workspace root is unavailable; set HERMES_HTTP_WORKSPACE_ROOT";
 
 pub(crate) fn canonical_root(root: PathBuf) -> PathBuf {
     std::fs::canonicalize(&root).unwrap_or(root)
@@ -15,12 +16,23 @@ pub(crate) fn canonical_root(root: PathBuf) -> PathBuf {
 
 /// `HERMES_HTTP_WORKSPACE_ROOT`, or the folder the server was started in.
 pub(crate) fn default_workspace_root() -> PathBuf {
-    let root = std::env::var_os("HERMES_HTTP_WORKSPACE_ROOT")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    canonical_root(root)
+    match std::env::var_os("HERMES_HTTP_WORKSPACE_ROOT").filter(|v| !v.is_empty()) {
+        Some(root) => canonical_root(PathBuf::from(root)),
+        None => start_folder_root(std::env::current_dir().unwrap_or_default()),
+    }
+}
+
+/// The start folder as the workspace root, unless it is the root of a file system.
+///
+/// Service managers and containers often start a server in `/`, which would let `cwd` name any
+/// folder on the machine. The path is then left empty, and `resolve_rpc_cwd` refuses every call.
+fn start_folder_root(start_folder: PathBuf) -> PathBuf {
+    let root = canonical_root(start_folder);
+    if root.parent().is_some() {
+        return root;
+    }
+    tracing::warn!("the start folder cannot bound workspace calls; set HERMES_HTTP_WORKSPACE_ROOT");
+    PathBuf::new()
 }
 
 /// Whether `raw` is a Windows network or device path. Opening one can reach another machine, so it
@@ -40,8 +52,7 @@ pub(crate) fn resolve_rpc_cwd(
     params: &Value,
     workspace_root: &Path,
 ) -> Result<PathBuf, &'static str> {
-    let root =
-        std::fs::canonicalize(workspace_root).map_err(|_| "workspace root is unavailable")?;
+    let root = std::fs::canonicalize(workspace_root).map_err(|_| NO_ROOT)?;
     let Some(raw) = crate::rpc_param_str(params, "cwd") else {
         return Ok(root);
     };
@@ -104,8 +115,19 @@ mod tests {
         }
         assert_eq!(
             resolve_rpc_cwd(&json!({}), &tmp.path().join("missing")),
-            Err("workspace root is unavailable")
+            Err(NO_ROOT)
         );
+    }
+
+    #[test]
+    fn a_file_system_root_is_not_taken_from_the_start_folder() {
+        let (tmp, root) = project();
+        assert_eq!(start_folder_root(root.clone()), canonical_root(root));
+        let file_system_root = tmp.path().ancestors().last().unwrap().to_path_buf();
+        let refused = start_folder_root(file_system_root);
+        for params in [json!({}), json!({ "cwd": tmp.path() })] {
+            assert_eq!(resolve_rpc_cwd(&params, &refused), Err(NO_ROOT), "{params}");
+        }
     }
 
     #[test]
