@@ -69,16 +69,12 @@ fn enter(name: &str, command: &mut CliCommand) -> Result<(), String> {
         }
     };
     // Never closed, so the lock lasts as long as the process.
-    std::mem::forget(
-        hermes_core::git::share_worktree(&tree)
-            .map_err(failed)?
-            .ok_or_else(|| {
-                format!(
-                    "{} cannot be kept from /worktree prune{note}",
-                    tree.display()
-                )
-            })?,
+    let held = hermes_core::git::share_worktree(&tree).map_err(failed)?;
+    let unheld = format!(
+        "{} cannot be kept from /worktree prune{note}",
+        tree.display()
     );
+    std::mem::forget(held.ok_or(unheld)?);
     std::env::set_current_dir(&tree).map_err(failed)?;
     let tree = std::env::current_dir().map_err(failed)?;
     std::env::set_var("TERMINAL_CWD", &tree);

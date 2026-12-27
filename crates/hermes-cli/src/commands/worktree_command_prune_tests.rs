@@ -283,8 +283,10 @@ fn a_claim_keeps_every_other_process_out_until_it_is_dropped() {
     other.try_lock_shared().expect("free again");
     let outside = root.with_file_name("outside");
     std::fs::create_dir(&outside).expect("mkdir outside");
-    let refused = claim(&root, &outside).err();
-    assert_eq!(refused.as_deref(), Some("a link, not a folder"));
+    for tree in [outside, root.join(".worktrees/missing")] {
+        let refused = claim(&root, &tree).err();
+        assert_eq!(refused.as_deref(), Some("a link, not a folder"));
+    }
 }
 
 #[test]
@@ -303,6 +305,9 @@ fn prune_keeps_files_in_a_submodule_folder_that_is_not_initialised() {
         "{report}"
     );
     assert!(file.exists());
+    std::fs::remove_file(&file).expect("empty the submodule folder");
+    let report = text(&["prune"], &root);
+    assert!(report.contains("removed sub and branch"), "{report}");
 }
 
 #[test]
