@@ -515,3 +515,31 @@ fn startup_failures_exit_with_clear_errors() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_worktree_that_is_being_removed_is_not_served() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let tree = sandbox.path().join("tree");
+    let admin = sandbox.path().join("repo/.git/worktrees/tree");
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::create_dir_all(&admin).unwrap();
+    let gitfile = tree.join(".git");
+    std::fs::write(&gitfile, format!("gitdir: {}\n", admin.display())).unwrap();
+    std::fs::write(admin.join("gitdir"), format!("{}\n", gitfile.display())).unwrap();
+    let mark = std::fs::File::create(admin.join("hermes-worktree")).unwrap();
+    mark.try_lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let stderr = wait_failure(
+        serving(&home)
+            .args(["--port", "0", "--exit-when-stdin-closes"])
+            .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
+            .env_remove("TERMINAL_CWD")
+            .current_dir(&tree)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null()),
+    );
+    assert!(
+        stderr.contains("this worktree is being removed"),
+        "{stderr}"
+    );
+}

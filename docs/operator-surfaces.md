@@ -55,6 +55,28 @@ so check the actual results before review.
 `/harness autonomy` lists these actions with sample output, not your saved boards. In a source build with
 `hermes-http`, the dashboard server returns the same list under `result.autonomy` for `{"method":"harness.autonomy","params":{}}`.
 
+## `hermes-http` behind a reverse proxy
+
+A browser page may open a WebSocket only when its `Origin` matches the `Host` the server receives. Many
+proxies replace `Host` with the internal address, so the upgrade answers 403. Do one of these:
+
+- List the address people see in the browser, with its port unless it is the default one:
+  `HERMES_HTTP_ALLOWED_ORIGINS=https://app.example.com`. Separate several origins with commas and
+  include every page that calls the server, because the list replaces the comparison with `Host`.
+- Or have the proxy pass the original `Host` on, for example `proxy_set_header Host $http_host;` in
+  nginx.
+
+With `HERMES_HTTP_ALLOW_UNAUTHENTICATED=1` the check covers every request except `/health` and
+`/metrics`, and `Host` must also be an IP address, `localhost` or the host of a listed origin.
+
+All clients behind the proxy count as one, because forwarded headers are ignored. They share
+`HERMES_HTTP_RATE_LIMIT_PER_MINUTE`, which WebSocket keep-alive pings also spend, and the sign-in limits
+of 5 failures a minute for one user name and 20 in total. Limit sign-in attempts for each client at the
+proxy as well.
+
+Set `HERMES_HTTP_WORKSPACE_ROOT` when a service manager or container starts the server in `/`.
+Workspace calls such as `project.tree` and `harness.autonomy` are refused until it is set.
+
 ## The `ultra-feature-*` tools
 
 These 16 tools are in [`ultra_features.rs`](../crates/hermes-tools/src/tools/ultra_features.rs) and
