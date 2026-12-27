@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn objective_eval_score(state: &str) -> f64 {
     match state.trim().to_ascii_lowercase().as_str() {
         "advancing" => 1.0,
@@ -32,32 +35,10 @@ fn claim_verifier_enabled_runtime() -> bool {
 }
 
 fn detect_research_evidence_intent(messages: &[Message]) -> bool {
-    if !detect_repo_review_intent(messages) {
-        return false;
-    }
-    let user = latest_user_content(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let objective = extract_session_objective(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let combined = format!("{} {}", user, objective);
-    [
-        "research",
-        "analyze",
-        "analysis",
-        "assess",
-        "report",
-        "read-only",
-        "readonly",
-        "evidence",
-        "recommendation",
-        "recommendations",
-        "improve",
-        "profitability",
-    ]
-    .iter()
-    .any(|needle| combined.contains(needle))
+    repo_report_intent::repo_research_matches(
+        messages,
+        &["evidence", "recommendation", "improve", "profitability"],
+    )
 }
 
 fn normalize_evidence_path_token(raw: &str) -> Option<String> {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OAuth status and verification against cached state and loopback token services.
 
 #[path = "support/cli_output.rs"]
@@ -184,8 +187,8 @@ async fn assert_anthropic_state(state: &Path, route: &str, original: &str, expir
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     let updated = &saved["providers"]["anthropic"];
     assert_eq!(updated["source"], "hermes_pkce_refresh");
-    assert_eq!(updated["access_token"], ANTHROPIC_RENEWED_ACCESS);
-    assert_eq!(updated["refresh_token"], ANTHROPIC_RENEWED_REFRESH);
+    assert!(updated["access_token"] == ANTHROPIC_RENEWED_ACCESS);
+    assert!(updated["refresh_token"] == ANTHROPIC_RENEWED_REFRESH);
     assert!(updated["expires_at_ms"].as_i64().unwrap() > expires);
 }
 

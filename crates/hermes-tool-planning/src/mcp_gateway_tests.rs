@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool planning with `mcp_tool_mode: gateway`.
 
 use super::*;
@@ -208,4 +211,21 @@ fn default_toolsets_naming_only_server_tools_offer_just_the_gateway() {
         }),
     );
     assert_eq!(schema_names(&cfg, &reg), [MCP_GATEWAY_TOOL]);
+}
+
+#[test]
+fn the_default_fallback_keeps_built_in_tools_with_the_gateway() {
+    // With no live server, the defaults name no registered tool, so the plan
+    // falls back to every tool that is not an MCP server's.
+    let reg = Arc::new(ToolRegistry::new());
+    register(&reg, "probe", "probe");
+    register_mcp_gateway(
+        &reg,
+        &["docs".to_string()],
+        Arc::new(|_: &ToolRegistry| HashSet::new()),
+    );
+    assert_eq!(
+        schema_names(&GatewayConfig::default(), &reg),
+        [MCP_GATEWAY_TOOL, "probe"]
+    );
 }

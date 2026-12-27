@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Python `run_agent.py` alignment helpers (budget pressure, history hygiene).
 //!
 //! # Phase A — contract scenarios (mirrors Python tests)
@@ -22,6 +25,9 @@ use hermes_core::{Message, MessageRole, ToolResult};
 
 /// Synthetic user nudge after a Codex intermediate ack (Python `run_agent.py`).
 pub const CODEX_CONTINUE_USER_MESSAGE: &str = "[System: Continue now. Execute the required tool calls and only send your final answer after completing the task.]";
+
+/// Reminder after a reply that held only reasoning (Python `_CODEX_INCOMPLETE_NUDGE`).
+pub(crate) const COMPLETION_REMINDER: &str = "[System: Your previous response contained only internal reasoning and never produced a visible answer or tool call. Do not keep thinking. Produce your final answer as plain text now (or make the tool call you were planning).]";
 
 lazy_static::lazy_static! {
     /// Mirrors Python `_BUDGET_WARNING_RE` in `run_agent.py`.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real browser backend: CDP (Chrome DevTools Protocol) via WebSocket.
 //!
 //! This backend connects to a running Chrome/Chromium instance via CDP
@@ -751,7 +754,7 @@ impl BrowserBackend for UnavailableBrowserBackend {
 /// different page. This matches upstream, which falls back when creating the
 /// cloud session fails and keeps the local session for the rest of the task.
 #[async_trait]
-impl<C: CloudBrowserSession + BrowserBackend> BrowserBackend for CloudFallbackBrowserBackend<C> {
+impl<C: CloudBrowserSession> BrowserBackend for CloudFallbackBrowserBackend<C> {
     async fn navigate(&self, url: &str) -> Result<String, ToolError> {
         // Reject the URL before a cloud session is created for it.
         validate_url_does_not_exfiltrate_secret(url)?;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     #[tokio::test]
     async fn call_llm_with_retry_strips_provider_prefix_for_primary_and_fallback_models() {
         use futures::stream::BoxStream;
@@ -1017,6 +1020,8 @@
         EmptyStop,
         ToolResultThenEmptyStop,
         PartialInterrupt,
+        ToolCallInterrupt,
+        SilentInterrupt,
         RecoverOnSecondAttempt,
         AlwaysFailMidToolCall,
         TextOnlyDrop,
@@ -1323,6 +1328,12 @@
                     }),
                     ..stream_chunk_content("Partial answer")
                 })],
+                StreamRetryScenario::ToolCallInterrupt => vec![
+                    Ok(stream_chunk_content("Working...")),
+                    Ok(stream_chunk_tool_name(0, "call_stopped", "write_file")),
+                    Ok(stream_chunk_tool_args(0, "{\"path\":\"/tmp/y\",")),
+                ],
+                StreamRetryScenario::SilentInterrupt => vec![],
                 StreamRetryScenario::SlowStream => vec![
                     Ok(stream_chunk_content("first ")),
                     Ok(stream_chunk_content("second ")),
@@ -1440,7 +1451,12 @@
             };
 
             let events = futures::stream::iter(events);
-            if matches!(self.scenario, StreamRetryScenario::PartialInterrupt) {
+            if matches!(
+                self.scenario,
+                StreamRetryScenario::PartialInterrupt
+                    | StreamRetryScenario::ToolCallInterrupt
+                    | StreamRetryScenario::SilentInterrupt
+            ) {
                 let pending_stream_polled = Arc::clone(&self.pending_stream_polled);
                 return events
                     .chain(futures::stream::poll_fn(move |_| {
@@ -1651,37 +1667,37 @@
             model: "openai:fixture-model".into(),
             skip_memory: true,
             skip_context_files: true,
+            code_index_enabled: false,
             ..AgentConfig::default()
         };
         let _home = isolate_route_learning_home(&mut config);
         let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::PartialInterrupt));
         let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
-        let interrupt = agent.interrupt.clone();
-        let pending_stream_polled = Arc::clone(&provider.pending_stream_polled);
-        let cancellation = tokio::spawn(async move {
-            pending_stream_polled.notified().await;
-            interrupt.interrupt(None);
-        });
         let delivered = Arc::new(Mutex::new(String::new()));
         let stream_text = Arc::clone(&delivered);
-        let result = tokio::time::timeout(
-            Duration::from_secs(3),
-            agent.run_stream(
-                vec![Message::user("Start a response")],
-                None,
-                Some(Box::new(move |chunk| {
-                    if let Some(text) = chunk.delta.and_then(|delta| delta.content) {
-                        stream_text.lock().unwrap().push_str(&text);
-                    }
-                })),
-            ),
-        )
-        .await
-        .expect("interrupt ends the stalled fixture stream")
-        .unwrap();
+        let response = agent.run_stream(
+            vec![Message::user("Start a response")],
+            None,
+            Some(Box::new(move |chunk| {
+                if let Some(text) = chunk.delta.and_then(|delta| delta.content) {
+                    stream_text.lock().unwrap().push_str(&text);
+                }
+            })),
+        );
+        // Give slow startup its own deadline, separate from interrupt delivery.
+        let deadline = async {
+            tokio::time::timeout(Duration::from_secs(60), provider.pending_stream_polled.notified())
+                .await
+                .expect("fixture did not reach the stalled stream");
+            agent.interrupt.interrupt(None);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        };
+        let result = tokio::select! {
+            result = response => result.unwrap(),
+            () = deadline => panic!("interrupt did not wake the stalled stream"),
+        };
         assert!(result.interrupted);
         assert!(!result.finished_naturally);
-        cancellation.await.unwrap();
         assert_eq!(*delivered.lock().unwrap(), "Partial answer");
         assert_eq!(*provider.calls.lock().unwrap(), 1);
         assert_eq!(result.usage.unwrap().total_tokens, 3);
@@ -1690,6 +1706,49 @@
             result.messages.last().and_then(|message| message.content.as_deref()),
             Some("Partial answer")
         );
+    }
+
+    #[tokio::test]
+    async fn a_stopped_stream_saves_no_empty_reply_and_no_unfinished_tool_call() {
+        for (scenario, saved) in [
+            (StreamRetryScenario::ToolCallInterrupt, Some("Working...")),
+            (StreamRetryScenario::SilentInterrupt, None),
+        ] {
+            let mut config = AgentConfig {
+                model: "openai:fixture-model".into(),
+                skip_memory: true,
+                skip_context_files: true,
+                code_index_enabled: false,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let provider = Arc::new(StreamRetryProvider::new(scenario));
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+                tokio::join!(
+                    agent.run_stream(
+                        vec![Message::user("Start a response")],
+                        None,
+                        Some(Box::new(|_| {})),
+                    ),
+                    async {
+                        provider.pending_stream_polled.notified().await;
+                        agent.interrupt.interrupt(None);
+                    }
+                )
+            })
+            .await
+            .expect("the interrupt ends the stalled stream");
+            let result = result.unwrap();
+            assert!(result.interrupted);
+            let replies: Vec<_> = result
+                .messages
+                .iter()
+                .filter(|message| message.role == MessageRole::Assistant)
+                .map(|message| (message.content.as_deref(), message.tool_calls.is_some()))
+                .collect();
+            assert_eq!(replies, Vec::from_iter(saved.map(|text| (Some(text), false))));
+        }
     }
 
     #[tokio::test]

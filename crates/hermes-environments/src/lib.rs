@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-environments
 //!
 //! Terminal backend systems and environment management for Hermes Agent.

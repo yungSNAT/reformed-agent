@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Preview backend that Hermes Desktop attaches to by URL and token.
 //!
 //! Hermes Desktop's remote mode probes `GET /api/health` (or `/api/status`), then opens a WebSocket to
@@ -50,9 +53,11 @@ use tokio::sync::mpsc;
 
 pub mod approval;
 mod attach;
+mod bounded_read;
 pub mod chat;
 mod children;
 mod config_get;
+pub mod dashboard;
 #[cfg(any(unix, windows))]
 pub mod local;
 mod private;
@@ -450,7 +455,7 @@ fn browser_admit(gw: &Gateway, headers: &HeaderMap) -> Option<Result<Caller, Sta
     let Some(webapp) = gw.webapp.as_ref() else {
         return Some(Err(StatusCode::UNAUTHORIZED));
     };
-    if !webapp::origin_absent_or_own(headers, gw.port) {
+    if !webapp::handoff::origin_absent_or_own(headers, gw.port) {
         return Some(Err(StatusCode::FORBIDDEN));
     }
     Some(
@@ -683,7 +688,7 @@ fn browser_socket(
     if !matches!(gw.auth, Auth::Native(_)) || !headers.contains_key(header::ORIGIN) {
         return None;
     }
-    if !webapp::own_origin(headers, gw.port) {
+    if !webapp::handoff::own_origin(headers, gw.port) {
         return Some(Err(StatusCode::FORBIDDEN));
     }
     let ticket = match (offered, query_ticket) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::SessionPersistence;
 use hermes_core::AgentError;
 use rusqlite::Connection;
@@ -293,6 +296,24 @@ fn a_set_title_reads_back_and_a_blank_or_absent_one_reads_as_none() {
 
     assert!(!persistence.update_session_title("other", "Plan").unwrap());
     assert_eq!(persistence.get_session_title("other").unwrap(), None);
+}
+
+#[test]
+fn active_history_needs_the_complete_conversation_not_just_its_prefix() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(directory.path());
+    let messages = [
+        hermes_core::Message::user("question"),
+        hermes_core::Message::assistant("reply"),
+    ];
+    store
+        .persist_session("s", &messages[..1], None, None, None, None)
+        .unwrap();
+    let mut db = Connection::open(store.db_path()).unwrap();
+    let tx = db.transaction().unwrap();
+    assert!(SessionPersistence::active_history_matches(&tx, "s", &messages[..1]).unwrap());
+    assert!(!SessionPersistence::active_history_matches(&tx, "s", &messages).unwrap());
+    assert!(!SessionPersistence::active_history_matches(&tx, "s", &[]).unwrap());
 }
 
 #[test]

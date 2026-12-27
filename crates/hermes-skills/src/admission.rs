@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pinned provenance and unconditional revocation admission for skills.
 //!
 //! Extends the OS-trusted managed-policy boundary (`hermes_config::managed_policy::PolicyFs`)

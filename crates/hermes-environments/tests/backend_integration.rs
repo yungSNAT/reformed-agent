@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Integration tests for terminal backends.
 //!
 //! Tests command execution, file operations, and timeout handling

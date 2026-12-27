@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Terminal tools: terminal command execution and process management
 
 use async_trait::async_trait;
@@ -13,8 +16,8 @@ use hermes_core::{
 };
 
 use crate::ansi_strip::{strip_ansi, strip_ansi_in_value};
-use crate::approval::{ApprovalDecision, ApprovalManager};
 use crate::gateway_approval::GatewayApprovalBinding;
+use crate::tools::command_gate::{CommandGate, GatedText};
 
 const DEFAULT_FOREGROUND_MAX_TIMEOUT_SECS: u64 = 600;
 
@@ -50,8 +53,76 @@ fn has_unquoted_trailing_background_operator(command: &str) -> bool {
     slash_count.is_multiple_of(2)
 }
 
-fn foreground_background_wrapper_error(command: &str) -> Option<String> {
-    let lower = command.trim().to_ascii_lowercase();
+pub(crate) fn strip_unquoted_continuations(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut chars = command.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            out.push(ch);
+            if q == '"' && ch == '\\' {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            out.push(ch);
+            continue;
+        }
+        if ch == '\\' && matches!(chars.peek(), Some('\n' | '\r')) {
+            if chars.peek() == Some(&'\r') {
+                chars.next();
+            }
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn split_unquoted_commands(command: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut chars = command.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                let _ = chars.next();
+            } else if ch == q {
+                quote = None;
+            }
+        } else if ch == '\\' {
+            let _ = chars.next();
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if matches!(ch, '\n' | ';' | '|' | '&') {
+            segments.push(&command[start..i]);
+            start = i + 1;
+        }
+    }
+    segments.push(&command[start..]);
+    segments
+}
+
+fn collapsed_lower_words(command: &str) -> String {
+    strip_unquoted_continuations(command)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+pub(crate) fn foreground_background_wrapper_error(command: &str) -> Option<String> {
+    let lower = collapsed_lower_words(command);
     let padded = format!(" {lower} ");
     if has_unquoted_trailing_background_operator(command) {
         return Some(
@@ -77,13 +148,8 @@ fn is_help_variant(command: &str) -> bool {
         .any(|part| matches!(part, "--help" | "-h" | "help"))
 }
 
-fn long_lived_foreground_error(command: &str) -> Option<String> {
-    if is_help_variant(command) {
-        return None;
-    }
-    let lower = command.trim().to_ascii_lowercase();
-    let padded = format!(" {lower} ");
-    let long_lived = [
+pub(crate) fn long_lived_foreground_error(command: &str) -> Option<String> {
+    const LONG_LIVED: &[&str] = &[
         " pnpm dev ",
         " npm run dev ",
         " yarn dev ",
@@ -96,11 +162,19 @@ fn long_lived_foreground_error(command: &str) -> Option<String> {
         " python3 -m http.server ",
         " uvicorn ",
         " gunicorn ",
-    ]
-    .iter()
-    .any(|needle| padded.contains(needle));
+    ];
+    let unwrapped = strip_unquoted_continuations(command);
+    let has_long_lived = split_unquoted_commands(&unwrapped)
+        .into_iter()
+        .any(|segment| {
+            if is_help_variant(segment) {
+                return false;
+            }
+            let padded = format!(" {} ", collapsed_lower_words(segment));
+            LONG_LIVED.iter().any(|needle| padded.contains(needle))
+        });
 
-    long_lived.then(|| {
+    has_long_lived.then(|| {
         "This foreground command appears to start a long-lived server/watch process. Run it with background=true, then verify readiness with logs or a health check.".to_string()
     })
 }
@@ -124,39 +198,37 @@ fn terminal_verification_recording_enabled() -> bool {
 /// Tool for executing terminal commands via an injected backend.
 pub struct TerminalHandler {
     backend: Arc<dyn TerminalBackend>,
-    approval: ApprovalManager,
+    gate: CommandGate,
     session_workdir: Option<String>,
     task_cwds: Arc<Mutex<HashMap<String, String>>>,
-    gateway_approval: Option<GatewayApprovalBinding>,
 }
 
 impl TerminalHandler {
     pub fn new(backend: Arc<dyn TerminalBackend>) -> Self {
         Self {
             backend,
-            approval: ApprovalManager::new(),
+            gate: CommandGate::default(),
             session_workdir: None,
             task_cwds: Arc::new(Mutex::new(HashMap::new())),
-            gateway_approval: None,
         }
     }
 
     /// For one gateway turn: a command that needs confirmation runs only on
     /// that user's approval, as [`crate::gateway_approval`] describes.
     pub fn with_gateway_approval(mut self, binding: GatewayApprovalBinding) -> Self {
-        self.gateway_approval = Some(binding);
+        self.gate.gateway = Some(binding);
         self
     }
 
     /// Bind an explicit centralised execution authority (V1-1B) to command approval.
     pub fn with_authority(mut self, authority: hermes_core::authority::ExecutionAuthority) -> Self {
-        self.approval = self.approval.with_authority(authority);
+        self.gate.approval = self.gate.approval.with_authority(authority);
         self
     }
 
     /// Attach a fail-closed authority decision sink (V1-1B / C2C-3) to command approval.
     pub fn with_decision_sink(mut self, sink: hermes_core::authority::SharedDecisionSink) -> Self {
-        self.approval = self.approval.with_decision_sink(sink);
+        self.gate.approval = self.gate.approval.with_decision_sink(sink);
         self
     }
 
@@ -227,73 +299,9 @@ impl ToolHandler for TerminalHandler {
             }
         }
 
-        let (decision, evaluated_authority) = if let Some(binding) = &self.gateway_approval {
-            let session_yolo = crate::approval::is_session_yolo_enabled(&binding.session_key);
-            let authority = self
-                .approval
-                .resolve_execution_authority(session_yolo, true);
-            let decision = binding
-                .generation
-                .while_current(|| {
-                    self.approval.check_approval_with_authority(
-                        command,
-                        "local",
-                        session_yolo,
-                        std::env::var("SUDO_PASSWORD")
-                            .map(|v| !v.trim().is_empty())
-                            .unwrap_or(false),
-                        &authority,
-                    )
-                })
-                .ok_or_else(|| {
-                    ToolError::ExecutionFailed("The gateway conversation has ended.".into())
-                })?;
-            (decision, authority)
-        } else {
-            let session_yolo = std::env::var("HERMES_SESSION_KEY")
-                .ok()
-                .is_some_and(|k| crate::approval::is_session_yolo_enabled(&k));
-            let authority = self
-                .approval
-                .resolve_execution_authority(session_yolo, false);
-            let decision = self.approval.check_approval_with_authority(
-                command,
-                "local",
-                crate::approval::local_yolo_requested(session_yolo, &authority),
-                std::env::var("SUDO_PASSWORD")
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false),
-                &authority,
-            );
-            (decision, authority)
-        };
-        match decision {
-            ApprovalDecision::Denied => {
-                return Err(ToolError::ExecutionFailed(format!(
-                    "Command denied by security policy: {}",
-                    command
-                )));
-            }
-            ApprovalDecision::RequiresConfirmation => {
-                if let Some(binding) = &self.gateway_approval {
-                    crate::gateway_approval::authorise(binding, command, &params)
-                        .await
-                        .map_err(ToolError::ExecutionFailed)?;
-                    self.approval
-                        .record_confirmed_execution(&evaluated_authority)
-                        .map_err(ToolError::ExecutionFailed)?;
-                } else {
-                    tracing::warn!(
-                        command,
-                        "command requires explicit confirmation; denying because no user approval was supplied"
-                    );
-                    return Err(ToolError::ExecutionFailed(format!(
-                        "Command requires explicit user approval and was not executed: {command}. Do NOT retry, rephrase, or achieve the same outcome via a different command. Silence is not consent."
-                    )));
-                }
-            }
-            ApprovalDecision::Approved => {}
-        }
+        self.gate
+            .authorise(&GatedText::terminal(command, &params)?)
+            .await?;
 
         let explicit_workdir = params.get("workdir").and_then(|v| v.as_str());
         let task_workdir = explicit_workdir
@@ -407,7 +415,7 @@ impl ToolHandler for TerminalHandler {
             "stdin_data".into(),
             json!({
                 "type": "string",
-                "description": "Optional data piped to command stdin. Use this for large payloads instead of embedding content directly in the command."
+                "description": "Optional data piped to command stdin. Use this for large payloads instead of embedding content directly in the command. Input that a shell or an interpreter would run is approval-checked like a command."
             }),
         );
 
@@ -422,30 +430,40 @@ impl ToolHandler for TerminalHandler {
 /// Format command output for display with B4.1 presentation normalization.
 /// Preserves ANSI stripping, secret redaction, stdout/stderr provenance, and exit code,
 /// while skipping normalization when `command` already invokes `rtk`.
-fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
+pub(crate) fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
     let already_compressed =
         crate::tools::terminal_normalizer::is_already_compressed_command(command);
+    let clean_out = (!output.stdout.is_empty())
+        .then(|| redact_terminal_output_text(&strip_ansi(&output.stdout)));
+    let clean_err = (!output.stderr.is_empty())
+        .then(|| redact_terminal_output_text(&strip_ansi(&output.stderr)));
+    let out_lines = clean_out.as_deref().map_or(0, |s| s.lines().count());
+    let err_lines = clean_err.as_deref().map_or(0, |s| s.lines().count());
+    let ((out_head, out_tail), (err_head, err_tail)) =
+        crate::tools::terminal_normalizer::shared_stream_budgets(out_lines, err_lines);
     let mut result = String::new();
-    if !output.stdout.is_empty() {
-        let clean = redact_terminal_output_text(&strip_ansi(&output.stdout));
+    if let Some(clean) = clean_out {
         result.push_str(
-            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream_with_budget(
                 &clean,
                 output.exit_code,
                 already_compressed,
+                out_head,
+                out_tail,
             ),
         );
     }
-    if !output.stderr.is_empty() {
+    if let Some(clean) = clean_err {
         if !result.is_empty() {
             result.push_str("\n--- STDERR ---\n");
         }
-        let clean = redact_terminal_output_text(&strip_ansi(&output.stderr));
         result.push_str(
-            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream_with_budget(
                 &clean,
                 output.exit_code,
                 already_compressed,
+                err_head,
+                err_tail,
             ),
         );
     }
@@ -505,7 +523,7 @@ fn terminal_output_contains_unredacted_secret(text: &str) -> bool {
     crate::credential_guard::detect_secrets(&scrubbed).is_some()
 }
 
-fn redact_terminal_output_text(text: &str) -> String {
+pub(crate) fn redact_terminal_output_text(text: &str) -> String {
     let assigned = secret_assignment_regex()
         .replace_all(text, "$key=<redacted>")
         .to_string();
@@ -527,6 +545,37 @@ fn redact_terminal_output_text(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// How much of a process's output a report ends with, in bytes.
+const PROCESS_PREVIEW_BYTES: usize = 1_000;
+const PROCESS_WAIT_OUTPUT_BYTES: usize = 2_000;
+
+/// A background process report as the model sees it: escape sequences stripped and secrets
+/// redacted in every string, as in foreground output, then output cut to its last `window` bytes.
+/// Redaction comes first, as the rest of a cut secret would not be recognised.
+pub(super) fn process_output_for_model(mut report: Value, window: usize) -> String {
+    fn redact(value: &mut Value, window: usize) {
+        match value {
+            Value::String(text) => *text = redact_terminal_output_text(text),
+            Value::Array(items) => items.iter_mut().for_each(|item| redact(item, window)),
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    redact(field, window);
+                    if let ("output" | "output_preview", Value::String(text)) =
+                        (key.as_str(), field)
+                    {
+                        let start = text.ceil_char_boundary(text.len().saturating_sub(window));
+                        text.drain(..start);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    strip_ansi_in_value(&mut report);
+    redact(&mut report, window);
+    report.to_string()
 }
 
 fn sudo_word_regex() -> &'static Regex {
@@ -619,16 +668,45 @@ pub trait ProcessBackend: Send + Sync {
     async fn submit_process(&self, session_id: &str, input: &str) -> Result<String, ToolError>;
     /// Close stdin of a process.
     async fn close_process(&self, session_id: &str) -> Result<String, ToolError>;
+    /// The command a session runs, when the backend can tell.
+    async fn session_command(&self, _session_id: &str) -> Result<Option<String>, ToolError> {
+        Ok(None)
+    }
 }
 
 /// Tool for managing background processes.
 pub struct ProcessHandler {
     backend: std::sync::Arc<dyn ProcessBackend>,
+    gate: CommandGate,
 }
 
 impl ProcessHandler {
     pub fn new(backend: std::sync::Arc<dyn ProcessBackend>) -> Self {
-        Self { backend }
+        Self {
+            backend,
+            gate: CommandGate::default(),
+        }
+    }
+
+    /// For one gateway turn, as [`TerminalHandler::with_gateway_approval`].
+    pub fn with_gateway_approval(mut self, binding: GatewayApprovalBinding) -> Self {
+        self.gate.gateway = Some(binding);
+        self
+    }
+
+    /// `Ok` when `input` may be sent: the session reads it as data, or what it would run is
+    /// approved.
+    async fn authorise_input(
+        &self,
+        action: &str,
+        session_id: &str,
+        input: &str,
+    ) -> Result<(), ToolError> {
+        let command = self.backend.session_command(session_id).await?;
+        match GatedText::process_input(command.as_deref(), action, session_id, input)? {
+            Some(text) => self.gate.authorise(&text).await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -649,7 +727,7 @@ impl ProcessBackend for TerminalProcessBackendAdapter {
         self.backend
             .list_processes()
             .await
-            .map(|v| v.to_string())
+            .map(|report| process_output_for_model(report, PROCESS_PREVIEW_BYTES))
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
     }
 
@@ -657,10 +735,7 @@ impl ProcessBackend for TerminalProcessBackendAdapter {
         self.backend
             .poll_process(session_id)
             .await
-            .map(|mut v| {
-                strip_ansi_in_value(&mut v);
-                v.to_string()
-            })
+            .map(|report| process_output_for_model(report, PROCESS_PREVIEW_BYTES))
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
     }
 
@@ -673,10 +748,7 @@ impl ProcessBackend for TerminalProcessBackendAdapter {
         self.backend
             .read_process_log(session_id, offset, limit)
             .await
-            .map(|mut v| {
-                strip_ansi_in_value(&mut v);
-                v.to_string()
-            })
+            .map(|report| process_output_for_model(report, usize::MAX))
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
     }
 
@@ -688,10 +760,7 @@ impl ProcessBackend for TerminalProcessBackendAdapter {
         self.backend
             .wait_process(session_id, timeout)
             .await
-            .map(|mut v| {
-                strip_ansi_in_value(&mut v);
-                v.to_string()
-            })
+            .map(|report| process_output_for_model(report, PROCESS_WAIT_OUTPUT_BYTES))
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
     }
 
@@ -725,6 +794,18 @@ impl ProcessBackend for TerminalProcessBackendAdapter {
             .await
             .map(|v| v.to_string())
             .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
+    }
+
+    async fn session_command(&self, session_id: &str) -> Result<Option<String>, ToolError> {
+        let report = self
+            .backend
+            .poll_process(session_id)
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        Ok(report["command"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string))
     }
 }
 
@@ -762,11 +843,14 @@ impl ToolHandler for ProcessHandler {
             "write" => {
                 let session_id = process_id_param(&params)?;
                 let data = process_data_param(&params)?;
+                self.authorise_input(action, &session_id, &data).await?;
                 self.backend.write_stdin(&session_id, &data).await
             }
             "submit" => {
                 let session_id = process_id_param(&params)?;
                 let input = process_data_param_with_alias(&params, "input")?;
+                self.authorise_input(action, &session_id, &format!("{input}\n"))
+                    .await?;
                 self.backend.submit_process(&session_id, &input).await
             }
             "close" => {
@@ -829,7 +913,7 @@ impl ToolHandler for ProcessHandler {
             "data".into(),
             json!({
                 "type": "string",
-                "description": "Data to write/submit to process stdin (for 'write' and 'submit')"
+                "description": "Data to write/submit to process stdin (for 'write' and 'submit'). Input to a shell or an interpreter must be whole commands ending in a newline, which 'submit' adds, and is approval-checked like a terminal command"
             }),
         );
         props.insert(
@@ -853,6 +937,33 @@ mod tests {
     use super::*;
     use crate::test_env::lock_env;
     use hermes_core::AgentError;
+
+    #[test]
+    fn process_output_is_redacted_before_it_is_cut() {
+        let secret = format!("API_KEY={}", "s".repeat(50));
+        let report = json!({
+            "output": secret,
+            "sessions": [
+                {"output_preview": secret, "command": "0123456789"},
+                {"output_preview": "ab\u{e9}c"},
+            ],
+        });
+        let shown = |window| {
+            let text = process_output_for_model(report.clone(), window);
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        assert_eq!(
+            shown(2),
+            json!({
+                "output": "d>",
+                "sessions": [
+                    {"output_preview": "d>", "command": "0123456789"},
+                    {"output_preview": "c"},
+                ],
+            })
+        );
+        assert_eq!(shown(usize::MAX)["output"], "API_KEY=<redacted>");
+    }
 
     struct EnvGuard {
         key: &'static str,
@@ -1683,7 +1794,7 @@ mod tests {
 
     #[test]
     fn format_command_output_for_command_normalizes_and_skips_rtk_double_compression() {
-        let long_out = (1..=80)
+        let long_out = (1..=300)
             .map(|i| format!("step {i} completed ok"))
             .collect::<Vec<_>>()
             .join("\n")
@@ -1694,7 +1805,7 @@ mod tests {
             stderr: "minor stderr\n".to_string(),
         };
         let norm = format_command_output_for_command("cargo build", &output);
-        assert!(norm.contains("showing 5 head, 10 tail"));
+        assert!(norm.contains("showing 118 head, 79 tail"), "{norm}");
         assert!(norm.contains("\n--- STDERR ---\nminor stderr\n"));
 
         let bypass = format_command_output_for_command("rtk cargo build", &output);

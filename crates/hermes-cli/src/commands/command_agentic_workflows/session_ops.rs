@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn handle_session_compat_command(
     app: &mut App,
     cmd: &str,
@@ -262,27 +265,9 @@ async fn handle_integrations_command(
         "n/a".to_string()
     };
 
-    let memory_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
-        .ok()
-        .or_else(|| std::env::var("MEMMCP_ORCHESTRATOR_URL").ok())
-        .unwrap_or_else(|| "http://127.0.0.1:8075".to_string());
-    let health_url = format!("{}/health", memory_url.trim_end_matches('/'));
-    let probe_res: Result<reqwest::Response, reqwest::Error> = async {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build()?;
-        client.get(&health_url).send().await
-    }
-    .await;
-    let memory_probe = match probe_res {
-        Ok(resp) if resp.status().is_success() => format!("PASS ({})", health_url),
-        Ok(resp) => format!("WARN ({} status={})", health_url, resp.status()),
-        Err(err) => format!(
-            "WARN ({} error={})",
-            health_url,
-            truncate_chars(&err.to_string(), 96)
-        ),
-    };
+    let memory = probe_memory_health().await;
+    let memory_verdict = if memory.healthy { "PASS" } else { "WARN" };
+    let memory_probe = format!("{memory_verdict} ({})", memory.detail);
 
     let tools_count = app.tool_registry.list_tools().len();
     let plugins_count = discover_plugin_surface(true).len();
@@ -323,7 +308,7 @@ async fn handle_integrations_command(
                 "plugins": plugins_count,
                 "toolsets": app.config.platform_toolsets.len(),
                 "registered_tools": tools_count,
-                "contextlattice_url": memory_url,
+                "contextlattice_url": memory.base_url,
                 "memory_probe": memory_probe,
             }
         });
@@ -393,7 +378,7 @@ async fn handle_integrations_command(
 
     if action == "status" || action == "all" || action == "memory" {
         out.push_str("Memory panel\n------------\n");
-        let _ = writeln!(out, "contextlattice_url: {}", memory_url);
+        let _ = writeln!(out, "contextlattice_url: {}", memory.base_url);
         let _ = writeln!(out, "probe: {}", memory_probe);
         let _ = writeln!(out, "registered_tools: {}", tools_count);
         out.push('\n');
@@ -446,7 +431,7 @@ fn handle_log_command(app: &mut App) -> Result<CommandResult, AgentError> {
             path.file_name().unwrap_or_default().to_string_lossy()
         );
     }
-    out.push_str("Use `hermes logs` for full tail output.");
+    out.push_str("Use `reformed logs` for full tail output.");
     emit_command_output(app, out.trim_end());
     Ok(CommandResult::Handled)
 }
@@ -464,7 +449,7 @@ fn handle_debug_dump_command(app: &mut App, _args: &[&str]) -> Result<CommandRes
         .filter(|entry| entry.path().is_file())
         .count();
     let out = format!(
-        "Debug snapshot written.\n  session_id: {}\n  model: {}\n  messages: {}\n  snapshot: {}\n  logs_dir: {} ({} files)\nTip: run `hermes debug share --local` for a support bundle.",
+        "Debug snapshot written.\n  session_id: {}\n  model: {}\n  messages: {}\n  snapshot: {}\n  logs_dir: {} ({} files)\nTip: run `reformed debug share --local` for a support bundle.",
         app.session_id,
         app.current_model,
         app.messages.len(),
@@ -778,7 +763,7 @@ fn handle_approve_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         if pending.is_empty() {
             emit_command_output(
                 app,
-                "No pending devices to approve. Use `hermes pairing list` for full inventory.",
+                "No pending devices to approve. Use `reformed pairing list` for full inventory.",
             );
             return Ok(CommandResult::Handled);
         }
@@ -818,7 +803,7 @@ fn handle_approve_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         Err(err) => emit_command_output(
             app,
             format!(
-                "Approve failed: {}. Use `/approve list` or `hermes pairing list`.",
+                "Approve failed: {}. Use `/approve list` or `reformed pairing list`.",
                 err
             ),
         ),
@@ -865,7 +850,7 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
         Err(err) => emit_command_output(
             app,
             format!(
-                "Deny failed: {}. Use `/deny list` or `hermes pairing list`.",
+                "Deny failed: {}. Use `/deny list` or `reformed pairing list`.",
                 err
             ),
         ),
@@ -980,6 +965,7 @@ fn handle_mouse_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
 }
 
 include!("session_ops/catalog_readiness_walkthrough.rs");
+include!("session_ops/memory_health_probe.rs");
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_ops_coverage_gen.rs"]

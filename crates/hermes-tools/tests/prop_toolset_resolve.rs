@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded invariant coverage: toolset resolution dedup and completeness
 //! **Validates: Requirement 5.2**
 //!

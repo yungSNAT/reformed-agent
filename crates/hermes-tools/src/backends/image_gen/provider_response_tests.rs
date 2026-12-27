@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use wiremock::matchers::{body_json, body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -825,12 +828,14 @@ async fn managed_image_generation_normalises_images_and_reports_rejected_respons
     let server = MockServer::start().await;
     let image_url = format!("{}/fixture-artifact.png", server.uri());
     let provider = FalImageGenBackend {
-        client: Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap(),
+        client: OnceLock::from(
+            Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap(),
+        ),
         transport: FalTransport::Managed {
             gateway_origin: server.uri(),
             nous_token: "fixture-managed-image".into(),

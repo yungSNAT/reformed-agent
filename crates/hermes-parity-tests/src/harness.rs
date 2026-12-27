@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Load JSON fixtures and assert Rust outputs match `expected` (golden values
 //! aligned with Python `research/hermes-agent`).
 

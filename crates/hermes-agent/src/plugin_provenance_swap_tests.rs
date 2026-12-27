@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tests for a swap that cannot put the old folder back and one that cannot
 //! keep a plugin disabled.
 

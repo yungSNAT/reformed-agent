@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
-use crate::test_env::with_env;
+use crate::test_env::{run_isolated_test, with_env};
 
 fn parse(s: &str) -> Value {
     serde_json::from_str(s).expect("valid json")
@@ -45,7 +48,7 @@ fn benchmark_ledger_lists_all_items() {
     let items = v["items"].as_array().unwrap();
     assert_eq!(items.len(), 15);
     assert_eq!(items[0]["id"], 1);
-    assert_eq!(items[11]["status"], "implemented_js_shell_no_python");
+    assert_eq!(items[11]["status"], "withheld");
 }
 
 #[tokio::test]
@@ -226,7 +229,14 @@ async fn http_resources_can_be_paginated_and_searched() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    let test = "http_resources_can_be_paginated_and_searched";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
+    // The test server is on a private address.
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "true");
     let state = Arc::new(UltraFeatureState::new(tmp.path().join("state")));
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -307,6 +317,33 @@ async fn agent_and_special_resources() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::NotFound(_)), "{err}");
+}
+
+#[test]
+fn home_resources_follow_userprofile_when_home_is_unset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    write(
+        &home.join(".codex/memories/MEMORY.md"),
+        "first line\nRust_only policy\n",
+    );
+    write(
+        &home.join(".codex/sessions/2026/07/rollout-ufcg-profile-7.jsonl"),
+        "{\"session\":7}",
+    );
+    let (memory, session, roots) = with_env(
+        &[("HOME", None), ("USERPROFILE", Some(home.as_path()))],
+        || {
+            (
+                read_memory_resource("rust_only"),
+                read_session_resource("ufcg-profile-7"),
+                skill_roots(),
+            )
+        },
+    );
+    assert!(memory.unwrap().contains("Rust_only policy"));
+    assert_eq!(session.unwrap(), "{\"session\":7}");
+    assert!(roots.contains(&home.join(".codex/skills")), "{roots:?}");
 }
 
 #[test]

@@ -1,9 +1,29 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn is_ctrl_c(key: &KeyEvent) -> bool {
     matches!(key.code, crossterm::event::KeyCode::Char('\u{3}'))
         || (key
             .modifiers
             .contains(crossterm::event::KeyModifiers::CONTROL)
             && matches!(key.code, crossterm::event::KeyCode::Char('c' | 'C')))
+}
+
+/// The character a key types, or `None` for a shortcut. Windows reports AltGr,
+/// which types `@`, `{` or `ę` on many keyboards, as Ctrl+Alt. AltGr types no
+/// plain letter or digit, so Ctrl+Alt with one is still a shortcut.
+fn typed_char(key: &KeyEvent) -> Option<char> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let KeyCode::Char(ch) = key.code else {
+        return None;
+    };
+    if ch.is_control() {
+        return None;
+    }
+    let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let held = key.modifiers & !KeyModifiers::SHIFT;
+    let typed = held.is_empty() || (held == alt_gr && !ch.is_ascii_alphanumeric());
+    typed.then_some(ch)
 }
 
 fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {
@@ -381,12 +401,14 @@ fn open_personality_modal(state: &mut TuiState, app: &App) {
 }
 
 fn open_skin_modal(state: &mut TuiState) {
-    let mut items = Vec::with_capacity(crate::skin_engine::BUILTIN_SKINS.len());
-    for (name, detail) in crate::skin_engine::BUILTIN_SKINS {
+    let home = hermes_config::hermes_home();
+    let skins = crate::skin_engine::available_skins(&home);
+    let mut items = Vec::with_capacity(skins.len());
+    for (name, detail) in skins {
         items.push(PickerItem {
-            label: (*name).to_string(),
-            detail: (*detail).to_string(),
-            value: (*name).to_string(),
+            label: name.clone(),
+            detail,
+            value: name,
         });
     }
     let mut modal = PickerModal::new(PickerKind::Skin, "Select Skin", items);
@@ -394,7 +416,7 @@ fn open_skin_modal(state: &mut TuiState) {
     if let Some(idx) = modal.filtered_indices.iter().position(|item_idx| {
         modal.items[*item_idx]
             .value
-            .eq_ignore_ascii_case(active_canonical)
+            .eq_ignore_ascii_case(&active_canonical)
     }) {
         modal.selected_filtered = idx;
     }
@@ -492,9 +514,9 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             state.status_message = format!("Personality: {}", item.value);
         }
         PickerKind::Skin => {
-            let skin = crate::skin_engine::canonical_skin_name(item.value.as_str())
-                .unwrap_or(crate::skin_engine::DEFAULT_SKIN)
-                .to_string();
+            let home = hermes_config::hermes_home();
+            let skin = crate::skin_engine::resolve_skin_name(&home, item.value.as_str())
+                .unwrap_or_else(|| crate::skin_engine::DEFAULT_SKIN.to_string());
             std::env::set_var("HERMES_THEME", &skin);
             app.request_theme_change(&skin);
             app.push_ui_assistant(format!("Switched skin to `{}`.", skin));
@@ -509,9 +531,17 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             state.status_message = "Interactive answer inserted. Press Enter to send.".to_string();
             state.refresh_completions_for_app(Some(app));
         }
+        PickerKind::Backtrack => {
+            state.backtrack_begin_edit(app, &item.value);
+        }
     }
     Ok(())
 }
+
+/// The line the conversation shows for a stopped turn, as `App::run_agent` words it.
+const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
+/// What the activity list says of a stopped turn, before its duration.
+const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
 
 fn handle_agent_run_complete(
     app: &mut App,
@@ -524,22 +554,27 @@ fn handle_agent_run_complete(
             let total_turns = agent_result.total_turns;
             let interrupted = agent_result.interrupted;
             let finished_naturally = agent_result.finished_naturally;
+            let cut_notice = agent_result.cut_reply_notice();
             app.count_run_cost(&agent_result);
             if let Err(err) = app.apply_agent_result_and_persist(agent_result) {
                 tracing::warn!("session autosave skipped: {}", err);
                 state.push_activity(format!("⚠ autosave skipped: {}", err));
             }
-            state.finish_processing_cycle("✔ completed in");
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!(
                 "run finished in {:.2}s (total_turns={})",
                 elapsed_secs, total_turns
             ));
             if interrupted {
-                app.push_ui_assistant("[Agent execution interrupted]");
+                app.push_ui_assistant(INTERRUPTED_NOTICE);
             } else if !finished_naturally {
                 state.push_activity("run stopped before natural finish".to_string());
-                if let Some(note) = app.cost_guard_note().map(str::to_string) {
+                if let Some(note) = app.cost_guard_note().or(cut_notice).map(str::to_string) {
                     app.push_ui_assistant(format!("[{note}]"));
                 }
             }
@@ -567,7 +602,12 @@ fn handle_managed_app_run_complete(
     match result {
         Ok(completed_app) => {
             *app = *completed_app;
-            state.finish_processing_cycle("✔ completed in");
+            let interrupted = app.last_run_interrupted;
+            state.finish_processing_cycle(if interrupted {
+                INTERRUPTED_ACTIVITY
+            } else {
+                "✔ completed in"
+            });
             state.status_message.clear();
             state.push_activity(format!("managed run finished in {:.2}s", elapsed_secs));
         }

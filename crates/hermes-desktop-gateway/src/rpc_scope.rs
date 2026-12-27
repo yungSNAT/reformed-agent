@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Compile-time per-RPC authorization scope inventory (`T3C-5`).
 //!
 //! Every externally callable JSON-RPC method served by `hermes-desktop-gateway`
@@ -65,6 +68,9 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("profiles.list", S::DiagnosticsRead, NO_SID),
     p!("commands.catalog", S::DiagnosticsRead, NO_SID),
     p!("complete.slash", S::DiagnosticsRead, NO_SID),
+    p!("plugins.catalog.lookup", S::DiagnosticsRead, NO_SID),
+    p!("connectors.catalog", S::DiagnosticsRead, NO_SID),
+    p!("connectors.list", S::DiagnosticsRead, NO_SID),
     p!("machine.facts", S::DiagnosticsRead, NO_SID),
     p!("complete.path", S::HostExec, NO_SID),
     p!("projects.tree", S::HostExec, NO_SID),
@@ -105,6 +111,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("reload.env", S::ConfigManage, NO_SID),
     p!("bot_relay.roster.sync", S::ConfigManage, NO_SID),
     p!("model.options", S::ConfigRead, NO_SID),
+    p!("mcp.servers.status", S::ConfigRead, NO_SID),
     p!("model.save_key", S::ProviderManage, NO_SID),
     p!("model.disconnect", S::ProviderManage, NO_SID),
     p!("provider.verify_key", S::ProviderManage, NO_SID),

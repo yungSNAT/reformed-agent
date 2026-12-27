@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Typed execution mode for the unified agent loop driver.
 ///
 /// Encapsulates streaming-only state (scrubber, housekeeping mute, turn-break
@@ -17,6 +20,21 @@ struct StreamDriver {
 enum LlmAttemptOutcome {
     Response(LlmResponse),
     EarlyReturn(Result<AgentResult, AgentError>),
+    /// The request was refused as too long, and the user saw no reply text from it.
+    TooLong(AgentError),
+}
+
+impl LlmAttemptOutcome {
+    fn failed(err: AgentError, text_shown: bool) -> Self {
+        if !text_shown
+            && !matches!(err, AgentError::Io(_))
+            && (matches!(err, AgentError::ContextTooLong)
+                || classify_error(&err.to_string()) == ErrorClass::ContextOverflow)
+        {
+            return Self::TooLong(err);
+        }
+        Self::EarlyReturn(Err(err))
+    }
 }
 
 impl StreamDriver {
@@ -53,6 +71,51 @@ impl StreamDriver {
             }),
             finish_reason: None,
             usage: None,
+        });
+    }
+
+    /// Shows a reply that came whole as its stream would have: some callers read the turn's
+    /// text only from the stream.
+    fn emit_whole_reply(&self, agent: &AgentLoop, reply: &LlmResponse) {
+        if let Some(thinking) = reply
+            .message
+            .reasoning_content
+            .as_deref()
+            .filter(|t| !t.is_empty())
+        {
+            if let Some(cb) = &agent.callbacks.on_thinking {
+                cb(thinking);
+            }
+            (self.on_chunk)(StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: None,
+                    tool_calls: None,
+                    extra: Some(serde_json::json!({"thinking": thinking})),
+                }),
+                finish_reason: None,
+                usage: None,
+            });
+        }
+        let text = reply.message.content.as_deref().unwrap_or_default();
+        let text = crate::memory_manager::sanitize_context(text);
+        if !text.is_empty() {
+            if let Some(cb) = &agent.callbacks.on_stream_delta {
+                cb(&text);
+            }
+            (self.on_chunk)(StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: Some(text),
+                    tool_calls: None,
+                    extra: None,
+                }),
+                finish_reason: None,
+                usage: None,
+            });
+        }
+        (self.on_chunk)(StreamChunk {
+            delta: None,
+            finish_reason: reply.finish_reason.clone(),
+            usage: reply.usage.clone(),
         });
     }
 }
@@ -148,6 +211,8 @@ struct LlmAttemptParams<'a> {
     active_model: &'a str,
     max_tokens: Option<u32>,
     inner_attempt: u32,
+    /// The last reply held only reasoning, so this request asks for the answer.
+    remind_to_answer: bool,
     api_start: Instant,
 }
 
@@ -209,12 +274,56 @@ impl RunMode {
         llm_span: &mut otel_genai::LlmSpanRecorder,
     ) -> LlmAttemptOutcome {
         if let Self::Streaming(driver) = self {
+            // Retries, and so every completion reminder, take the blocking path.
             if params.inner_attempt == 0 {
                 return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
         }
-        call_blocking_attempt(agent, state, params).await
+        call_blocking_attempt(agent, state, params, None).await
     }
+}
+
+fn record_stream_delta(seen: &mut (String, bool), delta: &hermes_core::StreamDelta) {
+    if let Some(text) = delta.content.as_deref() {
+        if text == STREAM_RECONNECT_MARKER {
+            // The next attempt sends the text again from its start.
+            *seen = (String::new(), false);
+            return;
+        }
+        seen.0.push_str(text);
+    }
+    let has_thinking = delta
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.get("thinking"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| !t.is_empty());
+    let has_tools = delta.tool_calls.as_ref().is_some_and(|tc| !tc.is_empty());
+    if has_thinking || has_tools {
+        seen.1 = true;
+    }
+}
+
+fn stream_failure_outcome(
+    agent: &AgentLoop,
+    params: &LlmAttemptParams<'_>,
+    seen: &Mutex<(String, bool)>,
+    err: AgentError,
+) -> LlmAttemptOutcome {
+    let api_elapsed = params.api_start.elapsed().as_millis() as u64;
+    agent.update_route_learning(
+        params.turn_runtime_route,
+        Some(params.active_model),
+        api_elapsed,
+        false,
+    );
+    let output_shown = {
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !seen.0.is_empty() || seen.1
+    };
+    LlmAttemptOutcome::failed(err, output_shown)
 }
 
 async fn call_streaming_attempt(
@@ -224,14 +333,25 @@ async fn call_streaming_attempt(
     params: &LlmAttemptParams<'_>,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
-    match agent
+    // A failed stream returns no text, but the user has already seen some of it.
+    let seen = Mutex::new((String::new(), false));
+    let on_chunk = |chunk: StreamChunk| {
+        if let Some(delta) = chunk.delta.as_ref() {
+            let mut seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            record_stream_delta(&mut seen, delta);
+        }
+        (driver.on_chunk)(chunk);
+    };
+    let outcome = match agent
         .collect_stream_llm_response(
             &state.ctx,
             &state.tool_schemas,
             params.turn_runtime_route,
             params.active_model,
             params.max_tokens,
-            &*driver.on_chunk,
+            &on_chunk,
         )
         .await
     {
@@ -245,37 +365,52 @@ async fn call_streaming_attempt(
         Ok(StreamCollectOutcome::Interrupted(partial)) => {
             handle_stream_interrupt(agent, state, partial, llm_span)
         }
-        Err(e @ AgentError::Config(_)) => LlmAttemptOutcome::EarlyReturn(Err(e)),
-        Err(e) => {
-            let api_elapsed = params.api_start.elapsed().as_millis() as u64;
-            agent.update_route_learning(
-                params.turn_runtime_route,
-                Some(params.active_model),
-                api_elapsed,
-                false,
-            );
-            LlmAttemptOutcome::EarlyReturn(Err(e))
+        Ok(StreamCollectOutcome::Refused(err)) => {
+            let outcome = call_blocking_attempt(agent, state, params, Some(err)).await;
+            if let LlmAttemptOutcome::Response(reply) = &outcome {
+                driver.emit_whole_reply(agent, reply);
+            }
+            outcome
         }
+        Err(e @ AgentError::Config(_)) => LlmAttemptOutcome::EarlyReturn(Err(e)),
+        Err(e) => stream_failure_outcome(agent, params, &seen, e),
+    };
+    if matches!(outcome, LlmAttemptOutcome::EarlyReturn(Err(_))) {
+        state.extend_cut_reply(
+            &seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0,
+        );
     }
+    outcome
 }
 
 fn handle_stream_interrupt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
-    partial: LlmResponse,
+    mut partial: LlmResponse,
     llm_span: &mut otel_genai::LlmSpanRecorder,
 ) -> LlmAttemptOutcome {
     if let Some(ref u) = partial.usage {
         llm_span.observe_usage(partial.model.as_str(), u);
         state.accumulated_usage = Some(merge_usage(state.accumulated_usage.clone(), u));
-        if let Some(cost) = estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config) {
-            match agent.charge_session_budget(cost) {
-                Ok(charged) => state.session_cost_usd += charged,
-                Err(e) => return LlmAttemptOutcome::EarlyReturn(Err(e)),
-            }
+        // With a session budget, the estimate charged for the request already covers this.
+        if agent.session_budget().is_none() {
+            state.session_cost_usd +=
+                estimate_usage_cost_usd(u, partial.model.as_str(), &agent.config).unwrap_or(0.0);
         }
     }
-    state.ctx.add_message(partial.message);
+    state.join_cut_reply(&mut partial.message);
+    // Its calls never run, and providers refuse an empty reply or a call without a result.
+    let message = AgentLoop::without_tool_calls(partial.message);
+    let has_content = message
+        .content
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    if has_content {
+        state.ctx.add_message(message);
+    }
     LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
 }
 
@@ -283,18 +418,30 @@ async fn call_blocking_attempt(
     agent: &AgentLoop,
     state: &mut RunLoopState,
     params: &LlmAttemptParams<'_>,
+    refused: Option<AgentError>,
 ) -> LlmAttemptOutcome {
-    match agent
-        .call_llm_with_retry(
-            &state.ctx,
-            &state.tool_schemas,
-            params.turn_runtime_route,
-            params.max_tokens,
-        )
-        .await
-    {
+    // The reminder goes in a copy, so stored history never holds it.
+    let reminded = params.remind_to_answer.then(|| {
+        let mut ctx = state.ctx.clone();
+        AgentLoop::add_completion_reminder(ctx.get_messages_mut());
+        ctx
+    });
+    let ctx = reminded.as_ref().unwrap_or(&state.ctx);
+    let (tools, route) = (&state.tool_schemas, params.turn_runtime_route);
+    let call =
+        Box::pin(agent.call_llm_after_refusal(ctx, tools, route, params.max_tokens, refused));
+    // A stop must not wait for a slow model or for the pause before a retry.
+    let response = tokio::select! {
+        biased;
+        () = agent.interrupt.interrupted() => {
+            Err(AgentError::Interrupted { message: None })
+        }
+        response = call => response,
+    };
+    match response {
         Ok(r) => LlmAttemptOutcome::Response(r),
-        Err(AgentError::Interrupted { .. }) => {
+        // A fallback request words an interrupt as its own failure.
+        Err(_) if agent.interrupt.take_interrupt_graceful().is_some() => {
             LlmAttemptOutcome::EarlyReturn(Ok(state.graceful_interrupt(agent)))
         }
         Err(e) => {
@@ -305,7 +452,7 @@ async fn call_blocking_attempt(
                 api_elapsed,
                 false,
             );
-            LlmAttemptOutcome::EarlyReturn(Err(e))
+            LlmAttemptOutcome::failed(e, false)
         }
     }
 }

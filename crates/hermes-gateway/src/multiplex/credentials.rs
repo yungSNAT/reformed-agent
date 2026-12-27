@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -124,6 +127,14 @@ pub(super) fn read_profile(
         config: config.ok()?,
         env: env?,
     })
+}
+
+/// Check the same file layers as child startup without loading them into the parent.
+/// The migration dry run deliberately reports the extra files as unresolved.
+pub(super) fn launch_profile(name: &str, home: &Path) -> Option<ProfileFiles> {
+    let mut profile = read_profile(name, home, &mut Vec::new())?;
+    profile.config = hermes_config::loader::load_config_files(home, |_, err| Err(err)).ok()?;
+    Some(profile)
 }
 
 /// The bot credentials `name` would use, with a line in `unresolved` for each enabled platform

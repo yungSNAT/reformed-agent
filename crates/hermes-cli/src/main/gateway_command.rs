@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 include!("gateway_command/desktop.rs");
 include!("gateway_command/migrate.rs");
+include!("gateway_command/supervise.rs");
 
 /// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
@@ -43,7 +47,7 @@ fn build_gateway_cron_scheduler(
     let default_model = config
         .model
         .clone()
-        .unwrap_or_else(|| "gpt-5.5".to_string());
+        .unwrap_or_else(|| hermes_provider_runtime::DEFAULT_GATEWAY_MODEL.to_string());
     let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
     let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
     let cron_llm = build_provider(config, &default_model);
@@ -63,6 +67,14 @@ async fn gateway_task<Interval, Output>(
     run(&gateway, interval).await
 }
 
+#[derive(Default)]
+struct GatewayRunFlags {
+    all: bool,
+    force: bool,
+    dry_run: bool,
+    yes: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -77,8 +89,51 @@ async fn run_gateway(
     yes: bool,
     _deep: bool,
 ) -> Result<(), AgentError> {
-    let config =
-        load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
+    run_gateway_with_config(
+        cli,
+        action,
+        GatewayRunFlags {
+            all,
+            force,
+            dry_run,
+            yes,
+        },
+        None,
+    )
+    .await
+}
+
+async fn run_gateway_with_config(
+    cli: Cli,
+    action: Option<String>,
+    flags: GatewayRunFlags,
+    preloaded_config: Option<GatewayConfig>,
+) -> Result<(), AgentError> {
+    let GatewayRunFlags {
+        all,
+        force,
+        dry_run,
+        yes,
+    } = flags;
+    let home = hermes_state_root(&cli);
+    let action_here = action.as_deref();
+    // The per-user launchd service belongs to the default gateway.
+    #[cfg(target_os = "macos")]
+    let default_profile = hermes_cli::profiles::root_of_home(&home) == home;
+    if let Some(done) = supervised_profile_action(
+        &home,
+        action_here,
+        supervisor_is_live,
+        &mut std::io::stdout(),
+    ) {
+        return done.map_err(|err| AgentError::Io(err.to_string()));
+    }
+    let config = match preloaded_config {
+        Some(config) => config,
+        None => {
+            load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?
+        }
+    };
 
     match action.as_deref() {
         Some("install") => {
@@ -95,7 +150,7 @@ async fn run_gateway(
         }
         Some("restart") => {
             #[cfg(target_os = "macos")]
-            if try_restart_gateway_service()? {
+            if default_profile && try_restart_gateway_service()? {
                 println!("Gateway service restarted.");
                 return Ok(());
             }
@@ -123,7 +178,7 @@ async fn run_gateway(
         }
         None | Some("run") | Some("start") => {
             #[cfg(target_os = "macos")]
-            if matches!(action.as_deref(), Some("start")) && try_start_gateway_service()? {
+            if default_profile && action_here == Some("start") && try_start_gateway_service()? {
                 println!("Gateway service started.");
                 return Ok(());
             }
@@ -143,12 +198,9 @@ async fn run_gateway(
                     "Note: no chat platforms enabled in config.yaml — gateway still runs cron + HTTP webhooks."
                 );
             } else if gateway_allowlist_startup_would_warn(&config) {
-                tracing::warn!(
-                    "No gateway user allowlist or allow-all override configured; set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS to silence this warning"
-                );
-                println!(
-                    "Warning: no gateway user allowlist configured. Set platform *_ALLOWED_USERS or explicit *_ALLOW_ALL_USERS=true if this is intentional."
-                );
+                let notice = gateway_allowlist_startup_notice(&config);
+                tracing::warn!("{notice}");
+                println!("Warning: {notice}");
             }
             let requirement_issues = gateway_requirement_issues(&config);
             if !requirement_issues.is_empty() {
@@ -340,7 +392,9 @@ async fn run_gateway(
             // Listen before `gateway stop` can find this process through the pid file or ensure
             // can report it ready through the socket: a SIGTERM sent before the listeners exist
             // takes the default action and leaves the socket and state file behind.
-            let shutdown = gateway_shutdown_signal();
+            let token = SUPERVISOR_LAUNCH_TOKEN.clone();
+            let shutdown = gateway_shutdown_signal()
+                .map(|signal| or_supervisor_gone(signal, token.clone(), std::io::stdin()));
             let own_pid = std::process::id();
             write_gateway_pid(&pid_path, own_pid)?;
             // Ready for the desktop only now, so `gateway stop` can stop what ensure reports.
@@ -364,8 +418,6 @@ async fn run_gateway(
                         .await;
                 }
             });
-            println!("Gateway runtime initialized with context-aware model/provider routing.");
-            println!("Gateway is ready. Press Ctrl+C to stop.");
             #[cfg(windows)]
             let shutdown = shutdown.map(|signal| async {
                 let stop = desktop.as_ref().map(|runtime| runtime.stop_requested());
@@ -374,7 +426,20 @@ async fn run_gateway(
                     Some(()) = futures::future::OptionFuture::from(stop) => {},
                 }
             });
-            let stopping = await_gateway_shutdown(shutdown).await;
+            // Startup can still fail after the PID and services are live. Route
+            // those failures through the same cleanup as a requested shutdown.
+            let mut supervisor = None;
+            let stopping = async {
+                supervisor =
+                    profile_supervisor_for(&home, &config, token.is_some(), std::env::current_exe)
+                        .map_err(|err| AgentError::Io(format!("Multi-profile gateway: {err}")))?;
+                println!("Gateway runtime initialized with context-aware model/provider routing.");
+                println!("Gateway is ready. Press Ctrl+C to stop.");
+                announce_ready_to_supervisor(token.as_deref(), &mut std::io::stdout())
+                    .map_err(|err| AgentError::Io(err.to_string()))?;
+                await_gateway_shutdown(shutdown).await
+            }
+            .await;
             // Withdraw local mode before the slower shutdown below, whilst keeping the home
             // claimed until exit: the pid file goes next, and ensure must not report ready an
             // owner that `gateway stop` can no longer find.
@@ -383,6 +448,9 @@ async fn run_gateway(
                 runtime.stop_serving();
             }
             println!("\nShutting down gateway...");
+            if let Some(supervisor) = supervisor {
+                supervisor.stop().await;
+            }
             cron_scheduler.stop().await;
             let _ = stop_idle_browser_sweep.send(());
             for task in &sidecar_tasks {
@@ -447,7 +515,7 @@ async fn run_gateway(
         #[cfg(not(windows))]
         Some("stop") => {
             #[cfg(target_os = "macos")]
-            if try_stop_gateway_service()? {
+            if default_profile && try_stop_gateway_service()? {
                 println!("Gateway service stopped.");
                 return Ok(());
             }
@@ -482,6 +550,12 @@ async fn run_gateway(
                 other
             );
         }
+    }
+    if action_here == Some("status") {
+        print!(
+            "{}",
+            supervised_children_report(&home, supervisor_is_live).unwrap_or_default()
+        );
     }
     Ok(())
 }
@@ -578,7 +652,10 @@ fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {
 /// know the fallback command.
 async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
     println!("Reformed Agent up");
+    #[cfg(not(target_os = "macos"))]
+    let _ = force;
     if dry_run {
+        #[cfg(target_os = "macos")]
         install_gateway_service(force, true)?;
         #[cfg(target_os = "macos")]
         if let Some(service_state) = gateway_service_status()? {
@@ -596,9 +673,9 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         return Ok(());
     }
 
-    install_gateway_service(force, false)?;
     #[cfg(target_os = "macos")]
     {
+        install_gateway_service(force, false)?;
         if try_start_gateway_service()? {
             println!("Gateway service started.");
         } else {
@@ -656,18 +733,45 @@ fn set_extra_string_if_nonempty(platform: &mut PlatformConfig, key: &str, value:
     }
 }
 
+/// Offers to test a typed bot token. Only a terminal is asked, so scripted answers stay in step.
+async fn offer_bot_token_check(
+    platform: hermes_cli::bot_token_check::BotPlatform,
+    token: String,
+) -> Result<String, AgentError> {
+    let stdin = std::io::stdin();
+    if token.is_empty() || !stdin.is_terminal() {
+        return Ok(token);
+    }
+    hermes_cli::bot_token_check::offer_token_check(
+        &mut stdin.lock(),
+        &mut std::io::stdout(),
+        platform,
+        token,
+    )
+    .await
+    .map_err(|e| AgentError::Io(format!("bot token prompt: {e}")))
+}
+
 async fn configure_platform_basic_prompts(
     disk: &mut hermes_config::GatewayConfig,
     key: &str,
 ) -> Result<(), AgentError> {
+    use hermes_cli::bot_token_check::BotPlatform;
+
     let p = disk.platforms.entry(key.to_string()).or_default();
     p.enabled = true;
 
     match key {
         "discord" => {
             let token = prompt_line("Discord bot token: ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            // A token for another address is not sent to Discord.
+            let token = if p.extra.contains_key("api_base_url") {
+                token
+            } else {
+                offer_bot_token_check(BotPlatform::Discord, token).await?
+            };
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_id = prompt_line("Discord application_id (optional): ").await?;
             set_extra_string_if_nonempty(p, "application_id", &app_id);
@@ -683,8 +787,9 @@ async fn configure_platform_basic_prompts(
         }
         "slack" => {
             let token = prompt_line("Slack bot token (xoxb-...): ").await?;
-            if !token.trim().is_empty() {
-                p.token = Some(token.trim().to_string());
+            let token = offer_bot_token_check(BotPlatform::Slack, token).await?;
+            if !token.is_empty() {
+                p.token = Some(token);
             }
             let app_token = prompt_line("Slack app token (xapp-..., optional): ").await?;
             set_extra_string_if_nonempty(p, "app_token", &app_token);
@@ -958,7 +1063,13 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         .collect();
     selected.sort();
     selected.dedup();
-    if selected.is_empty() {
+    let turned_off: Vec<_> = platform_catalog
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| pre_selected.contains(idx) && !selected_result.selected.contains(idx))
+        .map(|(_, platform)| platform)
+        .collect();
+    if selected.is_empty() && turned_off.is_empty() {
         println!("No valid platforms selected.");
         return Ok(());
     }
@@ -1085,10 +1196,18 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
         }
     }
 
+    for (key, _) in &turned_off {
+        if let Some(platform) = disk.platforms.get_mut(*key) {
+            platform.enabled = false;
+        }
+    }
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     println!();
+    for (_, label) in &turned_off {
+        println!("Turned off {label}. Its settings are kept.");
+    }
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
     println!("Next step: `reformed gateway start`");
@@ -1279,8 +1398,13 @@ async fn prepare_gateway_agent_turn(
         &tool_schemas,
         gateway_turn_tool_overrides(terminal_backend, gateway, ctx),
     ));
-    let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
+    let effective_model = resolve_model_for_gateway(
+        config
+            .model
+            .as_deref()
+            .unwrap_or(hermes_provider_runtime::DEFAULT_GATEWAY_MODEL),
+        ctx,
+    );
     let tool_defs = tool_definition_summary(&tool_schemas);
     gateway
         .emit_hook_event(
@@ -1400,9 +1524,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,
@@ -1443,9 +1569,11 @@ fn build_gateway_message_handlers(
                     .await
                     .map_err(gateway_turn_err)?;
                 ctx.add_session_spent_usd(result.session_cost_usd);
+                let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
-                    &ctx.session_key,
+                    session_key,
+                    conversation,
                     &result,
                     &effective_model,
                     &ctx.platform,
@@ -1476,7 +1604,7 @@ mod gateway_command_cov_tests {
         #[cfg(not(target_os = "macos"))]
         {
             for action in ["install", "uninstall", "migrate-legacy"] {
-                run_gateway(
+                let result = run_gateway(
                     cli_with_dir(tmp.path()),
                     Some(action.to_string()),
                     None,
@@ -1489,8 +1617,8 @@ mod gateway_command_cov_tests {
                     false,
                     false,
                 )
-                .await
-                .unwrap();
+                .await;
+                assert_eq!(result.is_err(), action == "install", "{action}");
             }
             run_up(false, true).await.unwrap();
             run_up(false, false).await.unwrap();
@@ -1840,4 +1968,57 @@ mod gateway_command_cov_tests {
         assert!(claim_desktop_runtime(&file).is_err());
     }
 
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn run_gateway_with_config_reuses_preloaded_config_without_reloading() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed_dir = dir.path().join("managed");
+        std::fs::create_dir_all(&managed_dir).unwrap();
+        let _restore = EnvRestore(
+            ["HERMES_IGNORE_USER_CONFIG", "HERMES_MANAGED_DIR"]
+                .into_iter()
+                .map(|k| (k, std::env::var_os(k)))
+                .collect(),
+        );
+        std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+        std::env::set_var("HERMES_MANAGED_DIR", &managed_dir);
+
+        // `llm_providers.invalid.max_tokens: 0` fails `validate_config` without any
+        // env override, so reloading from disk errors whilst reusing preloaded succeeds.
+        std::fs::write(
+            dir.path().join("config.yaml"),
+            "llm_providers:\n  invalid:\n    max_tokens: 0\n",
+        )
+        .unwrap();
+        let err = run_gateway_with_config(
+            cli_with_dir(dir.path()),
+            Some("unknown-action".to_string()),
+            GatewayRunFlags::default(),
+            None,
+        )
+        .await
+        .expect_err("reloading invalid config.yaml should fail");
+        assert!(matches!(err, AgentError::Config(_)), "{err:?}");
+
+        let preloaded = GatewayConfig {
+            home_dir: Some(dir.path().to_string_lossy().to_string()),
+            ..Default::default()
+        };
+        run_gateway_with_config(
+            cli_with_dir(dir.path()),
+            Some("unknown-action".to_string()),
+            GatewayRunFlags::default(),
+            Some(preloaded),
+        )
+        .await
+        .expect("preloaded config should bypass redundant load_config");
+    }
 }

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Generic webhook platform adapter.
 //!
 //! Receives incoming HTTP webhooks with HMAC-SHA256 signature verification
@@ -1159,6 +1162,7 @@ fn log_webhook_accept_error(e: &std::io::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::webhook_replay::replay_tempdir;
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
 
@@ -1183,7 +1187,7 @@ mod tests {
     }
 
     fn make_adapter(mut config: WebhookConfig) -> (tempfile::TempDir, WebhookAdapter) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = replay_tempdir();
         config.replay_store_path = Some(dir.path().join("replay.sqlite3"));
         (dir, WebhookAdapter::new(config).with_clock(test_clock()))
     }
@@ -1562,7 +1566,7 @@ mod tests {
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
         let (_read, mut writer) = server.into_split();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = replay_tempdir();
         let ctx = RoutePayloadContext {
             config,
             outbound_queue: Arc::new(RwLock::new(VecDeque::new())),

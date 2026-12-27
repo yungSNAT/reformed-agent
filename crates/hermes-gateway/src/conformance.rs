@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared behaviour contract for platform adapters, compiled for tests only.
 //!
 //! Each adapter supplies a [`Subject`] that builds the adapter against a fake
@@ -55,6 +58,10 @@ pub(crate) trait Subject: 'static {
     }
     /// The text a request delivers, or `None` when it is not a text send.
     fn delivered_text(request: &Request) -> Option<String>;
+    /// Individual messages in order when a request batches several sends.
+    fn delivered_texts(request: &Request) -> Vec<String> {
+        Self::delivered_text(request).into_iter().collect()
+    }
     /// The chat a text-send request addresses.
     fn delivered_chat(request: &Request) -> Option<String>;
 }
@@ -90,7 +97,7 @@ async fn texts<S: Subject>(server: &MockServer) -> Vec<String> {
     requests(server)
         .await
         .iter()
-        .filter_map(S::delivered_text)
+        .flat_map(S::delivered_texts)
         .collect()
 }
 
@@ -164,16 +171,16 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
         format!("send returned {sent:?}, part sizes {sizes:?}, content kept {kept}"),
     );
 
-    let image_url = format!("{}/conformance.png", server.uri());
+    let image_url = "https://media.example.test/conformance.png";
     fresh::<S>(&server).await;
     let sent = adapter
-        .send_image_url(S::CHAT, &image_url, Some("Caption"))
+        .send_image_url(S::CHAT, image_url, Some("Caption"))
         .await;
     let seen = requests(&server).await;
     let ok = if caps.native_image_url {
         seen.iter().any(|r| {
             let body = String::from_utf8_lossy(&r.body);
-            body.contains(&image_url) && body.contains("Caption")
+            body.contains(image_url) && body.contains("Caption")
         })
     } else {
         texts::<S>(&server).await == [format!("Caption\n{image_url}")]

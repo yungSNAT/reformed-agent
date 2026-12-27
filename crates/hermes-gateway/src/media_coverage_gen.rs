@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use std::process::Command;
 
@@ -37,9 +40,9 @@ fn cache_config(path: &Path) -> MediaCacheConfig {
 
 fn delivery_policy(fixture: &Path) -> MediaDeliveryPolicy {
     MediaDeliveryPolicy {
-        home: None,
+        homes: Vec::new(),
+        env_home: None,
         hermes_home: fixture.join("hermes"),
-        hermes_root: None,
         allowed_roots: Vec::new(),
         denied_prefixes: Vec::new(),
         strict_mode: true,
@@ -85,6 +88,20 @@ fn environment_overrides_are_parsed_in_an_isolated_process() {
         assert_eq!(cache.cache_dir(), cache_dir);
         assert!(cache_dir.is_dir());
         assert_eq!(cache.max_file_size, DEFAULT_INBOUND_MEDIA_MAX_BYTES);
+
+        // An empty `HOME` is skipped, so `~` is the `USERPROFILE` folder.
+        std::env::set_var("HOME", "");
+        assert_eq!(
+            extra_media_allow_roots_from_env(),
+            vec![home.join("shared"), home.clone(), home.join("inbox")]
+        );
+        let policy = MediaDeliveryPolicy::from_env();
+        assert_eq!(policy.homes.first(), Some(&home));
+        assert_eq!(policy.env_home, Some(home));
+
+        // A home known only from the OS profile is not named by the environment.
+        std::env::remove_var("USERPROFILE");
+        assert_eq!(MediaDeliveryPolicy::from_env().env_home, None);
         println!("{CHILD_OK}");
         return;
     }
@@ -210,7 +227,7 @@ fn delivery_checks_file_type_recency_allow_roots_and_credentials() {
     write_at(&secret, b"fixture", recent_time);
 
     let mut policy = delivery_policy(fixture.path());
-    policy.home = Some(home.clone());
+    policy.homes = vec![home.clone()];
     let validate = |path: &Path, policy: &MediaDeliveryPolicy| {
         validate_media_delivery_path_with_policy(&path.to_string_lossy(), policy)
     };
@@ -317,7 +334,7 @@ async fn media_bytes_use_default_image_hint_and_classify_video_and_documents() {
         assert_eq!(media.media_type, expected_mime);
         assert_eq!(
             media.path.parent(),
-            Some(fixture.path().join(kind).as_path())
+            Some(fixture.path().join(format!("{kind}s")).as_path())
         );
         assert_eq!(fs::read(&media.path).await.unwrap(), data);
     }

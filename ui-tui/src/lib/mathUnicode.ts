@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Best-effort LaTeX → Unicode for inline / display math captured by the
 // markdown renderer. The terminal can't typeset LaTeX, but Unicode covers
 // most of what models actually emit: Greek letters, blackboard / fraktur /
@@ -515,6 +518,7 @@ const readBraced = (s: string, start: number): { content: string; end: number } 
     // should not change the brace counter.
     if (c === '\\' && i + 1 < s.length) {
       i += 2
+
       continue
     }
 
@@ -560,6 +564,7 @@ const replaceBracedCommand = (input: string, command: string, render: (content: 
     if (after && /[A-Za-z]/.test(after)) {
       out += input.slice(i, idx + cmdLen)
       i = idx + cmdLen
+
       continue
     }
 
@@ -576,6 +581,7 @@ const replaceBracedCommand = (input: string, command: string, render: (content: 
     if (!arg) {
       out += input.slice(idx, p + 1)
       i = p + 1
+
       continue
     }
 
@@ -609,6 +615,7 @@ const replaceFracs = (input: string): string => {
     if (after && /[A-Za-z]/.test(after)) {
       out += input.slice(i, idx + 5)
       i = idx + 5
+
       continue
     }
 
@@ -625,6 +632,7 @@ const replaceFracs = (input: string): string => {
     if (!num) {
       out += input.slice(idx, p + 1)
       i = p + 1
+
       continue
     }
 
@@ -639,6 +647,7 @@ const replaceFracs = (input: string): string => {
     if (!den) {
       out += input.slice(idx, p + 1)
       i = p + 1
+
       continue
     }
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -47,6 +50,10 @@ pub struct McpServerEntry {
     pub supports_parallel_tool_calls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_interval: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_tools: Vec<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -164,6 +171,10 @@ struct RawMcpServerEntry {
     supports_parallel_tool_calls: bool,
     #[serde(default)]
     keepalive_interval: Option<u64>,
+    #[serde(default)]
+    allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    denied_tools: Vec<String>,
 }
 
 fn default_enabled() -> bool {
@@ -225,6 +236,8 @@ fn parse_entry(name: &str, raw: RawMcpServerEntry) -> Result<McpServerEntry, Str
         enabled: raw.enabled.unwrap_or(true),
         supports_parallel_tool_calls: raw.supports_parallel_tool_calls,
         keepalive_interval: raw.keepalive_interval,
+        allowed_tools: raw.allowed_tools,
+        denied_tools: raw.denied_tools,
         warnings,
     })
 }
@@ -283,10 +296,11 @@ pub fn load_mcp_config(path: &Path) -> Result<McpConfig, AgentError> {
 }
 
 pub fn load_mcp_config_if_exists(path: &Path) -> Result<Option<McpConfig>, AgentError> {
-    if !path.exists() {
-        return Ok(None);
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+        Ok(_) => load_mcp_config(path).map(Some),
     }
-    load_mcp_config(path).map(Some)
 }
 
 #[cfg(test)]

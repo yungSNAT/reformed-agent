@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! File synchronization between local and remote environments.
 //!
 //! Provides bidirectional file sync between the local filesystem and a

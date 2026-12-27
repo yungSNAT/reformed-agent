@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn build_live_cron_scheduler(cli: &Cli, data_dir: &Path) -> Result<CronScheduler, AgentError> {
     let config =
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
@@ -38,28 +41,13 @@ fn parse_deliver_config(
         .map(|(target, rest)| (target.trim(), Some(rest.trim())))
         .unwrap_or((trimmed, None));
     let value = target_raw.to_ascii_lowercase();
-    let target = match value.as_str() {
-        "origin" => hermes_cron::DeliverTarget::Origin,
-        "local" => hermes_cron::DeliverTarget::Local,
-        "inbox" => hermes_cron::DeliverTarget::Inbox,
-        "telegram" => hermes_cron::DeliverTarget::Telegram,
-        "discord" => hermes_cron::DeliverTarget::Discord,
-        "slack" => hermes_cron::DeliverTarget::Slack,
-        "email" => hermes_cron::DeliverTarget::Email,
-        "whatsapp" => hermes_cron::DeliverTarget::WhatsApp,
-        "signal" => hermes_cron::DeliverTarget::Signal,
-        "matrix" => hermes_cron::DeliverTarget::Matrix,
-        "mattermost" => hermes_cron::DeliverTarget::Mattermost,
-        "dingtalk" => hermes_cron::DeliverTarget::DingTalk,
-        "feishu" => hermes_cron::DeliverTarget::Feishu,
-        "wecom" => hermes_cron::DeliverTarget::WeCom,
-        "weixin" | "wechat" | "wx" => hermes_cron::DeliverTarget::Weixin,
-        "bluebubbles" | "imessage" => hermes_cron::DeliverTarget::BlueBubbles,
-        "sms" => hermes_cron::DeliverTarget::Sms,
-        "homeassistant" | "ha" => hermes_cron::DeliverTarget::HomeAssistant,
-        "ntfy" => hermes_cron::DeliverTarget::Ntfy,
-        _ => return None,
+    let name = match value.as_str() {
+        "wechat" | "wx" => "weixin",
+        "imessage" => "bluebubbles",
+        "ha" => "homeassistant",
+        name => name,
     };
+    let target = DeliverTarget::from_name(name)?;
     let platform = deliver_chat_id
         .or(inline_chat_id)
         .map(str::trim)
@@ -93,12 +81,16 @@ async fn run_cron(
     all: bool,
 ) -> Result<(), AgentError> {
     let data_dir = hermes_state_root(&cli).join("cron");
+    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
+    // Before the folder is created: reading an empty Inbox leaves nothing behind.
+    if action.as_deref() == Some("inbox") {
+        return cron_inbox::show(&data_dir, resolved_id.as_deref(), &mut std::io::stdout());
+    }
     tokio::fs::create_dir_all(&data_dir)
         .await
         .map_err(|e| AgentError::Io(format!("cron dir {}: {}", data_dir.display(), e)))?;
     let sched = cron_scheduler_for_data_dir(data_dir.clone());
     sched.load_persisted_jobs().await.map_err(cron_cli_error)?;
-    let resolved_id = job_id.or(id).filter(|s| !s.trim().is_empty());
 
     match action.as_deref().unwrap_or("list") {
         "list" => {
@@ -367,7 +359,7 @@ async fn run_cron(
         }
         other => {
             return Err(AgentError::Config(format!(
-                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick)",
+                "Unknown cron action: {} (use list|create|edit|pause|resume|run|remove|delete|history|status|tick|inbox)",
                 other
             )));
         }
@@ -461,7 +453,18 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<String, AgentError>>,
 {
-    if let Some(k) = provider_api_key_from_env(provider) {
+    // A run on one MiniMax service may fall back to the other's variable, but a
+    // sign-in stores the key it finds, so it reads only its own service's variable.
+    let minimax = provider_profiles::is_minimax(provider);
+    let env_key = if minimax {
+        provider_env_var(provider)
+            .and_then(|name| std::env::var(name).ok())
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+    } else {
+        provider_api_key_from_env(provider)
+    };
+    if let Some(k) = env_key {
         return Ok(k);
     }
     let vault_path = secret_vault_path_for_cli(cli);
@@ -473,7 +476,17 @@ where
     }
     let cfg =
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
-    if let Some(k) = cfg
+    if minimax {
+        // The entry may use any spelling of the service's name. A reference to an
+        // unset variable is not a key, so it goes on to the prompt.
+        if let Some(k) = provider_profiles::minimax_entry(cfg.llm_providers.keys(), provider)
+            .and_then(|name| cfg.llm_providers.get(name))
+            .and_then(|c| c.api_key.as_deref())
+            .and_then(provider_profiles::resolve_api_key_literal_or_env_ref)
+        {
+            return Ok(k);
+        }
+    } else if let Some(k) = cfg
         .llm_providers
         .get(provider)
         .and_then(|c| c.api_key.as_deref())
@@ -485,7 +498,7 @@ where
     let fallback_var = format!("{}_API_KEY", provider.to_uppercase().replace('-', "_"));
     let msg = format!(
         "No API key in env or config for provider '{}'.\n\
-         Set {} (or `hermes secrets set {}`; plaintext fallback: `hermes config set llm.{}.api_key ...`) or paste key now: ",
+         Set {} (or `reformed secrets set {}`; plaintext fallback: `reformed config set llm.{}.api_key ...`) or paste key now: ",
         provider, fallback_var, provider, provider
     );
     let pasted = prompt_fn(msg).await?;
@@ -545,7 +558,7 @@ async fn run_webhook(
             }
             println!("Webhooks ({}):", path.display());
             for w in &store.webhooks {
-                println!("  {}  {}  {}", w.id, w.url, w.created_at);
+                println!("  {}  {}  {}", w.id, redact_url_origin(&w.url), w.created_at);
             }
         }
         "subscribe" => {
@@ -623,7 +636,7 @@ async fn run_webhook(
             };
             store.webhooks.push(rec.clone());
             hermes_cli::webhook_delivery::save_webhook_store(&path, &store)?;
-            println!("Added webhook {} -> {}", rec.id, rec.url);
+            println!("Added webhook {} -> {}", rec.id, redact_url_origin(&url));
         }
         "remove" | "rm" => {
             if let Some(route) = name.filter(|s| !s.trim().is_empty()) {
@@ -652,7 +665,7 @@ async fn run_webhook(
         }
         "test" => {
             let route = name.ok_or_else(|| {
-                AgentError::Config("webhook test: usage `hermes webhook test <name>`".into())
+                AgentError::Config("webhook test: usage `reformed webhook test <name>`".into())
             })?;
             let sub = subs
                 .get(&route)
@@ -679,19 +692,10 @@ async fn run_webhook(
                 .unwrap_or(8644);
             let display_host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
             let target_url = format!("http://{}:{}/webhooks/{}", display_host, port, route);
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(&target_url)
-                .header("Content-Type", "application/json")
-                .header("X-Hub-Signature-256", sig)
-                .header("X-GitHub-Event", "test")
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| AgentError::Io(format!("webhook test send: {}", e)))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            println!("Test POST {} -> {}", target_url, status);
+            let (status, text) =
+                hermes_cli::webhook_delivery::send_signed_webhook_test(&target_url, &sig, body)
+                    .await?;
+            println!("Test POST {} -> {}", redact_url_origin(&target_url), status);
             if !text.trim().is_empty() {
                 println!("{}", text);
             }
@@ -706,12 +710,34 @@ async fn run_webhook(
     Ok(())
 }
 
+async fn next_cron_completion_event(
+    rx: &mut broadcast::Receiver<CronCompletionEvent>,
+) -> Option<CronCompletionEvent> {
+    use tokio::sync::broadcast::error::RecvError;
+
+    loop {
+        match rx.recv().await {
+            Ok(ev) => return Some(ev),
+            Err(RecvError::Lagged(n)) => {
+                tracing::debug!(n, "cron webhook receiver lagged; skipped messages");
+            }
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
 /// POST each [`CronCompletionEvent`] to every URL in `webhooks.json` (same file as `hermes webhook`).
+/// Defers HTTP client construction until the first completion event arrives so idle
+/// gateways avoid loading system TLS roots at startup.
 async fn run_cron_webhook_delivery_loop(
-    rx: broadcast::Receiver<CronCompletionEvent>,
+    mut rx: broadcast::Receiver<CronCompletionEvent>,
     webhooks_json: PathBuf,
 ) {
-    run_cron_webhook_delivery_loop_with_client(
+    let Some(first) = next_cron_completion_event(&mut rx).await else {
+        return;
+    };
+    run_cron_webhook_delivery_loop_with_first(
+        Some(first),
         rx,
         webhooks_json,
         hermes_cli::webhook_delivery::webhook_http_client(),
@@ -719,13 +745,21 @@ async fn run_cron_webhook_delivery_loop(
     .await;
 }
 
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 async fn run_cron_webhook_delivery_loop_with_client(
+    rx: broadcast::Receiver<CronCompletionEvent>,
+    webhooks_json: PathBuf,
+    client_result: Result<reqwest::Client, AgentError>,
+) {
+    run_cron_webhook_delivery_loop_with_first(None, rx, webhooks_json, client_result).await;
+}
+
+async fn run_cron_webhook_delivery_loop_with_first(
+    mut pending: Option<CronCompletionEvent>,
     mut rx: broadcast::Receiver<CronCompletionEvent>,
     webhooks_json: PathBuf,
     client_result: Result<reqwest::Client, AgentError>,
 ) {
-    use tokio::sync::broadcast::error::RecvError;
-
     let client = match client_result {
         Ok(c) => c,
         Err(e) => {
@@ -734,16 +768,10 @@ async fn run_cron_webhook_delivery_loop_with_client(
         }
     };
 
-    loop {
-        let ev = match rx.recv().await {
-            Ok(ev) => ev,
-            Err(RecvError::Lagged(n)) => {
-                tracing::debug!(n, "cron webhook receiver lagged; skipped messages");
-                continue;
-            }
-            Err(RecvError::Closed) => break,
-        };
-
+    while let Some(ev) = match pending.take() {
+        Some(ev) => Some(ev),
+        None => next_cron_completion_event(&mut rx).await,
+    } {
         if let Err(e) = hermes_cli::webhook_delivery::deliver_cron_completion_to_webhooks(
             &webhooks_json,
             &ev,
@@ -766,22 +794,7 @@ struct CronPlatformDeliveryTarget {
 fn cron_deliver_target_platform_name(target: &DeliverTarget) -> Option<&'static str> {
     match target {
         DeliverTarget::Origin | DeliverTarget::Local | DeliverTarget::Inbox => None,
-        DeliverTarget::Telegram => Some("telegram"),
-        DeliverTarget::Discord => Some("discord"),
-        DeliverTarget::Slack => Some("slack"),
-        DeliverTarget::Email => Some("email"),
-        DeliverTarget::WhatsApp => Some("whatsapp"),
-        DeliverTarget::Signal => Some("signal"),
-        DeliverTarget::Matrix => Some("matrix"),
-        DeliverTarget::Mattermost => Some("mattermost"),
-        DeliverTarget::DingTalk => Some("dingtalk"),
-        DeliverTarget::Feishu => Some("feishu"),
-        DeliverTarget::WeCom => Some("wecom"),
-        DeliverTarget::Weixin => Some("weixin"),
-        DeliverTarget::BlueBubbles => Some("bluebubbles"),
-        DeliverTarget::Sms => Some("sms"),
-        DeliverTarget::HomeAssistant => Some("homeassistant"),
-        DeliverTarget::Ntfy => Some("ntfy"),
+        platform => Some(platform.name()),
     }
 }
 
@@ -792,9 +805,14 @@ fn cron_home_channel_env_vars(platform: &str) -> &'static [&'static str] {
         "slack" => &["SLACK_HOME_CHANNEL"],
         "email" => &["EMAIL_HOME_CHANNEL"],
         "whatsapp" => &["WHATSAPP_HOME_CHANNEL"],
+        "whatsapp_cloud" => &["WHATSAPP_CLOUD_HOME_CHANNEL"],
         "signal" => &["SIGNAL_HOME_CHANNEL"],
-        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL"],
+        // Setup saves the home room as `room_id`, which startup copies to `MATRIX_ROOM_ID`.
+        "matrix" => &["MATRIX_HOME_ROOM", "MATRIX_HOME_CHANNEL", "MATRIX_ROOM_ID"],
         "mattermost" => &["MATTERMOST_HOME_CHANNEL"],
+        "google_chat" => &["GOOGLE_CHAT_HOME_CHANNEL"],
+        "line" => &["LINE_HOME_CHANNEL"],
+        "irc" => &["IRC_HOME_CHANNEL"],
         "dingtalk" => &["DINGTALK_HOME_CHANNEL"],
         "feishu" => &["FEISHU_HOME_CHANNEL"],
         "wecom" => &["WECOM_HOME_CHANNEL"],
@@ -811,6 +829,12 @@ fn cron_home_channel_for_platform(platform: &str) -> Option<String> {
     cron_home_channel_env_vars(platform)
         .iter()
         .find_map(|key| env_string(key))
+        .or_else(|| {
+            // The bot joins every channel in this list. The first one is the default.
+            let channels = env_string("IRC_CHANNEL").filter(|_| platform == "irc")?;
+            let mut channels = channels.split(',').map(str::trim);
+            channels.find(|name| !name.is_empty()).map(str::to_string)
+        })
 }
 
 fn split_telegram_cron_target(chat_id: &str) -> (String, Option<String>) {
@@ -841,6 +865,9 @@ fn cron_platform_delivery_target(
 
     let (chat_id, thread_id) = if platform == "telegram" {
         split_telegram_cron_target(&raw_chat_id)
+    } else if let ("google_chat", Some((space, thread))) = (platform, raw_chat_id.split_once(':')) {
+        // Imported jobs write `space:thread`, where the thread is its full name.
+        (space.trim().to_string(), Some(thread.trim().to_string()))
     } else {
         (raw_chat_id.trim().to_string(), None)
     };
@@ -896,6 +923,17 @@ async fn run_cron_gateway_delivery_loop(
         };
 
         let Some(target) = cron_platform_delivery_target(&event) else {
+            let deliver = event.deliver.as_ref();
+            if let Some(platform) =
+                deliver.and_then(|deliver| cron_deliver_target_platform_name(&deliver.target))
+            {
+                let variable = cron_home_channel_env_vars(platform).join(" or ");
+                tracing::warn!(
+                    job_id = %event.job_id,
+                    platform,
+                    "cron gateway delivery skipped: no destination. Name one in the job, or set {variable} and restart the gateway"
+                );
+            }
             continue;
         };
         let Some(text) = cron_platform_delivery_text(&event) else {
@@ -917,12 +955,13 @@ async fn run_cron_gateway_delivery_loop(
             )
             .await
         {
+            // The platform's reply can repeat the phone number or user ID.
+            let recipient = target.chat_id.trim_start_matches('+');
+            let reason = err.to_string().replace(recipient, "[destination]");
             tracing::warn!(
                 job_id = %event.job_id,
                 platform = target.platform,
-                chat_id = %target.chat_id,
-                thread_id = ?target.thread_id,
-                "cron gateway delivery failed: {err}"
+                "cron gateway delivery failed: {reason}"
             );
         }
     }
@@ -1101,7 +1140,7 @@ async fn run_lumio_with_setup(
             }
             None => {
                 println!("Lumio: not logged in");
-                println!("  Run `hermes lumio` to login.");
+                println!("  Run `reformed lumio` to login.");
             }
         },
         Some(other) => {
@@ -1131,6 +1170,12 @@ fn resolve_cli_cron_owner(
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
 #[cfg(test)]
+#[path = "cron_destination_tests.rs"]
+mod cron_destination_tests;
+#[cfg(test)]
+#[path = "cron_webhook_redirect_tests.rs"]
+mod cron_webhook_redirect_tests;
+#[cfg(test)]
 #[path = "cron_webhook_silent_tests.rs"]
 mod cron_webhook_silent_tests;
 
@@ -1149,5 +1194,57 @@ mod cron_owner_cli_tests {
                 .unwrap()
                 .is_local_cli()
         );
+    }
+
+    fn sample_cron_event(id: &str) -> CronCompletionEvent {
+        CronCompletionEvent {
+            event: "cron_job_finished",
+            trigger: "manual",
+            job_id: id.to_string(),
+            job_name: None,
+            schedule: "0 * * * *".to_string(),
+            prompt: "hi".to_string(),
+            deliver: None,
+            ok: true,
+            error: None,
+            total_turns: Some(1),
+            assistant_output: None,
+            assistant_snippet: None,
+            finished_at: hermes_core::time::now_rfc3339(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cron_webhook_loop_exits_on_close_and_recovers_from_lag_before_first_event() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("webhooks.json");
+        let (tx, rx) = broadcast::channel::<CronCompletionEvent>(1);
+        drop(tx);
+        run_cron_webhook_delivery_loop(rx, store.clone()).await;
+
+        let server = MockServer::start().await;
+        for id in ["lagged-2", "after-first"] {
+            Mock::given(method("POST"))
+                .and(path("/hook"))
+                .and(body_string_contains(id))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let webhooks_json = serde_json::json!({
+            "webhooks": [{ "id": "wh-1", "url": format!("{}/hook", server.uri()) }]
+        });
+        std::fs::write(&store, webhooks_json.to_string()).unwrap();
+
+        let (tx, rx) = broadcast::channel::<CronCompletionEvent>(2);
+        for id in ["lagged-1", "lagged-2", "after-first"] {
+            tx.send(sample_cron_event(id)).unwrap();
+        }
+        drop(tx);
+        run_cron_webhook_delivery_loop(rx, store).await;
     }
 }

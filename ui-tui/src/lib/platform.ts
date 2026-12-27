@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /** Platform-aware keybinding helpers.
  *
  * On macOS the "action" modifier is Cmd. Modern terminals that support kitty
@@ -197,14 +200,19 @@ const _matchesNamedKey = (
   switch (named) {
     case 'backspace':
       return key.backspace === true
+
     case 'delete':
       return key.delete === true
+
     case 'enter':
       return key.return === true
+
     case 'escape':
       return key.escape === true
+
     case 'space':
       return ch === ' '
+
     case 'tab':
       return key.tab === true
   }
@@ -325,6 +333,7 @@ export const parseVoiceRecordKey = (raw: unknown): ParsedVoiceRecordKey => {
 export const formatVoiceRecordKey = (parsed: ParsedVoiceRecordKey): string => {
   const modLabel =
     parsed.mod === 'super' ? (isMac ? 'Cmd' : 'Super') : parsed.mod[0].toUpperCase() + parsed.mod.slice(1)
+
   // Named tokens render in title case (Ctrl+Space, Ctrl+Enter); single
   // chars render upper-case to match the existing Ctrl+B convention.
   const keyLabel = parsed.named
@@ -382,6 +391,7 @@ export const isVoiceToggleKey = (
       // require an explicit alt bit for escape chords (Copilot round-7
       // follow-up on #19835).
       return (key.alt === true || (key.meta && key.escape !== true)) && !key.ctrl && key.super !== true
+
     case 'ctrl':
       // Require the Ctrl bit AND a clear Alt/Super so a chord like
       // Ctrl+Alt+<key> / Ctrl+Cmd+<key> doesn't spuriously match
@@ -397,6 +407,7 @@ export const isVoiceToggleKey = (
       }
 
       return _isDefaultVoiceKey(configured) && isMac && key.super === true && !key.alt && !key.meta
+
     case 'super':
       // Require the explicit ``key.super`` bit (kitty-style protocol)
       // AND clear Ctrl/Alt/Meta so Ctrl+Cmd+X or Alt+Cmd+X don't

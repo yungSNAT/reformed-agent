@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Error types for the evaluation harness.
 
 use thiserror::Error;
 
+/// Kept for downstream callers. Functions spell out `Result` for mutation testing.
 pub type EvalResult<T> = std::result::Result<T, EvalError>;
 
 #[derive(Debug, Error)]

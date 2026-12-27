@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local-native gateway PTY terminal RPC handlers (`terminal.*`, PR M4).
 //!
 //! Restricted to native local host connections (`conn.host_input && conn.origin == Origin::Local`)

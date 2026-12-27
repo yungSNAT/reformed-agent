@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native ultra feature tools: hash-stable edits, URI resources,
 //! conflict transactions, lightweight LSP/DAP, advisor guards, subagent
 //! workspaces, eval kernels, output minimization, inheritance, and benchmarks.
@@ -17,10 +20,22 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
+use crate::backends::delegation::read_bounded_response_bytes;
+use crate::backends::vision::PROXY_ENV;
+use crate::backends::web::get_with_checked_redirects;
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
 use crate::tools::file::{content_looks_like_internal_read_status, file_edit_lock};
+use crate::tools::url_safety::{
+    ensure_url_fetch_allowed, CheckedFetchPolicy, SafePublicDnsResolver,
+};
 
 const MAX_RESOURCE_CHARS: usize = 200_000;
+/// Largest web page fetched. It exceeds `MAX_RESOURCE_CHARS` because `offset`
+/// and `search_resource` reach past the first `MAX_RESOURCE_CHARS`.
+const MAX_WEB_RESOURCE_BYTES: usize = 4 << 20;
+const WEB_RESOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SCAN_FILES: usize = 600;
 const ULTRA_FEATURE_VERSION: &str = "2026-07-05";
@@ -408,12 +423,7 @@ fn benchmark_ledger() -> String {
             "ultra-feature-12",
             "implemented",
         ),
-        (
-            12,
-            "Persistent eval kernel",
-            "ultra-feature-13",
-            "implemented_js_shell_no_python",
-        ),
+        (12, "Persistent eval kernel", "ultra-feature-13", "withheld"),
         (
             13,
             "Tool output minimizer",
@@ -515,12 +525,7 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
 
 async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String, ToolError> {
     if uri.starts_with("http://") || uri.starts_with("https://") {
-        return reqwest::get(uri)
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?
-            .text()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("read body failed: {e}")));
+        return fetch_web_resource(uri, WEB_RESOURCE_TIMEOUT).await;
     }
     if let Some(path) = uri.strip_prefix("file://") {
         return tokio::fs::read_to_string(clean_path(PathBuf::from(path)))
@@ -551,6 +556,56 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
     tokio::fs::read_to_string(clean_path(PathBuf::from(uri)))
         .await
         .map_err(io_err("read path resource"))
+}
+
+/// Checks each address as it is connected to, including that of a host
+/// `NO_PROXY` exempts. Only a configured proxy may be at a private address.
+struct CheckedUnlessProxy(SafePublicDnsResolver);
+
+impl Resolve for CheckedUnlessProxy {
+    fn resolve(&self, name: Name) -> Resolving {
+        if !is_proxy_host(name.as_str()) {
+            return self.0.resolve(name);
+        }
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let found: Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
+            Ok(found)
+        })
+    }
+}
+
+fn is_proxy_host(name: &str) -> bool {
+    let mut proxies = PROXY_ENV.iter().filter_map(|key| std::env::var(key).ok());
+    proxies.any(|proxy| {
+        // The scheme may be left out, as in `proxy:3128`.
+        let address = proxy.split_once("://").map_or(&*proxy, |(_, rest)| rest);
+        url::Url::parse(&format!("http://{address}"))
+            .is_ok_and(|url| url.host_str() == Some(&name.to_ascii_lowercase()))
+    })
+}
+
+/// Fetches a web page as the built-in web extractor does: `uri` and every
+/// redirect target are checked before they are contacted, and private addresses
+/// need `security.allow_private_urls`. The download stops at an oversized body or
+/// once `limit` has passed.
+async fn fetch_web_resource(uri: &str, limit: Duration) -> Result<String, ToolError> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let checked = SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(CheckedUnlessProxy(checked)))
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("fetch failed: {e}")))?;
+    let resp = get_with_checked_redirects(&client, uri, deadline, |hop| async move {
+        ensure_url_fetch_allowed(&hop).await
+    })
+    .await?;
+    let read = read_bounded_response_bytes(resp, MAX_WEB_RESOURCE_BYTES, "fetch failed");
+    let body = tokio::time::timeout_at(deadline, read)
+        .await
+        .map_err(|_| ToolError::Timeout(format!("Fetching '{uri}' took too long")))??;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {
@@ -646,13 +701,35 @@ fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
 }
 
 fn read_skill_resource(name: &str) -> Result<String, ToolError> {
-    for root in skill_roots() {
+    read_skill_from(skill_roots(), name)
+}
+
+fn read_skill_from(roots: Vec<PathBuf>, name: &str) -> Result<String, ToolError> {
+    let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
+    let revoked = hermes_skills::RevokedInstalls::read(&root_refs);
+    for root in &roots {
         let direct = root.join(name).join("SKILL.md");
-        if direct.is_file() {
-            return fs::read_to_string(direct).map_err(io_err("read skill"));
-        }
-        if let Some(found) = find_named_skill(&root, name) {
-            return fs::read_to_string(found).map_err(io_err("read skill"));
+        let found = if direct.is_file() {
+            Some(direct)
+        } else {
+            find_named_skill(root, name)
+        };
+        if let Some(skill_md) = found {
+            let resolved_parent = fs::canonicalize(&skill_md)
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let refusal = skill_md
+                .parent()
+                .and_then(|dir| revoked.refusal(dir))
+                .or_else(|| {
+                    resolved_parent
+                        .as_deref()
+                        .and_then(|dir| revoked.refusal(dir))
+                });
+            if let Some(refusal) = refusal {
+                return Err(ToolError::ExecutionFailed(refusal.to_string()));
+            }
+            return fs::read_to_string(skill_md).map_err(io_err("read skill"));
         }
     }
     Err(ToolError::NotFound(format!("skill not found: {name}")))
@@ -660,7 +737,7 @@ fn read_skill_resource(name: &str) -> Result<String, ToolError> {
 
 fn skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("skills")];
-    if let Some(home) = home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".codex/skills"));
         roots.push(home.join(".agents/skills"));
     }
@@ -689,8 +766,8 @@ fn find_named_skill(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn read_session_resource(id: &str) -> Result<String, ToolError> {
-    let root = home_dir()
-        .ok_or_else(|| ToolError::NotFound("HOME not set".into()))?
+    let root = hermes_config::paths::account_home_dir()
+        .ok_or_else(|| ToolError::NotFound("home directory not found".into()))?
         .join(".codex/sessions");
     let mut matches = Vec::new();
     collect_matching_files(&root, id, &mut matches, 20);
@@ -701,8 +778,8 @@ fn read_session_resource(id: &str) -> Result<String, ToolError> {
 }
 
 fn read_memory_resource(query: &str) -> Result<String, ToolError> {
-    let path = home_dir()
-        .ok_or_else(|| ToolError::NotFound("HOME not set".into()))?
+    let path = hermes_config::paths::account_home_dir()
+        .ok_or_else(|| ToolError::NotFound("home directory not found".into()))?
         .join(".codex/memories/MEMORY.md");
     let content = fs::read_to_string(path).map_err(io_err("read memory"))?;
     let terms = query
@@ -2115,10 +2192,6 @@ fn io_err(context: &'static str) -> impl FnOnce(std::io::Error) -> ToolError {
 
 fn to_tool_err<E: std::fmt::Display>(e: E) -> ToolError {
     ToolError::ExecutionFailed(e.to_string())
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max: usize) {

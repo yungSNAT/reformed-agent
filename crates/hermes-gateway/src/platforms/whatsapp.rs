@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! WhatsApp Business Cloud API adapter.
 //!
 //! Implements the `PlatformAdapter` trait for WhatsApp using the Cloud API.
@@ -1296,8 +1299,13 @@ mod tests {
             .is_err());
 
         // transport errors: mark_as_read, send_reaction, send_file upload (closed port)
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = tokio::net::TcpSocket::new_v4().expect("socket");
+        closed
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .expect("bind");
         let closed_addr = closed.local_addr().unwrap();
+        // macOS drops, not refuses, a connection to a port that is not listening.
+        #[cfg(target_os = "macos")]
         drop(closed);
         let closed_adapter = WhatsAppAdapter::new(WhatsAppConfig {
             api_base_url: Some(format!("http://{closed_addr}")),

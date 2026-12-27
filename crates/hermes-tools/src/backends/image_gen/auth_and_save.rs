@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn scale_duration(value: Duration, factor: f64, max: Duration) -> Duration {
     if value.is_zero() {
         return value;

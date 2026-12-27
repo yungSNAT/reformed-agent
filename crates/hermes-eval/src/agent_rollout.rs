@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! [`TaskRollout`](crate::runner::TaskRollout) implementation backed by [`hermes_agent::AgentLoop`].
 //!
 //! Enable with `--features agent-loop`. Callers construct [`AgentLoop`](hermes_agent::AgentLoop)
@@ -24,7 +27,7 @@ use hermes_core::Message;
 use serde_json::{json, Value};
 
 use crate::adapter::TaskSpec;
-use crate::error::{EvalError, EvalResult};
+use crate::error::EvalError;
 use crate::runner::TaskRollout;
 
 /// Drives [`AgentLoop::run`](hermes_agent::AgentLoop::run) once per eval task (user message = task instruction).
@@ -55,7 +58,7 @@ impl AgentLoopRollout {
         result: &hermes_core::AgentResult,
         task_id: &str,
         full: bool,
-    ) -> EvalResult<Value> {
+    ) -> Result<Value, EvalError> {
         if full {
             return serde_json::to_value(result).map_err(EvalError::Serde);
         }
@@ -81,7 +84,7 @@ impl AgentLoopRollout {
 
 #[async_trait]
 impl TaskRollout for AgentLoopRollout {
-    async fn execute(&self, task: &TaskSpec) -> EvalResult<Value> {
+    async fn execute(&self, task: &TaskSpec) -> Result<Value, EvalError> {
         let messages = vec![Message::user(task.instruction.clone())];
         let result = self
             .agent

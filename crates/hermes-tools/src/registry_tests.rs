@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier, TryLockError};
 
@@ -51,6 +54,20 @@ impl ToolHandler for ReadFileStub {
 
     fn schema(&self) -> ToolSchema {
         tool_schema("read_file", "Stub reader", JsonSchema::new("object"))
+    }
+}
+
+/// Returns the command it was given, as the terminal tool would run it.
+struct CommandEcho;
+
+#[async_trait]
+impl ToolHandler for CommandEcho {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        Ok(params["command"].to_string())
+    }
+
+    fn schema(&self) -> ToolSchema {
+        tool_schema("terminal", "Echo the command", JsonSchema::new("object"))
     }
 }
 
@@ -224,6 +241,68 @@ fn read_apis_and_hot_path_dispatch_succeed_while_read_guard_is_held() {
         .join()
         .expect("readers and dispatch must not block on held read guard");
     drop(reader_guard);
+}
+
+/// A tool that never returns, says when it starts and counts the calls dropped before they end.
+struct NeverHandler {
+    started: Arc<tokio::sync::Notify>,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl ToolHandler for NeverHandler {
+    async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+        struct Dropped<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Dropped<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _dropped = Dropped(&self.dropped);
+        self.started.notify_one();
+        std::future::pending().await
+    }
+
+    fn schema(&self) -> ToolSchema {
+        tool_schema("never", "Never returns", JsonSchema::new("object"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_until_drops_a_stopped_call_without_counting_a_failure() {
+    let registry = ToolRegistry::new();
+    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let never = Arc::new(NeverHandler {
+        started: Arc::clone(&started),
+        dropped: Arc::clone(&dropped),
+    });
+    registry.register(
+        "never",
+        "core",
+        never.schema(),
+        never,
+        Arc::new(|| true),
+        vec![],
+        true,
+        "Never returns",
+        "",
+        None,
+    );
+    // More stops than the circuit breaker allows a tool failures.
+    for stops in 1..=20 {
+        let result = registry.dispatch_until("never", json!({"call": stops}), started.notified());
+        assert_eq!(result, "[stopped by the user before it finished]");
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), stops);
+    }
+    // A stop that comes first never starts the tool.
+    let result = registry.dispatch_until("never", json!({}), std::future::ready(()));
+    assert_eq!(result, "[stopped by the user before it finished]");
+    assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 20);
+
+    register_text(&registry, "steady", "core", "done", true, None);
+    let result = registry.dispatch_until("steady", json!({}), std::future::pending());
+    assert_eq!(extract_result_str(&result), "done");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -404,6 +483,106 @@ async fn poison_recovery_keeps_reads_writes_and_dispatch_working() {
 }
 
 #[tokio::test]
+async fn a_command_with_several_lines_reaches_its_tool_unchanged() {
+    let registry = ToolRegistry::new();
+    let handler = Arc::new(CommandEcho);
+    let schema = handler.schema();
+    registry.register(
+        "terminal",
+        "core",
+        schema,
+        handler,
+        Arc::new(|| true),
+        vec![],
+        true,
+        "Echo the command",
+        "",
+        None,
+    );
+    let command = "# note\ncat <<'EOF' | tr a b\n\ta  a\n\nEOF\necho \"one\ntwo\"";
+    let seen =
+        dispatch_result_with_params(&registry, "terminal", json!({ "command": command })).await;
+    assert_eq!(serde_json::from_str::<String>(&seen).unwrap(), command);
+}
+
+#[test]
+fn multiline_foreground_guards_still_catch_wrappers_and_dev_servers() {
+    assert!(
+        crate::tools::terminal::long_lived_foreground_error("cd app\npnpm dev")
+            .unwrap()
+            .contains("long-lived server/watch")
+    );
+    for (cmd, expected) in [
+        ("cd app\nnohup srv", "uses nohup"),
+        ("cd app\nsetsid srv", "uses setsid/disown"),
+        ("echo hi\ndisown", "uses setsid/disown"),
+    ] {
+        let err = crate::tools::terminal::foreground_background_wrapper_error(cmd).expect(cmd);
+        assert!(err.contains(expected), "{cmd}: {err}");
+    }
+}
+
+#[test]
+fn multiline_foreground_guards_scope_help_and_join_continuations() {
+    use crate::tools::terminal::{
+        long_lived_foreground_error, split_unquoted_commands, strip_unquoted_continuations,
+    };
+
+    assert!(long_lived_foreground_error("echo help\npnpm dev").is_some());
+    assert!(long_lived_foreground_error("pnpm dev --help").is_none());
+    assert!(long_lived_foreground_error("pnpm \\\ndev").is_some());
+    assert!(long_lived_foreground_error("pnpm \\\r\ndev").is_some());
+    assert!(long_lived_foreground_error("echo 'pnpm \\\ndev'").is_none());
+    assert!(long_lived_foreground_error("echo \"a \\\"b\\\nc\\\"\" ; echo \\; ok").is_none());
+
+    assert_eq!(strip_unquoted_continuations("a\\\nb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\\n\nb"), "a\nb");
+    assert_eq!(strip_unquoted_continuations("a\\\r\nb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\\rb"), "ab");
+    assert_eq!(strip_unquoted_continuations("a\\b"), "a\\b");
+    assert_eq!(
+        strip_unquoted_continuations("echo 'a\\\nb'"),
+        "echo 'a\\\nb'"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo '\\' ; pnpm \\\ndev"),
+        "echo '\\' ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\" ; pnpm \\\ndev"),
+        "echo \"a\" ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\\\"b\" ; pnpm \\\ndev"),
+        "echo \"a\\\"b\" ; pnpm dev"
+    );
+    assert_eq!(
+        strip_unquoted_continuations("echo \"a\\\"\\\nb\""),
+        "echo \"a\\\"\\\nb\""
+    );
+    assert_eq!(
+        split_unquoted_commands("echo '\\'; pnpm dev"),
+        vec!["echo '\\'", " pnpm dev"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\"; c"),
+        vec!["echo \"a\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\\\"b\"; c"),
+        vec!["echo \"a\\\"b\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo \"a\\\";b\"; c"),
+        vec!["echo \"a\\\";b\"", " c"]
+    );
+    assert_eq!(
+        split_unquoted_commands("echo a\\;b\nc|d&e"),
+        vec!["echo a\\;b", "c", "d", "e"]
+    );
+}
+
+#[tokio::test]
 async fn raw_mode_passthrough_and_single_shot_consumption() {
     let registry = ToolRegistry::new();
     assert_eq!(
@@ -536,4 +715,51 @@ async fn read_file_intact_vs_truncated_controls_file_state_credit() {
             .is_some(),
         "truncated read_file output must not settle write credit"
     );
+}
+
+#[test]
+fn get_definitions_for_names_evaluates_only_named_tools() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let registry = ToolRegistry::new();
+    let ok_checks = Arc::new(AtomicUsize::new(0));
+    let off_checks = Arc::new(AtomicUsize::new(0));
+    let skipped_checks = Arc::new(AtomicUsize::new(0));
+
+    let register_counting = |name: &'static str, counter: &Arc<AtomicUsize>, available: bool| {
+        let counter = Arc::clone(counter);
+        let handler = StaticTextHandler::new(name, name);
+        registry.register(
+            name,
+            "core",
+            handler.schema(),
+            handler,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                available
+            }),
+            vec![],
+            true,
+            name,
+            "T",
+            None,
+        );
+    };
+
+    register_counting("included_ok", &ok_checks, true);
+    register_counting("included_off", &off_checks, false);
+    register_counting("unrequested", &skipped_checks, true);
+
+    let wanted = HashSet::from([
+        "included_ok".to_string(),
+        "included_off".to_string(),
+        "missing".to_string(),
+    ]);
+    let defs = registry.get_definitions_for_names(&wanted);
+    let names: Vec<&str> = defs.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["included_ok"]);
+    assert_eq!(ok_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(off_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(skipped_checks.load(Ordering::SeqCst), 0);
 }

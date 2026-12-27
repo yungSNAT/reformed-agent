@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Compare cited upstream behaviour with the checkout's Rust test evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +12,7 @@ use clap::Args;
 
 use crate::coverage_tests::{self, TestCatalogue};
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_coverage_reports};
+use crate::report_io::{resolve_argument, truth as truthy, write_coverage_reports};
 use crate::test_intent_mapping::{evidence, EvidencePath};
 
 const INTENT_REPORT: &str = "docs/parity/test-intent-mapping.json";
@@ -63,18 +66,6 @@ fn path_string(path: &Path) -> String {
         .map(|part| part.to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-fn truthy(value: &Py) -> bool {
-    match value {
-        Py::Null => false,
-        Py::Bool(boolean) => *boolean,
-        Py::Int(number) => *number != 0,
-        Py::Float(number) => *number != 0.0,
-        Py::Str(string) => !string.is_empty(),
-        Py::List(items) => !items.is_empty(),
-        Py::Dict(items) => !items.is_empty(),
-    }
 }
 
 fn integer(row: &Py, key: &str) -> Result<i128, String> {

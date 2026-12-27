@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Caller-scoped ownership and fail-closed fire-time authorisation for cron jobs.
 
 use std::collections::HashSet;
@@ -68,9 +71,13 @@ pub(crate) fn is_known_external_platform(platform: &str) -> bool {
             | "slack"
             | "email"
             | "whatsapp"
+            | "whatsapp_cloud"
             | "signal"
             | "matrix"
             | "mattermost"
+            | "google_chat"
+            | "line"
+            | "irc"
             | "dingtalk"
             | "feishu"
             | "wecom"
@@ -310,15 +317,10 @@ fn validate_platform_delivery(
     Ok(())
 }
 
-pub(crate) fn deliver_target_platform_name(target: &DeliverTarget) -> String {
-    let raw = serde_json::to_value(target)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    if raw == "home_assistant" {
-        raw
-    } else {
-        raw.replace('_', "")
+pub(crate) fn deliver_target_platform_name(target: &DeliverTarget) -> &'static str {
+    match target {
+        DeliverTarget::HomeAssistant => "home_assistant",
+        target => target.name(),
     }
 }
 

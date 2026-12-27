@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -731,6 +734,11 @@ export class GatewayClient extends EventEmitter {
     )
   }
 
+  /** Whether to call `method`: a gateway that lists no methods may still have it. */
+  supports(method: string): boolean {
+    return this.supportedMethods?.has(method) ?? true
+  }
+
   request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     if (resolveGatewayAttachUrl() !== this.attachUrl) {
       // HERMES_TUI_GATEWAY_URL changed at runtime: restart the transport so a gateway
@@ -739,7 +747,7 @@ export class GatewayClient extends EventEmitter {
       this.start()
     }
 
-    if (this.supportedMethods && !this.supportedMethods.has(method)) {
+    if (!this.supports(method)) {
       return Promise.reject(new Error(`This gateway does not support ${method}`))
     }
 

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Exa web search + extract plugin — bundled, auto-loaded.
 
 Backed by the official Exa SDK (``exa-py``). Both search and extract are

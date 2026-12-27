@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::agent_loop::{AgentCallbacks, AgentConfig, AgentLoop, ToolRegistry};
 use crate::sub_agent_orchestrator::{
@@ -189,6 +192,36 @@ fn a_long_result_is_cut_and_names_its_record() {
         path.display()
     );
     assert!(text.contains(&expected), "{text}");
+}
+
+#[test]
+fn a_result_at_the_limit_is_kept_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rec = record("edge", "s", SubAgentStatus::Completed);
+    for len in [RECOVERED_RESULT_MAX_CHARS - 1, RECOVERED_RESULT_MAX_CHARS] {
+        let whole = "é".repeat(len);
+        rec.result = Some(whole.clone());
+        assert_eq!(format_outcome(home.path(), &rec, "completed"), whole);
+    }
+    rec.result = Some("é".repeat(RECOVERED_RESULT_MAX_CHARS + 1));
+    let cut = format_outcome(home.path(), &rec, "completed");
+    assert!(cut.contains("(cut at 4,000 characters"), "{cut}");
+}
+
+#[test]
+fn an_empty_record_is_described_by_its_own_status() {
+    let home = tempfile::tempdir().unwrap();
+    let mut rec = record("empty", "s", SubAgentStatus::Started);
+    rec.result = None;
+    rec.error = None;
+    assert_eq!(
+        format_outcome(home.path(), &rec, "interrupted"),
+        "the process running it stopped before it finished"
+    );
+    assert_eq!(
+        format_outcome(home.path(), &rec, "completed"),
+        "no result recorded"
+    );
 }
 
 #[test]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::tests::wait_until_last_byte;
 use super::*;
 use crate::local::tests::{

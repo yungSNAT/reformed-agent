@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /**
  * Text selection state for fullscreen mode.
  *
@@ -1097,10 +1100,7 @@ export function captureScrolledRows(
  * stays a pure diff engine with no selection awareness.
  *
  * Uses a SOLID selection background (theme-provided via StylePool.
- * setSelectionBg) that REPLACES each cell's bg while PRESERVING its fg —
- * matches native terminal selection. Previously SGR-7 inverse (swapped
- * fg/bg per cell), which fragmented badly over syntax-highlighted text:
- * every distinct fg color became a different bg stripe.
+ * setSelectionBg) and contrasting ink when the theme supplies it.
  *
  * Uses StylePool caches so on drag the only work per cell is a Map
  * lookup + packed-int write.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A Webapp port another process takes before the runtime binds it: the collision behind the
 //! `webapp-launch` failures on CI, forced by holding the port.
 #![cfg(unix)]

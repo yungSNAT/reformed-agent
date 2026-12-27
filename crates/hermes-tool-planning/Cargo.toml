@@ -10,6 +10,7 @@ description = "Runtime platform tool-planning policy for Hermes Agent"
 hermes-agent = { workspace = true }
 hermes-config = { workspace = true }
 hermes-core = { workspace = true }
+hermes-intelligence = { workspace = true }
 hermes-tools = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

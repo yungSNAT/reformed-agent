@@ -6,45 +6,45 @@ description: "Spawn isolated child agents for parallel workstreams with delegate
 
 # Subagent Delegation
 
-The `delegate_task` tool spawns child AIAgent instances with isolated context, restricted toolsets, and their own terminal sessions. Each child gets a fresh conversation and works independently — only its final summary enters the parent's context.
+The `delegate_task` tool spawns child agents with isolated context. Each child gets a fresh conversation and works independently — only its final summary enters the parent's context.
 
 ## Single Task
 
 ```python
 delegate_task(
-    goal="Debug why tests fail",
-    context="Error: assertion in test_foo.py line 42",
-    toolsets=["terminal", "file"]
+    task="Debug why tests fail",
+    context="Error: assertion in test_foo.py line 42"
 )
 ```
 
-## Parallel Batch
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| `task` | Yes | What the subagent must do |
+| `context` | No | Extra facts or instructions |
+| `model` | No | Model for this subagent. The default is `delegation.model`, then the parent's model |
+| `background` | No | When `true`, return a handle at once and deliver the result later. The default is `false` |
 
-Up to 3 concurrent subagents by default (configurable, no hard ceiling):
+## Several Tasks
 
-```python
-delegate_task(tasks=[
-    {"goal": "Research topic A", "toolsets": ["web"]},
-    {"goal": "Research topic B", "toolsets": ["web"]},
-    {"goal": "Fix the build", "toolsets": ["terminal", "file"]}
-])
-```
+Hermes runs 1 `delegate_task` call from each model reply and drops any others in the same reply. To delegate several tasks, the agent calls the tool again in its next reply. You can't change this limit.
+
+With `background=true` the agent gets a handle at once, so it can start the next task before the first one ends.
 
 ## How Subagent Context Works
 
 :::warning Critical: Subagents Know Nothing
-Subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from the `goal` and `context` fields the parent agent populates when it calls `delegate_task`.
+Subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from the `task` and `context` fields the parent agent populates when it calls `delegate_task`.
 :::
 
 This means the parent agent must pass **everything** the subagent needs in the call:
 
 ```python
 # BAD - subagent has no idea what "the error" is
-delegate_task(goal="Fix the error")
+delegate_task(task="Fix the error")
 
 # GOOD - subagent has all context it needs
 delegate_task(
-    goal="Fix the TypeError in api/handlers.py",
+    task="Fix the TypeError in api/handlers.py",
     context="""The file api/handlers.py has a TypeError on line 47:
     'NoneType' object has no attribute 'get'.
     The function process_request() receives a dict from parse_body(),
@@ -53,32 +53,19 @@ delegate_task(
 )
 ```
 
-The subagent receives a focused system prompt built from your goal and context, instructing it to complete the task and provide a structured summary of what it did, what it found, any files modified, and any issues encountered.
+The subagent receives the task and context as its first message.
 
 ## Practical Examples
 
-### Parallel Research
+### Research
 
-Research multiple topics simultaneously and collect summaries:
+Keep the pages the subagent reads out of the parent's context:
 
 ```python
-delegate_task(tasks=[
-    {
-        "goal": "Research the current state of WebAssembly in 2025",
-        "context": "Focus on: browser support, non-browser runtimes, language support",
-        "toolsets": ["web"]
-    },
-    {
-        "goal": "Research the current state of RISC-V adoption in 2025",
-        "context": "Focus on: server chips, embedded systems, software ecosystem",
-        "toolsets": ["web"]
-    },
-    {
-        "goal": "Research quantum computing progress in 2025",
-        "context": "Focus on: error correction breakthroughs, practical applications, key players",
-        "toolsets": ["web"]
-    }
-])
+delegate_task(
+    task="Research the current state of WebAssembly in 2025",
+    context="Focus on: browser support, non-browser runtimes, language support"
+)
 ```
 
 ### Code Review + Fix
@@ -87,13 +74,12 @@ Delegate a review-and-fix workflow to a fresh context:
 
 ```python
 delegate_task(
-    goal="Review the authentication module for security issues and fix any found",
+    task="Review the authentication module for security issues and fix any found",
     context="""Project at /home/user/webapp.
     Auth module files: src/auth/login.py, src/auth/jwt.py, src/auth/middleware.py.
     The project uses Flask, PyJWT, and bcrypt.
     Focus on: SQL injection, JWT validation, password handling, session management.
-    Fix any issues found and run the test suite (pytest tests/auth/).""",
-    toolsets=["terminal", "file"]
+    Fix any issues found and run the test suite (pytest tests/auth/)."""
 )
 ```
 
@@ -103,7 +89,7 @@ Delegate a large refactoring task that would flood the parent's context:
 
 ```python
 delegate_task(
-    goal="Refactor all Python files in src/ to replace print() with proper logging",
+    task="Refactor all Python files in src/ to replace print() with proper logging",
     context="""Project at /home/user/myproject.
     Use the 'logging' module with logger = logging.getLogger(__name__).
     Replace print() calls with appropriate log levels:
@@ -112,29 +98,16 @@ delegate_task(
     - print(f"Debug: ...") -> logger.debug(...)
     - Other prints -> logger.info(...)
     Don't change print() in test files or CLI output.
-    Run pytest after to verify nothing broke.""",
-    toolsets=["terminal", "file"]
+    Run pytest after to verify nothing broke."""
 )
 ```
-
-## Batch Mode Details
-
-When you provide a `tasks` array, subagents run in **parallel** using a thread pool:
-
-- **Maximum concurrency:** 3 tasks by default (configurable via `delegation.max_concurrent_children` or the `DELEGATION_MAX_CONCURRENT_CHILDREN` env var; floor of 1, no hard ceiling). Batches larger than the limit return a tool error rather than being silently truncated.
-- **Thread pool:** Uses `ThreadPoolExecutor` with the configured concurrency limit as max workers
-- **Progress display:** In CLI mode, a tree-view shows tool calls from each subagent in real-time with per-task completion lines. In gateway mode, progress is batched and relayed to the parent's progress callback
-- **Result ordering:** Results are sorted by task index to match input order regardless of completion order
-- **Interrupt propagation:** Interrupting the parent (e.g., sending a new message) interrupts all active children
-
-Single-task delegation runs directly without thread pool overhead.
 
 ## Model Override
 
 You can configure a different model for subagents via `config.yaml` — useful for delegating simple tasks to cheaper/faster models:
 
 ```yaml
-# In ~/.hermes/config.yaml
+# In ~/.reformed-agent/config.yaml
 delegation:
   model: "google/gemini-flash-2.0"    # Cheaper model for subagents
   provider: "openrouter"              # Optional: route subagents to a different provider
@@ -142,51 +115,30 @@ delegation:
 
 If omitted, subagents use the same model as the parent.
 
-## Toolset Selection Tips
+## Tools
 
-The `toolsets` parameter controls what tools the subagent has access to. Choose based on the task:
-
-| Toolset Pattern | Use Case |
-|----------------|----------|
-| `["terminal", "file"]` | Code work, debugging, file editing, builds |
-| `["web"]` | Research, fact-checking, documentation lookup |
-| `["terminal", "file", "web"]` | Full-stack tasks (default) |
-| `["file"]` | Read-only analysis, code review without execution |
-| `["terminal"]` | System administration, process management |
-
-Certain toolsets are blocked for subagents regardless of what you specify:
-- `delegation` — blocked for leaf subagents (the default). Retained for `role="orchestrator"` children, bounded by `max_spawn_depth` — see [Depth Limit and Nested Orchestration](#depth-limit-and-nested-orchestration) below.
-- `clarify` — subagents cannot interact with the user
-- `memory` — no writes to shared persistent memory
-- `code_execution` — children should reason step-by-step
-- `send_message` — no cross-platform side effects (e.g., sending Telegram messages)
+A subagent gets the tools that the parent has in that turn.
 
 ## Max Iterations
 
-Each subagent has an iteration limit (default: 50) that controls how many tool-calling turns it can take:
+Each child has **no turn cap** by default, matching upstream v1.0. The parent's `max_turns` does not limit its children. **An uncapped child can make many model calls and incur unbounded spend unless capped.**
 
-```python
-delegate_task(
-    goal="Quick file check",
-    context="Check if /etc/nginx/nginx.conf exists and print its first 10 lines",
-    max_iterations=10  # Simple task, don't need many turns
-)
-```
-
-## Child Timeout
-
-Subagents are killed as stuck if they go quiet for more than `delegation.child_timeout_seconds` wall-clock seconds. The default is **600** (10 minutes) — bumped up from 300s in earlier releases because high-reasoning models on non-trivial research tasks were getting killed mid-think. Tune it per-install:
+Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for every child. Passing `max_iterations` to `delegate_task` has no effect.
 
 ```yaml
 delegation:
-  child_timeout_seconds: 600   # default
+  max_iterations: 30
 ```
 
-Lower it for fast local models; raise it for slow reasoning models on hard problems. The timer resets every time the child makes an API call or tool call — only genuinely idle workers trigger the kill.
+Values of 1 or more round down to whole turns. Invalid values, including positive fractions below 1, floating-point zero (`0.0`) and non-finite numbers, log a warning and fall back to the uncapped default.
 
-:::tip Diagnostic dump on zero-call timeout
-If a subagent times out having made **zero** API calls (usually: provider unreachable, auth failure, or tool-schema rejection), `delegate_task` writes a structured diagnostic to `~/.hermes/logs/subagent-timeout-<session>-<timestamp>.log` containing the subagent's config snapshot, credential-resolution trace, and any early error messages. Much easier to root-cause than the previous silent-timeout behavior.
-:::
+There is no cost cap by default. If you set `agent.max_session_cost_usd`, the child also respects the parent's remaining budget when known. Missing usage counts as zero, so a budget cannot stop spending the provider does not report. The timeout and parent interrupts are cooperative.
+
+Setting `max_iterations` to `null`, the integer `0`, a finite negative number or `"unlimited"` also leaves child turns uncapped. Outside isolated sessions, `HERMES_MAX_TURNS_UNLIMITED=1` removes both parent and child turn caps.
+
+## Child Timeout
+
+Each subagent has **600** seconds (10 minutes) of wall-clock time from its start. This port does not read `delegation.child_timeout_seconds`, and the timer does not reset on activity. When the time is up the parent gets a `timeout` result and the child is told to stop; it stops at its next interrupt check, which can come only after a model or tool call in progress returns.
 
 ## Monitoring Running Subagents (`/agents`)
 
@@ -201,32 +153,19 @@ The classic CLI just prints `/agents` as a text summary; the TUI is where the ov
 
 ## Depth Limit and Nested Orchestration
 
-By default, delegation is **flat**: a parent (depth 0) spawns children (depth 1), and those children cannot delegate further. This prevents runaway recursive delegation.
+`delegation.max_spawn_depth` configures the maximum spawn depth (default **4**, minimum 1; `HERMES_MAX_DELEGATE_DEPTH` takes priority):
 
-For multi-stage workflows (research → synthesis, or parallel orchestration over sub-problems), a parent can spawn **orchestrator** children that *can* delegate their own workers:
-
-```python
-delegate_task(
-    goal="Survey three code review approaches and recommend one",
-    role="orchestrator",  # Allows this child to spawn its own workers
-    context="...",
-)
+```yaml
+delegation:
+  max_spawn_depth: 1
 ```
 
-- `role="leaf"` (default): child cannot delegate further — identical to the flat-delegation behavior.
-- `role="orchestrator"`: child retains the `delegation` toolset. Gated by `delegation.max_spawn_depth` (default **1** = flat, so `role="orchestrator"` is a no-op at defaults). Raise `max_spawn_depth` to 2 to allow orchestrator children to spawn leaf grandchildren; 3 for three levels (cap).
-- `delegation.orchestrator_enabled: false`: global kill switch that forces every child to `leaf` regardless of the `role` parameter.
-
-**Cost warning:** With `max_spawn_depth: 3` and `max_concurrent_children: 3`, the tree can reach 3×3×3 = 27 concurrent leaf agents. Each extra level multiplies spend — raise `max_spawn_depth` intentionally.
+In this revision, a child agent's loop is created without an orchestrator, so a child's `delegate_task` call reaches `SignalDelegationBackend` and returns a `delegation_request` JSON envelope with `"status": "pending"` instead of starting a grandchild subagent.
 
 ## Lifetime and Durability
 
-:::warning delegate_task is synchronous — not durable
-`delegate_task` runs **inside the parent's current turn**. It blocks the parent until every child finishes (or is cancelled). It is **not** a background job queue:
-
-- If the parent is interrupted (user sends a new message, `/stop`, `/new`), all active children are cancelled and return `status="interrupted"`. Their in-progress work is discarded.
-- Children do **not** continue running after the parent turn ends.
-- Cancelled children return a structured result (`status="interrupted"`, `exit_reason="interrupted"`), but because the parent was interrupted too, that result often never makes it into a user-visible reply.
+:::warning Foreground delegation ends with the parent turn
+By default, `delegate_task` waits for the children inside the parent's current turn. Interrupting the parent requests cancellation of active children. A cancelled child returns `status="cancelled"`, but the interrupted parent may never show that result. Cancellation does not undo changes a tool has already made.
 
 For **durable long-running work** that must survive interrupts or outlive the current turn, use:
 
@@ -237,35 +176,34 @@ For **durable long-running work** that must survive interrupts or outlive the cu
 ## Key Properties
 
 - Each subagent gets its **own terminal session** (separate from the parent)
-- **Nested delegation is opt-in** — only `role="orchestrator"` children can delegate further, and only when `max_spawn_depth` is raised from its default of 1 (flat). Disable globally with `orchestrator_enabled: false`.
-- Leaf subagents **cannot** call: `delegate_task`, `clarify`, `memory`, `send_message`, `execute_code`. Orchestrator subagents retain `delegate_task` but still cannot use the other four.
-- **Interrupt propagation** — interrupting the parent interrupts all active children (including grandchildren under orchestrators)
+- **Child delegation is not executed in this revision** — child loops have no orchestrator attached, so nested `delegate_task` calls return a pending `delegation_request` envelope without spawning grandchildren (see Depth Limit above)
+- **Interrupt propagation** — interrupting the parent interrupts all active children
 - Only the final summary enters the parent's context, keeping token usage efficient
 - Subagents inherit the parent's **API key, provider configuration, and credential pool** (enabling key rotation on rate limits)
 
 ## Delegation vs execute_code
 
+`execute_code` is [withheld in this release](code-execution.md). For mechanical work, the agent runs a script through `terminal`.
+
 | Factor | delegate_task | execute_code |
 |--------|--------------|-------------|
 | **Reasoning** | Full LLM reasoning loop | Just Python code execution |
 | **Context** | Fresh isolated conversation | No conversation, just script |
-| **Tool access** | All non-blocked tools with reasoning | 7 tools via RPC, no reasoning |
-| **Parallelism** | 3 concurrent subagents by default (configurable) | Single script |
+| **Tool access** | The parent's tools, with reasoning | 7 tools via RPC, no reasoning |
+| **Parallelism** | 1 `delegate_task` call from each model reply | Single script |
 | **Best for** | Complex tasks needing judgment | Mechanical multi-step pipelines |
 | **Token cost** | Higher (full LLM loop) | Lower (only stdout returned) |
 | **User interaction** | None (subagents can't clarify) | None |
 
-**Rule of thumb:** Use `delegate_task` when the subtask requires reasoning, judgment, or multi-step problem solving. Use `execute_code` when you need mechanical data processing or scripted workflows.
+**Rule of thumb:** Use `delegate_task` when the subtask requires reasoning, judgment, or multi-step problem solving. Use a script run through `terminal` when you need mechanical data processing or scripted workflows.
 
 ## Configuration
 
 ```yaml
-# In ~/.hermes/config.yaml
+# In ~/.reformed-agent/config.yaml
 delegation:
-  max_iterations: 50                        # Max turns per child (default: 50)
-  # max_concurrent_children: 3              # Parallel children per batch (default: 3)
-  # max_spawn_depth: 1                      # Tree depth (1-3, default 1 = flat). Raise to 2 to allow orchestrator children to spawn leaves; 3 for three levels.
-  # orchestrator_enabled: true              # Disable to force all children to leaf role.
+  # max_iterations: 50                      # Optional counted turn cap per child (uncapped by default)
+  # max_spawn_depth: 4                      # Depth at which agents can no longer delegate (default: 4, lowest: 1)
   model: "google/gemini-3-flash-preview"             # Optional provider/model override
   provider: "openrouter"                             # Optional built-in provider
 

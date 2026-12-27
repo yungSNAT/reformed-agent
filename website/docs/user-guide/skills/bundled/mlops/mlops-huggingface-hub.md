@@ -1,18 +1,19 @@
 ---
-title: "Huggingface Hub — HuggingFace hf CLI: search/download/upload models, datasets"
-sidebar_label: "Huggingface Hub"
+title: "HuggingFace Hub — HuggingFace hf CLI: search/download/upload models, datasets"
+sidebar_label: "HuggingFace Hub"
 description: "HuggingFace hf CLI: search/download/upload models, datasets"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Huggingface Hub
+# HuggingFace Hub
 
 HuggingFace hf CLI: search/download/upload models, datasets.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/huggingface-hub` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Hugging Face CLI (`hf`) Reference Guide
+## Hugging Face CLI (`hf`) Reference Guide
 
 The `hf` command is the modern command-line interface for interacting with the Hugging Face Hub, providing tools to manage repositories, models, datasets, and Spaces.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use async_trait::async_trait;
 use hermes_core::{
     tool_schema, AgentError, CommandOutput, JsonSchema, TerminalBackend, ToolError, ToolHandler,
@@ -466,6 +469,7 @@ async fn messaging_contract_accepts_all_gateway_platform_schema_names() {
         "discord",
         "slack",
         "whatsapp",
+        "whatsapp_cloud",
         "signal",
         "email",
         "sms",

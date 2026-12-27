@@ -1,18 +1,19 @@
 ---
-title: "Dcf Model"
-sidebar_label: "Dcf Model"
+title: "DCF Model"
+sidebar_label: "DCF Model"
 description: "Build institutional-quality DCF valuation models in Excel — revenue projections, FCF build, WACC, terminal value, Bear/Base/Bull scenarios, 5x5 sensitivity t..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Dcf Model
+# DCF Model
 
 Build institutional-quality DCF valuation models in Excel — revenue projections, FCF build, WACC, terminal value, Bear/Base/Bull scenarios, 5x5 sensitivity tables. Pairs with excel-author. Use for intrinsic-value equity analysis.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/finance/dcf-model` |
 | Path | `optional-skills/finance/dcf-model` |
@@ -37,7 +38,7 @@ This skill assumes **headless openpyxl** — you are producing an .xlsx file on 
 Follow the `excel-author` skill's conventions for cell coloring, formulas, named ranges, and sensitivity tables.
 Recalculate before delivery: `python /path/to/excel-author/scripts/recalc.py ./out/model.xlsx`.
 
-# DCF Model Builder
+## DCF Model Builder
 
 ## Overview
 

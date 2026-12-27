@@ -1,18 +1,19 @@
 ---
-title: "Xurl — X/Twitter via xurl CLI: post, search, DM, media, v2 API"
-sidebar_label: "Xurl"
+title: "xurl — X/Twitter via xurl CLI: post, search, DM, media, v2 API"
+sidebar_label: "xurl"
 description: "X/Twitter via xurl CLI: post, search, DM, media, v2 API"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Xurl
+# xurl
 
 X/Twitter via xurl CLI: post, search, DM, media, v2 API.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/social-media/xurl` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# xurl — X (Twitter) API via the Official CLI
+## xurl — X (Twitter) API via the Official CLI
 
 `xurl` is the X developer platform's official CLI for the X API. It supports shortcut commands for common actions AND raw curl-style access to any v2 endpoint. All commands return JSON to stdout.
 

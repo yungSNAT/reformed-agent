@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native Microsoft Teams meeting summary pipeline.
 //!
 //! This module ports the Teams pipeline runtime into Rust. The Python plugin
@@ -27,7 +30,8 @@ mod store_records;
 mod subscriptions;
 
 pub use graph_backend::{
-    select_preferred_transcript, MicrosoftGraphClient, MicrosoftGraphTeamsBackend,
+    select_preferred_transcript, GraphDownloadResult, MicrosoftGraphClient,
+    MicrosoftGraphTeamsBackend, DEFAULT_GRAPH_MAX_RETRIES, DEFAULT_TOKEN_SKEW_SECONDS,
 };
 pub use store_records::{
     MeetingArtifact, TeamsMeetingPipelineJob, TeamsMeetingRef, TeamsMeetingSummaryPayload,

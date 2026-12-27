@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Additional LLM provider implementations for non-standard APIs.
 //!
 //! - [`QwenProvider`]: Alibaba Tongyi Qianwen (通义千问)
@@ -17,7 +20,10 @@ use serde_json::Value;
 use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema};
 
 use crate::api_bridge::CodexProvider;
-use crate::provider::{is_openai_dynamic_model_alias, GenericProvider, HttpTransportPolicy};
+use crate::provider::{
+    forward_chat, is_openai_dynamic_model_alias, provider_options, AnthropicProvider,
+    GenericProvider, HttpTransportPolicy,
+};
 use crate::provider_profiles;
 
 fn openrouter_compatible_extra_body(extra_body: Option<&Value>) -> Option<Value> {
@@ -69,66 +75,10 @@ impl QwenProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
-#[async_trait]
-impl LlmProvider for QwenProvider {
-    async fn chat_completion(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> Result<LlmResponse, AgentError> {
-        self.inner
-            .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-            .await
-    }
-
-    fn chat_completion_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        self.inner.chat_completion_stream(
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            model,
-            extra_body,
-        )
-    }
-}
+forward_chat!(QwenProvider);
 
 // ---------------------------------------------------------------------------
 // KimiProvider — Moonshot AI (月之暗面)
@@ -155,74 +105,19 @@ impl KimiProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
-#[async_trait]
-impl LlmProvider for KimiProvider {
-    async fn chat_completion(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> Result<LlmResponse, AgentError> {
-        self.inner
-            .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-            .await
-    }
-
-    fn chat_completion_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        self.inner.chat_completion_stream(
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            model,
-            extra_body,
-        )
-    }
-}
+forward_chat!(KimiProvider);
 
 // ---------------------------------------------------------------------------
 // MiniMaxProvider
 // ---------------------------------------------------------------------------
 
-/// MiniMax provider.
+/// MiniMax provider for its OpenAI-compatible addresses. [`minimax_provider`]
+/// picks between this and the Anthropic client.
 ///
-/// Default base URL: `https://api.minimax.chat/v1`
+/// Default base URL: `https://api.minimax.io/v1`
 /// Default model: `abab6.5s-chat`
 #[derive(Debug, Clone)]
 pub struct MiniMaxProvider {
@@ -232,70 +127,67 @@ pub struct MiniMaxProvider {
 impl MiniMaxProvider {
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            inner: GenericProvider::new("https://api.minimax.chat/v1", api_key, "abab6.5s-chat")
+            inner: GenericProvider::new("https://api.minimax.io/v1", api_key, "abab6.5s-chat")
                 .with_provider_profile("minimax"),
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
-#[async_trait]
-impl LlmProvider for MiniMaxProvider {
-    async fn chat_completion(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> Result<LlmResponse, AgentError> {
-        self.inner
-            .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-            .await
-    }
+forward_chat!(MiniMaxProvider);
 
-    fn chat_completion_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        self.inner.chat_completion_stream(
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            model,
-            extra_body,
-        )
+/// Builds the MiniMax client for `base_url`, or for the global address MiniMax
+/// documents when there is none.
+///
+/// MiniMax serves two formats, so the address picks the client. Every caller
+/// builds here, so chat, subagents, helper calls and the key test agree.
+///
+/// # Errors
+///
+/// Returns an error when the HTTP client for `policy` cannot be built.
+pub fn minimax_provider_with_policy(
+    api_key: &str,
+    model: &str,
+    base_url: Option<&str>,
+    timeout_seconds: Option<f64>,
+    policy: HttpTransportPolicy,
+) -> Result<Arc<dyn LlmProvider>, AgentError> {
+    let url = base_url.unwrap_or(provider_profiles::MINIMAX_BASE_URL);
+    if provider_profiles::is_minimax_messages_base_url(url) {
+        return Ok(Arc::new(
+            AnthropicProvider::new(api_key)
+                .for_minimax()
+                .with_model(model)
+                .with_base_url(url)
+                .with_optional_request_timeout_seconds(timeout_seconds)
+                .with_transport_policy(policy)?,
+        ));
     }
+    Ok(Arc::new(
+        MiniMaxProvider::new(api_key)
+            .with_model(model)
+            .with_base_url(url)
+            .with_optional_request_timeout_seconds(timeout_seconds)
+            .with_transport_policy(policy)?,
+    ))
+}
+
+/// [`minimax_provider_with_policy`] with the transport other providers use.
+pub fn minimax_provider(
+    api_key: &str,
+    model: &str,
+    base_url: Option<&str>,
+    timeout_seconds: Option<f64>,
+) -> Arc<dyn LlmProvider> {
+    minimax_provider_with_policy(
+        api_key,
+        model,
+        base_url,
+        timeout_seconds,
+        HttpTransportPolicy::SameOriginRedirect,
+    )
+    .expect("same-origin provider HTTP client")
 }
 
 // ---------------------------------------------------------------------------
@@ -323,29 +215,7 @@ impl NousProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
 #[async_trait]
@@ -875,8 +745,10 @@ mod tests {
     #[test]
     fn minimax_provider_defaults() {
         let p = MiniMaxProvider::new("test-key");
-        assert_eq!(p.inner.base_url, "https://api.minimax.chat/v1");
+        assert_eq!(p.inner.base_url, "https://api.minimax.io/v1");
         assert_eq!(p.inner.model, "abab6.5s-chat");
+        // The profile adds `reasoning_split` at this address.
+        assert_eq!(p.inner.provider_profile.as_deref(), Some("minimax"));
     }
 
     #[test]

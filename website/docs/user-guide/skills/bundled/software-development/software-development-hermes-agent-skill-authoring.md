@@ -2,6 +2,7 @@
 title: "Hermes Agent Skill Authoring — Author in-repo SKILL"
 sidebar_label: "Hermes Agent Skill Authoring"
 description: "Author in-repo SKILL"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Author in-repo SKILL.md: frontmatter, validator, structure, and writing-quality 
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/hermes-agent-skill-authoring` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Authoring Hermes-Agent Skills (in-repo)
+## Authoring Hermes-Agent Skills (in-repo)
 
 ## Overview
 

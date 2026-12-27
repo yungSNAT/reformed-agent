@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 {
             let sub = name.as_deref().unwrap_or("list");
             let taps_file = hermes_config::hermes_home().join("skill_taps.json");
@@ -17,9 +20,10 @@
                 "add" => {
                     let url = extra.ok_or_else(|| {
                         hermes_core::AgentError::Config(
-                            "Missing tap URL. Usage: hermes skills tap add <url>".into(),
+                            "Missing tap URL. Usage: reformed skills tap add <url>".into(),
                         )
                     })?;
+                    skill_sources::check_source(&url)?;
                     let mut taps: Vec<String> = read_skill_taps(&taps_file);
                     if effective_skill_taps(&taps_file, &subscriptions_file).contains(&url) {
                         println!("Tap already exists: {}", url);
@@ -32,7 +36,7 @@
                 "remove" => {
                     let url = extra.ok_or_else(|| {
                         hermes_core::AgentError::Config(
-                            "Missing tap URL. Usage: hermes skills tap remove <url>".into(),
+                            "Missing tap URL. Usage: reformed skills tap remove <url>".into(),
                         )
                     })?;
                     if DEFAULT_SKILL_TAPS
@@ -41,7 +45,7 @@
                     {
                         println!("Tap '{}' is a built-in default and cannot be removed.", url);
                         println!(
-                            "Add custom taps with `hermes skills tap add <url>`; defaults remain active."
+                            "Add custom taps with `reformed skills tap add <url>`; defaults remain active."
                         );
                         return Ok(());
                     }
@@ -57,7 +61,7 @@
                     }
                 }
                 _ => {
-                    println!("Usage: hermes skills tap list|add|remove [url]");
+                    println!("Usage: reformed skills tap list|add|remove [url]");
                 }
             }
         }

@@ -1,18 +1,19 @@
 ---
-title: "Ocr And Documents — Extract text from PDFs/scans (pymupdf, marker-pdf)"
-sidebar_label: "Ocr And Documents"
+title: "OCR And Documents — Extract text from PDFs/scans (pymupdf, marker-pdf)"
+sidebar_label: "OCR And Documents"
 description: "Extract text from PDFs/scans (pymupdf, marker-pdf)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Ocr And Documents
+# OCR And Documents
 
 Extract text from PDFs/scans (pymupdf, marker-pdf).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/ocr-and-documents` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# PDF & Document Extraction
+## PDF & Document Extraction
 
 For DOCX: use `python-docx` (parses actual document structure, far better than OCR).
 For PPTX: see the `powerpoint` skill (uses `python-pptx` with full slide/notes support).
@@ -145,7 +146,7 @@ web_search(query="arxiv GRPO reinforcement learning 2026")
 
 ## Split, Merge & Search
 
-pymupdf handles these natively — use `execute_code` or inline Python:
+pymupdf handles these natively — run Python through the `terminal` tool:
 
 ```python
 # Split: extract pages 1-5 to a new PDF

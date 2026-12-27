@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Load the previous queue and apply configured disposition overrides.
 
 use std::collections::HashMap;
@@ -9,6 +12,7 @@ use fancy_regex::Regex;
 
 use crate::git::git;
 use crate::py::{self, Py};
+use crate::report_io::truth as nonempty;
 
 #[derive(Clone)]
 pub(super) struct Disposition {
@@ -64,18 +68,6 @@ fn read_json(path: &Path) -> Py {
         .ok()
         .and_then(|text| py::loads(&text).ok())
         .unwrap_or_else(|| Py::Dict(Vec::new()))
-}
-
-fn nonempty(value: &Py) -> bool {
-    match value {
-        Py::Null => false,
-        Py::Bool(value) => *value,
-        Py::Int(value) => *value != 0,
-        Py::Float(value) => *value != 0.0,
-        Py::Str(value) => !value.is_empty(),
-        Py::List(value) => !value.is_empty(),
-        Py::Dict(value) => !value.is_empty(),
-    }
 }
 
 pub(super) fn shown_path(path: &Path, root: &Path) -> String {

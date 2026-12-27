@@ -1,18 +1,19 @@
 ---
-title: "Imessage — Send and receive iMessages/SMS via the imsg CLI on macOS"
-sidebar_label: "Imessage"
+title: "iMessage — Send and receive iMessages/SMS via the imsg CLI on macOS"
+sidebar_label: "iMessage"
 description: "Send and receive iMessages/SMS via the imsg CLI on macOS"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Imessage
+# iMessage
 
 Send and receive iMessages/SMS via the imsg CLI on macOS.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/imessage` |

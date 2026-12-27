@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Rebuild worker-cli.json: what scripts/upstream_webhook_sync.py's argument
 parser makes of each `worker` command line in worker-cli.inputs.json.
 

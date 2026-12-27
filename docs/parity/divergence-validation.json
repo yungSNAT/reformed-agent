@@ -1,7 +1,54 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-06T20:53:04.379590+00:00",
+  "generated_at_utc": "2026-12-22T16:27:19.828251+00:00",
   "items": [
+    {
+      "errors": [],
+      "id": "gateway-adapter-same-origin-redirects",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 3,
+      "matched_sample": [
+        "crates/hermes-gateway/src/adapter.rs",
+        "crates/hermes-gateway/src/platforms/weixin.rs",
+        "gateway/platforms/base.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 1576,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "cli-concatenated-environment-assignments",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "tests/hermes_cli/test_env_sanitize_on_load.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 924,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "cli-deepseek-curated-models",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "tests/hermes_cli/test_models_dev_preferred_merge.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "pending_review",
+      "ticket": 924,
+      "warnings": []
+    },
     {
       "errors": [],
       "id": "ultra-contextlattice-memory-plugin",
@@ -57,7 +104,7 @@
     {
       "errors": [],
       "id": "rust-skills-catalog-governance",
-      "last_reviewed": "2026-11-10",
+      "last_reviewed": "2026-12-11",
       "matched_files": 155,
       "matched_sample": [
         "optional-skills/creative/baoyu-comic/PORT_NOTES.md",
@@ -83,7 +130,7 @@
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2026-12-10",
+      "review_date": "2027-02-10",
       "status": "temporary",
       "ticket": 21,
       "warnings": []
@@ -145,7 +192,7 @@
     {
       "errors": [],
       "id": "rust-runtime-no-raft-platform-plugin",
-      "last_reviewed": "2026-11-10",
+      "last_reviewed": "2026-12-11",
       "matched_files": 3,
       "matched_sample": [
         "plugins/platforms/raft/__init__.py",
@@ -154,7 +201,7 @@
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2026-12-10",
+      "review_date": "2027-02-10",
       "status": "temporary",
       "ticket": 570,
       "warnings": []
@@ -162,7 +209,7 @@
     {
       "errors": [],
       "id": "upstream-python-plugin-backend-drift-20260527",
-      "last_reviewed": "2026-11-10",
+      "last_reviewed": "2026-12-11",
       "matched_files": 10,
       "matched_sample": [
         "plugins/dashboard_auth/drain/__init__.py",
@@ -178,7 +225,7 @@
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2026-12-10",
+      "review_date": "2027-02-10",
       "status": "temporary",
       "ticket": 319,
       "warnings": []
@@ -218,7 +265,7 @@
       "errors": [],
       "id": "rust-cli-tui-primary-ux-surface",
       "last_reviewed": "2026-11-10",
-      "matched_files": 1853,
+      "matched_files": 1856,
       "matched_sample": [
         "ui-tui/.gitignore",
         "ui-tui/.npmrc",
@@ -270,6 +317,21 @@
     },
     {
       "errors": [],
+      "id": "rust-dashboard-basic-plugin-loading",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "plugins/dashboard_auth/basic/__init__.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-22",
+      "status": "approved",
+      "ticket": 3524,
+      "warnings": []
+    },
+    {
+      "errors": [],
       "id": "rust-dashboard-oidc-parity",
       "last_reviewed": "2026-11-30",
       "matched_files": 2,
@@ -286,33 +348,33 @@
     },
     {
       "errors": [],
-      "id": "rust-teams-pipeline-graph-behavior-follow-up",
-      "last_reviewed": "2026-12-01",
+      "id": "rust-teams-pipeline-graph-parity",
+      "last_reviewed": "2026-12-22",
       "matched_files": 0,
       "matched_sample": [],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2027-03-01",
-      "status": "temporary",
-      "ticket": 3524,
+      "review_date": "2027-03-22",
+      "status": "approved",
+      "ticket": 25,
       "warnings": [
         "no paths currently matched in local/upstream trees"
       ]
     },
     {
       "errors": [],
-      "id": "rust-teams-pipeline-graph-parity",
-      "last_reviewed": "2026-12-01",
-      "matched_files": 0,
-      "matched_sample": [],
+      "id": "rust-no-achievements-dashboard-api",
+      "last_reviewed": "2026-12-22",
+      "matched_files": 1,
+      "matched_sample": [
+        "plugins/hermes-achievements/dashboard/plugin_api.py"
+      ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2027-03-01",
+      "review_date": "2027-03-22",
       "status": "approved",
-      "ticket": 25,
-      "warnings": [
-        "no paths currently matched in local/upstream trees"
-      ]
+      "ticket": 3524,
+      "warnings": []
     },
     {
       "errors": [],
@@ -371,7 +433,7 @@
     {
       "errors": [],
       "id": "rust-no-deepinfra-media-generation",
-      "last_reviewed": "2026-11-17",
+      "last_reviewed": "2026-12-12",
       "matched_files": 4,
       "matched_sample": [
         "plugins/image_gen/deepinfra/__init__.py",
@@ -381,7 +443,7 @@
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2026-12-17",
+      "review_date": "2027-01-11",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -389,14 +451,14 @@
     {
       "errors": [],
       "id": "rust-no-memory-query-rewrite",
-      "last_reviewed": "2026-11-17",
+      "last_reviewed": "2026-12-12",
       "matched_files": 1,
       "matched_sample": [
         "plugins/memory/query_rewrite.py"
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2026-12-17",
+      "review_date": "2027-01-11",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -404,14 +466,14 @@
     {
       "errors": [],
       "id": "rust-no-gateway-profile-routing",
-      "last_reviewed": "2026-11-19",
+      "last_reviewed": "2026-12-12",
       "matched_files": 1,
       "matched_sample": [
         "gateway/profile_routing.py"
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2026-12-17",
+      "review_date": "2027-01-11",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -604,11 +666,11 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 27,
-    "local_paths": 4287,
+    "items": 31,
+    "local_paths": 4884,
     "review_overdue": 0,
     "unowned": 0,
     "upstream_paths": 28401,
-    "warnings": 3
+    "warnings": 2
   }
 }

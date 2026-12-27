@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::hooks::{HookEvent, HookHandler, HookRegistry};
 use crate::session::SessionManager;
@@ -5,8 +8,8 @@ use async_trait::async_trait;
 use hermes_config::session::SessionConfig;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-struct TestAdapter {
-    messages: Arc<Mutex<Vec<(String, String)>>>,
+pub(super) struct TestAdapter {
+    pub(super) messages: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 struct FailingSendAdapter {
@@ -568,8 +571,15 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
     let _env = EnvVarsGuard::set(&[
         ("OPENAI_API_KEY", "sk-should-not-leak"),
         ("GH_TOKEN", "ghp-should-not-leak"),
+        ("QUICK_WITHHELD_TOKEN", "should-not-leak"),
+        ("QUICK_PASSED_TOKEN", "passed"),
+        ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN"),
         ("SAFE_QUICK_ENV", "keep-me"),
     ]);
+    // Registering also writes the name to the variable. Without it there, the name can arrive
+    // only through the list, as one from `terminal.env_passthrough` does.
+    hermes_tools::tools::env_passthrough::register_env_passthrough(["QUICK_PASSED_TOKEN"]);
+    std::env::set_var("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "GH_TOKEN");
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let dm_manager = DmManager::with_pair_behavior();
     let mut cfg = GatewayConfig::default();
@@ -578,7 +588,7 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         QuickCommandConfig {
             kind: "exec".to_string(),
             command: Some(
-                "printf '%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
+                "printf '%s|%s|%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${QUICK_WITHHELD_TOKEN:-}\" \"${QUICK_PASSED_TOKEN:-}\" \"${SAFE_QUICK_ENV:-}\""
                     .to_string(),
             ),
             ..Default::default()
@@ -591,8 +601,9 @@ async fn gateway_quick_exec_sanitizes_credential_environment() {
         .await
         .expect("quick command")
         .expect("reply");
+    hermes_tools::tools::env_passthrough::clear_env_passthrough();
 
-    assert_eq!(reply, "||keep-me");
+    assert_eq!(reply, "|||passed|keep-me");
 }
 
 #[tokio::test]
@@ -747,7 +758,7 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
         platform: "test".into(),
         chat_id: "chat1".into(),
         user_id: "user1".into(),
-        text: "/reload-skills".into(),
+        text: "/reload skills".into(),
         message_id: None,
         thread_id: None,
         is_dm: true,
@@ -793,7 +804,7 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
                 && message
                     .content
                     .as_deref()
-                    .is_some_and(|text| text.contains("/reload-skills"))
+                    .is_some_and(|text| text.contains("/reload skills"))
         })
         .count();
     let second_note_count = seen[1]
@@ -803,7 +814,7 @@ async fn gateway_reload_skills_replies_and_injects_one_shot_note() {
                 && message
                     .content
                     .as_deref()
-                    .is_some_and(|text| text.contains("/reload-skills"))
+                    .is_some_and(|text| text.contains("/reload skills"))
         })
         .count();
     assert_eq!(first_note_count, 1);
@@ -1148,7 +1159,7 @@ async fn gateway_send_message_extracts_media_markers_and_delivers_files() {
         *adapter.messages.lock().unwrap(),
         [(
             "chat1".to_owned(),
-            "Here is the result. Done".to_owned(),
+            "Here is the result.\n\nDone".to_owned(),
             Some(ParseMode::Markdown)
         )]
     );
@@ -1570,7 +1581,7 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             .unwrap_err();
     assert!(exec_err.to_string().contains("quick command `bad` failed"));
 
-    // An adapter can disappear after the anchor was delivered but before preview delivery.
+    // An adapter can disappear while a streamed turn runs.
     let mut stream_dm = DmManager::with_pair_behavior();
     stream_dm.authorize_user("user1");
     let streaming = Arc::new(Gateway::new(
@@ -1584,26 +1595,17 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
     streaming
         .register_adapter(
             "test",
-            Arc::new(SelfRemovingAdapter {
-                gw: Arc::new(tokio::sync::RwLock::new(Some(streaming.clone()))),
-                platform: "test".into(),
+            Arc::new(TestAdapter {
+                messages: Arc::default(),
             }),
         )
         .await;
-    let manager = streaming.stream_manager().clone();
+    let running = Arc::downgrade(&streaming);
     streaming
-        .set_streaming_handler(Arc::new(move |_, on_chunk| {
-            let manager = manager.clone();
+        .set_streaming_handler(Arc::new(move |_, _| {
+            let gateway = running.upgrade().expect("the turn holds the gateway");
             Box::pin(async move {
-                let preview = "x".repeat(4096);
-                on_chunk(preview.clone());
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while !manager.has_buffered_preview(&preview).await {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .expect("chunk callback buffered the preview");
+                gateway.adapters.write().await.remove("test");
                 Ok("final".into())
             })
         }))
@@ -1619,6 +1621,9 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
     let gw_holder = Arc::new(tokio::sync::RwLock::new(Some(gw.clone())));
 
     // 3) Background task Ok and Err when adapter has been removed from gw.adapters.
+    let session = gw
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     for fail in [false, true] {
         gw.register_adapter(
             "test",
@@ -1638,14 +1643,14 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             })
         }))
         .await;
-        let previous = gw.background_tasks.list_tasks();
+        let previous = gw.background_tasks.list_tasks(&session);
         gw.route_message(&test_incoming("/background run task"))
             .await
             .unwrap();
         assert!(gw.get_adapter("test").await.is_none());
         let created: Vec<_> = gw
             .background_tasks
-            .list_tasks()
+            .list_tasks(&session)
             .into_iter()
             .filter(|(id, _, _)| !previous.iter().any(|t| &t.0 == id))
             .collect();
@@ -1653,7 +1658,10 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
         let id = &created[0].0;
         let status = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let status = gw.background_tasks.get_status(id).expect("new task exists");
+                let status = gw
+                    .background_tasks
+                    .get_status(&session, id)
+                    .expect("new task exists");
                 if status != TaskStatus::Running {
                     break status;
                 }
@@ -1669,7 +1677,10 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
             );
         } else {
             assert_eq!(status, TaskStatus::Completed);
-            assert_eq!(gw.background_tasks.get_result(id).as_deref(), Some("bg ok"));
+            assert_eq!(
+                gw.background_tasks.get_result(&session, id).as_deref(),
+                Some("bg ok")
+            );
         }
     }
 
@@ -1713,6 +1724,7 @@ async fn w1j_routing_send_and_slash_hook_edge_cases() {
 include!("tests/status_profiles.rs");
 include!("tests/reply_recovery.rs");
 
+mod background_tasks;
 mod compress_approval_fencing;
 mod compress_drain_fencing;
 mod compress_fencing;
@@ -1720,4 +1732,6 @@ mod compress_recovery_fencing;
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;
+mod send_limit;
+mod start_all;
 mod yolo_gate;

@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 description = "CLI/TUI interface for Reformed Agent"
 autobins = false
+autotests = false
 default-run = "reformed"
 
 # Release archives package the `reformed` binary.
@@ -107,11 +108,14 @@ gateway-adapters-all = [
     "gateway-discord",
     "gateway-slack",
     "gateway-whatsapp",
+    "gateway-whatsapp-cloud",
     "gateway-signal",
     "gateway-matrix",
+    "gateway-irc",
     "gateway-mattermost",
     "gateway-dingtalk",
     "gateway-feishu",
+    "gateway-line",
     "gateway-wecom",
     "gateway-wecom-callback",
     "gateway-weixin",
@@ -121,6 +125,7 @@ gateway-adapters-all = [
     "gateway-sms",
     "gateway-homeassistant",
     "gateway-ntfy",
+    "gateway-google-chat",
     "gateway-api-server",
     "gateway-webhook",
 ]
@@ -128,11 +133,14 @@ gateway-telegram = ["hermes-gateway/telegram"]
 gateway-discord = ["hermes-gateway/discord"]
 gateway-slack = ["hermes-gateway/slack"]
 gateway-whatsapp = ["hermes-gateway/whatsapp"]
+gateway-whatsapp-cloud = ["hermes-gateway/whatsapp-cloud"]
 gateway-signal = ["hermes-gateway/signal"]
 gateway-matrix = ["hermes-gateway/matrix"]
+gateway-irc = ["hermes-gateway/irc"]
 gateway-mattermost = ["hermes-gateway/mattermost"]
 gateway-dingtalk = ["hermes-gateway/dingtalk"]
 gateway-feishu = ["hermes-gateway/feishu"]
+gateway-line = ["hermes-gateway/line"]
 gateway-wecom = ["hermes-gateway/wecom"]
 gateway-wecom-callback = ["hermes-gateway/wecom-callback"]
 gateway-weixin = ["hermes-gateway/weixin"]
@@ -142,6 +150,7 @@ gateway-email = ["hermes-gateway/email"]
 gateway-sms = ["hermes-gateway/sms"]
 gateway-homeassistant = ["hermes-gateway/homeassistant"]
 gateway-ntfy = ["hermes-gateway/ntfy"]
+gateway-google-chat = ["hermes-gateway/google-chat"]
 gateway-api-server = ["hermes-gateway/api-server"]
 gateway-webhook = ["hermes-gateway/webhook"]
 
@@ -204,17 +213,16 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 aes-gcm = "0.10"
 rand = "0.10.1"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 shlex = "1.3.0"
-arboard = "3.4"
-unicode-width = "0.1"
+arboard = { version = "3.4", default-features = false }
+unicode-width = "0.2"
 tempfile = "3"
-toml = "0.8"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 rusqlite = { workspace = true, features = ["backup"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.19", features = ["kernel"] }
@@ -228,16 +236,59 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 assert_cmd = "2"
+tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"
 jiff = { workspace = true }
 hermes-core = { workspace = true }
 hermes-cron = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Doubles as the stdio MCP server it configures, so it supplies its own main.
+# Consolidated integration test binary for process-isolated tests.
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+# Standalone binaries: explicit CI --test targets, harness=false, self-re-execing
+# or env-mutating tests.
 [[test]]
 name = "cli_mcp_servers"
 harness = false
+
+[[test]]
+name = "cli_pair_cache_sec_w10"
+
+[[test]]
+name = "cli_skills_audit_bounds"
+
+[[test]]
+name = "cli_skills_snapshot_import_sec"
+
+[[test]]
+name = "cli_skills_snapshot_sec"
+
+[[test]]
+name = "e2e_native_tui"
+
+[[test]]
+name = "e2e_replay_suite"
+
+[[test]]
+name = "e2e_sota_workflow_replay"
+
+[[test]]
+name = "gateway_lifecycle"
+
+[[test]]
+name = "legacy_wrapper"
+
+[[test]]
+name = "linked_home"
+
+[[test]]
+name = "local_services_direct"
+
+[[test]]
+name = "v1_1d_uninstall_safety"
 
 [lints]
 workspace = true

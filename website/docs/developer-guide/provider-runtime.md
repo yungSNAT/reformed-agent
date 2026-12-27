@@ -6,41 +6,42 @@ description: "How Hermes resolves providers, credentials, API modes, and auxilia
 
 # Provider Runtime Resolution
 
-Hermes has a shared provider runtime resolver used across:
+Hermes has a shared provider runtime used by the CLI, the gateway and other entry points.
 
-- CLI
-- gateway
-- cron jobs
-- ACP
-- auxiliary model calls
+Primary implementation, under `crates/`:
 
-Primary implementation:
+- `hermes-provider-runtime/src/lib.rs`: chooses the provider and model, and builds the first client
+- `hermes-core/src/providers.rs`: provider ids, aliases and API key variables
+- `hermes-agent/src/provider_profiles.rs`: default addresses, address variables, key resolution and request rules
+- `hermes-agent/src/agent_loop/methods_runtime_provider.rs`: builds a client when the model changes during a run
+- `hermes-agent/src/auxiliary_builder.rs`: auxiliary model routing
+- `hermes-cli/src/model_switch.rs`: model choice in the CLI
 
-- `hermes_cli/runtime_provider.py` — credential resolution, `_resolve_custom_runtime()`
-- `hermes_cli/auth.py` — provider registry, `resolve_provider()`
-- `hermes_cli/model_switch.py` — shared `/model` switch pipeline (CLI + gateway)
-- `agent/auxiliary_client.py` — auxiliary model routing
-- `providers/` — ABC + registry entry points (`ProviderProfile`, `register_provider`, `get_provider_profile`, `list_providers`)
-- `plugins/model-providers/<name>/` — per-provider plugins (bundled) that declare `api_mode`, `base_url`, `env_vars`, `fallback_models` and register themselves into the registry on first access. User plugins at `$HERMES_HOME/plugins/model-providers/<name>/` override bundled ones of the same name.
-
-`get_provider_profile()` in `providers/` returns a `ProviderProfile` for a given provider id. `runtime_provider.py` calls this at resolution time to get the canonical `base_url`, `env_vars` priority list, `api_mode`, and `fallback_models` without needing to duplicate that data in multiple files. Adding a new plugin under `plugins/model-providers/<your-provider>/` (or `$HERMES_HOME/plugins/model-providers/<your-provider>/`) that calls `register_provider()` is enough for `runtime_provider.py` to pick it up — no branch needed in the resolver itself.
-
-If you are trying to add a new first-class inference provider, read [Adding Providers](./adding-providers.md) and the Model Provider Plugin guide alongside this page.
+If you are trying to add a new first-class inference provider, read [Adding Providers](./adding-providers.md) alongside this page.
 
 ## Resolution precedence
 
-At a high level, provider resolution uses:
+The model setting can name its provider, as in `openrouter:anthropic/claude-sonnet-4.6`. If it does not, Hermes looks for a provider whose configured `model` is the same, then uses the only configured provider if there is just one, and then uses `openai`.
 
-1. explicit CLI/runtime request
-2. `config.yaml` model/provider config
-3. environment variables
-4. provider-specific defaults or auto resolution
+For the provider's **address**, most providers use the first of:
 
-That ordering matters because Hermes treats the saved model/provider choice as the source of truth for normal runs. This prevents a stale shell export from silently overriding the endpoint a user last selected in `hermes model`.
+1. `base_url` in `config.yaml`
+2. the provider's address variable, such as `DEEPSEEK_BASE_URL`
+3. the provider's default address
+
+For `gmi`, `arcee`, `xiaomi`, `tencent-tokenhub`, `deepinfra`, `upstage`, `together`, `reka`, `bf16` and the local servers, such as `ollama-local` and `lmstudio`, the address variable comes before `base_url`. `HERMES_BASE_URL` replaces the address of every provider in the config. `openrouter` always uses its own address.
+
+For its **API key**, Hermes uses the first of:
+
+1. the provider's own key variable, if `crates/hermes-config/src/loader/env_bridges.rs` lists it. That list has `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and others
+2. `api_key` in `config.yaml`
+3. the variable that `api_key_env` names in `config.yaml`
+4. the provider's other key variables
+5. a stored sign-in
 
 ## Providers
 
-Current provider families include (see `plugins/model-providers/` for the complete bundled set):
+Current provider families include (see `KNOWN_PROVIDERS` in `providers.rs` for the full set):
 
 - AI Gateway (Vercel)
 - OpenRouter
@@ -53,7 +54,7 @@ Current provider families include (see `plugins/model-providers/` for the comple
 - DeepSeek
 - Z.AI
 - Kimi / Moonshot (`kimi-coding`, `kimi-coding-cn`)
-- MiniMax (`minimax`, `minimax-cn`, `minimax-oauth`)
+- MiniMax (`minimax`, `minimax-cn`)
 - Kilo Code
 - Hugging Face
 - OpenCode Zen / OpenCode Go
@@ -72,135 +73,55 @@ Current provider families include (see `plugins/model-providers/` for the comple
 - Custom (`provider: custom`) — first-class provider for any OpenAI-compatible endpoint
 - Named custom providers (`custom_providers` list in config.yaml)
 
-## Output of runtime resolution
-
-The runtime resolver returns data such as:
-
-- `provider`
-- `api_mode`
-- `base_url`
-- `api_key`
-- `source`
-- provider-specific metadata like expiry/refresh info
-
-## Why this matters
-
-This resolver is the main reason Hermes can share auth/runtime logic between:
-
-- `hermes chat`
-- gateway message handling
-- cron jobs running in fresh sessions
-- ACP editor sessions
-- auxiliary model tasks
-
 ## AI Gateway
 
-Set `AI_GATEWAY_API_KEY` in `~/.hermes/.env` and run with `--provider ai-gateway`. Hermes fetches available models from the gateway's `/models` endpoint, filtering to language models with tool-use support.
-
-## OpenRouter, AI Gateway, and custom OpenAI-compatible base URLs
-
-Hermes contains logic to avoid leaking the wrong API key to a custom endpoint when multiple provider keys exist (e.g. `OPENROUTER_API_KEY`, `AI_GATEWAY_API_KEY`, and `OPENAI_API_KEY`).
-
-Each provider's API key is scoped to its own base URL:
-
-- `OPENROUTER_API_KEY` is only sent to `openrouter.ai` endpoints
-- `AI_GATEWAY_API_KEY` is only sent to `ai-gateway.vercel.sh` endpoints
-- `OPENAI_API_KEY` is used for custom endpoints and as a fallback
-
-Hermes also distinguishes between:
-
-- a real custom endpoint selected by the user
-- the OpenRouter fallback path used when no custom endpoint is configured
-
-That distinction is especially important for:
-
-- local model servers
-- non-OpenRouter/non-AI Gateway OpenAI-compatible APIs
-- switching providers without re-running setup
-- config-saved custom endpoints that should keep working even when `OPENAI_BASE_URL` is not exported in the current shell
+Set `AI_GATEWAY_API_KEY` in `~/.reformed-agent/.env` and run with `--provider ai-gateway`. Hermes fetches available models from the gateway's `/models` endpoint, filtering to language models with tool-use support.
 
 ## Native Anthropic path
 
-Anthropic is not just "via OpenRouter" anymore.
-
-When provider resolution selects `anthropic`, Hermes uses:
-
-- `api_mode = anthropic_messages`
-- the native Anthropic Messages API
-- `agent/anthropic_adapter.py` for translation
-
-Credential resolution for native Anthropic now prefers refreshable Claude Code credentials over copied env tokens when both are present. In practice that means:
-
-- Claude Code credential files are treated as the preferred source when they include refreshable auth
-- manual `ANTHROPIC_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` values still work as explicit overrides
-- Hermes preflights Anthropic credential refresh before native Messages API calls
-- Hermes still retries once on a 401 after rebuilding the Anthropic client, as a fallback path
+When provider resolution selects `anthropic`, Hermes uses the native Anthropic Messages API through `crates/hermes-agent/src/provider/anthropic.rs`.
 
 ## OpenAI Codex path
 
-Codex uses a separate Responses API path:
-
-- `api_mode = codex_responses`
-- dedicated credential resolution and auth store support
+`openai-codex` uses the Responses API through its own client. `openai` uses the same client at start-up when its key is a ChatGPT sign-in token.
 
 ## Auxiliary model routing
 
-Auxiliary tasks such as:
+Two side tasks have a model of their own:
 
-- vision
-- web extraction summarization
-- context compression summaries
-- session search summarization
-- skills hub operations
-- MCP helper operations
-- memory flushes
+- The `vision_analyze` tool reads the `AUXILIARY_VISION_*` variables. See `crates/hermes-tools/src/backends/vision.rs`.
+- `hermes kanban specify` reads `auxiliary.triage_specifier` in `config.yaml`. See `crates/hermes-cli/src/kanban/specify.rs`.
 
-can use their own provider/model routing rather than the main conversational model.
-
-When an auxiliary task is configured with provider `main`, Hermes resolves that through the same shared runtime path as normal chat. In practice that means:
-
-- env-driven custom endpoints still work
-- custom endpoints saved via `hermes model` / `config.yaml` also work
-- auxiliary routing can tell the difference between a real saved custom endpoint and the OpenRouter fallback
+Context compression does not use a model. `crates/hermes-agent/src/context.rs` writes the summary.
 
 ## Fallback models
 
-Hermes supports a configured fallback provider chain — a list of `(provider, model)` entries tried in order when the primary model encounters errors. The legacy single-pair `fallback_model` dict is still accepted for back-compat (and migrated on first write).
+Hermes supports a fallback chain: a list of models tried in order when the primary model fails.
 
 ### How it works internally
 
-1. **Storage**: `AIAgent.__init__` stores the `fallback_model` dict and sets `_fallback_activated = False`.
+1. **Config**: `fallback_models`, `fallback_providers` and `fallback_model` in `config.yaml` join into 1 list, in that order and without repeats. An entry is either `provider:model` text or a mapping with `provider` and `model`. An entry with no `model` is skipped.
 
-2. **Trigger points**: `_try_activate_fallback()` is called from three places in the main retry loop in `run_agent.py`:
-   - After max retries on invalid API responses (None choices, missing content)
-   - On non-retryable client errors (HTTP 401, 403, 404)
-   - After max retries on transient errors (HTTP 429, 500, 502, 503)
+2. **Environment**: `HERMES_FALLBACK_MODELS` (a comma-separated list) replaces the list from `config.yaml`. If it is not set, `HERMES_FALLBACK_MODEL` replaces the list with a single model.
 
-3. **Activation flow** (`_try_activate_fallback`):
-   - Returns `False` immediately if already activated or not configured
-   - Calls `resolve_provider_client()` from `auxiliary_client.py` to build a new client with proper auth
-   - Determines `api_mode`: `codex_responses` for openai-codex, `anthropic_messages` for anthropic, `chat_completions` for everything else
-   - Swaps in-place: `self.model`, `self.provider`, `self.base_url`, `self.api_mode`, `self.client`, `self._client_kwargs`
-   - For anthropic fallback: builds a native Anthropic client instead of OpenAI-compatible
-   - Re-evaluates prompt caching (enabled for Claude models on OpenRouter)
-   - Sets `_fallback_activated = True` — prevents firing again
-   - Resets retry count to 0 and continues the loop
+3. **At start-up**: if the primary model has no credentials, a chat session or the gateway starts with the first model in the chain that has them. `hermes chat -q` skips this step.
 
-4. **Config flow**:
-   - CLI: `cli.py` reads `CLI_CONFIG["fallback_model"]` → passes to `AIAgent(fallback_model=...)`
-   - Gateway: `gateway/run.py._load_fallback_model()` reads `config.yaml` → passes to `AIAgent`
-   - Validation: both `provider` and `model` keys must be non-empty, or fallback is disabled
+4. **During a run**, the agent loop in `methods_prompt_llm.rs` uses the chain:
+   - after the retries for a failed request run out (3 retries by default)
+   - at once on a rate limit, when changing to another key in the credential pool cannot help
 
-### What does NOT support fallback
+   The loop sends each fallback's model name to the client that is already in use. It does not build a client for the fallback's own provider.
 
-- **Subagent delegation** (`tools/delegate_tool.py`): subagents inherit the parent's provider but not the fallback config
-- **Auxiliary tasks**: use their own independent provider auto-detection chain (see Auxiliary model routing above)
+   An error that a retry cannot fix, such as a failed sign-in, does not use the chain. The run stops with the error. So does a failed reply that is being streamed.
 
-Cron jobs **do** support fallback: `run_job()` reads `fallback_providers` (or legacy `fallback_model`) from `config.yaml` and passes it to `AIAgent(fallback_model=...)`, matching the gateway's `_load_fallback_model()` pattern. See [Cron Internals](./cron-internals.md).
+5. **Next request**: the fallback answers only the request that failed. The next request tries the primary model again.
 
-### Test coverage
+### Where the chain applies
 
-See `tests/test_fallback_model.py` for comprehensive tests covering all supported providers, one-shot semantics, and edge cases.
+- **CLI and gateway**: both build their agent settings in `crates/hermes-app-runtime/src/lib.rs`, which adds the chain.
+- **Subagents**: a subagent copies its parent's settings, with the chain.
+- **Cron jobs**: the job runner in `crates/hermes-cron/src/runner.rs` makes its own agent settings and does not add the chain.
+- **Auxiliary tasks**: they do not use the chain. See [Auxiliary model routing](#auxiliary-model-routing).
 
 ## Related docs
 

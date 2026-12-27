@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn is_remote_resource_source(value: &str) -> bool {
     REMOTE_RESOURCE_PREFIXES
         .iter()
@@ -249,7 +252,7 @@ impl ExpandUserPath for PathBuf {
     fn expanduser(self) -> PathBuf {
         let is_tilde = self.to_string_lossy() == "~";
         if is_tilde {
-            return dirs::home_dir().unwrap_or(self);
+            return hermes_config::paths::account_home_dir().unwrap_or(self);
         }
         // A backslash separates only on Windows, as in Python's `expanduser`.
         let rest = {
@@ -259,7 +262,7 @@ impl ExpandUserPath for PathBuf {
                 .map(str::to_string)
         };
         if let Some(rest) = rest {
-            return dirs::home_dir().map_or(self, |home| home.join(rest));
+            return hermes_config::paths::account_home_dir().map_or(self, |home| home.join(rest));
         }
         self
     }

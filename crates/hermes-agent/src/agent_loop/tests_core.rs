@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use futures::stream::BoxStream;
 use hermes_core::JsonSchema;
@@ -36,9 +39,9 @@ impl LlmProvider for DummyProvider {
     }
 }
 
+/// The lock that the memory plugin tests hold too, as both change the same variables.
 pub(crate) fn env_test_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    crate::memory_plugins::config_io::TEST_ENV_LOCK
         .lock()
         .expect("env test lock poisoned")
 }
@@ -616,6 +619,80 @@ fn classify_error_404_generic_is_retryable() {
 }
 
 #[test]
+fn classify_error_does_not_treat_subscription_pricing_as_a_missing_model() {
+    assert_eq!(
+        classify_error("HTTP 404: subscription is no longer free"),
+        ErrorClass::Retryable
+    );
+    assert_eq!(
+        classify_error("HTTP 404: model 'demo' is no longer free"),
+        ErrorClass::Fatal
+    );
+}
+
+#[test]
+fn classify_error_recognises_a_hyphenated_status_without_matching_ids() {
+    assert_eq!(
+        classify_error("503-service unavailable"),
+        ErrorClass::Retryable
+    );
+    for id in ["503-abc12", "req-503-abc", "req-503-abc12", "503-example"] {
+        assert_eq!(classify_error(id), ErrorClass::Fatal, "{id}");
+    }
+}
+
+#[test]
+fn classify_error_distinguishes_expired_tokens_from_usage() {
+    for err in [
+        "401 token expired",
+        "HTTP 401 token expired",
+        "403 token revoked",
+    ] {
+        assert_eq!(classify_error(err), ErrorClass::Auth, "{err}");
+    }
+    for count in ["usage 401 token", "401 tokens", "403 token budget"] {
+        assert_eq!(classify_error(count), ErrorClass::Fatal, "{count}");
+    }
+}
+
+#[test]
+fn classify_error_does_not_treat_request_metadata_as_an_output_limit() {
+    assert_eq!(
+        classify_error("HTTP 413: Request too large; max_completion_tokens: 4096"),
+        ErrorClass::ContextOverflow
+    );
+}
+
+#[test]
+fn classify_error_keeps_catalogue_endpoint_failures_retryable() {
+    assert_eq!(
+        classify_error("HTTP 404: OpenRouter catalog endpoint not found"),
+        ErrorClass::Retryable
+    );
+    assert_eq!(
+        classify_error("HTTP 404: model demo/old not found in OpenRouter catalog"),
+        ErrorClass::Fatal
+    );
+}
+
+#[test]
+fn classify_error_uses_the_named_model_and_actual_cap() {
+    for err in [
+        "HTTP 404: model 'unknown-local' not found",
+        "HTTP 413: Response payload too large",
+        "HTTP 413: image dimensions exceed max allowed size: 8000",
+        "HTTP 400: Output token limit of 8192 exceeded",
+        "usage 413 tokens",
+    ] {
+        assert_eq!(classify_error(err), ErrorClass::Fatal, "{err}");
+    }
+    assert_eq!(
+        classify_error("HTTP 404: model response not found"),
+        ErrorClass::Retryable
+    );
+}
+
+#[test]
 fn classify_error_404_model_not_found_is_fatal() {
     assert_eq!(
         classify_error("404 model not found: foo/bar"),
@@ -702,6 +779,19 @@ fn classify_error_reads_status_codes_as_whole_tokens() {
         ("API error 403 Forbidden", ErrorClass::Auth),
         ("HTTP 413.", ErrorClass::ContextOverflow),
         ("status=502", ErrorClass::Retryable),
+        ("status=504", ErrorClass::Retryable),
+        ("status=599", ErrorClass::Retryable),
+        ("status=408", ErrorClass::Retryable),
+        ("status=5", ErrorClass::Fatal),
+        ("status=50", ErrorClass::Fatal),
+        ("status=5000", ErrorClass::Fatal),
+        ("status=4080", ErrorClass::Fatal),
+        ("status=5a0", ErrorClass::Fatal),
+        ("status=50a", ErrorClass::Fatal),
+        (
+            "API error 529 <unknown status code>: <no body>",
+            ErrorClass::Retryable,
+        ),
         ("API error 429, slow down", ErrorClass::RateLimit),
     ] {
         assert_eq!(classify_error(err), want, "{err}");
@@ -810,7 +900,7 @@ fn maybe_nous_401_diagnostic_returns_hint_for_nous_auth_failures() {
     )
     .expect("nous 401 should produce diagnostics");
     assert!(diag.contains("Nous 401 — Portal authentication failed."));
-    assert!(diag.contains("hermes auth add nous"));
+    assert!(diag.contains("reformed auth add nous"));
     assert!(diag.contains("portal.nousresearch.com"));
     let path = std::path::Path::new("/tmp/hermes-home").join("auth.json");
     assert!(diag.contains(path.to_str().unwrap()));
@@ -1845,10 +1935,13 @@ fn runs_finish_when_every_call_is_dropped() {
 }
 
 include!("tests/llm_retry_stream.rs");
+include!("tests/stream_refusal.rs");
 include!("tests/oauth_unauthorized_refresh.rs");
 include!("tests/prompt_cache_prefix.rs");
+include!("tests/error_in_ok_reply.rs");
 include!("tests/prompt_cache_lifecycle.rs");
 include!("tests/prompt_cache_keep_alive_auth.rs");
+include!("tests/dropped_connections.rs");
 
 #[test]
 fn quiet_mode_suppresses_status_callback() {

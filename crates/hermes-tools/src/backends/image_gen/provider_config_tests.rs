@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 const CHILD_HOME: &str = "HERMES_IMAGE_CONFIG_FIXTURE_HOME";
@@ -423,7 +426,7 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
     let closed_addr = socket.local_addr().unwrap();
 
     let fal_closed = FalImageGenBackend {
-        client: Client::new(),
+        client: OnceLock::new(),
         transport: FalTransport::Managed {
             gateway_origin: format!("http://{closed_addr}"),
             nous_token: "tok".into(),
@@ -492,7 +495,7 @@ async fn image_gen_transport_save_and_krea_poll_edges() {
         }
     });
     let fal_trunc = FalImageGenBackend {
-        client: Client::new(),
+        client: OnceLock::new(),
         transport: FalTransport::Managed {
             gateway_origin: format!("http://{trunc_addr}"),
             nous_token: "tok".into(),

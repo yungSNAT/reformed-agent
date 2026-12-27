@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(target_os = "linux")]
 #[test]
 fn memory_backup_failure_preserves_the_original() {

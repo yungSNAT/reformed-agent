@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool implementations module
 //!
 //! Each submodule implements one or more tool handlers that conform
@@ -8,6 +11,7 @@ pub mod auth_snapshot;
 pub mod browser;
 pub mod clarify;
 pub mod code_execution;
+pub(crate) mod command_gate;
 pub mod computer_use;
 pub mod credential_files;
 pub mod cronjob;

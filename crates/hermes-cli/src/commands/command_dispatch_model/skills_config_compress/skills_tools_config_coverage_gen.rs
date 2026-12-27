@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 fn assert_invocation(args: &[&str], action: Option<&str>, name: Option<&str>, extra: Option<&str>) {
@@ -66,9 +69,9 @@ fn skills_parser_uses_only_the_first_name_for_check() {
 fn skills_parser_normalizes_update_apply_flags() {
     for flag in ["--apply", "--APPLY", "-a", "-A"] {
         assert_invocation(
-            &["UPDATE", "ignored", flag],
+            &["UPDATE", "MySkill", flag, "ignored"],
             Some("update"),
-            None,
+            Some("MySkill"),
             Some("--apply"),
         );
     }
@@ -79,6 +82,12 @@ fn skills_parser_normalizes_update_apply_flags() {
         Some("update"),
         None,
         None,
+    );
+    assert_invocation(
+        &["update", "--Force", "MySkill", "--apply"],
+        Some("update"),
+        Some("MySkill"),
+        Some("--force --apply"),
     );
 }
 

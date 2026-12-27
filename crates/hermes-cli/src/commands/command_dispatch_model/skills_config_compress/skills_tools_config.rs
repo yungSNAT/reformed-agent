@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SkillsSlashInvocation {
     action: Option<String>,
@@ -32,12 +35,24 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
             name: build_joined(rest),
             extra: None,
         },
-        "search" | "install" | "inspect" | "uninstall" | "remove" | "publish" | "subscribe"
-        | "reset" => SkillsSlashInvocation {
-            action: Some(action),
-            name: build_joined(rest),
-            extra: None,
-        },
+        "search" | "install" | "inspect" | "remove" | "publish" | "subscribe" => {
+            SkillsSlashInvocation {
+                action: Some(action),
+                name: build_joined(rest),
+                extra: None,
+            }
+        }
+        "uninstall" | "reset" => {
+            let (yes, name): (Vec<&str>, Vec<&str>) = rest
+                .iter()
+                .copied()
+                .partition(|value| matches!(value.to_ascii_lowercase().as_str(), "--yes" | "-y"));
+            SkillsSlashInvocation {
+                action: Some(action),
+                name: build_joined(&name),
+                extra: (!yes.is_empty()).then(|| "--yes".to_string()),
+            }
+        }
         "sync" => SkillsSlashInvocation {
             action: Some(action),
             name: None,
@@ -54,17 +69,20 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
             extra: None,
         },
         "update" => {
-            let apply = rest
-                .iter()
-                .any(|v| matches!(v.to_ascii_lowercase().as_str(), "--apply" | "-a"));
+            let mut name = None;
+            let mut flags = Vec::new();
+            for value in rest {
+                match value.to_ascii_lowercase().as_str() {
+                    "--apply" | "-a" => flags.push("--apply"),
+                    "--force" => flags.push("--force"),
+                    flag if flag.starts_with('-') => {}
+                    _ => name = name.or(Some(value.to_string())),
+                }
+            }
             SkillsSlashInvocation {
                 action: Some(action),
-                name: None,
-                extra: if apply {
-                    Some("--apply".to_string())
-                } else {
-                    None
-                },
+                name,
+                extra: build_joined(&flags),
             }
         }
         "snapshot" => SkillsSlashInvocation {
@@ -93,11 +111,9 @@ fn parse_skills_slash_invocation(args: &[&str]) -> Result<SkillsSlashInvocation,
     Ok(parsed)
 }
 
-async fn run_skills_subcommand_via_cli(
-    invocation: &SkillsSlashInvocation,
-) -> Result<String, AgentError> {
-    let exe = std::env::current_exe()
-        .map_err(|e| AgentError::Io(format!("Could not determine current executable: {}", e)))?;
+/// The CLI call for a `/skills` command. The call has no terminal to ask on, so `uninstall` and
+/// `reset` are refused unless the user typed `--yes`.
+fn skills_cli_command(exe: &Path, invocation: &SkillsSlashInvocation) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("skills");
     if let Some(action) = invocation.action.as_deref() {
@@ -107,7 +123,10 @@ async fn run_skills_subcommand_via_cli(
         cmd.arg(name);
     }
     if let Some(extra) = invocation.extra.as_deref() {
-        if matches!(invocation.action.as_deref(), Some("opt-out" | "opt-in")) {
+        if matches!(
+            invocation.action.as_deref(),
+            Some("opt-out" | "opt-in" | "update" | "uninstall" | "reset")
+        ) {
             for arg in extra.split_whitespace() {
                 cmd.arg(arg);
             }
@@ -115,20 +134,16 @@ async fn run_skills_subcommand_via_cli(
             cmd.arg("--extra").arg(extra);
         }
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd.suppress_windows_console();
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| AgentError::Io(format!("Failed to execute skills command: {}", e)))?;
-    Ok(format_skills_cli_output(
-        output.status.success(),
-        &output.status.to_string(),
-        &output.stdout,
-        &output.stderr,
-    ))
+    cmd
+}
+
+async fn run_skills_subcommand_via_cli(
+    invocation: &SkillsSlashInvocation,
+) -> Result<String, AgentError> {
+    let exe = std::env::current_exe()
+        .map_err(|e| AgentError::Io(format!("Could not determine current executable: {}", e)))?;
+    let cmd = skills_cli_command(&exe, invocation);
+    skills_cli_runner::run_skills_cli(cmd, invocation.action.as_deref()).await
 }
 
 fn format_skills_cli_output(success: bool, status: &str, stdout: &[u8], stderr: &[u8]) -> String {
@@ -176,7 +191,7 @@ async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         emit_command_output(
             app,
             format!(
-                "No skills directory found at {}. Run `hermes setup` first.",
+                "No skills directory found at {}. Run `reformed setup` first.",
                 skills_dir.display()
             ),
         );
@@ -189,7 +204,7 @@ async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         emit_command_output(
             app,
             format!(
-                "No installed skills found in {}.\nInstall skills with `hermes skills install <name>`.",
+                "No installed skills found in {}.\nInstall skills with `reformed skills install <name>`.",
                 skills_dir.display()
             ),
         );
@@ -202,7 +217,7 @@ async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 summary.title
             ));
         }
-        out.push_str("\nUse `hermes skills inspect <name>` for details.");
+        out.push_str("\nUse `reformed skills inspect <name>` for details.");
         out.push_str("\nUse `/skills quality` for score + fallback recommendations.");
         emit_command_output(app, out.trim_end());
     }
@@ -284,19 +299,13 @@ fn handle_tools_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     if tools.is_empty() {
         emit_command_output(app, "No tools registered.");
     } else {
-        let disabled: HashSet<&str> = app
-            .config
-            .tools_config
-            .disabled
-            .iter()
-            .map(String::as_str)
-            .collect();
         let mut out = format!("Registered tools ({}):\n", tools.len());
         for tool in &tools {
-            let state = if disabled.contains(tool.name.as_str()) {
-                "disabled"
-            } else {
+            let offered = app.tool_schemas.iter().any(|schema| schema.name == tool.name);
+            let state = if offered {
                 "enabled"
+            } else {
+                "disabled"
             };
             out.push_str(&format!(
                 "- `{}` [{}] — {}\n",
@@ -466,47 +475,5 @@ fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_skills_tools_config;
 
 #[cfg(test)]
-mod skills_tools_config_unit_tests {
-    use super::*;
-    use clap::Parser;
-
-    #[test]
-    fn format_skills_cli_output_covers_failure_without_output() {
-        let out = format_skills_cli_output(false, "exit status: 1", b"", b"");
-        assert_eq!(
-            out,
-            "(exit: exit status: 1)\nCommand failed with status exit status: 1."
-        );
-    }
-
-    #[tokio::test]
-    async fn handle_skills_command_dispatches_invalid_and_cli_subcommands() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("config");
-        std::fs::create_dir_all(&cfg).unwrap();
-        let cli = crate::cli::Cli::try_parse_from([
-            "hermes",
-            "-C",
-            &cfg.display().to_string(),
-            "--ignore-user-config",
-            "--ignore-rules",
-        ])
-        .unwrap();
-        let mut app = App::new(cli).await.unwrap();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        app.set_stream_handle(Some(tx.into()));
-
-        assert!(matches!(
-            handle_skills_command(&mut app, &["bogus"]).await,
-            Ok(CommandResult::Handled)
-        ));
-        assert!(matches!(
-            handle_skills_command(
-                &mut app,
-                &["opt-out", "--exact", "nonexistent_zzz_skill_test"]
-            )
-            .await,
-            Ok(CommandResult::Handled)
-        ));
-    }
-}
+#[path = "skills_tools_config_unit_tests.rs"]
+mod skills_tools_config_unit_tests;

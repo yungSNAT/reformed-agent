@@ -1,0 +1,529 @@
+name: Desktop MSI upgrade check
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-msi-upgrade-test.yml
+  workflow_dispatch:
+    inputs:
+      msi_run_id:
+        description: Actions run ID holding the release-desktop-windows-x86_64 artifact
+        required: false
+        default: "51638768038"
+        type: string
+      old_tag:
+        description: Earlier published release tag to upgrade from
+        required: false
+        default: "v0.25.2"
+        type: string
+      expected_new_version:
+        description: Expected semantic version of the candidate MSI binaries
+        required: false
+        default: "0.25.3"
+        type: string
+
+permissions: {}
+
+jobs:
+  upgrade-and-missing-webview2:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MSI_RUN_ID: ${{ inputs.msi_run_id || '51638768038' }}
+      OLD_TAG: ${{ inputs.old_tag || 'v0.25.2' }}
+      EXPECTED_NEW_VERSION: ${{ inputs.expected_new_version || '0.25.3' }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Download earlier and candidate Windows MSIs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:MSI_RUN_ID -notmatch '^[0-9]+$') { throw "Invalid msi_run_id: $env:MSI_RUN_ID" }
+          if ($env:OLD_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid old_tag: $env:OLD_TAG" }
+          if ($env:EXPECTED_NEW_VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid expected_new_version: $env:EXPECTED_NEW_VERSION" }
+          $work = Join-Path $env:RUNNER_TEMP 'msi-upgrade'
+          $oldDir = Join-Path $work 'old'
+          $newDir = Join-Path $work 'new'
+          New-Item -ItemType Directory -Force -Path $oldDir, $newDir | Out-Null
+          gh release download $env:OLD_TAG --repo $env:REPO --pattern 'reformed-desktop-windows-x86_64.msi' --dir $oldDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:OLD_TAG MSI" }
+          gh run download $env:MSI_RUN_ID --repo $env:REPO -n 'release-desktop-windows-x86_64' --dir $newDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download candidate MSI artifact $env:MSI_RUN_ID" }
+          $newMsi = Get-ChildItem -Path $newDir -Recurse -Filter '*.msi' | Select-Object -First 1
+          if (-not $newMsi) { throw "No MSI found inside release-desktop-windows-x86_64" }
+          Write-Host "OLD_MSI=$((Join-Path $oldDir 'reformed-desktop-windows-x86_64.msi'))"
+          Write-Host "NEW_MSI=$($newMsi.FullName)"
+          "OLD_MSI=$(Join-Path $oldDir 'reformed-desktop-windows-x86_64.msi')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_MSI=$($newMsi.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MSI_WORK=$work" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install earlier MSI, seed synthetic chat, upgrade and verify history
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
+          $homeDir = Join-Path $env:MSI_WORK 'isolated-home'
+          New-Item -ItemType Directory -Force -Path $homeDir | Out-Null
+          $oldVer = $env:OLD_TAG -replace '^v', ''
+
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$env:OLD_MSI`"", '/qn', '/norestart', '/l*v', "`"$(Join-Path $env:MSI_WORK 'old-install.log')`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Earlier MSI install failed ($($p.ExitCode))" }
+          $oldEngineVer = & (Join-Path $installDir 'reformed.exe') --version
+          if ($LASTEXITCODE -ne 0 -or $oldEngineVer -notmatch [regex]::Escape($oldVer)) {
+            throw "Unexpected earlier engine version: $oldEngineVer"
+          }
+          $oldBytes = (Get-Item -LiteralPath (Join-Path $installDir 'reformed-desktop.exe')).Length
+          Write-Host "Installed earlier $oldEngineVer (reformed-desktop.exe: $oldBytes bytes)"
+
+          $py = @'
+          import base64, http.server, json, os, queue, secrets, socket, sqlite3, struct, subprocess, sys, threading, time
+
+          home = sys.argv[1]
+          install_dir = sys.argv[2]
+          db_path = os.path.join(home, 'sessions.db')
+          session_id = 'upgrade-synthetic-session-0001'
+          now = '2026-12-20T00:00:00Z'
+          msg_count = 30
+
+          if os.environ.get('PHASE') == 'seed':
+              conn = sqlite3.connect(db_path)
+              conn.executescript("""
+              CREATE TABLE IF NOT EXISTS sessions (
+                  id TEXT PRIMARY KEY,
+                  model TEXT,
+                  platform TEXT DEFAULT 'cli',
+                  created_at TEXT NOT NULL,
+                  updated_at TEXT NOT NULL,
+                  title TEXT,
+                  message_count INTEGER DEFAULT 0,
+                  system_prompt TEXT,
+                  parent_session_id TEXT,
+                  model_config TEXT,
+                  end_reason TEXT,
+                  ended_at TEXT,
+                  rewind_count INTEGER NOT NULL DEFAULT 0,
+                  spent_usd REAL NOT NULL DEFAULT 0,
+                  budget_pending INTEGER NOT NULL DEFAULT 0
+              );
+              CREATE TABLE IF NOT EXISTS messages (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  session_id TEXT NOT NULL,
+                  role TEXT NOT NULL,
+                  content TEXT,
+                  tool_call_id TEXT,
+                  name TEXT,
+                  tool_calls TEXT,
+                  reasoning_content TEXT,
+                  created_at TEXT NOT NULL,
+                  active INTEGER NOT NULL DEFAULT 1,
+                  FOREIGN KEY (session_id) REFERENCES sessions(id)
+              );
+              CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
+              CREATE TABLE IF NOT EXISTS state_meta (key TEXT PRIMARY KEY, value TEXT);
+              CREATE TABLE IF NOT EXISTS request_usage (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  session_id TEXT NOT NULL,
+                  provider TEXT NOT NULL DEFAULT '',
+                  model TEXT NOT NULL DEFAULT '',
+                  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                  completion_tokens INTEGER NOT NULL DEFAULT 0,
+                  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                  created_at TEXT NOT NULL
+              );
+              CREATE INDEX IF NOT EXISTS idx_request_usage_session ON request_usage(session_id, id);
+              """)
+              conn.execute(
+                  "INSERT INTO sessions (id, model, platform, created_at, updated_at, title, message_count) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  (session_id, 'mock-model', 'cli', now, now, 'Synthetic upgrade check', msg_count),
+              )
+              for i in range(msg_count):
+                  role = 'user' if i % 2 == 0 else 'assistant'
+                  conn.execute(
+                      "INSERT INTO messages (session_id, role, content, created_at, active) VALUES (?, ?, ?, ?, 1)",
+                      (session_id, role, f'Synthetic message #{i + 1}: cedar lantern upgrade verification', now),
+                  )
+              conn.commit()
+              conn.close()
+              print(f'Seeded {msg_count} messages in {db_path}')
+              sys.exit(0)
+
+          # Verify phase: start local counting mock server and ensure zero model requests happen.
+          hits = []
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  hits.append(self.path)
+                  self.send_response(500)
+                  self.end_headers()
+              def do_GET(self):
+                  hits.append(self.path)
+                  self.send_response(500)
+                  self.end_headers()
+              def log_message(self, *args):
+                  pass
+
+          server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+          port_mock = server.server_address[1]
+          threading.Thread(target=server.serve_forever, daemon=True).start()
+          cfg = (
+              f"model:\n  default: mock-model\n  provider: mock\n"
+              f"providers:\n  mock:\n    api: http://127.0.0.1:{port_mock}/v1\n"
+              f"    name: Mock\n    api_mode: chat_completions\n"
+              f"    key_env: MSI_UPGRADE_TEST_KEY\n    models:\n      mock-model: {{}}\n"
+          )
+          with open(os.path.join(home, 'config.yaml'), 'w', encoding='utf-8') as f:
+              f.write(cfg)
+
+          env = dict(os.environ)
+          env['HERMES_HOME'] = home
+          env['REFORMED_AGENT_HOME'] = home
+          env['USERPROFILE'] = home
+          env['HOME'] = home
+          env['MSI_UPGRADE_TEST_KEY'] = 'synthetic-not-a-real-key'
+          env['NO_PROXY'] = '127.0.0.1,localhost'
+          for k in ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'):
+              env.pop(k, None)
+
+          token = secrets.token_hex(24)
+          proc = subprocess.Popen(
+              [os.path.join(install_dir, 'reformed.exe'), 'desktop-gateway', '--private'],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+              env=env,
+          )
+          try:
+              proc.stdin.write(token + '\n')
+              proc.stdin.flush()
+              out_q = queue.Queue()
+              def _pump():
+                  for line in proc.stdout:
+                      out_q.put(line)
+                  out_q.put(None)
+              threading.Thread(target=_pump, daemon=True).start()
+              gw_port = None
+              deadline = time.time() + 30
+              while True:
+                  remaining = deadline - time.time()
+                  if remaining <= 0:
+                      proc.kill()
+                      raise RuntimeError('gateway did not announce ready port within 30 s')
+                  try:
+                      line = out_q.get(timeout=remaining)
+                  except queue.Empty:
+                      proc.kill()
+                      raise RuntimeError('gateway did not announce ready port within 30 s')
+                  if line is None:
+                      raise RuntimeError(f'gateway exited early: {proc.stderr.read()}')
+                  if line.startswith('HERMES_BACKEND_READY port='):
+                      gw_port = int(line.strip().split('=', 1)[1])
+                      break
+
+              sock = socket.create_connection(('127.0.0.1', gw_port), timeout=15)
+              key = base64.b64encode(os.urandom(16)).decode('ascii')
+              req = (
+                  f'GET /api/ws?token={token} HTTP/1.1\r\n'
+                  f'Host: 127.0.0.1:{gw_port}\r\n'
+                  f'Upgrade: websocket\r\n'
+                  f'Connection: Upgrade\r\n'
+                  f'Sec-WebSocket-Key: {key}\r\n'
+                  f'Sec-WebSocket-Version: 13\r\n'
+                  f'Sec-WebSocket-Protocol: hermes-gateway-v1\r\n'
+                  f'Authorization: Bearer {token}\r\n'
+                  f'X-Hermes-Session-Token: {token}\r\n\r\n'
+              )
+              sock.sendall(req.encode('ascii'))
+              buf = b''
+              while b'\r\n\r\n' not in buf:
+                  chunk = sock.recv(4096)
+                  if not chunk:
+                      raise RuntimeError('EOF during websocket handshake')
+                  buf += chunk
+              hdr, buf = buf.split(b'\r\n\r\n', 1)
+              assert b'101' in hdr.splitlines()[0], f'unexpected handshake: {hdr!r}'
+
+              def recv_exact(n):
+                  global buf
+                  while len(buf) < n:
+                      chunk = sock.recv(65536)
+                      if not chunk:
+                          raise RuntimeError('EOF reading ws frame')
+                      buf += chunk
+                  out, buf = buf[:n], buf[n:]
+                  return out
+
+              def recv_text():
+                  while True:
+                      b0, b1 = recv_exact(2)
+                      opcode = b0 & 0x0F
+                      length = b1 & 0x7F
+                      if length == 126:
+                          length = struct.unpack('!H', recv_exact(2))[0]
+                      elif length == 127:
+                          length = struct.unpack('!Q', recv_exact(8))[0]
+                      mask = recv_exact(4) if (b1 & 0x80) else None
+                      payload = recv_exact(length)
+                      if mask:
+                          payload = bytes(payload[i] ^ mask[i % 4] for i in range(length))
+                      if opcode == 9:
+                          send_frame(payload, 10)
+                          continue
+                      if opcode == 1:
+                          return json.loads(payload.decode('utf-8'))
+                      raise RuntimeError(f'unexpected ws opcode {opcode}')
+
+              def send_frame(data, opcode=1):
+                  mask = os.urandom(4)
+                  n = len(data)
+                  hdr = bytearray([0x80 | opcode])
+                  if n < 126:
+                      hdr.append(0x80 | n)
+                  elif n < 65536:
+                      hdr.append(0x80 | 126)
+                      hdr.extend(struct.pack('!H', n))
+                  else:
+                      hdr.append(0x80 | 127)
+                      hdr.extend(struct.pack('!Q', n))
+                  hdr.extend(mask)
+                  masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
+                  sock.sendall(bytes(hdr) + masked)
+
+              def rpc(rpc_id, method, params):
+                  send_frame(json.dumps({'jsonrpc': '2.0', 'id': rpc_id, 'method': method, 'params': params}).encode('utf-8'))
+                  while True:
+                      frame = recv_text()
+                      if frame.get('id') == rpc_id:
+                          assert 'error' not in frame, f'{method} error: {frame}'
+                          return frame['result']
+
+              ready = recv_text()
+              print('READY:', ready.get('method') or ready.get('params', {}).get('type'))
+              listed = rpc(1, 'session.list', {'limit': 20, 'offset': 0})
+              ids = [s['id'] for s in listed['sessions']]
+              assert session_id in ids, f'{session_id} missing from session.list: {ids}'
+              resumed = rpc(2, 'session.resume', {'session_id': session_id})
+              msgs = resumed['messages']
+              assert len(msgs) == msg_count, f'expected {msg_count} messages, got {len(msgs)}'
+              for i, msg in enumerate(msgs):
+                  exp_role = 'user' if i % 2 == 0 else 'assistant'
+                  exp_content = f'Synthetic message #{i + 1}: cedar lantern upgrade verification'
+                  assert msg.get('role') == exp_role, f'message {i} role mismatch: {msg!r}'
+                  assert msg.get('content') == exp_content, f'message {i} content mismatch: {msg!r}'
+              assert not hits, f'model endpoint was called during reopen: {hits}'
+              print(f'UPGRADE_OK: listed {len(ids)} session(s), reopened {len(msgs)} messages, 0 model requests')
+              sock.close()
+          finally:
+              try:
+                  proc.stdin.close()
+              except Exception:
+                  pass
+              try:
+                  proc.wait(timeout=15)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  proc.wait(timeout=5)
+              server.shutdown()
+          '@
+          $pyPath = Join-Path $env:MSI_WORK 'check_upgrade.py'
+          Set-Content -LiteralPath $pyPath -Value $py -Encoding utf8
+
+          $env:PHASE = 'seed'
+          python $pyPath $homeDir $installDir
+          if ($LASTEXITCODE -ne 0) { throw "Seed script failed" }
+
+          $up = Start-Process msiexec.exe -ArgumentList @('/i', "`"$env:NEW_MSI`"", '/qn', '/norestart', '/l*v', "`"$(Join-Path $env:MSI_WORK 'upgrade.log')`"") -Wait -PassThru
+          if ($up.ExitCode -ne 0) { throw "Candidate MSI upgrade failed ($($up.ExitCode))" }
+          $newBytes = (Get-Item -LiteralPath (Join-Path $installDir 'reformed-desktop.exe')).Length
+          if ($newBytes -ge 8MB) { throw "Expected Tauri reformed-desktop.exe < 8 MiB after upgrade, got $newBytes bytes" }
+          $newDeskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version | Out-String
+          if ($LASTEXITCODE -ne 0 -or $newDeskVer -notmatch [regex]::Escape($env:EXPECTED_NEW_VERSION) -or $newDeskVer -match [regex]::Escape($oldVer)) {
+            throw "Unexpected upgraded desktop version: $newDeskVer"
+          }
+          $newEngVer = & (Join-Path $installDir 'reformed.exe') --version
+          if ($LASTEXITCODE -ne 0 -or $newEngVer -notmatch [regex]::Escape($env:EXPECTED_NEW_VERSION) -or $newEngVer -match [regex]::Escape($oldVer)) {
+            throw "Unexpected upgraded engine version: $newEngVer"
+          }
+          Write-Host "Upgraded to desktop='$($newDeskVer.Trim())' ($newBytes bytes), engine='$newEngVer'"
+
+          $env:PHASE = 'verify'
+          python $pyPath $homeDir $installDir
+          if ($LASTEXITCODE -ne 0) { throw "Upgrade history verification failed" }
+
+      - name: Verify missing-WebView2 startup failure and uninstall on disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
+          $deskExe = Join-Path $installDir 'reformed-desktop.exe'
+          $stderrFile = Join-Path $env:MSI_WORK 'no-webview2-stderr.txt'
+          $stdoutFile = Join-Path $env:MSI_WORK 'no-webview2-stdout.txt'
+          $emptyDir = Join-Path $env:MSI_WORK 'empty-webview2'
+          New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
+
+          $noWvHome = Join-Path $env:MSI_WORK 'no-webview2-home'
+          New-Item -ItemType Directory -Force -Path $noWvHome | Out-Null
+
+          $hklmParent = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients'
+          $keyName = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $tempName = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}.hidden-test'
+          $hadHklm = Test-Path -LiteralPath "$hklmParent\$keyName"
+          $hadHkcu = Test-Path -LiteralPath "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$keyName"
+          $prevWvEnv = $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER
+          $prevHome = $env:HERMES_HOME
+          try {
+            $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = $emptyDir
+            $env:HERMES_HOME = $noWvHome
+            if ($hadHklm) { Rename-Item -LiteralPath "$hklmParent\$keyName" -NewName $tempName }
+            if ($hadHkcu) { Rename-Item -LiteralPath "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$keyName" -NewName $tempName }
+
+            $wvPy = @'
+          import ctypes
+          from ctypes import wintypes
+          import pathlib
+          import subprocess
+          import sys
+          import time
+
+          WM_CLOSE = 0x0010
+          WM_COMMAND = 0x0111
+          IDOK = 1
+
+          user32 = ctypes.WinDLL('user32', use_last_error=True)
+          WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+          user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+          user32.EnumWindows.restype = wintypes.BOOL
+          user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
+          user32.EnumChildWindows.restype = wintypes.BOOL
+          user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+          user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+          user32.IsWindowVisible.argtypes = [wintypes.HWND]
+          user32.IsWindowVisible.restype = wintypes.BOOL
+          user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+          user32.GetClassNameW.restype = ctypes.c_int
+          user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+          user32.GetWindowTextW.restype = ctypes.c_int
+          user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+          user32.PostMessageW.restype = wintypes.BOOL
+
+          def get_class(hwnd):
+              buf = ctypes.create_unicode_buffer(256)
+              n = user32.GetClassNameW(hwnd, buf, len(buf))
+              return buf.value[:n] if n > 0 else ''
+
+          def get_text(hwnd):
+              buf = ctypes.create_unicode_buffer(1024)
+              n = user32.GetWindowTextW(hwnd, buf, len(buf))
+              return buf.value[:n] if n > 0 else ''
+
+          def enum_windows_for_pid(pid):
+              found = []
+              def cb(hwnd, _lp):
+                  wpid = wintypes.DWORD(0)
+                  user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+                  if wpid.value == pid and user32.IsWindowVisible(hwnd):
+                      found.append((hwnd, get_class(hwnd), get_text(hwnd)))
+                  return True
+              proc_cb = WNDENUMPROC(cb)
+              user32.EnumWindows(proc_cb, 0)
+              return found
+
+          def enum_child_texts(parent_hwnd):
+              items = []
+              def cb(hwnd, _lp):
+                  items.append((get_class(hwnd), get_text(hwnd)))
+                  return True
+              proc_cb = WNDENUMPROC(cb)
+              user32.EnumChildWindows(parent_hwnd, proc_cb, 0)
+              return items
+
+          desk_exe, stdout_path, stderr_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          dialog_seen = False
+          dialog_title = ''
+          dialog_text = ''
+          dismissed_hwnd = None
+          dismissed_at = None
+          idok_sent = False
+          seen_windows = []
+
+          with open(stdout_path, 'wb') as out_f, open(stderr_path, 'wb') as err_f:
+              proc = subprocess.Popen([desk_exe], stdout=out_f, stderr=err_f)
+              deadline = time.monotonic() + 20.0
+              while time.monotonic() < deadline:
+                  if proc.poll() is not None:
+                      break
+                  wins = enum_windows_for_pid(proc.pid)
+                  if wins:
+                      seen_windows = wins
+                  for hwnd, cls, title in wins:
+                      if cls == '#32770' and not dialog_seen:
+                          dialog_seen = True
+                          dialog_title = title
+                          children = enum_child_texts(hwnd)
+                          dialog_text = ' | '.join(f'{c}:{t}' for c, t in children if t)
+                          print(f'NO_WEBVIEW2_DIALOG_TITLE={dialog_title}', flush=True)
+                          print(f'NO_WEBVIEW2_DIALOG_TEXT={dialog_text}', flush=True)
+                          user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                          dismissed_hwnd = hwnd
+                          dismissed_at = time.monotonic()
+                  if dismissed_hwnd is not None and not idok_sent and (time.monotonic() - dismissed_at) >= 2.0:
+                      if proc.poll() is None and user32.IsWindowVisible(dismissed_hwnd):
+                          user32.PostMessageW(dismissed_hwnd, WM_COMMAND, IDOK, 0)
+                          idok_sent = True
+                  if dialog_seen and proc.poll() is not None:
+                      break
+                  time.sleep(0.25)
+
+              if proc.poll() is None:
+                  try:
+                      proc.wait(timeout=15)
+                  except subprocess.TimeoutExpired:
+                      proc.kill()
+                      proc.wait(timeout=5)
+                      out_txt = pathlib.Path(stdout_path).read_text(encoding='utf-8', errors='replace')
+                      err_txt = pathlib.Path(stderr_path).read_text(encoding='utf-8', errors='replace')
+                      print(f'NO_WEBVIEW2_WINDOWS={seen_windows!r}', flush=True)
+                      print(f'NO_WEBVIEW2_STDOUT={out_txt}', flush=True)
+                      print(f'NO_WEBVIEW2_STDERR={err_txt}', flush=True)
+                      raise RuntimeError('reformed-desktop.exe hung past deadline without WebView2')
+
+          rc = proc.returncode
+          out_txt = pathlib.Path(stdout_path).read_text(encoding='utf-8', errors='replace')
+          err_txt = pathlib.Path(stderr_path).read_text(encoding='utf-8', errors='replace')
+          print(f'NO_WEBVIEW2_EXIT={rc}', flush=True)
+          print(f'NO_WEBVIEW2_STDERR={err_txt}', flush=True)
+          print(f'NO_WEBVIEW2_STDOUT={out_txt}', flush=True)
+          assert rc != 0, f'Expected non-zero exit without WebView2, got {rc}'
+          assert (dialog_seen and dialog_title == 'Error') or "Couldn't open the window:" in err_txt, (
+              f'Expected Error dialog or startup error text; dialog_seen={dialog_seen}, title={dialog_title!r}'
+          )
+          assert (
+              'WebView2' in dialog_text
+              or 'WebviewRuntimeNotInstalled' in err_txt
+              or 'WebView2' in err_txt
+              or "Couldn't open the window:" in err_txt
+          ), f'Missing WebView2 error detail; dialog_text={dialog_text!r}, stderr={err_txt!r}'
+          '@
+            $wvPyPath = Join-Path $env:MSI_WORK 'check_no_webview2.py'
+            Set-Content -LiteralPath $wvPyPath -Value $wvPy -Encoding utf8
+            python $wvPyPath $deskExe $stdoutFile $stderrFile
+            if ($LASTEXITCODE -ne 0) { throw "Missing-WebView2 check failed" }
+          } finally {
+            if ($hadHklm -and (Test-Path -LiteralPath "$hklmParent\$tempName")) {
+              Rename-Item -LiteralPath "$hklmParent\$tempName" -NewName $keyName
+            }
+            if ($hadHkcu -and (Test-Path -LiteralPath "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$tempName")) {
+              Rename-Item -LiteralPath "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$tempName" -NewName $keyName
+            }
+            $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = $prevWvEnv
+            $env:HERMES_HOME = $prevHome
+          }
+
+          $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$env:NEW_MSI`"", '/qn', '/norestart') -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "MSI uninstall failed ($($u.ExitCode))" }
+          Write-Host "MISSING_WEBVIEW2_AND_UNINSTALL_OK"

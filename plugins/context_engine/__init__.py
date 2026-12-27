@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Context engine plugin discovery.
 
 Scans ``plugins/context_engine/<name>/`` directories for context engine

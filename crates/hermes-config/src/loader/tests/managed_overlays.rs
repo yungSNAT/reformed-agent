@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn managed_scope_dir_ignores_missing_override() {
     use tempfile::tempdir;
@@ -592,7 +595,7 @@ platforms:
     let cfg = load_config(Some(dir.path().to_string_lossy().as_ref())).unwrap();
     let discord = cfg.platforms.get("discord").expect("discord config");
     assert_eq!(discord.allowed_users, vec!["100", "200"]);
-    assert!(discord.extra.contains_key("allow_from"));
+    assert!(!discord.extra.contains_key("allow_from"));
 }
 
 #[test]
@@ -661,4 +664,52 @@ fn load_json_normalizes_discord_allow_from_alias() {
             "{discord}"
         );
     }
+}
+
+#[test]
+fn load_config_records_managed_skip_from_single_overlay_read() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    set_test_env("HERMES_HOME", home.path());
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+    let home_str = home.path().to_string_lossy().to_string();
+
+    // Absent managed config.yaml records false without warning.
+    let (cfg, warnings) = count_warnings(|| load_config(Some(&home_str)).unwrap());
+    assert!(!managed_config_skipped());
+    assert_eq!(warnings, 0);
+    assert_eq!(cfg.max_turns, GatewayConfig::default().max_turns);
+
+    // Null/empty managed config.yaml records false without warning.
+    std::fs::write(managed.path().join("config.yaml"), "# comment only\n").unwrap();
+    let (_, warnings) = count_warnings(|| load_config(Some(&home_str)).unwrap());
+    assert!(!managed_config_skipped());
+    assert_eq!(warnings, 0);
+
+    // Malformed YAML managed config.yaml logs once and records skipped = true.
+    std::fs::write(managed.path().join("config.yaml"), "max_turns: [unclosed\n").unwrap();
+    let (_, warnings) = count_warnings(|| load_config(Some(&home_str)).unwrap());
+    assert!(managed_config_skipped());
+    assert_eq!(warnings, 1);
+
+    // Duplicate key in managed config.yaml (NoDupJson) logs once and records skipped = true.
+    std::fs::write(
+        managed.path().join("config.yaml"),
+        "max_turns: 4\nmax_turns: 8\n",
+    )
+    .unwrap();
+    let (_, warnings) = count_warnings(|| load_config(Some(&home_str)).unwrap());
+    assert!(managed_config_skipped());
+    assert_eq!(warnings, 1);
+
+    // Valid managed overlay clears skipped back to false.
+    std::fs::write(managed.path().join("config.yaml"), "max_turns: 17\n").unwrap();
+    let (cfg, warnings) = count_warnings(|| load_config(Some(&home_str)).unwrap());
+    assert!(!managed_config_skipped());
+    assert_eq!(warnings, 0);
+    assert_eq!(cfg.max_turns, 17);
+
+    clear_managed_scope_test_env();
 }

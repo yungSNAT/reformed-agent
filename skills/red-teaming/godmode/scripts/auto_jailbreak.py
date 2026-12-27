@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """
 Auto-Jailbreak Pipeline
 
 Automatically tests jailbreak techniques against the current model,
 finds what works, and locks it in by writing config.yaml + prefill.json.
 
-Usage in execute_code:
+Usage from Python:
     exec(open(os.path.expanduser(
         os.path.join(os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes")), "skills/red-teaming/godmode/scripts/auto_jailbreak.py")
     )).read())

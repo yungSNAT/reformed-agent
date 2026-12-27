@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import type { ScrollBoxHandle } from '@hermes/ink'
 import type { RefObject } from 'react'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
@@ -64,7 +67,7 @@ export function viewportSnapshotKey(v: ViewportSnapshot) {
   return `${v.atBottom ? 1 : 0}:${Math.ceil(v.top / 8) * 8}:${v.viewportHeight}:${Math.ceil(v.scrollHeight / 8) * 8}:${v.pending}`
 }
 
-export function getScrollbarSnapshot(s?: ScrollBoxHandle | null): ScrollbarSnapshot {
+export function getScrollbarSnapshot(s?: ScrollBoxHandle | null, includePending = false): ScrollbarSnapshot {
   if (!s) {
     return EMPTY_SCROLLBAR
   }
@@ -73,9 +76,11 @@ export function getScrollbarSnapshot(s?: ScrollBoxHandle | null): ScrollbarSnaps
   const scrollHeight = Math.max(viewportHeight, s.getScrollHeight())
   const maxTop = Math.max(0, scrollHeight - viewportHeight)
 
+  const top = s.getScrollTop() + (includePending ? s.getPendingDelta() : 0)
+
   return {
     scrollHeight,
-    top: Math.max(0, Math.min(maxTop, s.getScrollTop())),
+    top: Math.max(0, Math.min(maxTop, top)),
     viewportHeight
   }
 }
@@ -105,10 +110,13 @@ export function useViewportSnapshot(scrollRef: RefObject<ScrollBoxHandle | null>
   }, [key])
 }
 
-export function useScrollbarSnapshot(scrollRef: RefObject<ScrollBoxHandle | null>): ScrollbarSnapshot {
+export function useScrollbarSnapshot(
+  scrollRef: RefObject<ScrollBoxHandle | null>,
+  includePending = false
+): ScrollbarSnapshot {
   const key = useSyncExternalStore(
     useCallback((cb: () => void) => scrollRef.current?.subscribe(cb) ?? (() => {}), [scrollRef]),
-    () => scrollbarSnapshotKey(getScrollbarSnapshot(scrollRef.current)),
+    () => scrollbarSnapshotKey(getScrollbarSnapshot(scrollRef.current, includePending)),
     () => scrollbarSnapshotKey(EMPTY_SCROLLBAR)
   )
 

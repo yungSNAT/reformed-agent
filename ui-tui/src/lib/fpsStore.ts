@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Tiny FPS tracker fed by ink's onFrame callback. Each entry is an Ink
 // frame (React commit + drain-only frames) — the right notion for
 // user-perceived motion.

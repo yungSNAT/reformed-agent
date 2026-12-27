@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `x_search`: read-only search of public X posts through the `x_search` tool
 //! of xAI's Responses API (upstream `plugins/web/xai/x_search.py`).
 //!
@@ -13,6 +16,7 @@ use reqwest::{redirect, Client};
 use serde_json::{json, Value};
 
 use crate::backends::video_gen::{XaiVideoCredentials, NO_XAI_CREDENTIALS};
+use crate::cloud_guard::client_for;
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 #[path = "x_search_filters.rs"]
@@ -99,7 +103,7 @@ fn yaml_whole_number(value: Option<&serde_yaml::Value>) -> Option<i64> {
 
 /// The `x_search` tool over the xAI Responses API.
 pub struct XSearchHandler {
-    client: Client,
+    client: std::sync::OnceLock<Client>,
     /// The credentials, or why there are none (reported on each call).
     credentials: Result<XaiVideoCredentials, String>,
     settings: XSearchSettings,
@@ -118,17 +122,22 @@ impl XSearchHandler {
     }
 
     fn new(credentials: Result<XaiVideoCredentials, String>, settings: XSearchSettings) -> Self {
-        // No redirects: the query and key go to the configured base URL only.
-        // Like `Client::new`, this panics only if the TLS backend cannot start.
-        let client = Client::builder()
-            .redirect(redirect::Policy::none())
-            .build()
-            .expect("the HTTP client builds");
         Self {
-            client,
+            client: std::sync::OnceLock::new(),
             credentials,
             settings,
         }
+    }
+
+    fn http_client(&self) -> &Client {
+        self.client.get_or_init(|| {
+            // No redirects: the query and key go to the configured base URL only.
+            // Like `Client::new`, this panics only if the TLS backend cannot start.
+            Client::builder()
+                .redirect(redirect::Policy::none())
+                .build()
+                .expect("the HTTP client builds")
+        })
     }
 
     /// True once a key is found, even with a refused base URL, so the call can
@@ -143,10 +152,16 @@ impl XSearchHandler {
         payload: &Value,
     ) -> Result<String, ToolError> {
         let url = format!("{}/responses", credentials.base_url);
+        let client = client_for(
+            "X search",
+            &url,
+            &[&self.settings.model],
+            self.http_client(),
+            None,
+        )?;
         let mut attempt = 0;
         loop {
-            let sent = self
-                .client
+            let sent = client
                 .post(&url)
                 .bearer_auth(&credentials.api_key)
                 .header("User-Agent", "hermes-agent/x_search")

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Publish automation summaries with ContextLattice-first sink fallback.
 //! Port of `scripts/publish_automation_summary.py`.
 
@@ -314,10 +317,6 @@ fn print_summary_output(
                 ("project", Py::from(project)),
                 ("topic_path", Py::from(args.context_topic_path.as_str())),
                 ("file_name", Py::from(args.context_file_name.as_str())),
-                (
-                    "orchestrator_url",
-                    Py::from(args.contextlattice_url.as_str()),
-                ),
             ]),
         ),
         ("local_path", Py::from(py::path_str(local_path))),

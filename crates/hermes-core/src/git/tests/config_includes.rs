@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn run_in_child_env(test_name: &str, envs: &[(&str, &std::ffi::OsStr)]) {
     let exe = std::env::current_exe().unwrap();
     let mut cmd = Command::new(exe);

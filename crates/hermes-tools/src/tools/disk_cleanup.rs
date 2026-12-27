@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native disk cleanup for ephemeral Hermes files.
 //!
 //! This mirrors the bundled `plugins/disk-cleanup` behavior without loading
@@ -944,7 +947,7 @@ fn trim_path_token(token: &str) -> &str {
 
 fn expand_user(path: String) -> PathBuf {
     path.strip_prefix("~/")
-        .and_then(|rest| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(rest)))
+        .and_then(|rest| hermes_config::paths::env_home_dir().map(|home| home.join(rest)))
         .unwrap_or_else(|| PathBuf::from(path))
 }
 

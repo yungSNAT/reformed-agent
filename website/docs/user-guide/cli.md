@@ -92,16 +92,19 @@ When resuming a previous session (`hermes -c` or `hermes --resume <id>`), a "Pre
 | Key | Action |
 |-----|--------|
 | `Enter` | Send message |
-| `Alt+Enter`, `Ctrl+J`, or `Shift+Enter` | New line (multi-line input). `Shift+Enter` requires a terminal that distinguishes it from `Enter` — see below. On Windows Terminal, `Alt+Enter` is captured by the terminal (fullscreen toggle); use `Ctrl+Enter` or `Ctrl+J` instead. |
-| `Alt+V` | Paste an image from the clipboard when supported by the terminal |
-| `Ctrl+V` | Paste text and opportunistically attach clipboard images |
-| `Ctrl+B` | Start/stop voice recording when voice mode is enabled (`voice.record_key`, default: `ctrl+b`) |
-| `Ctrl+G` | Open the current input buffer in `$EDITOR` (vim/nvim/nano/VS Code/etc.). Save and quit to send the edited text as the next prompt — ideal for long, multi-paragraph prompts. |
-| `Ctrl+X Ctrl+E` | Emacs-style alternate binding for the external editor (same behavior as `Ctrl+G`). |
-| `Ctrl+C` | Interrupt agent (double-press within 2s to force exit) |
-| `Ctrl+D` | Exit |
-| `Ctrl+Z` | Suspend Hermes to background (Unix only). Run `fg` in the shell to resume. |
+| `Ctrl+J` | New line (multi-line input). `Shift+Enter` adds one too where the terminal [reports it apart from `Enter`](#shiftenter-compatibility). `Alt+Enter` sends the message |
+| `Ctrl+G` | Jump to the latest message and redraw the chat |
+| `Ctrl+C` | Stop the running reply or tool and keep the chat open. After a 1-second pause with nothing running, exit |
+| `PgUp` / `PgDn`, `Ctrl+↑` / `Ctrl+↓` | Scroll the chat |
+| `Home` / `End` | Go to the oldest or the latest message |
+| `Ctrl+R` | Search earlier prompts |
+| `Ctrl+L` | Show or hide the activity lane |
+| `Ctrl+O` | Switch the activity lane between live and cockpit |
+| `Ctrl+D` | Switch between the compact and the detailed chat |
+| `Ctrl+E` | Expand or collapse the tool cards |
+| `Ctrl+T` | Show or hide timestamps |
 | `Tab` | Accept auto-suggestion (ghost text) or autocomplete slash commands |
+| `Esc` `Esc` | Rewind to an earlier prompt. On an idle, empty prompt the first `Esc` shows `esc again to edit previous message` (any other key cancels it; there is no time limit) and the second opens a picker of this session's prompts, newest first. `Enter` puts the chosen prompt back in the input for editing and removes nothing yet. Sending the edit cuts the conversation back to just before that prompt (the later messages are archived, as with `/undo`) and sends the new text. If the saved session cannot be rewound, or the conversation changed after the pick, nothing is removed and the edit stays in the input. `Esc` `Esc` again, an empty submit or a slash command cancels and removes nothing. Ignored while the agent is running. Only the conversation rewinds; files are not restored. |
 
 **Multiline paste preview.** When you paste a multi-line block, the CLI echoes a compact single-line preview (`[pasted: 47 lines, 1,842 chars — press Enter to send]`) instead of dumping the whole payload into the scrollback. The full content is still what gets sent; this is just display polish.
 
@@ -121,14 +124,12 @@ Common examples:
 | `/skills browse` | Browse the skills hub and official optional skills |
 | `/background <prompt>` | Run a prompt in a separate background session |
 | `/skin` | Show or switch the active CLI skin |
-| `/voice on` | Enable CLI voice mode (press `Ctrl+B` to record) |
-| `/voice tts` | Toggle spoken playback for Hermes replies |
 | `/reasoning high` | Increase reasoning effort |
 | `/title My Session` | Name the current session |
 
 For the full built-in CLI and messaging lists, see [Slash Commands Reference](../reference/slash-commands.md).
 
-For setup, providers, silence tuning, and messaging/Discord voice usage, see [Voice Mode](features/voice-mode.md).
+For voice messages in the messaging apps, see [Voice Mode](features/voice-mode.md).
 
 :::tip
 Commands are case-insensitive — `/HELP` works the same as `/help`. Installed skills also become slash commands automatically.
@@ -202,85 +203,25 @@ personalities:
 
 ## Multi-line Input
 
-There are two ways to enter multi-line messages:
-
-1. **`Alt+Enter`, `Ctrl+J`, or `Shift+Enter`** — inserts a new line
-2. **Backslash continuation** — end a line with `\` to continue:
-
-```
-❯ Write a function that:\
-  1. Takes a list of numbers\
-  2. Returns the sum
-```
-
-:::info
-Pasting multi-line text is supported — use any of the newline keys above, or simply paste content directly.
-:::
+Press `Ctrl+J` to add a line. `Shift+Enter` works too where the terminal reports it apart from `Enter`. You can also paste text with several lines.
 
 ### Shift+Enter compatibility
 
-Most terminals send the same byte sequence for `Enter` and `Shift+Enter` by default, so applications cannot distinguish them. Hermes recognises `Shift+Enter` only when the terminal sends a distinct sequence via the [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) or xterm's `modifyOtherKeys` mode.
+Most terminals send the same byte for `Enter` and `Shift+Enter`, so `Shift+Enter` sends the message there. `Ctrl+J` adds a line in every terminal.
 
-| Terminal | Status |
+| Terminal | `Shift+Enter` |
 |---|---|
-| Kitty, foot, WezTerm, Ghostty | Distinct `Shift+Enter` enabled by default |
-| iTerm2 (recent), Alacritty, VS Code terminal, Warp | Supported once the Kitty protocol is enabled in settings |
-| Windows Terminal Preview 1.25+ | Supported once the Kitty protocol is enabled in settings |
-| macOS Terminal.app, stock Windows Terminal (stable) | Not supported — `Shift+Enter` is indistinguishable from `Enter` |
-
-Where the terminal cannot distinguish them, `Alt+Enter` and `Ctrl+J` continue to work everywhere. **On Windows Terminal specifically, `Alt+Enter` is captured by the terminal (toggles fullscreen) and never reaches Hermes — use `Ctrl+Enter` (delivered as `Ctrl+J`) or `Ctrl+J` directly for a newline.**
+| Windows Terminal or the Windows console, with Hermes running on Windows itself | Adds a line |
+| A terminal set to send `\x1b[13;2u` for `Shift+Enter` | Adds a line |
+| Other terminals | Sends the message |
 
 ## Interrupting the Agent
 
-You can interrupt the agent at any point:
+- **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Ctrl+C is then ignored until you leave it alone for a second, so a double press does not close the chat. After that, press it again to exit
+- A terminal command that is still running is ended at once, along with the processes it started
+- You can type whilst a reply runs, but `Enter` does not send until the reply ends. The text stays in the input box
 
-- **Type a new message + Enter** while the agent is working — it interrupts and processes your new instructions
-- **`Ctrl+C`** — interrupt the current operation (press twice within 2s to force exit)
-- In-progress terminal commands are killed immediately (SIGTERM, then SIGKILL after 1s)
-- Multiple messages typed during interrupt are combined into one prompt
-
-### Busy Input Mode
-
-The `display.busy_input_mode` config key controls what happens when you press Enter while the agent is working:
-
-| Mode | Behavior |
-|------|----------|
-| `"interrupt"` (default) | Your message interrupts the current operation and is processed immediately |
-| `"queue"` | Your message is silently queued and sent as the next turn after the agent finishes |
-| `"steer"` | Your message is injected into the current run via `/steer`, arriving at the agent after the next tool call — no interrupt, no new turn |
-
-```yaml
-# ~/.hermes/config.yaml
-display:
-  busy_input_mode: "steer"   # or "queue" or "interrupt" (default)
-```
-
-`"queue"` mode is useful when you want to prepare follow-up messages without accidentally canceling in-flight work. `"steer"` mode is useful when you want to redirect the agent mid-task without interrupting — e.g. "actually, also check the tests" while it's still editing code. Unknown values fall back to `"interrupt"`.
-
-`"steer"` has two automatic fallbacks: if the agent hasn't started yet, or if images are attached, the message falls back to `"queue"` behavior so nothing is lost.
-
-You can also change it inside the CLI:
-
-```text
-/busy queue
-/busy steer
-/busy interrupt
-/busy status
-```
-
-:::tip First-touch hint
-The very first time you press Enter while Hermes is working, Hermes prints a one-line reminder explaining the `/busy` knob (`"(tip) Your message interrupted the current run…"`). It only fires once per install — a flag in `config.yaml` under `onboarding.seen.busy_input_prompt` latches it. Delete that key to see the tip again.
-:::
-
-### Suspending to Background
-
-On Unix systems, press **`Ctrl+Z`** to suspend Hermes to the background — just like any terminal process. The shell prints a confirmation:
-
-```
-Hermes Agent has been suspended. Run `fg` to bring Hermes Agent back.
-```
-
-Type `fg` in your shell to resume the session exactly where you left off. This is not supported on Windows.
+The `display.busy_input_mode` setting is for the [messaging apps](messaging/index.md). It does not change this chat.
 
 ## Tool Progress Display
 

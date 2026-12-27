@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Windows-only paths of the `reformed` binary. Some need a process of their own: a blank
 //! `PATHEXT`, a missing `WINDIR`, an answer typed on standard input, or a console of its own
 //! for Ctrl+C. Those tests run again as a child of this test binary, as `isolated_cli` does in
@@ -204,7 +207,7 @@ fn uninstall_in_the_shipped_library_removes_entries_and_keeps_the_marker() {
 
 #[test]
 fn computer_use_hint_names_the_powershell_installer() {
-    let hint = computer_use_install_hint();
+    let hint = COMPUTER_USE_INSTALL_HINT;
     assert!(hint.contains("/install.ps1 | iex"), "{hint}");
     assert!(!hint.contains("install.sh"), "{hint}");
 }

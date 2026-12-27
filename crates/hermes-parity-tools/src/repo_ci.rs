@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The repository-local CI contract: the gates a contributor runs to reproduce CI.
 //!
 //! Each step runs as its own process and the first failure ends the run with that
@@ -9,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use clap::Args;
 
-const BRANCH: &str = "parity-reference";
+pub(crate) const BRANCH: &str = "parity-reference";
 const PIN: &str = "docs/parity/upstream-reference.txt";
 
 #[derive(Args, Debug)]
