@@ -86,7 +86,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
-      # Restores what main's coverage job in ci-ready.yml saves. The key covers the
+      # Restores what main's coverage-half job in ci-ready.yml saves. The key covers the
       # toolchain, RUSTFLAGS and CARGO_* variables, so keep them equal at this
       # step in both jobs and set the linker only afterwards.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

@@ -9,9 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-// ---------------------------------------------------------------------------
 // SkillVersion
-// ---------------------------------------------------------------------------
 
 /// A version record for a skill, tracking when it was created and modified.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -29,9 +27,7 @@ pub struct SkillVersion {
     pub changelog: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
 // Version computation
-// ---------------------------------------------------------------------------
 
 /// Compute a deterministic version string from skill content using SHA-256.
 ///
@@ -46,9 +42,7 @@ pub fn compute_version(content: &str) -> String {
     format!("sha256:{}", &hex[..16])
 }
 
-// ---------------------------------------------------------------------------
 // Version comparison
-// ---------------------------------------------------------------------------
 
 /// Compare two version strings.
 ///
@@ -98,9 +92,7 @@ fn compare_semver(v1: &str, v2: &str) -> Ordering {
     p1.len().cmp(&p2.len())
 }
 
-// ---------------------------------------------------------------------------
 // Change tracking (self-improvement)
-// ---------------------------------------------------------------------------
 
 /// A record of a skill change, used for self-improvement tracking.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -134,9 +126,7 @@ pub fn track_change(
     }
 }
 
-// ---------------------------------------------------------------------------
 // Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

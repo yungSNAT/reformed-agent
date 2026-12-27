@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Both Linux jobs must measure their checked-out workspace with the same settings.
+# With a share such as 1/2, run only that slice of the tests. Otherwise run them all.
 export REFORMED_TEST_REQUIRE_ENGINE=1
 set -euo pipefail
 tools=$(mktemp -d "$RUNNER_TEMP/coverage.XXXXXXXX")
@@ -104,7 +105,7 @@ fi
 
 : > "$tools/times"
 with_timings xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
-  2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+  ${1:+--partition "slice:$1"} 2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
 
 verify_timings
 bash "$tools/verify"

@@ -9,9 +9,7 @@
 use hermes_core::{AgentError, TerminalBackend};
 use hermes_environments::LocalBackend;
 
-// ---------------------------------------------------------------------------
 // LocalBackend: execute_command
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn local_execute_simple_echo() {
@@ -103,9 +101,7 @@ async fn local_execute_stderr() {
     assert!(output.stderr.contains("error"));
 }
 
-// ---------------------------------------------------------------------------
 // LocalBackend: file operations
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn local_write_read_file() {
@@ -172,9 +168,7 @@ async fn local_write_creates_parent_dirs() {
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join("hermes_backend_test/nested"));
 }
 
-// ---------------------------------------------------------------------------
 // LocalBackend: output truncation
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn local_output_truncation() {

@@ -317,9 +317,6 @@ fn render_compression_recommendation(
         "tool_total_chars: {} -> {}",
         current.max_tool_output_total_chars, recommended.max_tool_output_total_chars
     );
-    out.push_str(
-        "\nApply with `/compress rules autotune apply` (user plane) or `/compress rules autotune apply project`.",
-    );
     out
 }
 
@@ -336,17 +333,14 @@ fn handle_compress_rules_command(
         "status" | "show" | "preview" => {
             emit_command_output(app, render_compression_policy_status());
         }
-        "recommend" => {
+        "recommend" | "autotune" => {
             let (merged, _, _) = merged_compression_policy();
             let rec = recommend_compression_policy_for_app(app, &merged);
-            emit_command_output(app, render_compression_recommendation(&merged, &rec));
-        }
-        "autotune" => {
-            let (merged, _, _) = merged_compression_policy();
-            let rec = recommend_compression_policy_for_app(app, &merged);
-            if args
-                .get(1)
-                .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "apply" | "--apply"))
+            let changes = render_compression_recommendation(&merged, &rec);
+            if action == "autotune"
+                && args
+                    .get(1)
+                    .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "apply" | "--apply"))
             {
                 let target = args
                     .get(2)
@@ -371,9 +365,7 @@ fn handle_compress_rules_command(
                 emit_command_output(
                     app,
                     format!(
-                        "{}\n\nAutotune applied to {} plane ({}) and runtime env updated.",
-                        render_compression_recommendation(&merged, &rec),
-                        target,
+                        "{changes}\nAutotune applied to {target} plane ({}) and runtime env updated.",
                         path.display()
                     ),
                 );
@@ -381,8 +373,8 @@ fn handle_compress_rules_command(
                 emit_command_output(
                     app,
                     format!(
-                        "{}\n\nDry-run only. Add `apply` to persist: `/compress rules autotune apply [user|project]`.",
-                        render_compression_recommendation(&merged, &rec)
+                        "{changes}\nDry-run only. `/compress rules autotune apply` saves user defaults across sessions and projects in {}. Use `/compress rules autotune apply project` for this checkout only.",
+                        compression_user_rules_path().display()
                     ),
                 );
             }
