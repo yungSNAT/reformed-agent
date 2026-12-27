@@ -270,6 +270,12 @@ name = "cli_skills_snapshot_sec"
 name = "e2e_native_tui"
 
 [[test]]
+name = "e2e_replay_suite"
+
+[[test]]
+name = "e2e_sota_workflow_replay"
+
+[[test]]
 name = "gateway_lifecycle"
 
 [[test]]

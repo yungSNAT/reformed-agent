@@ -4,7 +4,7 @@
 //! Consolidated integration test binary for `hermes-cli`.
 //!
 //! Keeps process-isolated integration suites in one linked binary instead of
-//! 40 separate binaries whilst leaving env-mutating, self-re-execing,
+//! 38 separate binaries whilst leaving env-mutating, self-re-execing,
 //! `harness = false` and explicitly named CI `--test` targets standalone.
 
 #![allow(clippy::duplicate_mod)]
@@ -67,10 +67,6 @@ mod e2e_gateway_turn;
 mod e2e_kanban;
 #[path = "e2e_mcp_serve.rs"]
 mod e2e_mcp_serve;
-#[path = "e2e_replay_suite.rs"]
-mod e2e_replay_suite;
-#[path = "e2e_sota_workflow_replay.rs"]
-mod e2e_sota_workflow_replay;
 #[path = "e2e_webhook_cron.rs"]
 mod e2e_webhook_cron;
 #[path = "earlier_home.rs"]
