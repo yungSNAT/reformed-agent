@@ -187,49 +187,16 @@ Secrets in `process` output are redacted as they are in `terminal` output.
 
 ### Approval Flow (CLI)
 
-In the interactive CLI, dangerous commands show an inline approval prompt:
+In the interactive CLI, a command that needs approval opens a prompt that shows the whole command, its folder and the reason. It offers 2 choices:
 
-```
-  ⚠️  DANGEROUS COMMAND: recursive delete
-      rm -rf /tmp/old-project
+- **Refuse** (default): block the command
+- **Allow once**: run that one call. The same command asks again next time
 
-      [o]nce  |  [s]ession  |  [a]lways  |  [d]eny
-
-      Choice [o/s/a/D]:
-```
-
-The four options:
-
-- **once** — allow this single execution
-- **session** — allow this pattern for the rest of the session
-- **always** — add to permanent allowlist (saved to `config.yaml`)
-- **deny** (default) — block the command
+No choice covers a session or lasts for good. [Allowing a risky command](./cli.md#allowing-a-risky-command) lists the keys, the time limit and the commands that are refused without a prompt.
 
 ### Approval Flow (Gateway/Messaging)
 
-On messaging platforms, the agent sends the dangerous command details to the chat and waits for the user to reply:
-
-- Reply **yes**, **y**, **approve**, **ok**, or **go** to approve
-- Reply **no**, **n**, **deny**, or **cancel** to deny
-
-The `HERMES_EXEC_ASK=1` environment variable is automatically set when running the gateway.
-
-### Permanent Allowlist
-
-Commands approved with "always" are saved to `~/.reformed-agent/config.yaml`:
-
-```yaml
-# Permanently allowed dangerous command patterns
-command_allowlist:
-  - rm
-  - systemctl
-```
-
-These patterns are loaded at startup and silently approved in all future sessions.
-
-:::tip
-Use `hermes config edit` to review or remove patterns from your permanent allowlist.
-:::
+On Telegram, the agent sends the command to the chat. `/approve` runs it once and `/deny` refuses it, and only the person whose request is waiting can answer. Other chat platforms refuse commands that need approval.
 
 ## User Authorization (Gateway)
 
@@ -628,11 +595,10 @@ Blocked files show a warning:
 3. **Restrict resource limits** — set appropriate CPU, memory, and disk limits
 4. **Store secrets securely** — keep API keys in `~/.reformed-agent/.env` with proper file permissions
 5. **Enable DM pairing** — use pairing codes instead of hardcoding user IDs when possible
-6. **Review command allowlist** — periodically audit `command_allowlist` in config.yaml
-7. **Set `terminal.cwd`** — don't let the agent operate from sensitive directories
-8. **Run as non-root** — never run the gateway as root
-9. **Monitor logs** — check `~/.reformed-agent/logs/` for unauthorized access attempts
-10. **Keep updated** — run `hermes update` regularly for security patches
+6. **Set `terminal.cwd`** — don't let the agent operate from sensitive directories
+7. **Run as non-root** — never run the gateway as root
+8. **Monitor logs** — check `~/.reformed-agent/logs/` for unauthorized access attempts
+9. **Keep updated** — run `hermes update` regularly for security patches
 
 ### Securing API Keys
 
