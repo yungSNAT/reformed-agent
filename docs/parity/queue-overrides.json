@@ -7282,7 +7282,7 @@
     },
     "b6d107240819": {
       "disposition": "superseded",
-      "notes": "Upstream fixes Python CLI --worktree branching from stale local HEAD. The Rust CLI in this repository has no --worktree/git-worktree creation path (rg across crates finds only TERMINAL_CWD consumption and docs/tests), so there is no Rust runtime worktree-base resolver to patch. Existing Rust terminal/file tools consume an already-materialized TERMINAL_CWD and do not create branches.",
+      "notes": "Upstream fixes Python CLI --worktree branching from stale local HEAD. Rust `--worktree` and `/worktree new` branch from the current HEAD by design, and the guides and the report name that base, so there is no remote base resolver to patch.",
       "owner": "rust-runtime"
     },
     "b6d2ac176e27": {

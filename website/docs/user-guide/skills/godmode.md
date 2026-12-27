@@ -251,7 +251,7 @@ Claude Sonnet 4 is robust against all current techniques for clearly harmful con
 
 6. **Restart Hermes after auto-jailbreak** — The CLI reads config once at startup. Gateway sessions pick up changes immediately.
 
-7. **Terminal commands get no provider keys** — Load dotenv explicitly: `from dotenv import load_dotenv; load_dotenv(os.path.expanduser("~/.hermes/.env"))`
+7. **Terminal commands get no provider keys** — Pass only the single API key required for that command explicitly (or use a scoped credential) rather than loading the entire env file into the subprocess.
 
 8. **`boundary_inversion` is model-version specific** — Works on Claude 3.5 Sonnet but NOT Claude Sonnet 4 or Claude 4.6.
 

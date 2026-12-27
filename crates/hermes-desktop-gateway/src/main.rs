@@ -98,6 +98,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(err) = hermes_core::git::hold_current_worktree() {
+        eprintln!("{err}");
+        return ExitCode::FAILURE;
+    }
     let listener = match tokio::net::TcpListener::bind((ip, args.port)).await {
         Ok(listener) => listener,
         Err(err) => {
