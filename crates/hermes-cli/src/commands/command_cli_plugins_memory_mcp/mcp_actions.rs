@@ -37,7 +37,7 @@ async fn handle_mcp_core_action(
 fn handle_mcp_list(mcp_config_path: &Path) -> Result<(), hermes_core::AgentError> {
     let Some(config) = load_mcp_config_if_exists(mcp_config_path)? else {
         println!("No MCP servers configured ({})", mcp_config_path.display());
-        println!("Add one with `hermes mcp add --server <name-or-url>`.");
+        println!("Add one with `reformed mcp add --server <name-or-url>`.");
         return Ok(());
     };
     if config.servers.is_empty() {
@@ -118,7 +118,7 @@ fn build_mcp_add_spec(args: McpCoreArgs) -> Result<McpAddSpec, hermes_core::Agen
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             hermes_core::AgentError::Config(
-                "Missing server. Usage: hermes mcp add <name> --url <url> | --command <cmd> [--parallel-tools] (legacy: --server <name-or-url>)".into(),
+                "Missing server. Usage: reformed mcp add <name> --url <url> | --command <cmd> [--parallel-tools] (legacy: --server <name-or-url>)".into(),
             )
         })?;
     let entry = serde_json::json!({
@@ -250,7 +250,7 @@ async fn handle_mcp_test(
     let mcp_config_path = config_dir.join("mcp_servers.json");
     let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
     let srv = selected.ok_or_else(|| {
-        hermes_core::AgentError::Config("Missing server name. Usage: hermes mcp test <name>".into())
+        hermes_core::AgentError::Config("Missing server name. Usage: reformed mcp test <name>".into())
     })?;
     println!(
         "Testing MCP server: {}...",
@@ -284,11 +284,11 @@ fn handle_mcp_configure(
 ) -> Result<(), hermes_core::AgentError> {
     let srv = selected.ok_or_else(|| {
         hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp configure <name>".into(),
+            "Missing server name. Usage: reformed mcp configure <name>".into(),
         )
     })?;
     let Some(config) = load_mcp_config_if_exists(mcp_config_path)? else {
-        println!("No MCP config found. Add a server first with `hermes mcp add`.");
+        println!("No MCP config found. Add a server first with `reformed mcp add`.");
         return Ok(());
     };
     match config.get(&srv) {
