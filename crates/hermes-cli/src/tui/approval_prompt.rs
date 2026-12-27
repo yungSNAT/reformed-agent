@@ -14,6 +14,9 @@
 // has been drawn and the keyboard has then rested. Any other key takes the choice back to Refuse,
 // and Enter must rest again after Allow once is selected, so typing cannot allow a command. Pasted
 // text, repeats of a held key and keys with a modifier never count.
+//
+// The key that closed a prompt can be pressed twice or held. Enter and Esc then do nothing until
+// the keyboard has rested, so they neither send nor clear what is in the composer.
 
 use std::collections::VecDeque;
 
@@ -46,6 +49,8 @@ const PASTE_IGNORED: &str = "Paste ignored whilst a command waits for your answe
 #[derive(Default)]
 pub(super) struct ApprovalPrompts {
     queue: VecDeque<Prompt>,
+    /// When a prompt was last open, or Enter or Esc last came too soon after that.
+    resting_from: Option<Instant>,
 }
 
 struct Prompt {
@@ -79,6 +84,22 @@ impl ApprovalPrompts {
             allow: false,
             view: View::default(),
         });
+    }
+
+    /// Makes Enter and Esc wait until the keyboard has rested from `now`.
+    pub(super) fn rest_keys(&mut self, now: Instant) {
+        self.resting_from = Some(now);
+    }
+
+    /// Whether the keyboard has rested. If not, the rest starts again.
+    fn keys_rested(&mut self, now: Instant) -> bool {
+        let rested = self
+            .resting_from
+            .is_none_or(|from| now.duration_since(from) >= REST);
+        if !rested {
+            self.rest_keys(now);
+        }
+        rested
     }
 
     fn drop_abandoned(&mut self) {
@@ -194,8 +215,11 @@ pub(super) fn intercept(
     now: Instant,
 ) -> Option<TerminalEvent> {
     if state.approvals.queue.is_empty() {
-        return Some(event);
+        let must_rest = matches!(&event, TerminalEvent::Key(key)
+            if key.code == KeyCode::Esc || is_submit_shortcut(key, &state.input));
+        return (!must_rest || state.approvals.keys_rested(now)).then_some(event);
     }
+    state.approvals.rest_keys(now);
     match event {
         TerminalEvent::Key(key) if is_ctrl_c(&key) => {
             state.approvals.queue.clear();
@@ -220,6 +244,9 @@ pub(super) fn intercept(
 
 /// Draws the oldest prompt over the frame, or refuses every command when it could not be read.
 pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme, now: Instant) {
+    if !state.approvals.queue.is_empty() {
+        state.approvals.rest_keys(now);
+    }
     state.approvals.drop_abandoned();
     let waiting = state.approvals.queue.len();
     let Some(prompt) = state.approvals.queue.front_mut() else {

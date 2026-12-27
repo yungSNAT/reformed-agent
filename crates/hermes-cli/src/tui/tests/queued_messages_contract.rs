@@ -234,6 +234,8 @@ async fn a_redirect_reaches_the_running_reply_or_waits_first_in_line() {
         app.agent.interrupt.take_steer().as_deref(),
         Some("use tabs")
     );
+    let output = format!("Done{}", hermes_agent::format_steer_marker("use tabs"));
+    app.messages.push(Message::tool_result("call-1", output));
 
     // The reply ends before the agent reads this one.
     queue_enter(&mut app, &mut state, "/STEER clear the cache");
@@ -336,7 +338,7 @@ async fn a_waiting_message_never_follows_the_user_to_another_conversation() {
         commands::handle_slash_command(&mut app, command, &[])
             .await
             .unwrap();
-        queued_messages::settle_conversation(&app, &mut state, &earlier);
+        queued_messages::settle_conversation(&app, &mut state, &earlier, true, Instant::now());
 
         let stays = command == "/status";
         assert_eq!(queue_shows(&state, "1 not sent: two"), stays, "{command}");
@@ -380,7 +382,7 @@ async fn a_waiting_message_never_follows_the_user_to_another_conversation() {
         state.begin_processing_cycle("fixture");
         queue_enter(&mut app, &mut state, "waits");
         of(&mut app, &prompts);
-        queued_messages::settle_conversation(&app, &mut state, &earlier);
+        queued_messages::settle_conversation(&app, &mut state, &earlier, true, Instant::now());
         assert_eq!(queue_shows(&state, "waits"), stays, "{prompts:?}");
     }
 }

@@ -8,15 +8,17 @@
 // Enter during a reply queues the message. A reply that ends normally sends the oldest one as the
 // next turn. After Ctrl+C or a failed reply they wait until the user presses Enter on an empty
 // composer. `/steer <text>`, or plain text when `display.busy_input_mode` is `steer`, goes to the
-// running reply instead, and waits with the others if the reply ends before the agent reads it.
+// running reply instead, and waits with the others if the reply ends before the agent reads it or
+// does not leave it in the conversation.
 //
-// The unsent draft of the session holds the waiting messages and the composer's text, so closing
-// the app keeps them. A message belongs to the conversation it was typed in and never goes to
+// The unsent draft of the session holds the redirects of a running reply, the waiting messages and
+// the composer's text, so closing the app keeps them. A message belongs to the conversation it was typed in and never goes to
 // another one.
 
 use std::collections::VecDeque;
 
 use crossterm::event::KeyModifiers;
+use hermes_agent::STEER_MARKER_OPEN;
 use hermes_core::MessageRole;
 
 use super::*;
@@ -30,17 +32,24 @@ const REDIRECTED: &str =
 const REDIRECT_REFUSED: &str = "This reply cannot be redirected, so your message waits.";
 const REDIRECT_LATE: &str =
     "The reply ended before the agent read your redirect. It is now your next message.";
+const REDIRECT_NOT_KEPT: &str =
+    "This reply left your redirect out of the conversation. It waits first in line until you press Enter.";
 const TAKEN_BACK: &str = "Message taken back for editing.";
 const BACK_IN_COMPOSER: &str =
     "The conversation changed. The messages that waited are in the composer; nothing was sent.";
 const LEFT_BEHIND: &str =
     "The messages that waited were not sent. They are the unsent draft of the earlier conversation.";
+const NOT_SAVED: &str =
+    "The messages that waited could not be saved. They are in the composer; nothing was sent.";
 
 /// Messages that wait to be sent.
 #[derive(Default)]
 pub(super) struct QueuedMessages {
     /// Oldest first. None starts with `/`, so none can run as a command.
     waiting: VecDeque<String>,
+    /// What the running reply accepted as redirects, oldest first. Only the conversation that the
+    /// reply leaves can hold them, and a reply that fails leaves none.
+    redirects: Vec<String>,
     /// The oldest message may be sent now.
     release: bool,
 }
@@ -84,6 +93,7 @@ pub(super) fn submit_during_reply(app: &App, state: &mut TuiState) {
     };
     if redirected {
         state.push_activity(format!("↪ redirect: {}", preview(&text)));
+        state.queued.redirects.push(text);
     } else {
         state.queued.waiting.push_back(text);
     }
@@ -114,12 +124,23 @@ pub(super) fn send_next(
     task
 }
 
+/// Forgets the redirects that the conversation of a finished `run` holds.
+pub(super) fn forget_kept_redirects(state: &mut TuiState, run: &AgentResult) {
+    let transcripts = run.compressed_transcripts.iter().flatten();
+    let given: Vec<_> = transcripts
+        .chain(&run.messages)
+        .filter_map(|message| message.content.as_deref())
+        .flat_map(|text| text.split(STEER_MARKER_OPEN).skip(1))
+        .collect();
+    let redirects = &mut state.queued.redirects;
+    redirects.retain(|redirect| !given.iter().any(|text| text.contains(redirect)));
+}
+
 /// Notes the end of a reply. Only one that ended normally sends the next message.
 pub(super) fn reply_ended(app: &mut App, state: &mut TuiState, normally: bool) {
-    if requeue_unread_redirect(app, state) {
-        app.push_ui_assistant(REDIRECT_LATE);
-    }
-    state.queued.release = normally;
+    let requeued = requeue_unread_redirect(app, state);
+    let returned = return_redirects(app, state, requeued);
+    state.queued.release = normally && !returned;
 }
 
 /// Interrupts the reply. Returns whether a redirect that the agent had not read now waits.
@@ -132,16 +153,42 @@ pub(super) fn interrupt(app: &App, state: &mut TuiState) -> bool {
 
 /// Holds every message after Ctrl+C, even if the reply had just ended by itself.
 pub(super) fn reply_stopped(app: &mut App, state: &mut TuiState, redirect_requeued: bool) {
-    if redirect_requeued {
+    return_redirects(app, state, redirect_requeued);
+    state.queued.release = false;
+}
+
+/// Puts the redirects that are left ahead of every message, and says what became of the redirects.
+/// Returns whether any was left. The agent may have acted on those, so they must not go by
+/// themselves.
+fn return_redirects(app: &mut App, state: &mut TuiState, requeued: bool) -> bool {
+    let left = std::mem::take(&mut state.queued.redirects);
+    let returned = !left.is_empty();
+    for text in left.into_iter().rev() {
+        state.queued.waiting.push_front(text);
+    }
+    if returned {
+        app.push_ui_assistant(REDIRECT_NOT_KEPT);
+    } else if requeued {
         app.push_ui_assistant(REDIRECT_LATE);
     }
-    state.queued.release = false;
+    persist_tui_composer_draft(app, state);
+    returned
 }
 
 fn requeue_unread_redirect(app: &App, state: &mut TuiState) -> bool {
     let Some(text) = app.interrupt_controller.take_leftover_steer() else {
         return false;
     };
+    // The unread text is the newest redirects, joined by line breaks.
+    let redirects = &mut state.queued.redirects;
+    let mut unread = text.as_str();
+    while let Some(older) = redirects
+        .last()
+        .and_then(|newest| unread.strip_suffix(newest.as_str()))
+    {
+        redirects.pop();
+        unread = older.trim_end_matches('\n');
+    }
     state.queued.waiting.push_front(text);
     persist_tui_composer_draft(app, state);
     true
@@ -167,13 +214,15 @@ pub(super) fn handle_key(key: KeyEvent, app: &App, state: &mut TuiState) -> bool
     true
 }
 
-/// The waiting messages and the composer's text, as the session's unsent draft holds them.
+/// The redirects of a running reply, the waiting messages and the composer's text, as the
+/// session's unsent draft holds them.
 pub(super) fn unsent_text(state: &TuiState) -> String {
     let typed = Some(&state.input).filter(|text| !text.trim().is_empty());
     let texts: Vec<_> = state
         .queued
-        .waiting
+        .redirects
         .iter()
+        .chain(&state.queued.waiting)
         .chain(typed)
         .map(String::as_str)
         .collect();
@@ -199,7 +248,7 @@ fn preview(text: &str) -> String {
 /// What tells one conversation from another. `/reset` and `/load` keep the session id, so the
 /// user's prompts count too.
 pub(super) struct Conversation {
-    session_id: String,
+    pub(super) session_id: String,
     prompts: Vec<Option<String>>,
 }
 
@@ -216,31 +265,40 @@ impl Conversation {
         }
     }
 
-    /// Whether this is `earlier` with turns added or undone.
+    /// Whether this is `earlier`, unchanged or with turns added or undone.
     fn continues(&self, earlier: &Self) -> bool {
+        let shared = self.prompts.len().min(earlier.prompts.len());
         self.session_id == earlier.session_id
-            && !self.prompts.is_empty()
-            && self
-                .prompts
-                .iter()
-                .zip(&earlier.prompts)
-                .all(|(now, then)| now == then)
+            && self.prompts[..shared] == earlier.prompts[..shared]
+            && (!self.prompts.is_empty() || earlier.prompts.is_empty())
     }
 }
 
 /// After a command: if the conversation is no longer `earlier`, empties the queue. The messages
-/// stay in the draft of the session they were typed in.
-pub(super) fn settle_conversation(app: &App, state: &mut TuiState, earlier: &Conversation) {
+/// stay in the draft of the session they were typed in, or go to the composer when that is the
+/// composer's draft or was not saved.
+pub(super) fn settle_conversation(
+    app: &App,
+    state: &mut TuiState,
+    earlier: &Conversation,
+    draft_saved: bool,
+    now: Instant,
+) {
     if state.queued.waiting.is_empty() || Conversation::of(app).continues(earlier) {
         return;
     }
-    let status = if app.session_id == earlier.session_id {
+    let same_session = app.session_id == earlier.session_id;
+    let status = match (same_session, draft_saved) {
+        (true, _) => BACK_IN_COMPOSER,
+        (false, true) => LEFT_BEHIND,
+        (false, false) => NOT_SAVED,
+    };
+    if same_session || !draft_saved {
         state.input = unsent_text(state);
         state.cursor_position = state.input.len();
-        BACK_IN_COMPOSER
-    } else {
-        LEFT_BEHIND
-    };
+        // An Enter meant for the command must not send them.
+        state.approvals.rest_keys(now);
+    }
     state.queued = QueuedMessages::default();
     state.status_message = status.to_string();
     persist_tui_composer_draft(app, state);

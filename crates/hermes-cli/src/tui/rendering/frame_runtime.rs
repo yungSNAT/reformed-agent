@@ -270,11 +270,50 @@ fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
     }
 }
 
-/// Saves the text that is not sent yet: the waiting messages, then the composer's.
-fn persist_tui_composer_draft(app: &App, state: &TuiState) {
-    if let Err(err) = app.persist_current_composer_draft(&queued_messages::unsent_text(state)) {
-        tracing::warn!(error = %err, "failed to persist composer draft");
+/// Saves the text that is not sent yet: the waiting messages, then the composer's. Returns whether
+/// it is saved.
+fn persist_tui_composer_draft(app: &App, state: &TuiState) -> bool {
+    app.persist_current_composer_draft(&queued_messages::unsent_text(state))
+        .inspect_err(|err| tracing::warn!(error = %err, "failed to persist composer draft"))
+        .is_ok()
+}
+
+/// Shows how a slash command ended and settles the composer and the waiting messages. `draft_saved`
+/// says whether the draft of the conversation before it, `earlier`, was saved.
+fn finish_slash_command(
+    app: &mut App,
+    state: &mut TuiState,
+    result: Result<(), AgentError>,
+    earlier: &queued_messages::Conversation,
+    draft_saved: bool,
+    now: Instant,
+) {
+    let same_session = app.session_id == earlier.session_id;
+    match result {
+        Ok(()) => {
+            state.finish_processing_cycle("✔ completed in");
+            if let Some(prefill) = app.take_pending_input_prefill() {
+                state.input = prefill;
+                state.cursor_position = state.input.len();
+                persist_tui_composer_draft(app, state);
+                state.status_message =
+                    "Prompt restored for editing. Press Enter to send.".to_string();
+                if same_session {
+                    // An undone turn leaves the waiting messages where they are.
+                    return;
+                }
+            } else if same_session || !restore_tui_composer_draft(app, state) {
+                state.status_message.clear();
+            }
+        }
+        Err(e) => {
+            state.finish_processing_cycle("✖ failed after");
+            state.status_message = format!("Error: {}", e);
+            state.push_activity(format!("✖ {}", e));
+            app.push_ui_assistant(format!("Error: {}", e));
+        }
     }
+    queued_messages::settle_conversation(app, state, earlier, draft_saved, now);
 }
 
 fn should_route_prompt_via_managed_agent(quorum_armed_once: bool, messages: &[Message]) -> bool {

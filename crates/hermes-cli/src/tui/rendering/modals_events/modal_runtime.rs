@@ -951,6 +951,9 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
             elapsed_secs,
         } => {
             let normally = matches!(&result, Ok(run) if run.finished_naturally && !run.interrupted);
+            if let Ok(run) = &result {
+                queued_messages::forget_kept_redirects(state, run);
+            }
             handle_agent_run_complete(app, state, result, elapsed_secs);
             queued_messages::reply_ended(app, state, normally);
             true

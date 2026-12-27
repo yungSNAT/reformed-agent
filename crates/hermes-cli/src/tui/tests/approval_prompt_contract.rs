@@ -534,3 +534,5 @@ fn other_events_reach_the_interface() {
     ));
     assert_eq!(outcome(&mut answered), "waiting");
 }
+
+include!("approval_rest_contract.rs");

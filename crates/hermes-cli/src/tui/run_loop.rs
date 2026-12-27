@@ -301,7 +301,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             state.completions.clear();
                             state.completion_index = None;
                             state.jump_to_latest();
-                            persist_tui_composer_draft(&app, &state);
+                            let draft_saved = persist_tui_composer_draft(&app, &state);
 
                             if !input.is_empty() {
                                 let handled_by_tui =
@@ -333,42 +333,13 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                             draw_frame_now(&mut tui, &mut tab, a, s)
                                         };
                                         let prepared_charge_key = draw_slash_command_frame(&mut app, &mut state, &input, draw_fn)?;
-                                        let session_before_command = app.session_id.clone();
                                         let conversation = queued_messages::Conversation::of(&app);
                                         let stop = app.interrupt_controller.clone();
                                         // No prompt can be drawn or answered until the command ends.
                                         app.command_approval.ask_through(None);
                                         let command = app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref());
-                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await {
-                                            Ok(_) => {
-                                                state.finish_processing_cycle("✔ completed in");
-                                                if let Some(prefill) =
-                                                    app.take_pending_input_prefill()
-                                                {
-                                                    state.input = prefill;
-                                                    state.cursor_position = state.input.len();
-                                                    persist_tui_composer_draft(&app, &state);
-                                                    state.status_message =
-                                                        "Prompt restored for editing. Press Enter to send.".to_string();
-                                                } else {
-                                                    let restored_after_session_switch =
-                                                        app.session_id != session_before_command
-                                                            && restore_tui_composer_draft(
-                                                                &app, &mut state,
-                                                            );
-                                                    if !restored_after_session_switch {
-                                                        state.status_message.clear();
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                state.finish_processing_cycle("✖ failed after");
-                                                state.status_message = format!("Error: {}", e);
-                                                state.push_activity(format!("✖ {}", e));
-                                                app.push_ui_assistant(format!("Error: {}", e));
-                                            }
-                                        }
-                                        queued_messages::settle_conversation(&app, &mut state, &conversation);
+                                        let result = run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await;
+                                        finish_slash_command(&mut app, &mut state, result, &conversation, draft_saved, Instant::now());
                                     } else if !trimmed.is_empty() {
                                         active_agent_task = start_turn(
                                             &mut app,
