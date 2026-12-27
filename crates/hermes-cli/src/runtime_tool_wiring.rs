@@ -72,7 +72,8 @@ pub fn local_cron_owner(cfg: &GatewayConfig) -> hermes_cron::CronJobOwner {
     hermes_cron::CronJobOwner::local_cli(hermes_cron::configured_cron_tool_scope(cfg))
 }
 
-/// A shared gateway registry cannot assign a local identity to remote callers.
+/// A shared gateway registry cannot assign a local identity to remote callers, so its `cronjob`
+/// tool has no creator and refuses every action.
 pub fn wire_cron_scheduler_backend(
     tool_registry: &Arc<ToolRegistry>,
     scheduler: Arc<CronScheduler>,
@@ -660,6 +661,49 @@ mod tests {
             serde_json::from_str(&list).expect("list output should be json");
         assert_eq!(listed["action"], "list");
         assert_eq!(listed["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_gateway_chat_cannot_reach_any_scheduled_job() {
+        let tmp = TempDir::new().expect("tempdir");
+        let scheduler = Arc::new(hermes_cron::cron_scheduler_for_data_dir(
+            tmp.path().to_path_buf(),
+        ));
+        let id = scheduler
+            .create_job(
+                hermes_cron::CronJob::new("0 9 * * *", "private report")
+                    .with_owner(local_cron_owner(&hermes_config::GatewayConfig::default())),
+            )
+            .await
+            .expect("the terminal owner's job");
+        let registry = Arc::new(ToolRegistry::new());
+        wire_cron_scheduler_backend(&registry, scheduler.clone());
+
+        for action in [
+            "create", "list", "update", "pause", "resume", "remove", "run",
+        ] {
+            let out = registry
+                .dispatch_async(
+                    "cronjob",
+                    json!({
+                        "action": action,
+                        "id": id,
+                        "name": "probe",
+                        "schedule": "0 9 * * *",
+                        "task": "changed",
+                    }),
+                )
+                .await;
+            assert!(
+                out.contains("no authorised cron creator"),
+                "{action}: {out}"
+            );
+        }
+        let jobs = scheduler.list_jobs().await;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].prompt, "private report");
+        assert_eq!(jobs[0].status, hermes_cron::JobStatus::Active);
+        assert!(jobs[0].last_run.is_none());
     }
 
     fn yaml_server(
