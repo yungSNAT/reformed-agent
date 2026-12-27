@@ -30,7 +30,7 @@ These work before or after any command.
 | `--allow-tools` | Enable tools in a one-shot or `chat --query` run (on by default; `HERMES_QUERY_DISABLE_TOOLS=1` turns them off) |
 | `-p`, `--personality <NAME>` | Override the personality |
 | `--ignore-user-config` | Ignore `config.yaml`, `cli-config.yaml` and `gateway.json` for this run |
-| `--ignore-rules` | Do not inject local instruction files such as `AGENTS.md` and `SOUL.md` for this run |
+| `--ignore-rules` | Do not inject project instruction files such as `AGENTS.md` for this run. `SOUL.md` still loads |
 | `--max-turns <N>` | Stop a query run after N model turns and exit 3; 0 lifts the limit |
 | `--max-cost <USD>` | Stop a query run once its estimated spend reaches USD and exit 3; 0 lifts the cap. See `reformed --help` for what the estimate leaves out |
 | `-h`, `--help` | Print help |

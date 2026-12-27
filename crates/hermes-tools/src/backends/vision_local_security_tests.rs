@@ -157,6 +157,19 @@ fn local_image_guard_blocks_credentials_and_devices() {
             "{blocked}: {err}"
         );
     }
+
+    // `cron` is closed to writes only, so an image a job saved there still loads.
+    let job = hermes_home.join("cron").join("output").join("job-1");
+    std::fs::create_dir_all(&job).unwrap();
+    let chart = job.join("chart.png");
+    std::fs::write(&chart, PNG_BYTES).unwrap();
+    read_local_image_data_url(
+        chart.to_str().unwrap(),
+        Some(&home),
+        cfg!(windows),
+        MAX_LOCAL_IMAGE_BYTES,
+    )
+    .expect("cron output image allowed");
 }
 
 #[test]

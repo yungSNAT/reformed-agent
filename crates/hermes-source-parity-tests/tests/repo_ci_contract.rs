@@ -88,7 +88,11 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
     for file in ["ci.yml", "ci-ready.yml", "ci-arm64.yml"] {
         let workflow = read(&format!(".github/workflows/{file}"));
         // A missing classifier output must run the tests, too.
-        let output = "needs.changes.outputs.rust_changed";
+        let output = if file == "ci-arm64.yml" {
+            "steps.classify.outputs.rust_changed"
+        } else {
+            "needs.changes.outputs.rust_changed"
+        };
         assert!(workflow.contains(output), "{file}");
         assert!(
             workflow
@@ -246,6 +250,30 @@ fn ci_ready_routes_desktop_ui_separately_from_docs() {
     );
 }
 
+#[test]
+fn ci_arm64_routes_on_the_test_runner_before_setup() {
+    let workflow = read(".github/workflows/ci-arm64.yml");
+    let (job, steps) = workflow
+        .split_once("      - name: Classify changed paths")
+        .unwrap();
+    assert!(!workflow.contains("\n  changes:"));
+    assert!(job.contains("  test-linux-arm64:"));
+    assert!(
+        job.contains("if: github.event_name != 'pull_request' || !github.event.pull_request.draft")
+    );
+    assert_eq!(workflow.matches("uses: actions/checkout@").count(), 1);
+    assert!(job.contains("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}"));
+    assert!(steps.contains("if: github.event_name == 'pull_request'"));
+    assert!(steps.contains("      - name: Tests\n"));
+
+    let mut gated = steps.split("      - name: ").skip(1);
+    let setup = gated.next().expect("first setup step after classification");
+    assert!(setup.contains("if: &full_tests steps.classify.outputs.rust_changed != 'false'"));
+    for step in gated {
+        assert!(step.contains("if: *full_tests\n"), "unguarded step: {step}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn ci_arm64_skips_desktop_ui_and_keeps_google_workspace_skill() {
@@ -275,6 +303,8 @@ fn ci_arm64_skips_desktop_ui_and_keeps_google_workspace_skill() {
             (&["optional-skills/foo/.cargo/config.toml"], "true"),
             (&["skills/productivity/google-workspace/SKILL.md"], "true"),
             (&["crates/hermes-cli/src/main.rs"], "true"),
+            (&["docs/guide.md", "crates/app/src/lib.rs"], "true"),
+            (&["unknown", "docs/guide.md"], "true"),
         ],
     );
 }

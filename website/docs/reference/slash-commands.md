@@ -47,7 +47,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. Whilst a reply runs, `/steer <text>` redirects that reply instead: see [Messages Typed During a Reply](../user-guide/cli.md#messages-typed-during-a-reply). |
 | `/experiment [text\|clear]` | Works like `/steer`, but labels the instruction as an experiment. |
 | `/stop` | Sets the interrupt flag. You cannot submit it whilst a turn is running. |
-| `/copy` | Copies the latest reply to the clipboard. |
+| `/copy` | Copies the latest reply to the clipboard. Over SSH it goes to the clipboard of the computer you are sitting at, if your terminal allows programs to set it (OSC 52). |
 | `/paste [show]` | Saves the clipboard text to a file and prints a preview. It does not attach images. |
 | `/image [<path>\|clear]` | Adds an image path to your next prompt, or clears it. |
 | `/prompt [text]` (alias: `/compose`) | Opens your editor and sends the saved text as the next turn. |

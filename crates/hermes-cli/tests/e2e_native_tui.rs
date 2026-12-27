@@ -1068,6 +1068,104 @@ async fn native_tui_restores_the_selected_sessions_unsent_draft() {
 }
 
 #[tokio::test]
+async fn native_tui_copies_a_reply_to_the_users_terminal_over_ssh() {
+    let (_sandbox, command) = copy_fixture();
+    let (child, mut terminal, initial_flags) = resume_and_copy(command).await;
+    read_until(&mut terminal, b"\x1b]52;c;T24gdGhlIM67IHNoZWxmLg==\x07").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_copies_a_reply_through_tmux_over_ssh() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (sandbox, mut command) = copy_fixture();
+    let bin = sandbox.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let tmux = bin.join("tmux");
+    std::fs::write(
+        &tmux,
+        "#!/bin/sh\necho \"$*\" > \"$0.args\"\ncat > \"$0.text\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    command
+        .env("TMUX", "/tmp/tmux-1000/default,1,0")
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let (child, mut terminal, initial_flags) = resume_and_copy(command).await;
+    read_until(&mut terminal, b"Sent latest assistant message").await;
+    let read = |name: &str| std::fs::read_to_string(bin.join(name)).unwrap();
+    assert_eq!(read("tmux.args"), "load-buffer -w -\n");
+    assert_eq!(read("tmux.text"), "On the \u{3bb} shelf.");
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_reports_a_local_copy_that_fails() {
+    let (_sandbox, mut command) = copy_fixture();
+    // The cleared environment names no display, so there is no clipboard to reach.
+    command.env_remove("SSH_TTY");
+    let (child, mut terminal, initial_flags) = resume_and_copy(command).await;
+    read_until(&mut terminal, b"Clipboard unavailable").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_says_why_the_selected_skin_is_not_used() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let skins = sandbox.path().join("hermes").join("skins");
+    std::fs::create_dir_all(&skins).unwrap();
+    std::fs::write(skins.join("odd.json"), "{").unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("HERMES_THEME", "odd");
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"cannot be used").await;
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+/// A saved conversation, and a command that opens the chat as if over SSH.
+fn copy_fixture() -> (tempfile::TempDir, tokio::process::Command) {
+    let sandbox = tempfile::tempdir().unwrap();
+    let sessions = sandbox.path().join("hermes").join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let session = json!({
+        "session_info": {"session_id": "fixture-copy"},
+        "messages": [
+            {"role": "User", "content": "Where is the paper lantern?"},
+            {"role": "Assistant", "content": "On the λ shelf."},
+        ],
+    });
+    std::fs::write(sessions.join("fixture-copy.json"), session.to_string()).unwrap();
+
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("SSH_TTY", "/dev/pts/9");
+    (sandbox, command)
+}
+
+async fn resume_and_copy(command: tokio::process::Command) -> (Child, File, libc::tcflag_t) {
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/resume fixture-copy\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "On the λ shelf.".as_bytes()).await;
+    terminal.write_all(b"\x1b[200~/copy\x1b[201~\r").unwrap();
+    (child, terminal, initial_flags)
+}
+
+#[tokio::test]
 async fn native_tui_explains_invalid_commands_and_still_runs_a_valid_alias() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");

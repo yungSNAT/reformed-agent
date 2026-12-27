@@ -1291,7 +1291,7 @@ To reword messages or add a language, put a partial catalogue at `<HERMES_HOME>/
 | `all` | Every tool call with a short preview (default) |
 | `verbose` | Full args, results, and debug logs |
 
-In the CLI, cycle through these modes with `/verbose`. To use `/verbose` in messaging platforms (Telegram, Discord, Slack, etc.), set `tool_progress_command: true` in the `display` section above. The command will then cycle the mode and save to config.
+To use `/verbose` in messaging platforms (Telegram, Discord, Slack, etc.), set `tool_progress_command: true` in the `display` section above. The command will then cycle the mode and save to config.
 
 ### Runtime-metadata footer (gateway only)
 
@@ -1679,13 +1679,7 @@ Setting `approvals.mode: off` disables all safety checks for terminal commands. 
 
 ## Checkpoints
 
-Automatic filesystem snapshots before destructive file operations. See the [Checkpoints & Rollback](/user-guide/checkpoints-and-rollback) for details.
-
-```yaml
-checkpoints:
-  enabled: false                 # Enable automatic checkpoints (also: hermes chat --checkpoints). Default: false (opt-in).
-  max_snapshots: 20              # Max checkpoints to keep per directory (default: 20)
-```
+There are no checkpoint settings: your files are not saved before the agent changes them, and a `checkpoints` section has no effect. See [Undo and rollback](/user-guide/checkpoints-and-rollback).
 
 
 ## Delegation

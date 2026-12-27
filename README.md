@@ -356,7 +356,8 @@ editing it. In `TaskResult`, set `turns_reported`, `tokens_reported` and
 When registering the cron tool, bind the trusted caller with
 `ScheduledCronjobBackend::new(scheduler).with_creator(owner)`. Build `owner`
 from the caller’s identity and allowed tools at registration. An unbound
-backend can still list jobs but refuses to create one.
+backend refuses every action. A local CLI owner manages every job, and any
+other owner manages only the jobs recorded as theirs.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The

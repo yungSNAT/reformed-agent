@@ -1855,7 +1855,6 @@ note the fixtures"));
     #[cfg(unix)]
     include!("tests/quorum_policy_contract.rs");
 
-    #[cfg(unix)]
     async fn command_output(app: &mut App, command: &str, args: &[&str]) -> String {
         app.ui_messages.clear();
         assert_eq!(
@@ -1878,6 +1877,7 @@ note the fixtures"));
     mod personality_contract;
     #[cfg(unix)]
     mod policy_context_contract;
+    mod reload_contract;
     #[cfg(unix)]
     mod replay_command_contract;
     #[cfg(unix)]
@@ -1898,6 +1898,7 @@ note the fixtures"));
     mod evidence_reports_contract;
     #[cfg(unix)]
     mod backup_contract;
+    mod backup_live_home;
     mod runtime_parity_ops;
     mod skill_model_policy;
     mod settings_commands_contract;

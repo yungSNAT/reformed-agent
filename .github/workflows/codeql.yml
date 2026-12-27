@@ -2,7 +2,7 @@ name: CodeQL
 
 # Custom CodeQL scanning for Rust, Python, JavaScript/TypeScript and GitHub Actions.
 # Replaces default setup so Ruby (1 generated Homebrew formula) is dropped,
-# Rust compilation is cached via Swatinem/rust-cache, and draft PRs skip scans.
+# Rust runs on main, weekly and on demand. Draft pull requests skip all scans.
 on:
   push:
     branches: ["main", "master"]
@@ -16,23 +16,23 @@ permissions: {}
 
 concurrency:
   group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
+  # Let the running main scan finish, keeping only the latest pending push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pushes, weekly scans and manual runs do not need a diff or a runner to select languages.
   changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      rust: ${{ steps.classify.outputs.rust }}
       js_ts: ${{ steps.classify.outputs.js_ts }}
       python: ${{ steps.classify.outputs.python }}
       actions: ${{ steps.classify.outputs.actions }}
     steps:
       - name: Checkout
-        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -45,17 +45,11 @@ jobs:
 
           emit_all_true() {
             {
-              echo "rust=true"
               echo "js_ts=true"
               echo "python=true"
               echo "actions=true"
             } >> "$GITHUB_OUTPUT"
           }
-
-          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
-            emit_all_true
-            exit 0
-          fi
 
           tmp=$(mktemp)
           trap 'rm -f "$tmp"' EXIT
@@ -64,7 +58,6 @@ jobs:
             exit 0
           fi
 
-          rust=false
           js_ts=false
           python=false
           actions=false
@@ -76,18 +69,17 @@ jobs:
                 python=true
                 ;;
               *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*)
-                rust=true
+                # Rust-only paths do not need another language scan.
                 ;;
               *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs)
                 js_ts=true
                 ;;
+              .github/workflows/codeql.yml)
+                emit_all_true
+                exit 0
+                ;;
               .github/workflows/*|.github/actions/*)
                 actions=true
-                if [ "$f" = ".github/workflows/codeql.yml" ]; then
-                  rust=true
-                  js_ts=true
-                  python=true
-                fi
                 ;;
               *.md|docs/*|optional-skills/*.sh|optional-skills/*.sh.tmpl|skills/*.sh|skills/*.sh.tmpl|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 # Known-safe docs, metadata and shell templates require no CodeQL language scan.
@@ -98,23 +90,19 @@ jobs:
               *)
                 # Fail open on unrecognised paths (generated code, shared build
                 # config, scripts, etc.) so relevant CodeQL scans still run.
-                rust=true
-                js_ts=true
-                python=true
-                actions=true
+                emit_all_true
+                exit 0
                 ;;
             esac
           done < "$tmp"
 
           {
-            echo "rust=$rust"
             echo "js_ts=$js_ts"
             echo "python=$python"
             echo "actions=$actions"
           } >> "$GITHUB_OUTPUT"
 
       - name: Test CodeQL language routing
-        if: github.event_name == 'pull_request'
         run: |
           if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/codeql.yml scripts/test-codeql-routing.sh; then
             bash scripts/test-codeql-routing.sh
@@ -122,11 +110,7 @@ jobs:
 
   analyze-rust:
     name: Analyze (rust)
-    needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
+    if: github.event_name != 'pull_request' && (github.event_name != 'push' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
