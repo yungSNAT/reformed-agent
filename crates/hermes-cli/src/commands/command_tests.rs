@@ -1855,7 +1855,6 @@ note the fixtures"));
     #[cfg(unix)]
     include!("tests/quorum_policy_contract.rs");
 
-    #[cfg(unix)]
     async fn command_output(app: &mut App, command: &str, args: &[&str]) -> String {
         app.ui_messages.clear();
         assert_eq!(

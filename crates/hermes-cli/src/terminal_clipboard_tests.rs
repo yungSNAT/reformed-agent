@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-use std::time::Instant;
-
 use super::*;
 
 const SEQUENCE: &str = "\x1b]52;c;zrvwn6aA\x07";
@@ -94,7 +92,7 @@ fn tmux_gets_the_text_and_a_failure_falls_back_to_the_terminal() {
 fn a_stuck_command_is_stopped() {
     let mut stuck = Command::new("sleep");
     stuck.arg("60");
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     // More than a pipe holds, so writing blocks too.
     let text = "x".repeat(1 << 20);
     assert!(!feed(stuck, &text, 5));
