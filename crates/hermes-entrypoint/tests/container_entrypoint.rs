@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -139,9 +139,10 @@ fn entrypoint_reports_home_creation_failure() {
 }
 
 #[test]
-fn created_home_is_not_writable_by_other_users_under_an_open_umask() {
+fn created_home_is_private_and_its_new_parents_stay_open() {
     let fixture = Fixture::new();
-    let home = fixture.0.join("home");
+    let parent = fixture.0.join("new-parent");
+    let home = parent.join("home");
     let status = Command::new("/bin/sh")
         .args(["-c", "umask 000 && exec \"$0\""])
         .arg(env!("CARGO_BIN_EXE_hermes-entrypoint"))
@@ -151,9 +152,8 @@ fn created_home_is_not_writable_by_other_users_under_an_open_umask() {
         .status()
         .expect("run entrypoint with an open umask");
     assert!(status.success());
-    let mode = fs::metadata(&home)
-        .expect("home metadata")
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o755);
+    let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode(&home), 0o700);
+    // The agent runs as another user than root, so it must be able to pass through.
+    assert_eq!(mode(&parent) & 0o001, 0o001);
 }

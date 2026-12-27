@@ -321,19 +321,21 @@ fn exec_command(program: &OsString, args: &[OsString]) -> ExitCode {
     }
 }
 
-/// Creates the home directory if it is missing. The mode stops other users
-/// writing to it when the container starts with an open umask.
+/// Creates the home directory if it is missing. Only its owner can open it, whatever the
+/// umask. Missing parents keep the umask's mode, so the agent can still reach its home.
 fn create_home(path: &Path) -> Result<(), String> {
+    let failed = |e| format!("failed to create {}: {e}", path.display());
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(failed)?;
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o755);
+        builder.mode(0o700);
     }
-    builder
-        .create(path)
-        .map_err(|e| format!("failed to create {}: {e}", path.display()))
+    builder.create(path).map_err(failed)
 }
 
 fn prepare_command_for(
