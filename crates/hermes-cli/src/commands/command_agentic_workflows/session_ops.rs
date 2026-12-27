@@ -16,6 +16,9 @@ fn handle_session_compat_command(
                     Some(title) => format!("Session title: {title}"),
                     None => "No session title. Use `/title <name>` to set one.".to_string(),
                 }
+            } else if title.chars().count() > 100 {
+                // Session lists cut longer titles.
+                "That title is too long. Use 100 characters at most.".to_string()
             } else if store.update_session_title(&app.session_id, title)? {
                 format!("Session title saved: {title}")
             } else {

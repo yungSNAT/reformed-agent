@@ -1345,9 +1345,12 @@
         }
 
         app.messages.push(hermes_core::Message::user("Count the herons."));
+        let long = "é".repeat(100);
         for (args, expected) in [
             (&["Night", "herons "][..], "Session title saved: Night herons"),
-            (&[][..], "Session title: Night herons"),
+            (&["a", &long], "That title is too long. Use 100 characters at most."),
+            (&[], "Session title: Night herons"),
+            (&[&long], &format!("Session title saved: {long}")),
         ] {
             app.persist_session_snapshot(None).unwrap();
             handle_slash_command(&mut app, "/title", args).await.unwrap();
@@ -1386,16 +1389,18 @@
         let mut app = build_test_app_with_stream(&home).await;
 
         for (level, expected) in [
-            (tracing::Level::INFO, "Detailed logging is off."),
-            (tracing::Level::DEBUG, "Detailed logging is on"),
+            (
+                tracing::Level::WARN,
+                "Detailed logging is off. To turn it on, start again with `reformed -v`.",
+            ),
+            (tracing::Level::INFO, "Detailed logging is on for this session."),
         ] {
             let result = handle_slash_command(&mut app, "/verbose", &[])
                 .with_subscriber(LogLevel(level))
                 .await
                 .expect("execute verbose command");
             assert_eq!(result, CommandResult::Handled);
-            let text = latest_ui_assistant_text(&app);
-            assert!(text.starts_with(expected), "{text}");
+            assert_eq!(latest_ui_assistant_text(&app), expected);
         }
     }
 
