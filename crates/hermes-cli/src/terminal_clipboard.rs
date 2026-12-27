@@ -6,12 +6,13 @@
 
 use std::io::{IsTerminal as _, Write};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine as _;
 
-/// How long tmux may take before the text goes to the terminal instead.
-const TMUX_LIMIT: Duration = Duration::from_secs(2);
+/// How long tmux may take, in tries 10 ms apart, before the text goes to the
+/// terminal instead.
+const TMUX_TRIES: u32 = 200;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Copied {
@@ -74,7 +75,7 @@ fn tmux_command(env: impl Fn(&str) -> Option<String>) -> Result<Option<Command>,
 
 /// Gives `text` to tmux, or to the terminal when there is no tmux or it fails.
 fn send(text: &str, tmux: Option<Command>, output: &mut impl Write) -> std::io::Result<Copied> {
-    if !tmux.is_some_and(|command| feed(command, text, TMUX_LIMIT)) {
+    if !tmux.is_some_and(|command| feed(command, text, TMUX_TRIES)) {
         let encoded = base64::engine::general_purpose::STANDARD.encode(text);
         write!(output, "\x1b]52;c;{encoded}\x07")?;
         output.flush()?;
@@ -82,9 +83,10 @@ fn send(text: &str, tmux: Option<Command>, output: &mut impl Write) -> std::io::
     Ok(Copied::Terminal)
 }
 
-/// Gives `text` to `command` as input and returns whether it succeeded within
-/// `limit`. The interface waits for the answer, so a stuck command is stopped.
-fn feed(mut command: Command, text: &str, limit: Duration) -> bool {
+/// Gives `text` to `command` as input and returns whether it succeeded. The
+/// interface waits for the answer, so the command is stopped if it is still
+/// running after `tries` checks, 10 ms apart.
+fn feed(mut command: Command, text: &str, tries: u32) -> bool {
     let started = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -99,18 +101,15 @@ fn feed(mut command: Command, text: &str, limit: Duration) -> bool {
     let writer = std::thread::spawn(move || {
         input.is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok())
     });
-    let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success() && writer.join().unwrap_or(false),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
+    for _ in 0..tries {
+        if let Ok(Some(status)) = child.try_wait() {
+            return status.success() && writer.join().unwrap_or(false);
         }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 #[cfg(test)]

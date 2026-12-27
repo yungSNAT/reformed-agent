@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::time::Instant;
+
 use super::*;
 
 const SEQUENCE: &str = "\x1b]52;c;zrvwn6aA\x07";
@@ -95,7 +97,7 @@ fn a_stuck_command_is_stopped() {
     let started = Instant::now();
     // More than a pipe holds, so writing blocks too.
     let text = "x".repeat(1 << 20);
-    assert!(!feed(stuck, &text, Duration::from_millis(50)));
+    assert!(!feed(stuck, &text, 5));
     assert!(started.elapsed() < Duration::from_secs(30));
 }
 

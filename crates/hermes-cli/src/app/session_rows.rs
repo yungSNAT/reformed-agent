@@ -7,7 +7,7 @@ use hermes_core::{Message, MessageRole, ToolCall};
 use serde_json::Value;
 
 /// The messages in a saved session's rows, as providers accept them (see
-/// [`paired_tool_rows`]). Rows with nothing in them are skipped.
+/// [`paired_tool_rows`]). Other rows with nothing in them are skipped.
 pub fn messages_from_rows(items: &[Value]) -> Vec<Message> {
     let mut messages = Vec::new();
     for item in items {
@@ -17,12 +17,11 @@ pub fn messages_from_rows(items: &[Value]) -> Vec<Message> {
             .unwrap_or("user")
             .trim()
             .to_ascii_lowercase();
-        let content = item
+        let text = item
             .get("content")
             .or_else(|| item.get("text"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .and_then(Value::as_str);
+        let content = text.unwrap_or("").to_string();
 
         let message = match role.as_str() {
             "system" => (!content.is_empty()).then(|| Message::system(content)),
@@ -38,11 +37,10 @@ pub fn messages_from_rows(items: &[Value]) -> Vec<Message> {
                     None => (!content.is_empty()).then(|| Message::assistant(content)),
                 }
             }
+            // An empty result still answers its call.
             "tool" => {
-                let supplied_id = item.get("tool_call_id").and_then(|v| v.as_str());
-                let has_text = item.get("content").is_some_and(Value::is_string);
-                (!content.is_empty() || (has_text && supplied_id.is_some_and(|id| !id.is_empty())))
-                    .then(|| Message::tool_result(supplied_id.unwrap_or("tool_call"), content))
+                let id = item.get("tool_call_id").and_then(Value::as_str);
+                text.map(|text| Message::tool_result(id.unwrap_or_default(), text))
             }
             _ => (!content.is_empty()).then(|| Message::user(content)),
         };
@@ -118,7 +116,7 @@ mod tests {
             json!({"role": "Tool", "content": "again", "tool_call_id": "a"}),
             json!({"role": "Tool", "content": "without an id"}),
             json!({"role": "Tool", "content": "first", "tool_call_id": "same"}),
-            json!({"role": "Tool", "content": "second", "tool_call_id": "same"}),
+            json!({"role": "Tool", "content": "", "tool_call_id": "same"}),
             json!({"role": "Assistant", "content": "", "tool_calls": calls(&["c"])}),
             json!({"role": "Assistant", "content": "Done", "tool_calls": calls(&["d"])}),
             json!({"role": "Tool", "content": "from an earlier call", "tool_call_id": "c"}),
@@ -144,7 +142,7 @@ mod tests {
                 row(MessageRole::Assistant, "", &["a", "same", "same"]),
                 row(MessageRole::Tool, "result a", &[]),
                 row(MessageRole::Tool, "first", &[]),
-                row(MessageRole::Tool, "second", &[]),
+                row(MessageRole::Tool, "", &[]),
                 row(MessageRole::System, "a note", &[]),
                 row(MessageRole::Assistant, "Done", &[]),
             ]
