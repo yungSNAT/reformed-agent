@@ -120,21 +120,50 @@ async fn p2_integrations_snapshot_and_repair_commands_work() {
 
 #[tokio::test]
 async fn p2_compress_rules_autotune_apply_updates_runtime_env() {
-    let _guard = test_env_lock::lock_async().await;
-    let tmp = tempdir().expect("tempdir");
-    let _home_guard = TempHomeGuard::new(tmp.path());
-    let mut app = build_test_app_with_stream(tmp.path()).await;
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::runtime_parity_ops::p2_compress_rules_autotune_apply_updates_runtime_env",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    std::fs::create_dir(home.join(".git")).expect("isolated checkout");
+    let mut app = build_test_app_with_stream(&home).await;
+    let user = compression_user_rules_path();
+    let project = compression_project_rules_path().expect("project path");
     std::env::remove_var("HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS");
+    handle_slash_command(&mut app, "/compress", &["rules", "autotune"])
+        .await
+        .expect("preview autotune");
+    let preview = latest_ui_assistant_text(&app);
+    assert!(preview.contains("across sessions and projects"));
+    assert!(preview.contains(&user.display().to_string()));
+    assert!(preview.contains("autotune apply project"));
+    handle_slash_command(&mut app, "/compress", &["rules", "recommend", "apply"])
+        .await
+        .expect("recommend must stay read-only");
+    assert!(latest_ui_assistant_text(&app).contains("across sessions and projects"));
+    assert!(!user.exists() && !project.exists());
 
-    handle_slash_command(
-        &mut app,
-        "/compress",
-        &["rules", "autotune", "apply", "user"],
-    )
-    .await
-    .expect("compress autotune apply");
-    let out = latest_ui_assistant_text(&app);
-    assert!(out.contains("Autotune applied"));
+    for (target, path) in [("project", &project), ("user", &user)] {
+        handle_slash_command(
+            &mut app,
+            "/compress",
+            &["rules", "autotune", "apply", target],
+        )
+        .await
+        .expect("compress autotune apply");
+        let out = latest_ui_assistant_text(&app);
+        assert!(out.contains(&format!(
+            "Autotune applied to {target} plane ({})",
+            path.display()
+        )));
+        assert!(!out.contains("autotune apply"));
+        assert!(path.is_file());
+        if target == "project" {
+            assert!(!out.contains(&user.display().to_string()));
+            assert!(!user.exists());
+        }
+    }
     assert!(
         std::env::var("HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS")
             .ok()
