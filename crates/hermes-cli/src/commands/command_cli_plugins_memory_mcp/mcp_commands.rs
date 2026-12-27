@@ -396,6 +396,28 @@ mod mcp_preset_tests {
     }
 
     #[test]
+    fn removing_a_yaml_only_preset_preserves_other_json_servers() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        upsert_sentrux_mcp_profile(dir).unwrap();
+        let json = dir.join("mcp_servers.json");
+        let original = r#"{ "other": {} }"#;
+        std::fs::write(&json, original).unwrap();
+        let yaml = dir.join("config.yaml");
+        let servers = || {
+            hermes_config::load_user_config_file(&yaml)
+                .unwrap()
+                .mcp_servers
+        };
+        assert_eq!(servers()[0].name, SENTRUX_MCP_SERVER_NAME);
+
+        remove_sentrux_mcp_profile(dir).unwrap();
+
+        assert!(servers().is_empty());
+        assert_eq!(std::fs::read_to_string(json).unwrap(), original);
+    }
+
+    #[test]
     fn mcp_preset_removal_rolls_back_on_invalid_yaml() {
         let tmp = tempdir().unwrap();
         let dir = tmp.path();
