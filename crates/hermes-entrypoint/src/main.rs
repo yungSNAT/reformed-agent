@@ -20,6 +20,8 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read as _;
+#[cfg(any(target_os = "linux", test))]
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -138,14 +140,23 @@ fn capture_u32(program: &str, args: &[&OsStr], tool_dir: Option<&Path>) -> Optio
     String::from_utf8(buf).ok()?.trim().parse::<u32>().ok()
 }
 
-/// The real, effective, saved and filesystem IDs on the `label` line.
+/// The entries after `label` on its line.
 #[cfg(any(target_os = "linux", test))]
-fn parse_four_ids(status: &str, label: &str) -> Result<[u32; 4], String> {
-    let mut parts = status
+fn status_entries<'a>(
+    status: &'a str,
+    label: &str,
+) -> Result<std::str::SplitWhitespace<'a>, String> {
+    status
         .lines()
         .map(str::split_whitespace)
         .find_map(|mut parts| (parts.next() == Some(label)).then_some(parts))
-        .ok_or_else(|| format!("failed to determine current ids: missing {label} line"))?;
+        .ok_or_else(|| format!("failed to determine current ids: missing {label} line"))
+}
+
+/// The real, effective, saved and filesystem IDs on the `label` line.
+#[cfg(any(target_os = "linux", test))]
+fn parse_four_ids(status: &str, label: &str) -> Result<[u32; 4], String> {
+    let mut parts = status_entries(status, label)?;
     let mut ids = [0u32; 4];
     for slot in &mut ids {
         let raw = parts
@@ -168,6 +179,14 @@ fn parse_proc_self_euid(status: &str) -> Result<u32, String> {
     if euid != 0 && (rgid == 0 || egid == 0 || sgid == 0) {
         return Err(
             "refusing to start in the root group; set both ids, for example --user 1000:1000"
+                .to_string(),
+        );
+    }
+    // An entry that is not a number counts as the root group.
+    if euid != 0 && status_entries(status, "Groups:")?.any(|gid| gid.parse::<NonZeroU32>().is_err())
+    {
+        return Err(
+            "refusing to start with root as a supplementary group; remove --group-add 0"
                 .to_string(),
         );
     }

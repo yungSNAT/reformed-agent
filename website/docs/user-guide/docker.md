@@ -75,6 +75,8 @@ docker run -it --rm \
 
 With `--no-open` the dashboard prints a one-use sign-in link. Open it in a browser on the same machine within 60 seconds. If the gateway is stopped, omit `--pid=container:reformed-agent` to run the dashboard alone.
 
+The same command works on Linux beside the gateway from the repository's `docker-compose.yml`. That gateway has its own network but the same container name. Mount the same profile directory and use the same IDs as the gateway. Do not start the dashboard inside the gateway container with `docker compose exec` or `docker exec`. Your browser cannot reach that container's loopback, and without `--user hermes` the dashboard runs as root.
+
 The dashboard refuses any host other than `127.0.0.1`, `::1` or `localhost`, with or without `--insecure`. It does not start the gateway or turn on the API server. The repository's `docker-compose.yml` runs `reformed gateway run`, and the API server is on only when `config.yaml` turns it on. For a network bind the API requires a token of 32 to 512 bytes.
 
 :::note
@@ -203,7 +205,7 @@ services:
       - "127.0.0.1:8642:8642"
 ```
 
-To run the dashboard as well, use this example instead. Both services use the host network because the dashboard listens on loopback only. The dashboard shares the gateway's data volume and PID namespace so it can check the recorded gateway PID.
+To run the dashboard as well on Linux, use this example instead. Only the dashboard uses the host network, because it listens on loopback only. The dashboard shares the gateway's data volume and PID namespace so it can check the recorded gateway PID.
 
 ```yaml
 x-hardening: &hardening
@@ -226,7 +228,6 @@ services:
     image: reformed-agent
     container_name: reformed-agent
     restart: unless-stopped
-    network_mode: host
     volumes: &profile-volume
       - type: bind
         source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-${HERMES_AGENT_ULTRA_HOME:-~/.reformed-agent}}}"
@@ -301,12 +302,12 @@ The Reformed Agent image uses a Rust multi-stage build and a slim Debian runtime
 
 The entrypoint (`/usr/local/bin/hermes-entrypoint`, built from `crates/hermes-entrypoint`) keeps runtime state separated from the immutable Rust image:
 - Resolves `HERMES_HOME` to `/data` by default.
-- Creates the data directory if it is missing.
+- Creates the data directory if it is missing, without write access for other users. It does not change the umask, so files that the agent creates later follow the container's umask.
 - Remaps the `hermes` user/group to `HERMES_UID` / `HERMES_GID` when the container starts as root. A value that is not a whole number between `1` and `4294967294` stops the container with an error instead of being passed on.
 - Recursively repairs ownership only for the mounted data directory when needed.
 - Drops privileges with `gosu` before running the requested command.
 - Stops with an error instead of running the command as root. This happens if it cannot read its own user ID, cannot give the `hermes` account the requested IDs or cannot find `gosu`.
-- Refuses to start as a non-root user in the root group. With `docker run --user`, give both IDs, such as `--user 1000:1000`.
+- Refuses to start as a non-root user in the root group. With `docker run --user`, give both IDs, such as `--user 1000:1000`. It also refuses if root is one of the user's supplementary groups, as with `--group-add 0`.
 
 :::warning
 Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entrypoint` in the command chain. The entrypoint drops root privileges to the `hermes` user before gateway state files are created. Starting `reformed gateway run` as root can leave root-owned files in `/data` and break later dashboard or gateway starts.
@@ -325,6 +326,45 @@ Use the original Compose project or saved `docker run` configuration for this up
 For Compose, set `HERMES_HOME` to the existing absolute bind path and recreate the same service in the same project with `docker compose up -d --build`. For a standalone container, choose an unused replacement name and prepare the original launch command with that name and the new image. Stop the original container, then run the prepared command. Keep the stopped original until verification succeeds.
 
 Wait for the deployment's normal readiness check. For an enabled API server, use its configured address and confirm that `GET /health` returns `{"status":"ok"}`. For a messaging-only deployment, confirm a reply through its configured adapter. If the replacement fails to start or become ready, stop it. Restart the retained standalone container with `docker start`, or restore the previous image and configuration in the same Compose project and run `docker compose up -d` again.
+
+### Compose no longer uses the host network
+
+Earlier versions of the repository's `docker-compose.yml` used `network_mode: host`. The gateway now has its own network, where `127.0.0.1` and `localhost` mean the container. These stop working until you change them:
+
+| What stops | What to do |
+|------------|------------|
+| Model servers, MCP servers and other services on the host that the profile reaches at `127.0.0.1` or `localhost`, such as `http://127.0.0.1:11434/v1` | Use `host.docker.internal`. See [A server on the host with Compose](#a-server-on-the-host-with-compose). |
+| The API server and webhook ports, when opened from the host | Listen on `0.0.0.0` in the container and publish the port. The API server also needs a token. See [Docker Compose example](#docker-compose-example). |
+| A dashboard started inside the gateway container | Run it in its own container. See [Running the dashboard](#running-the-dashboard). |
+
+The `docker run` commands in this guide that use `--network host` still work as before.
+
+### `HERMES_UID=0` is refused
+
+The container no longer accepts `0` for `HERMES_UID` or `HERMES_GID`. If you run Docker as root on the host, `$(id -u)` is `0`, so give the IDs of an ordinary account or leave both unset.
+
+With rootless Docker or Podman, `0` in the container was your own account on the host. Use one of these instead:
+
+- **Rootless Podman**: keep your own IDs in the container and start as that user. The profile's files stay yours. Use this in place of the Compose service, and add your other options:
+
+  ```sh
+  podman run -d \
+    --name reformed-agent \
+    --userns=keep-id \
+    --user "$(id -u):$(id -g)" \
+    -v ~/.reformed-agent:/data \
+    reformed-agent reformed gateway run
+  ```
+
+- **Rootless Docker**: leave `HERMES_UID` and `HERMES_GID` unset. The entrypoint gives the profile to user 10000 in the container. On the host that is one of your [subordinate IDs](https://docs.docker.com/engine/security/rootless/uid-gid-mapping/), so your account may not be able to read or change the files directly. Use `docker exec -it --user hermes reformed-agent sh` to work on them.
+
+  To take the files back, stop the gateway and run this command. Use it with rootless Docker only. With Docker that runs as root, it gives the files to root.
+
+  ```sh
+  docker run --rm --entrypoint chown \
+    -v ~/.reformed-agent:/data \
+    reformed-agent -R 0:0 /data
+  ```
 
 ## Skills and credential files
 
@@ -392,6 +432,39 @@ model:
 - Do **not** include a trailing slash in `base_url`.
 :::
 
+### A server on the host with Compose
+
+The gateway in the repository's `docker-compose.yml` has its own network, so `127.0.0.1` in `config.yaml` means the container. Use the name `host.docker.internal` for the host. These steps are for Docker Desktop and for Docker Engine that runs as root on Linux.
+
+1. Docker Desktop provides the name. With Docker Engine on Linux, add it in `docker-compose.override.yml` next to the Compose file. The entry also works on Docker Desktop.
+
+   ```yaml
+   services:
+     gateway:
+       extra_hosts:
+         - "host.docker.internal:host-gateway"
+   ```
+
+2. With Docker Engine on Linux, make the server listen on Docker's bridge address. `host.docker.internal` leads there, so a server that listens only on `127.0.0.1` refuses the connection. `ip -4 addr show docker0` prints the address, usually `172.17.0.1`. For Ollama set `OLLAMA_HOST=172.17.0.1:11434`. For vLLM use `--host 172.17.0.1`. Start Docker before the server, and use the same address for other programs on the host. In the host's firewall, allow the port from Docker's networks and block it from other devices.
+
+   On Docker Desktop the server can stay on `127.0.0.1`.
+
+3. Change the address in `config.yaml`:
+
+   ```yaml
+   model:
+     provider: custom
+     model: my-model
+     base_url: http://host.docker.internal:8000/v1
+     api_key: "none"
+   ```
+
+4. Recreate the gateway:
+
+   ```sh
+   HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d --force-recreate gateway
+   ```
+
 ### Standalone Docker run (no Compose)
 
 If your inference server runs directly on the host (not in Docker), use `host.docker.internal` on macOS/Windows, or `--network host` on Linux:
@@ -452,7 +525,7 @@ You should see a JSON response listing your served model. If this fails, check:
 
 ### Ollama
 
-Ollama works the same way. If Ollama runs on the host, use `host.docker.internal:11434` (macOS/Windows) or `127.0.0.1:11434` (Linux with `--network host`). If Ollama runs in its own container on the same Docker network:
+Ollama works the same way. If Ollama runs on the host, use `host.docker.internal:11434` (macOS/Windows) or `127.0.0.1:11434` (Linux with `--network host`). For the repository's Compose file, see [A server on the host with Compose](#a-server-on-the-host-with-compose). If Ollama runs in its own container on the same Docker network:
 
 ```yaml
 model:

@@ -77,7 +77,24 @@ def test_compose_limits_what_the_container_can_do() -> None:
     guide = (REPO_ROOT / "website/docs/user-guide/docker.md").read_text(encoding="utf-8")
     shared = "".join(line[2:] for line in hardening.splitlines(keepends=True))
     assert "x-hardening: &hardening\n" + shared in guide
-    assert guide.count("    <<: *hardening\n") == guide.count("    network_mode: host\n") == 2
+    assert guide.count("    <<: *hardening\n") == 2
+    assert guide.count("    network_mode: host\n") == 1
+
+
+def test_guides_match_the_gateway_network_and_profile() -> None:
+    compose = COMPOSE.read_text()
+    guide = (REPO_ROOT / "website/docs/user-guide/docker.md").read_text(encoding="utf-8")
+    teams = (REPO_ROOT / "website/docs/user-guide/messaging/teams.md").read_text(encoding="utf-8")
+
+    for heading in ("## Running the dashboard", "### A server on the host with Compose"):
+        assert f"\n{heading}\n" in guide
+        assert f'"{heading.lstrip("# ")}"' in compose
+    assert '         - "host.docker.internal:host-gateway"\n' in guide
+    assert "\n### Compose no longer uses the host network\n" in guide
+    assert "\n### `HERMES_UID=0` is refused\n" in guide
+    assert "`~/.reformed-agent/.env` unless you set `HERMES_HOME`" in teams
+    assert "~/.hermes/" not in teams
+    assert "docker logs -f reformed-agent" in teams
 
 
 def test_compose_runs_the_gateway_with_the_api_server_off_by_default() -> None:

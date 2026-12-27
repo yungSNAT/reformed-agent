@@ -6,17 +6,22 @@
 #   HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d
 #
 # Set HERMES_UID / HERMES_GID to the host user that owns the selected profile
-# so files created in the container stay writable from the host.
+# so files created in the container stay writable from the host. 0 is refused:
+# for rootless Docker or Podman see "Upgrading" in
+# website/docs/user-guide/docker.md.
 #
 # Security notes:
-#   - The dashboard is a separate command (reformed dashboard) on 127.0.0.1 only.
+#   - The dashboard does not run here. It listens on 127.0.0.1 only, so a browser
+#     on the host cannot open one that runs in this container. Give it its own
+#     container: see "Running the dashboard" in website/docs/user-guide/docker.md.
 #   - The API server is off until platforms.api_server in the mounted config.yaml
 #     turns it on.
 #   - The gateway has its own network, so localhost on the host does not reach
 #     its ports. To open one, listen on 0.0.0.0 in the container and add
 #     `127.0.0.1:<port>:<port>` under `ports` in docker-compose.override.yml,
-#     so that only this computer can use it. Use `network_mode: host` only if
-#     you need it.
+#     so that only this computer can use it.
+#   - 127.0.0.1 in the container is not the host. To use a model server on the
+#     host, see "A server on the host with Compose" in the same guide.
 #   - The container starts as root to set the owner of /data, then runs the
 #     gateway as HERMES_UID. It stops if it cannot leave root. It keeps only the
 #     capabilities that this needs.

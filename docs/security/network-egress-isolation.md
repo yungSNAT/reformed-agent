@@ -39,13 +39,16 @@ Use two Docker networks:
 - `egress`: bridge network with outbound access; attach only services that need
   platform APIs, model APIs, or update endpoints.
 
-The `gateway` service runs the gateway only. The dashboard is a separate
-command, `reformed dashboard`, run when needed; it listens on loopback only and
-needs no service of its own.
+The `gateway` service runs the gateway only. The dashboard listens on loopback
+only, so a browser on the host cannot open one that runs in the gateway
+container. Do not start it there with `docker compose exec`, which also skips
+the entrypoint and runs it as root. Run it in
+[its own container](../../website/docs/user-guide/docker.md#running-the-dashboard)
+when you need it.
 
 ## Upgrading an existing override
 
-Version 0.23 runs the dashboard in `gateway`. With the old Compose files
+The Compose file has no `dashboard` service. With the old Compose files
 still in place, stop the separate dashboard with `docker compose stop dashboard`
 and remove that stopped container with `docker compose rm dashboard`. Keep
 the profile directory and its bind mount. Remove the whole `dashboard` service

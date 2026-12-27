@@ -104,12 +104,14 @@ fn parses_proc_self_euid_and_fails_closed() {
         Ok(0)
     );
     assert_eq!(
-        parse_proc_self_euid("Uid:\t1000\t1001\t1001\t1001\nGid:\t1000\t1000\t1000\t1000\n"),
+        parse_proc_self_euid(
+            "Uid:\t1000\t1001\t1001\t1001\nGid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n"
+        ),
         Ok(1001)
     );
     let (uid, gid) = (
         "Uid:\t1000\t1000\t1000\t1000\n",
-        "Gid:\t1000\t1000\t1000\t1000\n",
+        "Gid:\t1000\t1000\t1000\t1000\nGroups:\t1000 \n",
     );
     assert_eq!(parse_proc_self_euid(&format!("{uid}{gid}")), Ok(1000));
     for bad in [
@@ -145,11 +147,37 @@ fn parses_proc_self_euid_and_fails_closed() {
         std::env::temp_dir().join(format!("hermes-entrypoint-status-{}", std::process::id()));
     std::fs::write(
         &ok_file,
-        "Uid:\t1201\t1201\t1201\t1201\nGid:\t1301\t1301\t1301\t1301\n",
+        "Uid:\t1201\t1201\t1201\t1201\nGid:\t1301\t1301\t1301\t1301\nGroups:\t \n",
     )
     .expect("write fixture");
     assert_eq!(read_euid_from(&ok_file), Ok(1201));
     let _ = std::fs::remove_file(&ok_file);
+}
+
+#[test]
+fn non_root_start_refuses_a_supplementary_root_group() {
+    let status = |uid: u32, groups: &str| {
+        format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{uid}\t{uid}\t{uid}\t{uid}\n{groups}")
+    };
+    for good in ["Groups:\t \n", "Groups:\t1000 \n", "Groups:\t10 1000 \n"] {
+        assert_eq!(
+            parse_proc_self_euid(&status(1000, good)),
+            Ok(1000),
+            "{good:?}"
+        );
+    }
+    for (bad, needle) in [
+        ("Groups:\t0 \n", "supplementary group"),
+        ("Groups:\t0 1000 \n", "supplementary group"),
+        ("Groups:\t1000 0 \n", "supplementary group"),
+        ("Groups:\t1000 root \n", "supplementary group"),
+        ("", "missing Groups: line"),
+    ] {
+        let err = parse_proc_self_euid(&status(1000, bad)).unwrap_err();
+        assert!(err.contains(needle), "{bad:?} -> {err}");
+    }
+    // Root drops its groups through gosu.
+    assert_eq!(parse_proc_self_euid(&status(0, "Groups:\t0 \n")), Ok(0));
 }
 
 #[cfg(unix)]
