@@ -31,7 +31,6 @@ The approval system supports three modes, configured via `approvals.mode` in `~/
 ```yaml
 approvals:
   mode: manual    # manual | smart | off
-  timeout: 60     # seconds to wait for user response (default: 60)
 ```
 
 | Mode | Behavior |
@@ -75,7 +74,6 @@ Some commands are so catastrophic — irreversible filesystem wipes, fork bombs,
 - `--yolo` / `/yolo` toggled on
 - `approvals.mode: off`
 - Cron jobs running in headless `approve` mode
-- User explicitly clicking "allow always"
 
 The blocklist is the floor below `--yolo`. It trips **before** the approval layer even sees the command, and there's no override flag. Patterns currently covered (not exhaustive):
 
@@ -116,14 +114,7 @@ The guard judges paths and commands, not file contents. A cron script given as a
 
 ### Approval Timeout
 
-When a dangerous command prompt appears, the user has a configurable amount of time to respond. If no response is given within the timeout, the command is **denied** by default (fail-closed).
-
-Configure the timeout in `~/.reformed-agent/config.yaml`:
-
-```yaml
-approvals:
-  timeout: 60  # seconds (default: 60)
-```
+A command that needs your approval waits 5 minutes for an answer. After that it is **refused**. No setting changes this time.
 
 ### What Triggers Approval
 

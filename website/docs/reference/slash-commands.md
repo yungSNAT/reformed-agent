@@ -293,7 +293,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 ## Notes
 
 - In chats, commands ignore case. They also accept a bot name at the end, as in `/status@MyBot`.
-- Whilst a turn is running, the command line queues plain messages and accepts `/steer <text>`, but refuses other commands. Press Ctrl+C to stop the turn. The chat stays open. If a slash command such as `/retry` or `/moa` started the turn, Ctrl+C takes effect when the turn ends.
+- Whilst a turn is running, the command line queues plain messages and accepts `/steer <text>`, but refuses other commands. Press Ctrl+C to stop the turn. The chat stays open. Ctrl+C also stops a reply that a slash command such as `/retry` or `/moa` started. Other keys are handled after that command ends.
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.
 - A platform can limit commands to the people on its allowlist with `slash_requires_allowlist`.
