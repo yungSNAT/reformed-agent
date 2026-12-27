@@ -3,13 +3,11 @@
 
 //! The rows of a saved session, and how they become messages again.
 
-use std::collections::HashSet;
-
 use hermes_core::{Message, MessageRole, ToolCall};
 use serde_json::Value;
 
-/// The messages in a saved session's rows. Rows with nothing in them are
-/// skipped.
+/// The messages in a saved session's rows, as providers accept them (see
+/// [`paired_tool_rows`]). Rows with nothing in them are skipped.
 pub fn messages_from_rows(items: &[Value]) -> Vec<Message> {
     let mut messages = Vec::new();
     for item in items {
@@ -57,11 +55,12 @@ pub fn messages_from_rows(items: &[Value]) -> Vec<Message> {
             messages.push(message);
         }
     }
-    messages
+    paired_tool_rows(messages)
 }
 
-/// `messages` without tool results that answer no call and calls that have no
-/// result, both of which providers refuse.
+/// `messages` with each tool result straight after its call. Results that
+/// answer no call and calls that have no result are dropped. Providers refuse
+/// all of these.
 pub(crate) fn paired_tool_rows(messages: Vec<Message>) -> Vec<Message> {
     let mut kept = Vec::with_capacity(messages.len());
     let mut rows = messages.into_iter().peekable();
@@ -69,33 +68,32 @@ pub(crate) fn paired_tool_rows(messages: Vec<Message>) -> Vec<Message> {
         if head.role == MessageRole::Tool {
             continue;
         }
-        // Results follow their call, with notes from the agent amongst them.
-        let mut after = Vec::new();
+        // Older sessions have notes from the agent before the results.
+        let (mut results, mut notes) = (Vec::new(), Vec::new());
         while let Some(row) =
             rows.next_if(|row| matches!(row.role, MessageRole::Tool | MessageRole::System))
         {
-            after.push(row);
+            if row.role == MessageRole::Tool {
+                results.push(row);
+            } else {
+                notes.push(row);
+            }
         }
-        let answered: HashSet<String> = after
-            .iter()
-            .filter(|row| row.role == MessageRole::Tool)
-            .filter_map(|row| row.tool_call_id.clone())
-            .collect();
+        let mut answers = Vec::new();
         let mut calls = head.tool_calls.take().unwrap_or_default();
-        calls.retain(|call| answered.contains(&call.id));
-        let mut waiting: HashSet<String> = calls.iter().map(|call| call.id.clone()).collect();
-        after.retain(|row| {
-            row.role != MessageRole::Tool
-                || row
-                    .tool_call_id
-                    .as_ref()
-                    .is_some_and(|id| waiting.remove(id))
+        calls.retain(|call| {
+            let answer = results
+                .iter()
+                .position(|row| row.tool_call_id.as_ref() == Some(&call.id));
+            answers.extend(answer.map(|at| results.remove(at)));
+            answer.is_some()
         });
         head.tool_calls = (!calls.is_empty()).then_some(calls);
         if head.tool_calls.is_some() || head.content.is_some() {
             kept.push(head);
         }
-        kept.append(&mut after);
+        kept.append(&mut answers);
+        kept.append(&mut notes);
     }
     kept
 }
@@ -106,7 +104,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_call_and_its_result_are_kept_only_together() {
+    fn a_call_and_its_result_are_kept_together() {
         let calls = |ids: &[&str]| {
             let call = |id| json!({"id": id, "name": "terminal", "arguments": "{}"});
             json!(ids.iter().map(call).collect::<Vec<_>>())
@@ -114,17 +112,19 @@ mod tests {
         let rows = [
             json!({"role": "Tool", "content": "before any call", "tool_call_id": "a"}),
             json!({"role": "User", "content": "Hello"}),
-            json!({"role": "Assistant", "content": "", "tool_calls": calls(&["a", "b"])}),
+            json!({"role": "Assistant", "content": "", "tool_calls": calls(&["a", "b", "same", "same"])}),
             json!({"role": "System", "content": "a note"}),
             json!({"role": "Tool", "content": "result a", "tool_call_id": "a"}),
             json!({"role": "Tool", "content": "again", "tool_call_id": "a"}),
             json!({"role": "Tool", "content": "without an id"}),
+            json!({"role": "Tool", "content": "first", "tool_call_id": "same"}),
+            json!({"role": "Tool", "content": "second", "tool_call_id": "same"}),
             json!({"role": "Assistant", "content": "", "tool_calls": calls(&["c"])}),
             json!({"role": "Assistant", "content": "Done", "tool_calls": calls(&["d"])}),
             json!({"role": "Tool", "content": "from an earlier call", "tool_call_id": "c"}),
         ];
 
-        let kept: Vec<_> = paired_tool_rows(messages_from_rows(&rows))
+        let kept: Vec<_> = messages_from_rows(&rows)
             .into_iter()
             .map(|row| {
                 let calls: Vec<_> = row.tool_calls.into_iter().flatten().collect();
@@ -141,9 +141,11 @@ mod tests {
             kept,
             [
                 row(MessageRole::User, "Hello", &[]),
-                row(MessageRole::Assistant, "", &["a"]),
-                row(MessageRole::System, "a note", &[]),
+                row(MessageRole::Assistant, "", &["a", "same", "same"]),
                 row(MessageRole::Tool, "result a", &[]),
+                row(MessageRole::Tool, "first", &[]),
+                row(MessageRole::Tool, "second", &[]),
+                row(MessageRole::System, "a note", &[]),
                 row(MessageRole::Assistant, "Done", &[]),
             ]
         );

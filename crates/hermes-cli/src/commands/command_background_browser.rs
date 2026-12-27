@@ -650,11 +650,6 @@ fn resolve_saved_session_entry<'a>(
     }
 }
 
-/// A saved session's messages, without tool rows that a provider would refuse.
-fn messages_from_snapshot_rows(rows: &[serde_json::Value]) -> Vec<hermes_core::Message> {
-    crate::app::paired_tool_rows(crate::app::messages_from_rows(rows))
-}
-
 fn load_messages_from_snapshot(path: &Path) -> Result<Vec<hermes_core::Message>, AgentError> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| AgentError::Io(format!("Failed to read session: {}", e)))?;
@@ -664,7 +659,7 @@ fn load_messages_from_snapshot(path: &Path) -> Result<Vec<hermes_core::Message>,
         .get("messages")
         .and_then(|m| m.as_array())
         .ok_or_else(|| AgentError::Config("Session file has no messages array.".to_string()))?;
-    Ok(messages_from_snapshot_rows(messages))
+    Ok(crate::app::messages_from_rows(messages))
 }
 
 fn message_signature(message: &hermes_core::Message) -> String {
@@ -674,11 +669,13 @@ fn message_signature(message: &hermes_core::Message) -> String {
         hermes_core::MessageRole::Assistant => "assistant",
         hermes_core::MessageRole::Tool => "tool",
     };
-    format!(
-        "{}|{}",
-        role,
-        message.content.as_deref().unwrap_or_default()
-    )
+    // Most calls have no words, and results repeat, so their IDs count too.
+    let calls = message.tool_calls.iter().flatten().map(|call| &call.id);
+    [role, message.content.as_deref().unwrap_or_default()]
+        .into_iter()
+        .chain(message.tool_call_id.iter().chain(calls).map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 fn summarize_branch_diff(
@@ -749,7 +746,7 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages = messages_from_snapshot_rows(messages);
+    app.messages = crate::app::messages_from_rows(messages);
     app.ui_messages.clear();
 
     let session_info = data.get("session_info");

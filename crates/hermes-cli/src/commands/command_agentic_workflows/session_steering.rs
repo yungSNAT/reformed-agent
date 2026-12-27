@@ -909,17 +909,17 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
 
             let source_messages = load_messages_from_snapshot(&source_entry.1)?;
             let mut seen: HashSet<String> = merged_messages.iter().map(message_signature).collect();
-            let mut appended = 0usize;
+            let before = merged_messages.len();
             for msg in source_messages {
                 let sig = message_signature(&msg);
                 if seen.insert(sig) {
                     merged_messages.push(msg);
-                    appended += 1;
                 }
             }
             // A row skipped as a duplicate can leave a tool call or result alone.
             let merged_messages = crate::app::paired_tool_rows(merged_messages);
             let merged_total = merged_messages.len();
+            let appended = merged_total.saturating_sub(before);
             app.messages = merged_messages;
             app.ui_messages
                 .retain(|msg| msg.insert_at <= app.messages.len());
