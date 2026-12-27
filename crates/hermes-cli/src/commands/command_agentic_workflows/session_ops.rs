@@ -866,12 +866,12 @@ fn handle_copy_command_with(
     app: &mut App,
     copy: impl FnOnce(&str) -> Result<crate::terminal_clipboard::Copied, String>,
 ) -> Result<CommandResult, AgentError> {
-    let maybe_text = app.transcript_messages().into_iter().rev().find_map(|msg| {
+    // The conversation only: the transcript also holds what commands printed.
+    let maybe_text = app.messages.iter().rev().find_map(|msg| {
         if msg.role != hermes_core::MessageRole::Assistant {
             return None;
         }
-        let content = msg.content.unwrap_or_default();
-        let trimmed = content.trim();
+        let trimmed = msg.content.as_deref().unwrap_or_default().trim();
         if trimmed.is_empty() {
             None
         } else {

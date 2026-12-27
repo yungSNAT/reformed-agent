@@ -59,6 +59,23 @@ fn picker_text_sets_both_palette_colours_on_dark_and_light_skins() {
 }
 
 #[test]
+fn rows_start_below_the_header_and_only_the_current_one_is_marked() {
+    let _lock = crate::test_env_lock::lock();
+    crossterm::style::force_color_output(true);
+    let mut output = Vec::new();
+    let label = |i: usize| format!("item {i}");
+    render_rows(&mut output, &skin_colors(), 4..7, 5, 80, label).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let rows: Vec<_> = output
+        .split("\x1b[")
+        .filter(|part| part.contains('H'))
+        .collect();
+    assert_eq!(rows, ["4;1H   item 4", "5;1H", "6;1H   item 6"]);
+    assert_eq!(output.matches('❯').count(), 1);
+    assert!(output.contains("\x1b[1m ❯ item 5\x1b["), "{output:?}");
+}
+
+#[test]
 fn a_key_release_is_not_a_key_press() {
     let key = |kind| {
         Event::Key(KeyEvent::new_with_kind(

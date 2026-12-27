@@ -215,7 +215,8 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::User, "user-only text");
 
     // Keep this fixture on the path that skips accessing the real clipboard.
-    assert!(app.transcript_messages().iter().all(|message| {
+    app.push_ui_assistant("printed by a command");
+    assert!(app.messages.iter().all(|message| {
         message.role != hermes_core::MessageRole::Assistant
             || message
                 .content
@@ -229,6 +230,7 @@ async fn copy_and_paste_report_clipboard_outcomes() {
     add_message(&mut app, hermes_core::MessageRole::Assistant, " λ🦀 ");
     add_message(&mut app, hermes_core::MessageRole::Assistant, "\n");
     add_message(&mut app, hermes_core::MessageRole::User, "follow-up");
+    app.push_ui_assistant("printed by a later command");
     handled(handle_copy_command_with(&mut app, |text| {
         assert_eq!(text, "λ🦀");
         Ok(crate::terminal_clipboard::Copied::Clipboard)

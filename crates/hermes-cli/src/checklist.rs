@@ -220,6 +220,29 @@ fn render_current_row(out: &mut impl Write, colors: &RatatuiColors, text: &str) 
     write_styled(out, style.add_modifier(Modifier::BOLD), text)
 }
 
+/// Draws the `shown` items below the header and marks the one at `cursor_pos`.
+fn render_rows(
+    out: &mut impl Write,
+    colors: &RatatuiColors,
+    shown: std::ops::Range<usize>,
+    cursor_pos: usize,
+    max_x: usize,
+    label: impl Fn(usize) -> String,
+) -> io::Result<()> {
+    for (row, i) in shown.enumerate() {
+        let current = i == cursor_pos;
+        let arrow = if current { "❯" } else { " " };
+        let text = truncate_for_terminal(&format!(" {arrow} {}", label(i)), max_x);
+        execute!(out, cursor::MoveTo(0, (row + 3) as u16))?;
+        if current {
+            render_current_row(out, colors, &text)?;
+        } else {
+            write!(out, "{text}")?;
+        }
+    }
+    Ok(())
+}
+
 fn render_header_line(
     stdout: &mut impl Write,
     colors: &RatatuiColors,
@@ -363,23 +386,12 @@ fn curses_checklist_inner(
         render_note(&mut stdout, &colors, &hint)?;
 
         // Items
-        for (draw_i, i) in
-            (scroll_offset..items.len().min(scroll_offset + visible_rows)).enumerate()
-        {
-            let y = draw_i + 3;
+        let shown = scroll_offset..items.len().min(scroll_offset + visible_rows);
+        let label = |i: usize| {
             let check = if chosen.contains(&i) { "✓" } else { " " };
-            let arrow = if i == cursor_pos { "❯" } else { " " };
-            let label = sanitize_display_text(&items[i]);
-            let line = format!(" {} [{}] {}", arrow, check, label);
-            let truncated = truncate_for_terminal(&line, max_x);
-
-            execute!(stdout, cursor::MoveTo(0, y as u16))?;
-            if i == cursor_pos {
-                render_current_row(&mut stdout, &colors, &truncated)?;
-            } else {
-                write!(stdout, "{}", truncated)?;
-            }
-        }
+            format!("[{check}] {}", sanitize_display_text(&items[i]))
+        };
+        render_rows(&mut stdout, &colors, shown, cursor_pos, max_x, label)?;
 
         // Status bar
         let page_hint = truncate_for_terminal(
@@ -520,22 +532,9 @@ fn curses_select_inner(
         execute!(stdout, cursor::MoveTo(0, 1))?;
         render_select_hint(&mut stdout, &colors, items.len())?;
 
-        for (draw_i, i) in
-            (scroll_offset..items.len().min(scroll_offset + visible_rows)).enumerate()
-        {
-            let y = draw_i + 3;
-            let bullet = if i == cursor_pos { "❯" } else { " " };
-            let label = sanitize_display_text(&items[i]);
-            let line = format!(" {} {}", bullet, label);
-            let truncated = truncate_for_terminal(&line, max_x);
-
-            execute!(stdout, cursor::MoveTo(0, y as u16))?;
-            if i == cursor_pos {
-                render_current_row(&mut stdout, &colors, &truncated)?;
-            } else {
-                write!(stdout, "{}", truncated)?;
-            }
-        }
+        let shown = scroll_offset..items.len().min(scroll_offset + visible_rows);
+        let label = |i: usize| sanitize_display_text(&items[i]);
+        render_rows(&mut stdout, &colors, shown, cursor_pos, max_x, label)?;
 
         let footer = truncate_for_terminal(
             &format!(
