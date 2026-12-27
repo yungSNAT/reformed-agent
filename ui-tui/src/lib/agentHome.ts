@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-import { homedir, tmpdir } from 'node:os'
+import { lstatSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
-// In order of precedence, as in `hermes_home` (crates/hermes-config/src/paths.rs).
+// The variables in order of precedence, and what makes a home hold data. Both are as in
+// `select_home_at_start` (crates/hermes-config/src/paths.rs).
 const HOME_VARS = ['HERMES_HOME', 'REFORMED_AGENT_HOME', 'HERMES_AGENT_ULTRA_HOME']
+const DATA_MARKERS = ['config.yaml', 'cli-config.yaml', 'gateway.json', 'state.db', 'auth.json', '.env', 'profiles']
+
+const holdsData = (home: string) =>
+  DATA_MARKERS.some(marker => {
+    try {
+      return Boolean(lstatSync(join(home, marker), { throwIfNoEntry: false }))
+    } catch {
+      return true // It is there, but this user may not look at it.
+    }
+  })
 
 /**
  * The folder the engine keeps this user's data in. A shell can pass `~` and
- * `$VAR` through unexpanded, so both are expanded here, as the engine does.
+ * `$VAR` through unexpanded, so both are expanded here, as the engine does. An
+ * earlier home that holds data is kept until the new one does.
  */
 export function agentHome(env: NodeJS.ProcessEnv = process.env): string {
-  const user = env.HOME || env.USERPROFILE || homedir() || tmpdir()
+  const user = env.HOME || env.USERPROFILE || '.'
 
   for (const name of HOME_VARS) {
     const path = (env[name] ?? '')
@@ -28,5 +40,8 @@ export function agentHome(env: NodeJS.ProcessEnv = process.env): string {
     }
   }
 
-  return join(user, '.reformed-agent')
+  const own = join(user, '.reformed-agent')
+  const earlier = join(user, '.hermes-agent-ultra')
+
+  return !holdsData(own) && holdsData(earlier) ? earlier : own
 }

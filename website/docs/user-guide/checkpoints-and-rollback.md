@@ -24,6 +24,8 @@ git restore --staged --worktree .             # put back every tracked file unde
 - Git does not track new files until you add them. `git clean -n` lists the ones it would delete, and `git clean -f` deletes them for good.
 - Files outside the repository, and files Git ignores, are not covered. Back them up yourself.
 
+The commands in the next 2 sections are for the terminal chat that `reformed` opens. [Other interfaces](#other-interfaces) have fewer.
+
 ## Undo turns
 
 | Command | What it does |
@@ -31,8 +33,6 @@ git restore --staged --worktree .             # put back every tracked file unde
 | `/undo [N]` | Removes your last N turns (default 1) and puts the prompt back in the composer. |
 | `/rollback undo [N]` | Removes the last N turns. |
 | `/retry` | Sends your last message again and drops what followed it. |
-
-In chat apps, `/rollback [steps]` removes the last messages from the conversation (default 2).
 
 ## Save and reload a conversation
 
@@ -46,6 +46,11 @@ In chat apps, `/rollback [steps]` removes the last messages from the conversatio
 `/rollback latest` and `/rollback load` keep the current session ID, so the next save overwrites the conversation you were in. Run `/save <name>` first to keep it.
 
 The [slash command reference](../reference/slash-commands.md) lists every command.
+
+## Other interfaces
+
+- **The Node.js interface in `ui-tui`:** `/undo` removes the last exchange. `/rollback` does not work there.
+- **Chat apps:** `/undo` removes the last exchange and `/retry` sends your last message again. `/rollback [steps]` removes the last messages from the conversation (default 2).
 
 ## Settings from another agent
 
