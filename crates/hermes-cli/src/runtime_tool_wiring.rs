@@ -825,8 +825,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stdio_clarify_backend_uses_auto_answer_in_non_interactive_mode() {
+        if !crate::isolated_test_profile::enter(
+            "runtime_tool_wiring::tests::stdio_clarify_backend_uses_auto_answer_in_non_interactive_mode",
+        ) {
+            return;
+        }
         std::env::set_var("HERMES_CLARIFY_AUTO_ANSWER", "from-env");
         let backend = StdioClarifyBackend::new();
         let out = backend
@@ -841,6 +846,9 @@ mod tests {
         let question = serde_json::json!({"question": "Pick", "choices": ["yes"]});
         wire_stdio_clarify_backend(&registry);
         let stdio = registry.dispatch_async("clarify", question.clone()).await;
+        let tools = crate::app::bridge_tool_registry(&registry);
+        let clarify = tools.get("clarify").expect("stdio offers clarify");
+        assert_eq!((clarify.handler)(question.clone()).expect("ask"), stdio);
         let stdio: serde_json::Value = serde_json::from_str(&stdio).expect("stdio clarify json");
         assert_eq!(stdio["source"], "non_interactive_fallback");
         assert_eq!(stdio["answer"], "yes");
