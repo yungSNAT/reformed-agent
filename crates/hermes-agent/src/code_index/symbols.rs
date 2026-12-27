@@ -103,17 +103,7 @@ fn compile_patterns(specs: &[(&'static str, &'static str)]) -> PatternTable {
         .collect()
 }
 
-pub(super) fn is_indexable_source_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            EXT_LANGUAGES
-                .iter()
-                .any(|(known, _)| ext.eq_ignore_ascii_case(known))
-        })
-}
-
-pub(super) fn language_for_ext(path: &Path) -> &'static str {
+fn source_language(path: &Path) -> Option<&'static str> {
     path.extension()
         .and_then(|e| e.to_str())
         .and_then(|ext| {
@@ -121,7 +111,15 @@ pub(super) fn language_for_ext(path: &Path) -> &'static str {
                 .iter()
                 .find(|(known, _)| ext.eq_ignore_ascii_case(known))
         })
-        .map_or("text", |(_, lang)| *lang)
+        .map(|(_, lang)| *lang)
+}
+
+pub(super) fn is_indexable_source_path(path: &Path) -> bool {
+    source_language(path).is_some()
+}
+
+pub(super) fn language_for_ext(path: &Path) -> &'static str {
+    source_language(path).unwrap_or("text")
 }
 
 pub(super) fn symbol_emoji(kind: &str) -> &'static str {
@@ -141,20 +139,11 @@ pub(super) fn extract_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
     };
     let mut out = Vec::new();
     for (idx, line) in content.lines().enumerate() {
-        extract_with_patterns(line, idx + 1, patterns, &mut out);
+        for (kind, re) in patterns {
+            capture_symbol(line, idx + 1, kind, re, &mut out);
+        }
     }
     out
-}
-
-fn extract_with_patterns(
-    line: &str,
-    line_no: usize,
-    patterns: &[(&'static str, Regex)],
-    out: &mut Vec<SymbolInfo>,
-) {
-    for (kind, re) in patterns {
-        capture_symbol(line, line_no, kind, re, out);
-    }
 }
 
 fn capture_symbol(line: &str, line_no: usize, kind: &str, re: &Regex, out: &mut Vec<SymbolInfo>) {

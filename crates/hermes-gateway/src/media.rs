@@ -592,15 +592,16 @@ impl MediaCache {
             })
             .unwrap_or_else(|| "application/octet-stream".to_string());
 
-        let kind = if mime.starts_with("image/") {
+        // The folders that media delivery trusts, so the agent can send a file back.
+        let (kind, folder) = if mime.starts_with("image/") {
             if !looks_like_image(data, &mime) {
                 return Ok(None);
             }
-            "image"
+            ("image", "images")
         } else if mime.starts_with("audio/") {
-            "audio"
+            ("audio", "audio")
         } else if mime.starts_with("video/") {
-            "video"
+            ("video", "videos")
         } else if document_mime_supported(&mime)
             || ext
                 .as_deref()
@@ -608,12 +609,14 @@ impl MediaCache {
                 .map(document_mime_supported)
                 .unwrap_or(false)
         {
-            "document"
+            ("document", "documents")
         } else {
             return Ok(None);
         };
 
-        let path = self.write_bytes_to_cache(kind, data, &display_name).await?;
+        let path = self
+            .write_bytes_to_cache(folder, data, &display_name)
+            .await?;
         Ok(Some(CachedMedia {
             kind: kind.to_string(),
             media_type: mime,
@@ -630,7 +633,11 @@ impl MediaCache {
     ) -> Result<PathBuf, GatewayError> {
         self.validate_max_file_size(data.len() as u64, "inbound media payload")?;
         if self.max_size > 0 {
-            let current_size = self.calculate_cache_size().await.unwrap_or(0);
+            let mut current_size = self.calculate_cache_size().await.unwrap_or(0);
+            if current_size.saturating_add(data.len() as u64) > self.max_size {
+                let _ = self.cleanup_expired(self.ttl_seconds).await;
+                current_size = self.calculate_cache_size().await.unwrap_or(0);
+            }
             if current_size.saturating_add(data.len() as u64) > self.max_size {
                 return Err(GatewayError::ConnectionFailed(format!(
                     "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
@@ -998,11 +1005,18 @@ fn document_mime_supported(mime: &str) -> bool {
 }
 
 fn looks_like_image(data: &[u8], mime: &str) -> bool {
-    match mime {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
         "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
         "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
         "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"),
+        other if other.starts_with("image/svg") => false,
         _ => !data.is_empty(),
     }
 }
@@ -1131,6 +1145,55 @@ mod tests {
             .await
             .unwrap();
         assert!(invalid.is_none());
+        assert!(looks_like_image(b"nonempty", "image/x-custom"));
+    }
+
+    #[tokio::test]
+    async fn cache_media_bytes_evicts_expired_entries_before_failing_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(&MediaCacheConfig {
+            cache_dir: dir.path().to_string_lossy().to_string(),
+            max_size: 8,
+            ttl_seconds: 1,
+            max_file_size: 8,
+        })
+        .unwrap();
+        let sub = dir.path().join("documents");
+        std::fs::create_dir_all(&sub).unwrap();
+        let stale = sub.join("old.pdf");
+        std::fs::write(&stale, b"1234").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+
+        // Exact capacity fit keeps existing files untouched.
+        let first = cache
+            .cache_document_from_bytes(b"5678", Some("a.pdf"))
+            .await
+            .unwrap();
+        assert!(first.path.exists());
+        assert!(stale.exists());
+
+        // Exceeding capacity evicts the expired file and succeeds.
+        let second = cache
+            .cache_document_from_bytes(b"9012", Some("b.pdf"))
+            .await
+            .unwrap();
+        assert!(second.path.exists());
+        assert!(!stale.exists());
+
+        // Once only fresh entries remain at capacity, further writes are rejected.
+        let err = cache
+            .cache_document_from_bytes(b"3456", Some("c.pdf"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Cache size limit exceeded"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

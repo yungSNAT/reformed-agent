@@ -431,7 +431,7 @@ fn handle_log_command(app: &mut App) -> Result<CommandResult, AgentError> {
             path.file_name().unwrap_or_default().to_string_lossy()
         );
     }
-    out.push_str("Use `hermes logs` for full tail output.");
+    out.push_str("Use `reformed logs` for full tail output.");
     emit_command_output(app, out.trim_end());
     Ok(CommandResult::Handled)
 }
@@ -449,7 +449,7 @@ fn handle_debug_dump_command(app: &mut App, _args: &[&str]) -> Result<CommandRes
         .filter(|entry| entry.path().is_file())
         .count();
     let out = format!(
-        "Debug snapshot written.\n  session_id: {}\n  model: {}\n  messages: {}\n  snapshot: {}\n  logs_dir: {} ({} files)\nTip: run `hermes debug share --local` for a support bundle.",
+        "Debug snapshot written.\n  session_id: {}\n  model: {}\n  messages: {}\n  snapshot: {}\n  logs_dir: {} ({} files)\nTip: run `reformed debug share --local` for a support bundle.",
         app.session_id,
         app.current_model,
         app.messages.len(),
@@ -763,7 +763,7 @@ fn handle_approve_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         if pending.is_empty() {
             emit_command_output(
                 app,
-                "No pending devices to approve. Use `hermes pairing list` for full inventory.",
+                "No pending devices to approve. Use `reformed pairing list` for full inventory.",
             );
             return Ok(CommandResult::Handled);
         }
@@ -803,7 +803,7 @@ fn handle_approve_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         Err(err) => emit_command_output(
             app,
             format!(
-                "Approve failed: {}. Use `/approve list` or `hermes pairing list`.",
+                "Approve failed: {}. Use `/approve list` or `reformed pairing list`.",
                 err
             ),
         ),
@@ -850,7 +850,7 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
         Err(err) => emit_command_output(
             app,
             format!(
-                "Deny failed: {}. Use `/deny list` or `hermes pairing list`.",
+                "Deny failed: {}. Use `/deny list` or `reformed pairing list`.",
                 err
             ),
         ),
@@ -859,19 +859,19 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
 }
 
 fn handle_copy_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    handle_copy_command_with(app, |text| arboard::Clipboard::new()?.set_text(text))
+    handle_copy_command_with(app, crate::terminal_clipboard::copy)
 }
 
 fn handle_copy_command_with(
     app: &mut App,
-    copy: impl FnOnce(String) -> Result<(), arboard::Error>,
+    copy: impl FnOnce(&str) -> Result<crate::terminal_clipboard::Copied, String>,
 ) -> Result<CommandResult, AgentError> {
-    let maybe_text = app.transcript_messages().into_iter().rev().find_map(|msg| {
+    // The conversation only: the transcript also holds what commands printed.
+    let maybe_text = app.messages.iter().rev().find_map(|msg| {
         if msg.role != hermes_core::MessageRole::Assistant {
             return None;
         }
-        let content = msg.content.unwrap_or_default();
-        let trimmed = content.trim();
+        let trimmed = msg.content.as_deref().unwrap_or_default().trim();
         if trimmed.is_empty() {
             None
         } else {
@@ -886,20 +886,8 @@ fn handle_copy_command_with(
         return Ok(CommandResult::Handled);
     };
 
-    let char_count = text.chars().count();
-    match copy(text) {
-        Ok(()) => emit_command_output(
-            app,
-            format!("Copied latest assistant message ({char_count} chars)."),
-        ),
-        Err(err) => emit_command_output(
-            app,
-            format!(
-                "Clipboard unavailable ({}). Copy directly from transcript as fallback.",
-                err
-            ),
-        ),
-    }
+    let report = crate::terminal_clipboard::report(copy(&text), text.chars().count());
+    emit_command_output(app, report);
     Ok(CommandResult::Handled)
 }
 

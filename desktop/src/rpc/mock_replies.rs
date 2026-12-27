@@ -35,7 +35,7 @@ pub(super) async fn handle_rpc_call(
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
-        "session.interrupt" => reply_interrupt(ws, id, params).await,
+        "session.interrupt" => reply_interrupt(ws, state, id, params).await,
         "model.options" => reply_model_options(ws, id).await,
         "session.defaults.get" | "session.defaults.update" => {
             reply_session_defaults(ws, state, id, method, params).await;
@@ -297,7 +297,7 @@ async fn reply_prompt_submit(
     let adm = format!("adm-{id}");
     let reply_text = format!("Echo: **{text}**");
     record_mock_turn(state, &sid, &text, &reply_text).await;
-    emit_submit_turn(ws, state.behavior, id, &sid, &adm, &text, &reply_text).await;
+    emit_submit_turn(ws, state, id, &sid, &adm, &text, &reply_text).await;
 }
 
 fn submit_error_reply(
@@ -332,14 +332,14 @@ async fn record_mock_turn(state: &ServerState, sid: &str, text: &str, reply_text
 
 async fn emit_submit_turn(
     ws: &mut WebSocketStream<TcpStream>,
-    behavior: MockBehavior,
+    state: &ServerState,
     id: u64,
     sid: &str,
     adm: &str,
     text: &str,
     reply_text: &str,
 ) {
-    if behavior == MockBehavior::SharedToken {
+    if state.behavior == MockBehavior::SharedToken {
         let receipt = json!({
             "jsonrpc": "2.0", "id": id,
             "result": { "status": "streaming" }
@@ -355,9 +355,15 @@ async fn emit_submit_turn(
         "result": { "admission_id": adm, "status": "started", "outcome": null, "sequence": id }
     });
     let _ = ws.send(Message::text(receipt.to_string())).await;
-    for frame in stream_turn_frames(sid, adm, text, reply_text) {
+    let [started @ .., completed] = stream_turn_frames(sid, adm, text, reply_text);
+    for frame in started {
         let _ = ws.send(Message::text(frame.to_string())).await;
     }
+    if text == "__hold__" {
+        *state.held_turn.lock().expect("held turn should lock") = Some(completed);
+        return;
+    }
+    let _ = ws.send(Message::text(completed.to_string())).await;
 }
 
 fn shared_turn_frames(sid: &str, turn_id: &str, text: &str, reply_text: &str) -> [Value; 4] {
@@ -429,7 +435,12 @@ fn stream_turn_frames(sid: &str, adm: &str, text: &str, reply_text: &str) -> [Va
     ]
 }
 
-async fn reply_interrupt(ws: &mut WebSocketStream<TcpStream>, id: u64, params: &Value) {
+async fn reply_interrupt(
+    ws: &mut WebSocketStream<TcpStream>,
+    state: &ServerState,
+    id: u64,
+    params: &Value,
+) {
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     if sid == "fail-cancel" {
         let err = json!({
@@ -441,6 +452,16 @@ async fn reply_interrupt(ws: &mut WebSocketStream<TcpStream>, id: u64, params: &
     }
     let ok = json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}});
     let _ = ws.send(Message::text(ok.to_string())).await;
+    let held = state
+        .held_turn
+        .lock()
+        .expect("held turn should lock")
+        .take();
+    if let Some(mut turn) = held {
+        turn["params"]["payload"]["status"] = json!("interrupted");
+        let _ = ws.send(Message::text(turn.to_string())).await;
+        return;
+    }
     let interrupted = json!({
         "jsonrpc": "2.0",
         "method": "event",

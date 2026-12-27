@@ -6,7 +6,7 @@ reviews:
   sequence_diagrams: false
   poem: false
   auto_review:
-    enabled: true
+    enabled: false
     drafts: false
     auto_incremental_review: false
     ignore_usernames:

@@ -1753,7 +1753,6 @@ dependencies = [
 name = "hermes-config"
 version = "0.25.3"
 dependencies = [
- "directories",
  "dirs",
  "flate2",
  "hermes-core",
@@ -1776,7 +1775,6 @@ name = "hermes-core"
 version = "0.25.3"
 dependencies = [
  "async-trait",
- "bytes",
  "futures",
  "indexmap",
  "jiff",
@@ -1911,9 +1909,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
- "tracing",
  "uuid",
- "yaml_serde",
 ]
 
 [[package]]
