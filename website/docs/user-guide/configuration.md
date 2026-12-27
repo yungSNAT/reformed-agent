@@ -1679,13 +1679,7 @@ Setting `approvals.mode: off` disables all safety checks for terminal commands. 
 
 ## Checkpoints
 
-Automatic filesystem snapshots before destructive file operations. See the [Checkpoints & Rollback](/user-guide/checkpoints-and-rollback) for details.
-
-```yaml
-checkpoints:
-  enabled: false                 # Enable automatic checkpoints (also: hermes chat --checkpoints). Default: false (opt-in).
-  max_snapshots: 20              # Max checkpoints to keep per directory (default: 20)
-```
+There are no checkpoint settings: your files are not saved before the agent changes them, and a `checkpoints` section has no effect. See [Undo and rollback](/user-guide/checkpoints-and-rollback).
 
 
 ## Delegation

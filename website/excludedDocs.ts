@@ -79,7 +79,6 @@ export const deferred = [
   'reference/profile-commands',
   'reference/tools-reference',
   'reference/toolsets-reference',
-  'user-guide/checkpoints-and-rollback',
   'user-guide/cli',
   'user-guide/configuration',
   'user-guide/configuring-models',
