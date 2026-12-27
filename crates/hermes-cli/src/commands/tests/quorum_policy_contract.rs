@@ -166,8 +166,11 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
             .map(|note| format!("- {note}"))
             .collect::<Vec<_>>()
     );
-    handle_swarm_command(&mut app, &["artifact"]).await.unwrap();
-    assert!(latest_ui_assistant_text(&app).contains("No swarm/quorum artifact exists"));
+    let empty = "No swarm/quorum artifact exists in this scope.";
+    for args in [&["artifact"][..], &["artifact", "global"]] {
+        handle_swarm_command(&mut app, args).await.unwrap();
+        assert_eq!(latest_ui_assistant_text(&app), empty);
+    }
 
     let output = app.state_root.join("quorum");
     std::fs::create_dir_all(&output).unwrap();
@@ -199,7 +202,7 @@ async fn quorum_artifact_status_prefers_the_latest_from_the_current_session() {
     handle_swarm_command(&mut app, &["artifact"])
         .await
         .expect("session scope");
-    assert!(!latest_ui_assistant_text(&app).contains(&other.display().to_string()));
+    assert_eq!(latest_ui_assistant_text(&app), empty);
     handle_swarm_command(&mut app, &["artifact", "global"])
         .await
         .expect("global scope");
