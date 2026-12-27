@@ -391,9 +391,7 @@ fn workspace_git_with(
         };
         let last = key.iter().rposition(|byte| *byte == b'.').unwrap_or(first);
         match (&key[..first], &key[last + 1..]) {
-            (b"filter", b"clean" | b"smudge" | b"process" | b"required") | (b"hook", _)
-                if first != last =>
-            {
+            (b"filter", b"clean" | b"smudge" | b"process" | b"required") | (b"hook", _) => {
                 if filter_keys == 256 {
                     return None;
                 }
