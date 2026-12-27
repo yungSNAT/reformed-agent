@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn skill_directories<'a>(
     tree: &'a [GitHubTreeEntry],
     path_prefix: &'a str,

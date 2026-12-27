@@ -1,18 +1,19 @@
 ---
-title: "Opencode — Delegate coding to OpenCode CLI (features, PR review)"
-sidebar_label: "Opencode"
+title: "OpenCode — Delegate coding to OpenCode CLI (features, PR review)"
+sidebar_label: "OpenCode"
 description: "Delegate coding to OpenCode CLI (features, PR review)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Opencode
+# OpenCode
 
 Delegate coding to OpenCode CLI (features, PR review).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/autonomous-ai-agents/opencode` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# OpenCode CLI
+## OpenCode CLI
 
 Use [OpenCode](https://opencode.ai) as an autonomous coding worker orchestrated by Hermes terminal/process tools. OpenCode is a provider-agnostic, open-source AI coding agent with a TUI and CLI.
 

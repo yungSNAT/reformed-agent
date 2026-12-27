@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared behaviour contract for platform adapters, compiled for tests only.
 //!
 //! Each adapter supplies a [`Subject`] that builds the adapter against a fake

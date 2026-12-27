@@ -1,18 +1,19 @@
 ---
-title: "Github Auth — GitHub auth setup: HTTPS tokens, SSH keys, gh CLI login"
-sidebar_label: "Github Auth"
+title: "GitHub Auth — GitHub auth setup: HTTPS tokens, SSH keys, gh CLI login"
+sidebar_label: "GitHub Auth"
 description: "GitHub auth setup: HTTPS tokens, SSH keys, gh CLI login"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Github Auth
+# GitHub Auth
 
 GitHub auth setup: HTTPS tokens, SSH keys, gh CLI login.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-auth` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# GitHub Authentication Setup
+## GitHub Authentication Setup
 
 This skill sets up authentication so the agent can work with GitHub repositories, PRs, issues, and CI. It covers two paths:
 

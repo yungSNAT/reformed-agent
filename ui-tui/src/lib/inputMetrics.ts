@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { stringWidth } from '@hermes/ink'
 
 import type { Role } from '../types.js'

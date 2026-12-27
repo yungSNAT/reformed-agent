@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-platform integration tests for `skills audit` and `skills quality`
 //! hoisted regex compilation, bounded reads, UTF-8 handling, links and what the
 //! audit reports when it cannot read a file.
@@ -537,7 +540,9 @@ fn skills_quality_scores_unread_docs_as_fallback_and_reads_linked_skill_folders(
         "linked-md",
     ] {
         assert!(
-            out.contains(&format!("\n- {skill}: run `hermes skills update --apply`")),
+            out.contains(&format!(
+                "\n- {skill}: run `reformed skills update --apply`"
+            )),
             "'{skill}' must be in the fallback recommendations:\n{out}"
         );
     }

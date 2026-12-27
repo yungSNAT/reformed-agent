@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1788,7 +1791,6 @@ mod tests {
             Arc::new(ToolRegistry::new()),
             terminal,
             make_gateway(),
-            ClarifyDispatcher::new(),
         );
 
         for streaming in [false, true] {

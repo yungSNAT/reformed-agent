@@ -2,6 +2,7 @@
 title: "Darwinian Evolver — Evolve prompts/regex/SQL/code with Imbue's evolution loop"
 sidebar_label: "Darwinian Evolver"
 description: "Evolve prompts/regex/SQL/code with Imbue's evolution loop"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Evolve prompts/regex/SQL/code with Imbue's evolution loop.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/darwinian-evolver` |
 | Path | `optional-skills/research/darwinian-evolver` |

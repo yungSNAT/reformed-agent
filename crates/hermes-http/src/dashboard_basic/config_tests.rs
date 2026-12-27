@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use tempfile::TempDir;

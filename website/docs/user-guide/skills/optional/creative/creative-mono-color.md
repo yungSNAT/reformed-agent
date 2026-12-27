@@ -2,6 +2,7 @@
 title: "Mono Color — Generate one- or two-ink editorial print poster images"
 sidebar_label: "Mono Color"
 description: "Generate one- or two-ink editorial print poster images"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Generate one- or two-ink editorial print poster images.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/mono-color` |
 | Path | `optional-skills/creative/mono-color` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Mono-Color Editorial Print Skill
+## Mono-Color Editorial Print Skill
 
 Turn any user theme, sentence, or reference photo into an original printed editorial artifact with one stable visual language: adaptive neutral substrate + one or two inks + mechanically reproduced image + typographic tension + concise human voice.
 

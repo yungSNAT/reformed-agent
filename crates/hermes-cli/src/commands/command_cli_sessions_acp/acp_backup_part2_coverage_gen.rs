@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn restore_creates_directories_skips_links_and_counts_external_files() {
     let sandbox = tempfile::tempdir().unwrap();
@@ -193,7 +196,7 @@ async fn isolated_acp_actions() {
     assert!(
         matches!(error, hermes_core::AgentError::Config(ref message)
             if message.contains("node dependency command `node`")
-                && message.contains("hermes acp setup-browser --yes")),
+                && message.contains("reformed acp setup-browser --yes")),
         "{error}"
     );
 

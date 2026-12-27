@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::path::{Component, Path};
 
 /// Credential file names, matched case-insensitively wherever they sit (upstream's managed-file

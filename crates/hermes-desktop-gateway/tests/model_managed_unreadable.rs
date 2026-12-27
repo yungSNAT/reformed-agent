@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `model.save_key` and `model.disconnect` when the administrator's managed `.env` or
 //! `config.yaml` exists but start-up cannot read or apply it: what it sets is unknown, or back
 //! once it is repaired, so a change is refused. Its own test binary: it sets `HERMES_MANAGED_DIR`

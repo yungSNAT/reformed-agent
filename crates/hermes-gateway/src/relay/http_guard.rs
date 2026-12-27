@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! HTTP URL hygiene, loopback client pinning, and bounded response-body readers
 //! shared by the relay connector and gateway platform adapters.
 

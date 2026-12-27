@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Symlink-safe, bounded static security scanner for plugin directories.
 //!
 //! Threat model: assumes a stable checkout under trusted parent directories.

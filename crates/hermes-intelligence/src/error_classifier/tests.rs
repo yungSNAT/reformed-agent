@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for `error_classifier`, byte-cap routing, and response-size masking.
 
 use hermes_core::AgentError;

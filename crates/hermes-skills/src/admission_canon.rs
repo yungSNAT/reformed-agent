@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict idempotent canonicalisation, hex key/signature decoding and duplicate-key JSON validation.
 
 use std::collections::HashSet;

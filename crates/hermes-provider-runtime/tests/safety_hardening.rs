@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Regression tests for Local-First Safety Baseline hardening (B1, B2, B5, S2-S5, S10).
 
 use std::env::VarError;

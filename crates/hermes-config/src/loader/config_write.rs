@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Replace the whole document with `GatewayConfig`, omitting `home_dir`.
 /// For read-modify-write operations use [`UserConfigEdit`] to preserve unknown
 /// fields and detect another writer between reading and saving.
@@ -94,9 +97,13 @@ pub fn set_user_config_value(
         }
         // A profile that does not validate yet has no routes to compare.
         let before = validate_user_config_value(&root).ok();
-        let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
-        if let (Some(before), true) = (before, changed) {
-            let after = validate_user_config_value(&root)?;
+        let (changed, after) = config_update::apply_and_validate_config_value(
+            &mut root,
+            key,
+            value,
+            before.is_some(),
+        )?;
+        if let (Some(before), Some(after), true) = (before, after, changed) {
             config_update::check_provider_routes(&before, &after).map_err(|_| {
                 ConfigError::ValidationError(format!(
                     "{key} would send a saved provider credential to another destination; \
@@ -105,7 +112,7 @@ pub fn set_user_config_value(
                 ))
             })?;
         }
-        update.save(&root, changed)?;
+        update.save_yaml(&root, changed)?;
         // The change may be `display.language`.
         crate::i18n::reset_language_cache(home_dir);
         result.config_path = Some(config_path);
@@ -244,26 +251,11 @@ fn config_env_bridge_key(key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
-    if value.is_empty() {
-        return serde_yaml::Value::String(String::new());
-    }
-    let trimmed = value.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" => return serde_yaml::Value::Bool(true),
-        "false" | "no" | "off" => return serde_yaml::Value::Bool(false),
-        _ => {}
-    }
-    if let Ok(n) = trimmed.parse::<i64>() {
-        return serde_yaml::Value::Number(n.into());
-    }
-    serde_yaml::Value::String(value.to_string())
-}
-
 /// Always check the file being edited. An ignored layer or recovered settings
 /// cannot establish that it is safe to replace the on-disk document.
 fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
-    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)? else {
+    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)?
+    else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     };
     let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;
@@ -307,7 +299,7 @@ fn env_text_with(
     key: &str,
     value: Option<&str>,
 ) -> Result<(String, bool), ConfigError> {
-    let original = match std::fs::read_to_string(path) {
+    let original = match read_env_text(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(io_to_config_error(e)),
@@ -523,7 +515,7 @@ pub fn set_env_file_value(
 /// home file is sanitised first, as at start-up; the project file is never rewritten.
 pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, String> {
     fn read(path: &Path, values: &mut std::collections::BTreeMap<String, String>) {
-        let Ok(contents) = std::fs::read_to_string(path) else {
+        let Ok(contents) = read_env_text(path) else {
             return;
         };
         for (key, value) in dotenv_assignments(&contents) {

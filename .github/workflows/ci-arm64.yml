@@ -20,61 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
 
 jobs:
-  changes:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      rust_changed: ${{ steps.classify.outputs.rust_changed }}
-    steps:
-      - name: Checkout
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Classify changed paths
-        id: classify
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
-            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          tmp=$(mktemp)
-          trap 'rm -f "$tmp"' EXIT
-          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
-            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          rust_changed=false
-          while IFS= read -r -d '' f; do
-            [ -n "$f" ] || continue
-            case "$f" in
-              # Rust tests read these files or embed them at compile time.
-              README.md|crates/*.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
-                rust_changed=true
-                ;;
-              *.md|docs/*|website/*|ui-tui/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
-                ;;
-              *)
-                rust_changed=true
-                ;;
-            esac
-          done < "$tmp"
-
-          echo "rust_changed=$rust_changed" >> "$GITHUB_OUTPUT"
-
   test-linux-arm64:
-    needs: [changes]
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')))
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
@@ -85,25 +32,61 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           persist-credentials: false
+      - name: Classify changed paths
+        id: classify
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Only an explicit false skips tests. Pushes, manual runs and unknown diffs run them.
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
+            exit 0
+          fi
+
+          rust_changed=false
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              # Rust tests read these files or embed them at compile time.
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|*/rust-toolchain*|.cargo/*|*/.cargo/*|README.md|crates/*.md|skills/productivity/google-workspace/SKILL.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+                ;;
+              *.md|docs/*|website/*|ui-tui/*|desktop/ui/*|tests/desktop-ui/*|optional-skills/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                continue
+                ;;
+            esac
+            rust_changed=true
+            break
+          done < "$tmp"
+
+          echo "rust_changed=$rust_changed" >> "$GITHUB_OUTPUT"
       # Some parity tests read the pinned upstream revision, as in ci.yml.
       - name: Fetch upstream parity reference
+        if: &full_tests steps.classify.outputs.rust_changed != 'false'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
+        if: *full_tests
         run: rustup toolchain install
       - name: Cache cargo
+        if: *full_tests
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
+        if: *full_tests
         uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
       - name: Install mold linker
+        if: *full_tests
         run: |
           retry_apt() {
             local attempt
@@ -121,6 +104,7 @@ jobs:
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Tests
+        if: *full_tests
         run: |
           cargo nextest run --locked --workspace --no-fail-fast
           cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle

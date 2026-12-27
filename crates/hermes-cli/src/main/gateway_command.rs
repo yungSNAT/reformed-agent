@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -44,7 +47,7 @@ fn build_gateway_cron_scheduler(
     let default_model = config
         .model
         .clone()
-        .unwrap_or_else(|| "gpt-5.5".to_string());
+        .unwrap_or_else(|| hermes_provider_runtime::DEFAULT_GATEWAY_MODEL.to_string());
     let inbox_config = hermes_cron::InboxDeliveryConfig::for_cron_dir(&cron_dir);
     let cron_persistence = Arc::new(FileJobPersistence::with_dir(cron_dir.clone()));
     let cron_llm = build_provider(config, &default_model);
@@ -295,13 +298,11 @@ async fn run_gateway_with_config(
                 skill_provider,
                 hermes_tools::unbound_browser(),
             );
-            let clarify_dispatcher = ClarifyDispatcher::new();
             let (msg_handler, stream_handler) = build_gateway_message_handlers(
                 Arc::new(config.clone()),
                 tool_registry.clone(),
                 terminal_backend,
                 gateway.clone(),
-                clarify_dispatcher.clone(),
             );
             gateway.set_message_handler_with_context(msg_handler).await;
             gateway
@@ -332,7 +333,9 @@ async fn run_gateway_with_config(
             let cron_scheduler = Arc::new(cron_scheduler);
             wire_cron_scheduler_backend(&tool_registry, cron_scheduler.clone());
             wire_gateway_messaging_backend(&tool_registry, gateway.clone());
-            wire_gateway_clarify_backend(&tool_registry, clarify_dispatcher);
+            // No chat platform can show a question and wait for that person to answer,
+            // so the agent asks in its reply instead.
+            tool_registry.deregister("clarify");
             let webhooks_path = hermes_state_root(&cli).join("webhooks.json");
             let cron_dir_display = cron_dir.display();
             let webhooks_display = webhooks_path.display();
@@ -1211,24 +1214,6 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     Ok(())
 }
 
-async fn maybe_respond_pending_clarify(
-    clarify: &ClarifyDispatcher,
-    messages: &[hermes_core::Message],
-) -> Option<String> {
-    let pending = clarify.take_next().await?;
-    let answer = messages
-        .iter()
-        .rev()
-        .find_map(|m| {
-            (m.role == MessageRole::User)
-                .then(|| m.content.clone())
-                .flatten()
-        })
-        .unwrap_or_default();
-    let _ = pending.respond(answer);
-    Some("Clarification received. Continuing task execution...".to_string())
-}
-
 fn build_gateway_agent_callbacks(
     config: &GatewayConfig,
     gateway: &Arc<Gateway>,
@@ -1395,8 +1380,13 @@ async fn prepare_gateway_agent_turn(
         &tool_schemas,
         gateway_turn_tool_overrides(terminal_backend, gateway, ctx),
     ));
-    let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
+    let effective_model = resolve_model_for_gateway(
+        config
+            .model
+            .as_deref()
+            .unwrap_or(hermes_provider_runtime::DEFAULT_GATEWAY_MODEL),
+        ctx,
+    );
     let tool_defs = tool_definition_summary(&tool_schemas);
     gateway
         .emit_hook_event(
@@ -1476,7 +1466,6 @@ fn build_gateway_message_handlers(
     tool_registry: Arc<ToolRegistry>,
     terminal_backend: Arc<dyn hermes_core::TerminalBackend>,
     gateway: Arc<Gateway>,
-    clarify_dispatcher: ClarifyDispatcher,
 ) -> (
     hermes_gateway::gateway::MessageHandlerWithContext,
     hermes_gateway::gateway::StreamingMessageHandlerWithContext,
@@ -1485,8 +1474,6 @@ fn build_gateway_message_handlers(
     let tool_registry_for_stream = tool_registry;
     let terminal_for_msg = terminal_backend.clone();
     let terminal_for_stream = terminal_backend;
-    let clarify_for_msg = clarify_dispatcher.clone();
-    let clarify_for_stream = clarify_dispatcher;
     let config_arc = config.clone();
     let config_arc_stream = config;
     let gateway_for_review = gateway.clone();
@@ -1497,11 +1484,7 @@ fn build_gateway_message_handlers(
             let runtime_tools = tool_registry_for_msg.clone();
             let terminal_backend = terminal_for_msg.clone();
             let gateway_for_review = gateway_for_review.clone();
-            let clarify = clarify_for_msg.clone();
             Box::pin(async move {
-                if let Some(reply) = maybe_respond_pending_clarify(&clarify, &messages).await {
-                    return Ok(reply);
-                }
                 let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
                     config.as_ref(),
                     &runtime_tools,
@@ -1534,11 +1517,7 @@ fn build_gateway_message_handlers(
             let runtime_tools = tool_registry_for_stream.clone();
             let terminal_backend = terminal_for_stream.clone();
             let gateway_for_review = gateway_for_review_stream.clone();
-            let clarify = clarify_for_stream.clone();
             Box::pin(async move {
-                if let Some(reply) = maybe_respond_pending_clarify(&clarify, &messages).await {
-                    return Ok(reply);
-                }
                 let (tool_schemas, agent, effective_model) = prepare_gateway_agent_turn(
                     config.as_ref(),
                     &runtime_tools,
@@ -1591,7 +1570,7 @@ mod gateway_command_cov_tests {
     }
 
     #[tokio::test]
-    async fn gateway_actions_clarify_callbacks_stream_chunks_and_up() {
+    async fn gateway_actions_callbacks_stream_chunks_and_up() {
         let tmp = tempfile::tempdir().unwrap();
         #[cfg(not(target_os = "macos"))]
         {
@@ -1643,26 +1622,6 @@ mod gateway_command_cov_tests {
         .await
         .is_err());
 
-        // Clarify helper
-        let clarify = ClarifyDispatcher::new();
-        let backend = hermes_gateway::tool_backends::ChannelClarifyBackend::new(clarify.clone());
-        let ask = tokio::spawn(async move {
-            use hermes_tools::ClarifyBackend;
-            backend.ask("question?", None).await
-        });
-        while clarify.pending().await == 0 {
-            tokio::task::yield_now().await;
-        }
-        let reply =
-            maybe_respond_pending_clarify(&clarify, &[hermes_core::Message::user("answer-1")])
-                .await;
-        assert!(reply.unwrap().contains("Clarification received"));
-        assert!(ask
-            .await
-            .unwrap()
-            .unwrap()
-            .contains("\"answer\":\"answer-1\""));
-
         // Callbacks helper (empty status message returns early)
         let sessions = Arc::new(SessionManager::new(Default::default()));
         let dm = DmManager::new(
@@ -1692,43 +1651,6 @@ mod gateway_command_cov_tests {
             prepare_gateway_agent_turn(&GatewayConfig::default(), &tools, &term, &gw, &ctx, false)
                 .await;
         assert!(gateway_turn_err("boom").to_string().contains("boom"));
-
-        let clarify_h = ClarifyDispatcher::new();
-        let (msg_handler, stream_handler) = build_gateway_message_handlers(
-            Arc::new(GatewayConfig::default()),
-            tools,
-            term,
-            gw.clone(),
-            clarify_h.clone(),
-        );
-        let noop: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
-        noop(String::new());
-        for is_stream in [false, true] {
-            let backend =
-                hermes_gateway::tool_backends::ChannelClarifyBackend::new(clarify_h.clone());
-            let ask = tokio::spawn(async move {
-                use hermes_tools::ClarifyBackend;
-                backend.ask("q?", None).await
-            });
-            while clarify_h.pending().await == 0 {
-                tokio::task::yield_now().await;
-            }
-            let reply = if is_stream {
-                stream_handler(
-                    vec![hermes_core::Message::user("ans")],
-                    ctx.clone(),
-                    noop.clone(),
-                )
-                .await
-                .unwrap()
-            } else {
-                msg_handler(vec![hermes_core::Message::user("ans")], ctx.clone())
-                    .await
-                    .unwrap()
-            };
-            assert!(reply.contains("Clarification received"));
-            let _ = ask.await.unwrap().unwrap();
-        }
 
         // Stream chunk helper (mute_post_response + stream_break)
         let ui_state = Mutex::new((false, false));

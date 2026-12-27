@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes Skills Crate
 //!
 //! Implements the skills system (Requirement 12) for Hermes Agent.

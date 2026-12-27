@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-origin credential isolation for delegated sub-agent endpoints.
 //!
 //! Ensures inherited parent provider keys, environment keys, OAuth store tokens,

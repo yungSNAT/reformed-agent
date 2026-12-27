@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bundled and official skill synchronization.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,8 +202,8 @@ pub fn set_bundled_skills_opt_out(
         fs::create_dir_all(hermes_home)?;
         fs::write(
             &marker,
-            "This profile opted out of bundled-skill seeding (`hermes skills opt-out`).\n\
-             Delete this file to re-enable sync on the next `hermes update`.\n",
+            "This profile opted out of bundled-skill seeding (`reformed skills opt-out`).\n\
+             Delete this file and run `reformed skills sync` (or `reformed skills opt-in --sync`) to re-enable sync.\n",
         )?;
         let changed = !existed;
         let message = if changed {
@@ -220,7 +223,7 @@ pub fn set_bundled_skills_opt_out(
         fs::remove_file(&marker)?;
     }
     let message = if existed {
-        "Opted back in. The next `hermes update` (or `hermes skills opt-in --sync`) will re-seed bundled skills."
+        "Opted back in. Run `reformed skills sync` (or `reformed skills opt-in --sync`) to re-seed bundled skills."
     } else {
         "Not opted out - no marker to remove."
     };
@@ -492,8 +495,8 @@ pub fn sync_skills(config: &SkillSyncConfig, quiet: bool) -> Result<SkillSyncRes
             result.collisions.push(skill.name.clone());
             if !quiet {
                 println!(
-                    "Bundled skill '{}' is shadowed by an existing local copy. Run `hermes skills reset {}` to accept bundled.",
-                    skill.name, skill.name
+                    "Bundled skill '{}' is shadowed by an existing local copy. Back up or remove the local copy, then run `reformed skills sync` to accept bundled.",
+                    skill.name
                 );
             }
             continue;

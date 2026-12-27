@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn bundle_keeps_manifest_when_signing_environment_key_is_too_short() {
     let Some(cli) = isolated_cli(

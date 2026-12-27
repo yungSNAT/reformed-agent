@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runtime availability checks for terminal-backed tools.
 //!
 //! These checks mirror the upstream terminal requirements gate without making

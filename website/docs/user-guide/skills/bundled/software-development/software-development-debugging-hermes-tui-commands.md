@@ -1,18 +1,19 @@
 ---
-title: "Debugging Hermes Tui Commands — Debug Hermes TUI slash commands: Python, gateway, Ink UI"
-sidebar_label: "Debugging Hermes Tui Commands"
+title: "Debugging Hermes TUI Commands — Debug Hermes TUI slash commands: Python, gateway, Ink UI"
+sidebar_label: "Debugging Hermes TUI Commands"
 description: "Debug Hermes TUI slash commands: Python, gateway, Ink UI"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Debugging Hermes Tui Commands
+# Debugging Hermes TUI Commands
 
 Debug Hermes TUI slash commands: Python, gateway, Ink UI.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/software-development/debugging-hermes-tui-commands` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Debugging Hermes TUI Slash Commands
+## Debugging Hermes TUI Slash Commands
 
 ## Overview
 

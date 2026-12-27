@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """A workflow file that is not valid JSON gets the scripts' invalid-JSON message."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Lumio API Gateway — OAuth 2.0 Authorization Code Flow.
 //!
 //! Lumio (lumio.run) is an API gateway supporting 300+ models.

@@ -10,6 +10,7 @@ on:
     branches: ["main"]
     paths:
       - .github/workflows/docs.yml
+      - scripts/test-docs-routing.sh
       - website/**
       - llms.txt
       - docs/architecture/documented-settings-exceptions.txt
@@ -22,6 +23,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/docs.yml
+      - scripts/test-docs-routing.sh
       - website/**
       - llms.txt
       - docs/architecture/documented-settings-exceptions.txt
@@ -92,15 +94,69 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           persist-credentials: false
+      - name: Check whether settings or slash-command contract inputs changed
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
+            echo 'run_settings=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
+            echo 'run_settings=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          run_settings=false
+          saw_file=false
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            saw_file=true
+            case "$f" in
+              # Generated skill pages are excluded by documented_settings_contract.rs.
+              website/docs/user-guide/skills/*)
+                ;;
+              website/docs|website/docs/*)
+                run_settings=true
+                ;;
+              # Neither contract test reads skills/, optional-skills/, llms.txt
+              # or non-docs website sources (theme, static assets, config).
+              skills/*|optional-skills/*|llms.txt|website/*)
+                ;;
+              *)
+                run_settings=true
+                ;;
+            esac
+          done < "$tmp"
+          if [[ "$saw_file" == false ]]; then
+            run_settings=true
+          fi
+          echo "run_settings=$run_settings" >> "$GITHUB_OUTPUT"
+          if [[ "$run_settings" == false ]]; then
+            echo "No settings or slash-command contract inputs changed; fast-passed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Test docs routing
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || \
+             ! git diff --quiet HEAD^1 HEAD -- .github/workflows/docs.yml scripts/test-docs-routing.sh; then
+            bash scripts/test-docs-routing.sh
+          fi
       - name: Install the pinned Rust toolchain
+        if: steps.classify.outputs.run_settings == 'true'
         run: rustup toolchain install
       - name: Cache cargo
+        if: steps.classify.outputs.run_settings == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: docs-settings
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check the settings and slash commands against the code
+        if: steps.classify.outputs.run_settings == 'true'
         run: >-
           cargo test --locked -p hermes-source-parity-tests
           --test documented_settings_contract --test slash_command_docs_contract

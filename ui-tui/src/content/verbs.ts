@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 export const TOOL_VERBS: Record<string, string> = {
   browser: 'browsing',
   clarify: 'asking',

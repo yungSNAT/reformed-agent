@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Files that other tools, such as the AWS CLI and Honcho, keep under a home.
 
 use std::path::PathBuf;

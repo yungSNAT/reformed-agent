@@ -2,6 +2,7 @@
 title: "Polymarket — Query Polymarket: markets, prices, orderbooks, history"
 sidebar_label: "Polymarket"
 description: "Query Polymarket: markets, prices, orderbooks, history"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Query Polymarket: markets, prices, orderbooks, history.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/polymarket` |
@@ -28,7 +29,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Polymarket — Prediction Market Data
+## Polymarket — Prediction Market Data
 
 Query prediction market data from Polymarket using their public REST APIs.
 All endpoints are read-only and require zero authentication.

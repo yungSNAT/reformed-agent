@@ -1,18 +1,19 @@
 ---
-title: "Dspy — DSPy: declarative LM programs, auto-optimize prompts, RAG"
-sidebar_label: "Dspy"
+title: "DSPy — DSPy: declarative LM programs, auto-optimize prompts, RAG"
+sidebar_label: "DSPy"
 description: "DSPy: declarative LM programs, auto-optimize prompts, RAG"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Dspy
+# DSPy
 
 DSPy: declarative LM programs, auto-optimize prompts, RAG.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/research/dspy` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# DSPy: Declarative Language Model Programming
+## DSPy: Declarative Language Model Programming
 
 ## When to Use This Skill
 

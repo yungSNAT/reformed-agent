@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The version check against a scripted health answer: another version is refused for good, and
 //! an answer that is missing, slow, too long or not a version is not.
 

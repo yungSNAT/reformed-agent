@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The listener as a process: start-up refusals and what reaches its log.
 
 use std::io::{BufRead, BufReader, Read, Write};

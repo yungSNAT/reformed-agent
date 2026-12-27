@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `generate-llms-txt` writes a curated index and a combined document.
 //! Run it manually. The combined document includes pages excluded from the site.
 

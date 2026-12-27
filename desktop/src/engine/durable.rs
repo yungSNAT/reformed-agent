@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Verifying that a child `reformed desktop-gateway --private` finished `Chat::claim_admissions`
 //! and retained durable SQLite prompt-store ownership before publishing `EngineState::Running`.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tests for what a snapshot holds and for the failure paths of `create` and `restore`.
 
 use super::put_back::FAULTS;

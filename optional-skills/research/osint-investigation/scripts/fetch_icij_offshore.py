@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Search ICIJ Offshore Leaks via the bulk CSV database.
 
 The old reconcile endpoint (https://offshoreleaks.icij.org/reconcile) returns

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Honcho dialectic user modeling plugin.
 //!
 //! Implements the `MemoryProviderPlugin` trait for Honcho, providing

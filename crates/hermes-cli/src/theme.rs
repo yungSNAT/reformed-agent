@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Theme / skin engine (Requirement 9.8).
 //!
 //! Defines color themes and text styles for the TUI. Supports loading
@@ -64,43 +67,19 @@ impl ThemeColors {
     /// - Named colors: "red", "blue", "green", etc.
     /// - Hex: "#ff0000", "#00ff00"
     /// - Indexed: "7" (ANSI index)
+    ///
+    /// Anything else is white. [`Theme::load_theme`] refuses such a skin first.
     pub fn parse_color(s: &str) -> Color {
-        let lower = s.trim().to_lowercase();
-        match lower.as_str() {
-            "black" => Color::Black,
-            "red" => Color::Red,
-            "green" => Color::Green,
-            "yellow" => Color::Yellow,
-            "blue" => Color::Blue,
-            "magenta" => Color::Magenta,
-            "cyan" => Color::Cyan,
-            "white" => Color::White,
-            "gray" | "grey" => Color::Gray,
-            "darkgray" | "dark_grey" | "dark-grey" => Color::DarkGray,
-            "lightred" | "light_red" | "light-red" => Color::LightRed,
-            "lightgreen" | "light_green" | "light-green" => Color::LightGreen,
-            "lightyellow" | "light_yellow" | "light-yellow" => Color::LightYellow,
-            "lightblue" | "light_blue" | "light-blue" => Color::LightBlue,
-            "lightmagenta" | "light_magenta" | "light-magenta" => Color::LightMagenta,
-            "lightcyan" | "light_cyan" | "light-cyan" => Color::LightCyan,
-            _ => {
-                // Try hex
-                if let Some(hex) = s.strip_prefix('#') {
-                    if let Ok(rgb) = parse_hex(hex) {
-                        Color::Rgb(rgb.0, rgb.1, rgb.2)
-                    } else {
-                        Color::White
-                    }
-                } else {
-                    // Try ANSI index
-                    if let Ok(idx) = s.parse::<u8>() {
-                        Color::Indexed(idx)
-                    } else {
-                        Color::White
-                    }
-                }
-            }
+        Self::known_color(s).unwrap_or(Color::White)
+    }
+
+    fn known_color(s: &str) -> Option<Color> {
+        let s = s.trim();
+        if let Some(hex) = s.strip_prefix('#') {
+            return parse_hex(hex).ok().map(|(r, g, b)| Color::Rgb(r, g, b));
         }
+        // `reset` names no colour: each terminal shows its own.
+        s.parse().ok().filter(|color| *color != Color::Reset)
     }
 
     /// Convert the entire color palette to ratatui Colors.
@@ -310,7 +289,8 @@ impl Theme {
         Self::default()
     }
 
-    /// Load a theme from a file (JSON or TOML).
+    /// Load a theme from a file (JSON or TOML). A colour that cannot be read
+    /// fails the whole theme, because guessing one could hide text.
     pub fn load_theme(path: &Path) -> Result<Self, ThemeError> {
         let content = std::fs::read_to_string(path).map_err(|e| ThemeError::Io(e.to_string()))?;
 
@@ -320,7 +300,7 @@ impl Theme {
             .unwrap_or("")
             .to_lowercase();
 
-        match ext.as_str() {
+        let theme: Self = match ext.as_str() {
             "json" => serde_json::from_str(&content).map_err(|e| ThemeError::Parse(e.to_string())),
             "toml" => {
                 // TOML parsing requires the `toml` crate. If not available,
@@ -339,7 +319,9 @@ impl Theme {
                     ))
                 })
             }
-        }
+        }?;
+        theme.check_colors()?;
+        Ok(theme)
     }
 
     /// Resolve all style definitions to ratatui Styles.
@@ -379,6 +361,7 @@ pub struct ResolvedStyles {
 // ---------------------------------------------------------------------------
 
 mod builtins;
+mod validate;
 
 pub use builtins::{
     bleeding_edges_theme, default_theme, hyper_ultra_hyper_saturated_theme, light_theme,

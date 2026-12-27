@@ -1,18 +1,19 @@
 ---
-title: "Blender Mcp — Control Blender directly from Hermes via socket connection to the blender-mcp addon"
-sidebar_label: "Blender Mcp"
+title: "Blender MCP — Control Blender directly from Hermes via socket connection to the blender-mcp addon"
+sidebar_label: "Blender MCP"
 description: "Control Blender directly from Hermes via socket connection to the blender-mcp addon"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Blender Mcp
+# Blender MCP
 
 Control Blender directly from Hermes via socket connection to the blender-mcp addon. Create 3D objects, materials, animations, and run arbitrary Blender Python (bpy) code. Use when user wants to create or modify anything in Blender.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/creative/blender-mcp` |
 | Path | `optional-skills/creative/blender-mcp` |

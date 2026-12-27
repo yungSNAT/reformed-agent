@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[async_trait::async_trait]
 impl AcpHandler for HermesAcpHandler {
     async fn handle_request(&self, request: AcpRequest) -> AcpResponse {

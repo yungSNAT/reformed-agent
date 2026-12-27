@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Reasoning content parser (Requirement 2.7).
 //!
 //! Extracts reasoning / chain-of-thought content from LLM responses that

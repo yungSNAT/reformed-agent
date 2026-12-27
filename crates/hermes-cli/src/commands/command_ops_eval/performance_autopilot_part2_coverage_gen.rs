@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn recommendations_slow_and_degraded_context() {
     if run_isolated("recommendations_slow_and_degraded_context") {

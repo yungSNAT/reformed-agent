@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Read-only, handle-pinned, no-follow directory inspection.
 //!
 //! Opens existing directories without creating them or changing permissions,

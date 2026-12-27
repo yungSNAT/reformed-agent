@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real messaging backend: delegates to hermes-gateway for cross-platform sending.
 
 use async_trait::async_trait;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 enum ToolStepOutcome {
     Continue,
     Return(Result<AgentResult, AgentError>),
@@ -61,6 +64,7 @@ impl AgentLoop {
         self.commit_tool_results_and_guards(
             state,
             mode,
+            assistant_idx,
             &tool_calls,
             results,
             turn_tool_error_count,
@@ -111,11 +115,17 @@ impl AgentLoop {
             self.memory_on_session_end(state.ctx.get_messages());
             return Some(ToolStepOutcome::Return(Ok(self.stopped_result(state))));
         }
-        self.record_invalid_tool_name_results(state, tool_calls);
+        self.record_invalid_tool_name_results(state, tool_calls, assistant_idx);
         Some(ToolStepOutcome::Continue)
     }
 
-    fn record_invalid_tool_name_results(&self, state: &mut RunLoopState, tool_calls: &[ToolCall]) {
+    fn record_invalid_tool_name_results(
+        &self,
+        state: &mut RunLoopState,
+        tool_calls: &[ToolCall],
+        assistant_idx: usize,
+    ) {
+        let mut results = Vec::with_capacity(tool_calls.len());
         for tc in tool_calls {
             let content = if self.tool_registry.get(&tc.function.name).is_none() {
                 format!(
@@ -133,12 +143,13 @@ impl AgentLoop {
             } else {
                 "Skipped: another tool call in this turn used an invalid name. Please retry this tool call.".to_string()
             };
-            state.ctx.add_message(Self::named_tool_result_message(
+            results.push(Self::named_tool_result_message(
                 tc.id.clone(),
                 tc.function.name.clone(),
                 content,
             ));
         }
+        state.insert_tool_results(assistant_idx, results);
     }
 
     fn validate_tool_json_args(
@@ -177,7 +188,7 @@ impl AgentLoop {
             ),
         );
         state.invalid_json_retries = 0;
-        Self::record_invalid_json_results(state, tool_calls, &invalid_json_args);
+        Self::record_invalid_json_results(state, tool_calls, &invalid_json_args, assistant_idx);
         Some(ToolStepOutcome::Continue)
     }
 
@@ -185,7 +196,9 @@ impl AgentLoop {
         state: &mut RunLoopState,
         tool_calls: &[ToolCall],
         invalid_json_args: &[(String, String)],
+        assistant_idx: usize,
     ) {
+        let mut results = Vec::with_capacity(tool_calls.len());
         for tc in tool_calls {
             let content = if let Some((_, err)) = invalid_json_args
                 .iter()
@@ -198,12 +211,13 @@ impl AgentLoop {
             } else {
                 "Skipped: other tool call in this response had invalid JSON.".to_string()
             };
-            state.ctx.add_message(Self::named_tool_result_message(
+            results.push(Self::named_tool_result_message(
                 tc.id.clone(),
                 tc.function.name.clone(),
                 content,
             ));
         }
+        state.insert_tool_results(assistant_idx, results);
     }
 
     fn reset_evolution_counters_for_calls(&self, tool_calls: &[ToolCall]) {
@@ -372,6 +386,7 @@ impl AgentLoop {
         &self,
         state: &mut RunLoopState,
         mode: &RunMode,
+        assistant_idx: usize,
         tool_calls: &[ToolCall],
         mut results: Vec<ToolResult>,
         turn_tool_error_count: u32,
@@ -386,7 +401,8 @@ impl AgentLoop {
             self.config.session_id.as_deref(),
         );
         self.apply_budget_pressure_to_tool_results(state.total_turns, &mut results);
-        let stop_after = self.append_tool_results_to_context(state, tool_calls, results);
+        let stop_after =
+            self.append_tool_results_to_context(state, assistant_idx, tool_calls, results);
         if stop_after {
             return ToolStepOutcome::Return(Ok(state.graceful_interrupt(self)));
         }
@@ -407,11 +423,13 @@ impl AgentLoop {
     fn append_tool_results_to_context(
         &self,
         state: &mut RunLoopState,
+        assistant_idx: usize,
         tool_calls: &[ToolCall],
         results: Vec<ToolResult>,
     ) -> bool {
         let stop_after = self.interrupt.take_interrupt_graceful().is_some();
         let lsp_note = self.lsp_context_note(tool_calls, &results);
+        let mut messages = Vec::with_capacity(results.len());
         for result in results {
             state.replay.record(
                 "tool_result",
@@ -422,12 +440,11 @@ impl AgentLoop {
                     "content_preview": result.content.chars().take(240).collect::<String>(),
                 }),
             );
-            state
-                .ctx
-                .add_message(Self::tool_result_message_from_execution(
-                    &result, tool_calls,
-                ));
+            messages.push(Self::tool_result_message_from_execution(
+                &result, tool_calls,
+            ));
         }
+        state.insert_tool_results(assistant_idx, messages);
         if let Some(note) = lsp_note {
             state.ctx.add_message(Message::system(note));
         }
@@ -498,24 +515,5 @@ impl AgentLoop {
         }
         self.memory_on_session_end(state.ctx.get_messages());
         Ok(self.stopped_result(state))
-    }
-
-    fn stopped_result(&self, state: &mut RunLoopState) -> AgentResult {
-        AgentResult {
-            messages: self.messages_for_persisted_result(
-                &state.ctx,
-                state.persist_user_idx,
-                state.prefill_range.clone(),
-            ),
-            finished_naturally: false,
-            total_turns: state.total_turns,
-            tool_errors: std::mem::take(&mut state.tool_errors),
-            usage: state.accumulated_usage.take(),
-            interrupted: false,
-            reply_cut_off: false,
-            session_cost_usd: Some(state.run_cost_usd(self)),
-            session_started_hooks_fired: state.session_started_hooks_fired,
-            compressed_transcripts: state.ctx.take_compressed_transcripts(),
-        }
     }
 }

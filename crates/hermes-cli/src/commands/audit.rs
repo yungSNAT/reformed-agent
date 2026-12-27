@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Independent offline audit ledger verification CLI handler (C2C-3).
 //!
 //! Performs zero provider, credential, network, config-home, or agent-loop initialisation.

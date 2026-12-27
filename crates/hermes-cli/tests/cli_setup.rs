@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[path = "support/isolated_hermes.rs"]
 mod isolated_hermes;
 
@@ -900,6 +903,10 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
         Some("ollama-local:fixture-catalog-model")
     );
     assert_eq!(config.personality.as_deref(), Some("Fixture persona"));
+    assert_eq!(
+        config.llm_providers["ollama-local"].base_url.as_deref(),
+        Some("http://127.0.0.1:11434/v1")
+    );
     let profile_path = home.join("profiles/default.yaml");
     let profile = std::fs::read_to_string(&profile_path).expect("generated profile");
     assert!(profile.contains("model: ollama-local:fixture-catalog-model"));
@@ -908,20 +915,27 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
     let original = std::fs::read(&config_path).expect("original configuration");
     let soul_path = home.join("SOUL.md");
     std::fs::write(&soul_path, "# Fixture prompt\n").expect("personalised prompt");
-    let quick = run_setup(
-        sandbox.path(),
-        &catalogue_url,
-        "Quick setup",
-        "ollama-local:fixture-catalog-model",
-        "n\n",
-        &[],
-    )
-    .await;
-    assert!(quick.contains("Keeping existing config.yaml"), "{quick}");
-    assert_eq!(
-        std::fs::read(&config_path).expect("preserved configuration"),
-        original
-    );
+    // The last one is a script that stops before the final question.
+    for answer in ["n\n", " NO \n", "maybe\n", ""] {
+        let quick = run_setup(
+            sandbox.path(),
+            &catalogue_url,
+            "Quick setup",
+            "Custom model ID",
+            &format!("fixture-other-model\n{answer}"),
+            &[],
+        )
+        .await;
+        assert!(
+            quick.contains("Your provider and model were not changed."),
+            "{quick}"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).expect("preserved configuration"),
+            original,
+            "{answer:?}"
+        );
+    }
     assert_eq!(
         std::fs::read_to_string(profile_path).expect("preserved profile"),
         profile
@@ -929,6 +943,87 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
     assert_eq!(
         std::fs::read_to_string(soul_path).expect("preserved prompt"),
         "# Fixture prompt\n"
+    );
+}
+
+#[tokio::test]
+async fn setup_rerun_saves_the_new_model_and_keeps_the_other_settings() {
+    // Enter and YES accept the saved personality and the new model in quick/full reruns.
+    for (mode, answers) in [
+        ("Quick setup", "fixture-new-model\n\n"),
+        ("Quick setup", "fixture-new-model\nYES\n"),
+        ("Full setup", "fixture-new-model\n\n\nn\n"),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let config_path = sandbox.path().join("hermes/config.yaml");
+        std::fs::create_dir(config_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &config_path,
+            "model: ollama-local:fixture-old-model\npersonality: Fixture persona\nmax_turns: 40\n\
+             llm_providers:\n  ollama-local:\n    base_url: http://127.0.0.1:9/v1\n",
+        )
+        .unwrap();
+
+        let stdout = run_setup(
+            sandbox.path(),
+            "fixture-invalid-url",
+            mode,
+            "Custom model ID",
+            answers,
+            &[],
+        )
+        .await;
+
+        assert!(!stdout.contains("were not changed"), "{stdout}");
+        assert!(
+            !stdout.contains("Quick setup: using default personality."),
+            "{stdout}"
+        );
+        let config = hermes_config::load_user_config_file(&config_path).unwrap();
+        assert_eq!(
+            config.model.as_deref(),
+            Some("ollama-local:fixture-new-model"),
+            "{mode}"
+        );
+        assert_eq!(config.personality.as_deref(), Some("Fixture persona"));
+        assert_eq!(config.max_turns, 40);
+        assert_eq!(
+            config.llm_providers["ollama-local"].base_url.as_deref(),
+            Some("http://127.0.0.1:9/v1")
+        );
+    }
+}
+
+#[tokio::test]
+async fn signing_in_again_replaces_an_address_the_sign_in_cannot_use() {
+    let proxy = MockServer::start().await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let fixture = sandbox.path().join("fixture-import.json");
+    std::fs::write(&fixture, r#"{"tokens": {"access_token": "fixture"}}"#).unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    std::fs::create_dir(config_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_path,
+        "llm_providers:\n  openai:\n    base_url: https://old.example/v1\n",
+    )
+    .unwrap();
+    let mut command = isolated_hermes::isolated_hermes(sandbox.path());
+    command.env("HERMES_CODEX_AUTH_FILE", &fixture);
+
+    run_authenticated_setup(
+        command,
+        &proxy.uri(),
+        "OpenAI (OAuth/API key)",
+        "y\n",
+        Some("fixture-model\n"),
+    )
+    .await;
+
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    assert_eq!(config.model.as_deref(), Some("openai:fixture-model"));
+    assert_eq!(
+        config.llm_providers["openai"].base_url.as_deref(),
+        Some(hermes_cli::auth::DEFAULT_CODEX_BASE_URL)
     );
 }
 
@@ -1086,7 +1181,7 @@ async fn vertex_setup_saves_custom_models_and_uses_or_replaces_project_defaults(
         assert_eq!(config.vertex.region.as_deref(), Some(region));
         assert_eq!(config.model.as_deref(), Some(expected_model.as_str()));
         assert_eq!(config.personality.as_deref(), Some("default"));
-        assert_eq!(config.max_turns, 250);
+        assert_eq!(config.max_turns, 12);
     }
 }
 

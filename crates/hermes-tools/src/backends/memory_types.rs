@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Data types for traceable memory provenance, personal/project scope separation and
 //! optimistic concurrency fencing.
 

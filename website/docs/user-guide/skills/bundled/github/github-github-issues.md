@@ -1,18 +1,19 @@
 ---
-title: "Github Issues — Create, triage, label, assign GitHub issues via gh or REST"
-sidebar_label: "Github Issues"
+title: "GitHub Issues — Create, triage, label, assign GitHub issues via gh or REST"
+sidebar_label: "GitHub Issues"
 description: "Create, triage, label, assign GitHub issues via gh or REST"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Github Issues
+# GitHub Issues
 
 Create, triage, label, assign GitHub issues via gh or REST.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/github-issues` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# GitHub Issues Management
+## GitHub Issues Management
 
 Create, search, triage, and manage GitHub issues. Each section shows `gh` first, then the `curl` fallback.
 

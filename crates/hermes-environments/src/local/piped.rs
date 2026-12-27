@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Capture a command's output and kill its process group or job on cancellation.
 //! On Unix a descendant that starts its own session (`setsid`) can outlive that.
 

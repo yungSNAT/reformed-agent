@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Session persistence — save and load conversation sessions.
 //!
 //! Provides SQLite-backed session storage with optional FTS5 indexing for search,

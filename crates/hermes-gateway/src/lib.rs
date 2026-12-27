@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-gateway
 //!
 //! Message gateway and platform adapters for the Hermes Agent system.
@@ -34,6 +37,7 @@ pub mod session;
 pub mod session_control;
 pub mod sticker_cache;
 pub mod stream;
+mod telegram_markdown;
 pub mod tool_backends;
 pub mod voice;
 pub mod voice_mixer;

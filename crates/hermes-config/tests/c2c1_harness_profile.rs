@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! C2C-1 thin harness presentation profile and turn_resource_meter config tests.
 
 use hermes_config::{

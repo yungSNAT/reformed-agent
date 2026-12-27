@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 {
             let skill_spec = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing skill name. Usage: hermes skills install <name>".into(),
+                    "Missing skill name. Usage: reformed skills install <name>".into(),
                 )
             })?;
             skill_sources::check_request(&skill_spec)?;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Evidence-grounded system integration diagnostics for release, protocols, replay, handoff, provider, and provenance checks.
 
 use std::fs;
