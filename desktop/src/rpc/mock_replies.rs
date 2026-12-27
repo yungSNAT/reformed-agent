@@ -424,7 +424,11 @@ fn stream_turn_frames(sid: &str, adm: &str, text: &str, reply_text: &str) -> [Va
         event(
             "message.complete",
             4,
-            json!({ "turn_id": adm, "text": reply_text, "status": "complete" }),
+            json!({
+                "turn_id": adm,
+                "text": reply_text,
+                "status": if text == "__stopped__" { "interrupted" } else { "complete" }
+            }),
         ),
     ]
 }
