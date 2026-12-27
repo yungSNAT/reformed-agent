@@ -211,6 +211,10 @@ fn looks_like_script_path_variants() {
     assert!(looks_like_script_path("/abs/path/run", dir.path()));
     assert!(looks_like_script_path("~/run", dir.path()));
     assert!(looks_like_script_path("C:\\run", dir.path()));
+    // A space usually means a command, but not in text that can only be a path.
+    for path in ["~/my run", r"C:\my run", r"\\server\my run"] {
+        assert!(looks_like_script_path(path, dir.path()), "{path}");
+    }
     assert!(looks_like_script_path("watchdog", dir.path()));
     assert!(looks_like_script_path("thing.py", dir.path()));
     assert!(!looks_like_script_path("missing-script", dir.path()));

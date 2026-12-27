@@ -53,9 +53,36 @@ impl ScheduledCronjobBackend {
         &self.scheduler
     }
 
-    async fn validate_context_refs_exist(&self, refs: &[String]) -> Result<(), ToolError> {
+    fn require_creator(&self) -> Result<&crate::CronJobOwner, ToolError> {
+        self.creator.as_ref().ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "This session has no authorised cron creator. Manage cron jobs from the local CLI."
+                    .into(),
+            )
+        })
+    }
+
+    async fn require_owned_job(
+        &self,
+        id: &str,
+    ) -> Result<(&crate::CronJobOwner, CronJob), ToolError> {
+        let creator = self.require_creator()?;
+        let not_found = || cron_err_to_tool(CronError::JobNotFound(id.to_string()));
+        let job = self.scheduler.get_job(id).await.ok_or_else(not_found)?;
+        if !may_manage(creator, &job) {
+            return Err(not_found());
+        }
+        Ok((creator, job))
+    }
+
+    async fn validate_context_refs_exist(
+        &self,
+        refs: &[String],
+        creator: &crate::CronJobOwner,
+    ) -> Result<(), ToolError> {
         for ref_id in refs {
-            if self.scheduler.get_job(ref_id).await.is_none() {
+            let job = self.scheduler.get_job(ref_id).await;
+            if job.is_none_or(|job| !may_manage(creator, &job)) {
                 return Err(ToolError::InvalidParams(format!(
                     "context_from job '{}' not found. Use cronjob(action='list') to inspect available jobs.",
                     ref_id
@@ -64,6 +91,16 @@ impl ScheduledCronjobBackend {
         }
         Ok(())
     }
+}
+
+/// The owner at the terminal manages every job, including one saved before jobs recorded a
+/// creator. Any other caller manages only the jobs recorded as their own.
+fn may_manage(creator: &crate::CronJobOwner, job: &CronJob) -> bool {
+    creator.is_local_cli()
+        || job
+            .owner
+            .as_ref()
+            .is_some_and(|owner| crate::owner::same_owner_identity(owner, creator))
 }
 
 fn normalize_context_from_refs(raw: &Value) -> Result<Option<Vec<String>>, ToolError> {
@@ -214,6 +251,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
         no_agent: Option<bool>,
         workdir: Option<&Value>,
     ) -> Result<String, ToolError> {
+        let creator = self.require_creator()?;
         let mut job = CronJob::new(schedule, task);
         if !name.trim().is_empty() {
             job.name = Some(name.to_string());
@@ -235,15 +273,9 @@ impl CronjobBackend for ScheduledCronjobBackend {
         job.workdir = parse_workdir_create(workdir)?;
         let context_from = parse_context_from_create(context_from)?;
         if let Some(ref refs) = context_from {
-            self.validate_context_refs_exist(refs).await?;
+            self.validate_context_refs_exist(refs, creator).await?;
         }
         job.context_from = context_from.clone();
-        let creator = self.creator.as_ref().ok_or_else(|| {
-            ToolError::ExecutionFailed(
-                "This session has no authorised cron creator. Create the job from the local CLI."
-                    .into(),
-            )
-        })?;
         crate::validate_owner_identity_and_delivery(Some(creator), job.deliver.as_ref())
             .map_err(cron_err_to_tool)?;
         if (job.no_agent || job.script.is_some()) && !creator.is_local_cli() {
@@ -275,9 +307,11 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn list(&self) -> Result<String, ToolError> {
+        let creator = self.require_creator()?;
         let jobs = self.scheduler.list_jobs().await;
         let rendered: Vec<_> = jobs
             .iter()
+            .filter(|j| may_manage(creator, j))
             .map(|j| {
                 json!({
                     "id": j.id,
@@ -312,11 +346,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
         no_agent: Option<bool>,
         workdir: Option<&Value>,
     ) -> Result<String, ToolError> {
-        let mut job = self
-            .scheduler
-            .get_job(id)
-            .await
-            .ok_or_else(|| ToolError::ExecutionFailed(format!("cron job not found: {}", id)))?;
+        let (creator, mut job) = self.require_owned_job(id).await?;
 
         if let Some(s) = schedule {
             job.schedule = s.to_string();
@@ -339,12 +369,19 @@ impl CronjobBackend for ScheduledCronjobBackend {
         if let Some(no_agent) = no_agent {
             job.no_agent = no_agent;
         }
+        // The job runs as its recorded owner, whoever edits it.
+        let external_owner = job.owner.as_ref().is_some_and(|o| !o.is_local_cli());
+        if (job.no_agent || job.script.is_some()) && external_owner {
+            return Err(ToolError::InvalidParams(
+                "Script jobs require a local CLI creator".into(),
+            ));
+        }
         if let Some(workdir_update) = parse_workdir_update(workdir)? {
             job.workdir = workdir_update;
         }
         if let Some(context_update) = parse_context_from_update(context_from)? {
             if let Some(ref refs) = context_update {
-                self.validate_context_refs_exist(refs).await?;
+                self.validate_context_refs_exist(refs, creator).await?;
             }
             job.context_from = context_update;
         }
@@ -374,6 +411,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn pause(&self, id: &str) -> Result<String, ToolError> {
+        self.require_owned_job(id).await?;
         self.scheduler
             .pause_job(id)
             .await
@@ -382,6 +420,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn resume(&self, id: &str) -> Result<String, ToolError> {
+        self.require_owned_job(id).await?;
         self.scheduler
             .resume_job(id)
             .await
@@ -390,6 +429,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn remove(&self, id: &str) -> Result<String, ToolError> {
+        self.require_owned_job(id).await?;
         self.scheduler
             .remove_job(id)
             .await
@@ -401,6 +441,7 @@ impl CronjobBackend for ScheduledCronjobBackend {
         if let Some(reason) = &self.run_refusal {
             return Err(ToolError::ExecutionFailed(reason.clone()));
         }
+        self.require_owned_job(id).await?;
         let res = self.scheduler.run_job(id).await.map_err(cron_err_to_tool)?;
         let last_text = res
             .messages
@@ -422,6 +463,10 @@ impl CronjobBackend for ScheduledCronjobBackend {
         .to_string())
     }
 }
+
+#[cfg(test)]
+#[path = "backend_owner_tests.rs"]
+mod owner_tests;
 
 #[cfg(test)]
 mod tests {
@@ -679,7 +724,10 @@ mod tests {
         let scheduler = backend.scheduler().clone();
 
         let source_id = scheduler
-            .create_job(CronJob::new("0 * * * *", "collect source"))
+            .create_job(
+                CronJob::new("0 * * * *", "collect source")
+                    .with_owner(crate::CronJobOwner::local_cli(vec!["read_file".into()])),
+            )
             .await
             .expect("create source");
 

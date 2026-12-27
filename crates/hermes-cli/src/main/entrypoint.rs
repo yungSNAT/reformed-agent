@@ -179,7 +179,11 @@ fn run_main_with_cli(mut cli: Cli) -> impl std::future::Future<Output = ExitCode
     let prepared = prepare_cli(&mut cli);
     async move {
         match prepared {
-            Ok((command, early)) => run_prepared_cli(cli, command, early).await,
+            Ok((command, early)) => {
+                let code = run_prepared_cli(cli, command, early).await;
+                hermes_cli::commands::leave_worktree();
+                code
+            }
             Err(exit) => exit,
         }
     }
@@ -194,6 +198,10 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
     }
     let runs_before_oneshot = runs_before_oneshot(&effective_command)
         || matches!(effective_command, CliCommand::Storage(_));
+    if cli.worktree.is_some() && (runs_before_oneshot || !cli.holds_conversation()) {
+        eprintln!("Error: --worktree applies only to `reformed`, `chat`, `resume` and `-z`.");
+        return Err(ExitCode::FAILURE);
+    }
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
             &effective_command,
@@ -251,6 +259,15 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
             std::env::set_var("HERMES_HOME", config_dir);
         }
         hermes_config::normalize_hermes_home_env();
+        // Entering a worktree changes the process folder, and a relative home with it.
+        // A home that still needs a profile choice stays unnamed, so the check below
+        // refuses it.
+        let home = hermes_config::hermes_home();
+        if home.is_relative() && !hermes_config::paths::needs_profile_choice() {
+            if let Ok(home) = std::path::absolute(&home) {
+                std::env::set_var("HERMES_HOME", home);
+            }
+        }
         // The flag's later readers get the folder the environment now names, so a
         // quoted `~/x` is one folder for the configuration and for the state.
         if let (Some(config_dir), Ok(home)) =
@@ -293,7 +310,7 @@ fn prepare_cli(cli: &mut Cli) -> Result<(CliCommand, bool), ExitCode> {
 
 async fn run_prepared_cli(
     cli: Cli,
-    effective_command: CliCommand,
+    mut effective_command: CliCommand,
     runs_before_oneshot: bool,
 ) -> ExitCode {
     let global_model_override = cli.model.clone();
@@ -349,6 +366,15 @@ async fn run_prepared_cli(
                 applied_env_vars = ?route_autotune_applied,
                 "Hydrated environment from route-autotune overrides"
             );
+        }
+        // After every `.env` file and the config, which can name another working folder.
+        if let Err(err) = hermes_cli::commands::start_in_worktree(
+            &cli,
+            &mut effective_command,
+            loaded_config.as_ref(),
+        ) {
+            eprintln!("Error: {err}");
+            return ExitCode::FAILURE;
         }
         let had_nous_api_key = std::env::var_os("NOUS_API_KEY").is_some();
         if let Err(err) = scrub_unusable_nous_api_key_for_oauth_state() {
@@ -486,6 +512,7 @@ async fn run_prepared_cli(
             }
             if let Err(e) = result.map(exit_on_run_limit) {
                 eprintln!("Error: {}", e);
+                hermes_cli::commands::leave_worktree();
                 std::process::exit(1);
             }
             return ExitCode::SUCCESS;
@@ -1232,6 +1259,7 @@ async fn run_prepared_cli(
 
     if let Err(e) = result {
         eprintln!("Error: {}", e);
+        hermes_cli::commands::leave_worktree();
         std::process::exit(1);
     }
     ExitCode::SUCCESS

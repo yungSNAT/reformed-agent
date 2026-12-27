@@ -220,6 +220,7 @@ fn print_app_oneshot_result(app: &App) {
 fn exit_on_run_limit(stop: Option<(i32, String)>) {
     if let Some((code, line)) = stop {
         eprintln!("{line}");
+        hermes_cli::commands::leave_worktree();
         std::process::exit(code);
     }
 }
