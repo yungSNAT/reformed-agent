@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded read-only RPCs for plugin catalog lookup (`plugins.catalog.lookup`),
 //! connector inventory (`connectors.catalog`, `connectors.list`), MCP server
 //! status (`mcp.servers.status`).
@@ -82,7 +85,10 @@ const CONNECTOR_CATALOG: &[(&str, &str, &str)] = &[
     ("discord", "Discord", "messaging"),
     ("email", "Email", "messaging"),
     ("feishu", "Feishu", "messaging"),
+    ("google_chat", "Google Chat", "messaging"),
     ("homeassistant", "Home Assistant", "automation"),
+    ("irc", "IRC", "messaging"),
+    ("line", "LINE", "messaging"),
     ("matrix", "Matrix", "messaging"),
     ("mattermost", "Mattermost", "messaging"),
     ("ntfy", "ntfy", "notifications"),
@@ -97,7 +103,16 @@ const CONNECTOR_CATALOG: &[(&str, &str, &str)] = &[
     ("wecom_callback", "WeCom Callback", "messaging"),
     ("weixin", "Weixin", "messaging"),
     ("whatsapp", "WhatsApp", "messaging"),
+    ("whatsapp_cloud", "WhatsApp Cloud", "messaging"),
 ];
+
+/// The product name of the platform `config.yaml` calls `id`, or `id` itself if it has none.
+pub(crate) fn platform_name(id: &str) -> &str {
+    CONNECTOR_CATALOG
+        .iter()
+        .find(|(known, ..)| *known == id)
+        .map_or(id, |(_, name, _)| name)
+}
 
 fn invalid(msg: impl Into<String>) -> RpcError {
     (INVALID_PARAMS, msg.into())

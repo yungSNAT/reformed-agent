@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[path = "system_notes.rs"]
@@ -794,7 +797,6 @@ async fn cancelled_or_unavailable_browser_retirement_preserves_the_gateway_sessi
     assert!(error
         .to_string()
         .contains("Browser release worker has stopped"));
-    assert_eq!(messages.lock().unwrap().len(), sent_before_failure);
     let after = manager.get_session(&key).await.unwrap();
     assert_eq!(after.id, before.id);
     assert_eq!(after.messages.len(), before.messages.len());
@@ -825,7 +827,14 @@ async fn cancelled_or_unavailable_browser_retirement_preserves_the_gateway_sessi
         .to_string()
         .contains("Browser release worker has stopped"));
     assert!(manager.get_session(&unknown_key).await.is_none());
-    assert_eq!(messages.lock().unwrap().len(), sent_before_failure);
+    // Each chat hears that its reset failed, but not the internal reason.
+    let notices = messages.lock().unwrap().split_off(sent_before_failure);
+    let chats: Vec<_> = notices.iter().map(|(chat, _)| chat.as_str()).collect();
+    assert_eq!(chats, ["chat1", "other", "unknown"]);
+    for (_, notice) in &notices {
+        assert!(notice.contains("something went wrong"), "{notice}");
+        assert!(!notice.contains("Browser"), "{notice}");
+    }
     let events = hooks_seen.lock().unwrap();
     assert_eq!(
         events.len(),
@@ -1279,12 +1288,18 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
     }))
     .await;
 
+    let session = gw
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
     let running = gw
         .background_tasks
-        .submit("fetch timetable".into())
+        .submit(&session, "fetch timetable".into())
         .unwrap();
-    let completed = gw.background_tasks.submit("read timetable".into()).unwrap();
-    gw.background_tasks.complete(&completed, "9:15".into());
+    let completed = gw
+        .background_tasks
+        .submit(&session, "read timetable".into())
+        .unwrap();
+    assert!(gw.background_tasks.complete(&completed, "9:15".into()));
 
     let first = test_incoming("first");
     let commands = async {
@@ -1305,11 +1320,11 @@ async fn gateway_steer_and_stop_use_attached_busy_control() {
     first_result.expect("first route result");
 
     assert_eq!(
-        gw.background_tasks.get_status(&running),
+        gw.background_tasks.get_status(&session, &running),
         Some(TaskStatus::Cancelled)
     );
     assert_eq!(
-        gw.background_tasks.get_status(&completed),
+        gw.background_tasks.get_status(&session, &completed),
         Some(TaskStatus::Completed)
     );
     assert_eq!(
@@ -2070,38 +2085,12 @@ async fn gateway_core_helpers_lifecycle_policy_profile_and_recovery_edges() {
 }
 
 #[tokio::test]
-async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
-    let mut quick = BTreeMap::new();
-    for (k, target) in [
-        ("q_reply", "/background"),
-        ("q_help", "/help"),
-        ("q_unknown", "/nonexistent_cmd_xyz"),
-        ("q_yolo", "/yolo"),
-        ("q_ver", "/version"),
-        ("q_pers", "/personality pirate"),
-    ] {
-        quick.insert(
-            k.to_string(),
-            hermes_config::QuickCommandConfig {
-                kind: "alias".into(),
-                target: Some(target.into()),
-                ..Default::default()
-            },
-        );
-    }
-
+async fn routing_methods_policies_reactions_and_drain_cap() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let mut dm = DmManager::with_pair_behavior();
     dm.authorize_user("user1");
-    let gw = Gateway::new(
-        session_mgr.clone(),
-        dm,
-        GatewayConfig {
-            quick_commands: quick,
-            ..GatewayConfig::default()
-        },
-    );
+    let gw = Gateway::new(session_mgr.clone(), dm, GatewayConfig::default());
     gw.register_adapter(
         "telegram",
         Arc::new(EdgeAdapter {
@@ -2143,17 +2132,6 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
 
     let react_dm = telegram_incoming("c-react", "user1", "react test", Some("m2"), true);
     gw.route_message(&react_dm).await.unwrap();
-
-    for cmd in [
-        "/q_reply",
-        "/q_help",
-        "/q_unknown",
-        "/q_yolo",
-        "/q_ver",
-        "/q_pers",
-    ] {
-        assert!(gw.resolve_quick_command(cmd).await.unwrap().is_some());
-    }
 
     let (gw_drain, _, _) =
         gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;

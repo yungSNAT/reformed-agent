@@ -100,7 +100,7 @@ hermes-agent/
 │   ├── file_tools.py         # read_file, write_file, patch, search_files
 │   ├── web_tools.py          # web_search, web_extract
 │   ├── browser_tool.py       # 10 browser automation tools
-│   ├── code_execution_tool.py # execute_code sandbox
+│   ├── code_execution_tool.py # execute_code (withheld in this release)
 │   ├── delegate_tool.py      # Subagent delegation
 │   ├── mcp_tool.py           # MCP client (large file)
 │   ├── credential_files.py   # File-based credential passthrough

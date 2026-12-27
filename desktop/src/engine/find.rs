@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Locating the sibling `reformed` engine executable beside the running desktop binary.
 
 use std::env;
@@ -26,7 +29,7 @@ pub fn resolve(exe: &Path) -> Result<PathBuf, String> {
 pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
     if !exe.is_absolute() {
         return Err(format!(
-            "The app's own path ({}) is not an absolute path, so the engine cannot be looked for beside it.",
+            "The app's own path ({}) is not an absolute path, so the app cannot look for its gateway there.",
             exe.display()
         ));
     }
@@ -41,7 +44,7 @@ pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
         .find(|path| path.is_file())
         .ok_or_else(|| {
             format!(
-                "The Reformed Agent engine ({installed} or {alias}) was not found next to this app, in {}. Reinstall Reformed Agent.",
+                "The gateway program ({installed} or {alias}) is missing from the app folder, {}. Reinstall Reformed Agent.",
                 dir.display()
             )
         })

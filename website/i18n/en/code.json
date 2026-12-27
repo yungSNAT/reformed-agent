@@ -1,0 +1,6 @@
+{
+  "theme.SearchPage.noResultsText": {
+    "message": "No pages match. Try fewer words. To find a skill, open Docs and look for the catalogues under Reference. Some guides are still being checked and are not on this site yet.",
+    "description": "The paragraph for empty search result"
+  }
+}

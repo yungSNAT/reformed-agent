@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::{env, process::Command};
 
 use super::*;
@@ -309,6 +312,12 @@ fn contextlattice_configuration_and_invalid_url() {
                 },
             );
             assert!(blank_key.attempted && !blank_key.succeeded);
+
+            // Reqwest rejects the scheme before any I/O, and its error names the address.
+            env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", "file:///secret-path");
+            let scheme_err = write_contextlattice_checkpoint("topic", "file", "body")
+                .expect_err("file scheme must be refused");
+            assert_eq!(scheme_err, "builder error");
         }
         _ => {
             run_contextlattice_case("defaults", &[]);

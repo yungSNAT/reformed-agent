@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-cron
 //!
 //! Cron job scheduler for Hermes Agent (Requirement 13).
@@ -11,6 +14,7 @@ pub mod blueprints;
 pub mod chronos;
 pub mod cli_support;
 pub mod completion;
+mod deliver_target;
 pub mod inbox;
 pub mod job;
 mod lifecycle_guard;

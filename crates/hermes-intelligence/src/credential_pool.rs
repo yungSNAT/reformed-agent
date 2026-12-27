@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Persistent multi-credential pool for same-provider failover.
 //!
 //! Manages multiple API keys per provider with round-robin, fill-first,

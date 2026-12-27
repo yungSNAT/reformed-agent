@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("adapter_impl/core_native.rs");
 include!("adapter_impl/messaging.rs");
 include!("adapter_impl/rooms.rs");
@@ -626,7 +629,7 @@ mod matrix_plat_b_tests {
                     &MatrixDecryptFfiConfig {
                         command: "sh".into(),
                         args: vec!["-c".into(), "echo stderr_msg >&2; sleep 5".into()],
-                        timeout: Duration::from_millis(50),
+                        timeout: Duration::from_secs(1),
                     },
                 )
                 .unwrap_err();

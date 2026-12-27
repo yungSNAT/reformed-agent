@@ -2,6 +2,7 @@
 title: "Instructor"
 sidebar_label: "Instructor"
 description: "Extract structured data from LLM responses with Pydantic validation, retry failed extractions automatically, parse complex JSON with type safety, and stream ..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Extract structured data from LLM responses with Pydantic validation, retry faile
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/instructor` |
 | Path | `optional-skills/mlops/instructor` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Instructor: Structured LLM Outputs
+## Instructor: Structured LLM Outputs
 
 ## When to Use This Skill
 

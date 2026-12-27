@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Telegram Bot API adapter.
 //!
 //! Implements the `PlatformAdapter` trait for Telegram using the Bot API.
@@ -8,8 +11,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -25,6 +29,7 @@ use hermes_tools::approval::{self, ApprovalChoice, GatewayApprovalRequest};
 use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::commands::all_commands;
 use crate::format::to_telegram_markdown_v2;
+use crate::telegram_markdown::escape_markdown;
 
 /// Maximum message length for Telegram (4096 characters).
 const MAX_MESSAGE_LENGTH: usize = 4096;
@@ -54,6 +59,9 @@ const TELEGRAM_MAX_DOCUMENT_SIZE_BYTES: u64 = 20 * 1024 * 1024;
 /// Maximum supported Telegram video size for processing (20 MB).
 const TELEGRAM_MAX_VIDEO_SIZE_BYTES: u64 = TELEGRAM_MAX_DOCUMENT_SIZE_BYTES;
 
+/// Later messages wait for a file download, so one that stalls is given up.
+const TELEGRAM_FILE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Supported document extensions for Telegram document processing.
 const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &[
     "pdf", "md", "txt", "docx", "xlsx", "pptx", "zip", "png", "jpg", "jpeg",
@@ -67,30 +75,7 @@ const MAX_CAPTION_LENGTH: usize = 1024;
 
 /// Default aggregation delay for rapid Telegram text chunks.
 const DEFAULT_TEXT_BATCH_DELAY_MS: u64 = 750;
-const TELEGRAM_BOT_COMMAND_API_MAX: usize = 100;
 const DEFAULT_TELEGRAM_COMMAND_MENU_MAX: usize = 60;
-const TELEGRAM_COMMAND_MENU_PRIORITY: &[&str] = &[
-    "start",
-    "new",
-    "help",
-    "stop",
-    "status",
-    "resume",
-    "sessions",
-    "model",
-    "update",
-    "verbose",
-    "commands",
-    "approve",
-    "deny",
-    "queue",
-    "steer",
-    "background",
-    "reasoning",
-    "usage",
-    "platform",
-    "profile",
-];
 
 // ---------------------------------------------------------------------------
 // TelegramConfig
@@ -370,6 +355,24 @@ pub struct TelegramMessage {
     pub message_thread_id: Option<i64>,
     #[serde(default)]
     pub is_topic_message: Option<bool>,
+    /// Origin of a forwarded message, kept raw so a new origin type still parses.
+    #[serde(default)]
+    pub forward_origin: Option<serde_json::Value>,
+    /// Date of a forwarded message's original. Servers older than Bot API 7.0
+    /// send this and no `forward_origin`.
+    #[serde(default)]
+    pub forward_date: Option<i64>,
+    /// The inline bot that supplied the text the user sent.
+    #[serde(default)]
+    pub via_bot: Option<User>,
+}
+
+impl TelegramMessage {
+    /// Whether the sender passed this message on rather than writing it: a forward,
+    /// or text from an inline bot.
+    pub fn is_forwarded(&self) -> bool {
+        self.forward_origin.is_some() || self.forward_date.is_some() || self.via_bot.is_some()
+    }
 }
 
 /// Telegram message entity metadata for mention/bot-command gates.
@@ -531,6 +534,8 @@ struct TelegramBotCommand {
 pub struct IncomingMessage {
     pub chat_id: i64,
     pub user_id: Option<i64>,
+    /// Sender chat ID (when present and non-zero) used to isolate text batches.
+    pub sender_chat_id: Option<i64>,
     pub username: Option<String>,
     pub text: Option<String>,
     pub message_id: i64,
@@ -554,6 +559,8 @@ pub struct IncomingMessage {
     pub message_thread_id: Option<i64>,
     pub chat_type: ChatKind,
     pub is_group: bool,
+    /// Whether the text was forwarded or came from an inline bot, so it is never a command.
+    pub is_forwarded: bool,
     /// If this is a callback query, its ID (needed for `answerCallbackQuery`).
     pub callback_query_id: Option<String>,
     /// Data payload from a callback query button press.
@@ -602,14 +609,31 @@ struct PendingTextBatch {
 #[derive(Debug)]
 pub struct TelegramTextBatcher {
     delay: Duration,
-    pending: HashMap<String, PendingTextBatch>,
+    /// Kept in order of first arrival, so batches that are ready together are routed in that order.
+    pending: Vec<PendingTextBatch>,
+}
+
+impl PendingTextBatch {
+    fn into_message(mut self) -> IncomingMessage {
+        let joined = self
+            .parts
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            self.message.text = Some(joined);
+        }
+        self.message
+    }
 }
 
 impl TelegramTextBatcher {
     pub fn new(delay: Duration) -> Self {
         Self {
             delay,
-            pending: HashMap::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -625,24 +649,26 @@ impl TelegramTextBatcher {
         let key = Self::batch_key(&message);
         let ready_at = now + self.delay;
         let text = message.text.clone().unwrap_or_default();
-        self.pending
-            .entry(key)
-            .and_modify(|batch| {
-                if !text.is_empty() {
-                    batch.parts.push(text.clone());
-                }
-                batch.ready_at = ready_at;
-                batch.message = message.clone();
-            })
-            .or_insert_with(|| PendingTextBatch {
+        let pending = self
+            .pending
+            .iter_mut()
+            .find(|batch| Self::batch_key(&batch.message) == key);
+        if let Some(batch) = pending {
+            batch.parts.push(text);
+            batch.ready_at = ready_at;
+            // One forwarded part marks it all, so the joined text never runs as a command.
+            let is_forwarded = batch.message.is_forwarded || message.is_forwarded;
+            batch.message = IncomingMessage {
+                is_forwarded,
+                ..message
+            };
+        } else {
+            self.pending.push(PendingTextBatch {
                 message,
-                parts: if text.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![text]
-                },
+                parts: vec![text],
                 ready_at,
             });
+        }
     }
 
     pub fn drain_ready(&mut self) -> Vec<IncomingMessage> {
@@ -650,41 +676,33 @@ impl TelegramTextBatcher {
     }
 
     pub fn drain_ready_at(&mut self, now: Instant) -> Vec<IncomingMessage> {
-        let ready_keys = self
-            .pending
-            .iter()
-            .filter(|(_, batch)| batch.ready_at <= now)
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-
-        ready_keys
+        let (ready, waiting) = std::mem::take(&mut self.pending)
             .into_iter()
-            .filter_map(|key| self.pending.remove(&key))
-            .map(|mut batch| {
-                let joined = batch
-                    .parts
-                    .iter()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !joined.is_empty() {
-                    batch.message.text = Some(joined);
-                }
-                batch.message
-            })
+            .partition::<Vec<_>, _>(|batch| batch.ready_at <= now);
+        self.pending = waiting;
+
+        ready
+            .into_iter()
+            .map(PendingTextBatch::into_message)
             .collect()
     }
 
-    fn batch_key(message: &IncomingMessage) -> String {
-        format!(
-            "{}:{}:{}",
+    /// Takes the text that still waits from the sender of `message`.
+    pub fn take_from_sender_of(&mut self, message: &IncomingMessage) -> Option<IncomingMessage> {
+        let key = Self::batch_key(message);
+        let index = self
+            .pending
+            .iter()
+            .position(|batch| Self::batch_key(&batch.message) == key)?;
+        Some(self.pending.remove(index).into_message())
+    }
+
+    fn batch_key(message: &IncomingMessage) -> (i64, Option<i64>, Option<i64>, Option<i64>) {
+        (
             message.chat_id,
-            message.user_id.map(|id| id.to_string()).unwrap_or_default(),
-            message
-                .message_thread_id
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "root".to_string())
+            message.user_id,
+            message.sender_chat_id,
+            message.message_thread_id,
         )
     }
 }
@@ -833,9 +851,15 @@ type ApprovalCard = (String, String, i64);
 pub struct TelegramAdapter {
     base: BasePlatformAdapter,
     config: TelegramConfig,
+    /// The bot's name as Telegram reports it, asked for before the first poll.
+    learned_bot_username: OnceLock<String>,
     client: Client,
     /// Base URL for Telegram Bot API calls.
     api_base: String,
+    /// Where files that users send are kept.
+    media_cache_dir: PathBuf,
+    /// Shared media cache reused across downloaded attachments.
+    media_cache: Mutex<Option<(PathBuf, Arc<crate::media::MediaCache>)>>,
     /// Current offset for long polling (tracks last processed update).
     poll_offset: AtomicI64,
     /// Notify handle to signal the polling loop to stop.
@@ -855,6 +879,10 @@ pub struct TelegramAdapter {
     rich_send_disabled: Mutex<bool>,
     /// DM topic bindings used to recover Telegram clients that strip topic ids.
     topic_bindings: Mutex<TelegramTopicBindingStore>,
+    /// Monotonically increasing non-zero draft ID counter for `sendMessageDraft`.
+    draft_id_counter: AtomicU64,
+    /// Chat/topic keys known to reject `sendMessageDraft` and require edit fallback.
+    draft_unsupported_chats: Mutex<HashSet<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -883,6 +911,10 @@ impl TelegramMultipartRequest<'_> {
 }
 
 mod adapter_impl;
+pub use adapter_impl::draft_stream::{
+    TelegramDraftStreamConfig, TelegramDraftStreamMode, TelegramDraftStreamOutcome,
+    TelegramDraftStreamSession,
+};
 #[cfg(test)]
 use adapter_impl::*;
 
@@ -1151,6 +1183,7 @@ mod telegram_cov_tests {
         let mut cfg = base_cfg();
         cfg.reactions = true;
         cfg.rich_messages = true;
+        cfg.bot_username = Some("fixture_bot".into());
         let adapter = mk_adapter(cfg, server.uri());
 
         // image_approval.rs: invalid reaction message_id & non-approval callback

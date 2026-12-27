@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Toolset distribution system.
 //!
 //! A distribution defines probability weights for including each toolset in an

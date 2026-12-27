@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 mod kept_code_index {
     use super::coverage_agent_loop::base_cfg;
     use super::*;

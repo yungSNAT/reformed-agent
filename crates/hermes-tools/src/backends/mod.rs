@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real backend implementations for tool handlers.
 //!
 //! Each submodule provides a concrete implementation of a backend trait
@@ -28,3 +31,4 @@ pub mod video;
 pub mod video_gen;
 pub mod vision;
 pub mod web;
+pub mod web_search_guard;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Deterministic adversarial regression gate for Reformed Agent.
 //! Port of `scripts/run-redteam-gate.py`.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict public-only URL, IP, hostname, and redirect-authority policy for `@url`.
 
 use std::error::Error as StdError;

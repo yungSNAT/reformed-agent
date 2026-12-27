@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /**
  * Cross-platform terminal clearing with scrollback support.
  * Detects modern terminals that support ESC[3J for clearing scrollback.

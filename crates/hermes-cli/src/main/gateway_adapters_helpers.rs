@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn report_uncompiled_gateway_adapters_with(
     config: &hermes_config::GatewayConfig,
     missing_feature: fn(&str) -> Option<&'static str>,
@@ -26,16 +29,20 @@ fn spawn_sidecar(
     feature = "gateway-discord",
     feature = "gateway-slack",
     feature = "gateway-matrix",
+    feature = "gateway-irc",
     feature = "gateway-mattermost",
     feature = "gateway-signal",
     feature = "gateway-whatsapp",
+    feature = "gateway-whatsapp-cloud",
     feature = "gateway-feishu",
+    feature = "gateway-line",
     feature = "gateway-wecom",
     feature = "gateway-qqbot",
     feature = "gateway-bluebubbles",
     feature = "gateway-email",
     feature = "gateway-sms",
     feature = "gateway-homeassistant",
+    feature = "gateway-google-chat",
 ))]
 fn log_adapter_init_result<A, E: std::fmt::Display>(
     label: &str,

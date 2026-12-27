@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hindsight memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for Hindsight — long-term memory with
@@ -119,7 +122,7 @@ struct HindsightConfig {
 
 impl HindsightConfig {
     fn load(hermes_home: &str) -> Self {
-        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
+        let legacy_path = crate::account_files::find(".hindsight/config.json");
         Self::load_with_legacy(hermes_home, legacy_path)
     }
 
@@ -365,9 +368,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
     }
 
     fn backup_paths(&self) -> Vec<std::path::PathBuf> {
-        dirs::home_dir()
-            .map(|home| vec![home.join(".hindsight")])
-            .unwrap_or_default()
+        crate::account_files::in_each_home(".hindsight")
     }
 
     fn is_available(&self) -> bool {
@@ -511,8 +512,8 @@ impl MemoryProviderPlugin for HindsightPlugin {
         }
 
         let mut q = query.to_string();
-        if config.recall_max_input_chars > 0 && q.len() > config.recall_max_input_chars {
-            q.truncate(q.floor_char_boundary(config.recall_max_input_chars));
+        if config.recall_max_input_chars > 0 {
+            crate::budget::truncate_utf8(&mut q, config.recall_max_input_chars);
         }
 
         let cfg = config.clone();

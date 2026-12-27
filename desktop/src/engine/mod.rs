@@ -1,14 +1,19 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Supervised private child `reformed desktop-gateway --private` engine lifecycle.
 //!
 //! The session token is generated from OS randomness into a zeroising buffer and written solely on
 //! line 1 of the child's stdin pipe, keeping the pipe open so EOF stops the gateway cleanly on
 //! both Unix and Windows without requiring `unsafe` code.
 
+mod capture;
 pub mod durable;
+mod ensure;
 pub mod env;
 pub mod find;
 mod launch;
-mod platform;
+pub(crate) mod platform;
 mod policy;
 mod supervisor;
 mod token;
@@ -30,6 +35,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+use crate::rpc::GatewayToken;
 
 pub use durable::DurableStatus;
 pub use durable::probe_durable_store;
@@ -120,11 +127,24 @@ pub struct Endpoint {
     pub run: u64,
 }
 
-/// Observable lifecycle state of the supervised child engine.
+/// Loopback address and one-use ticket for one attachment to a shared persistent gateway.
+#[derive(Debug, Clone)]
+pub struct Attached {
+    pub addr: SocketAddr,
+    pub ticket: GatewayToken,
+    /// 1-based attempt counter incremented on each reconnect.
+    pub run: u64,
+}
+
+/// Finds the shared gateway afresh for each attempt: a loopback address and a one-use ticket.
+pub type Resolve = Arc<dyn Fn() -> Result<(SocketAddr, GatewayToken), String> + Send + Sync>;
+
+/// Observable lifecycle state of the supervised child engine or shared-gateway attachment.
 #[derive(Debug, Clone)]
 pub enum EngineState {
     Starting,
     Running(Endpoint),
+    Attached(Attached),
     Restarting { retry_in: Duration, reason: String },
     Stopped { reason: String },
 }
@@ -134,14 +154,25 @@ impl EngineState {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Starting => "Starting the engine".to_owned(),
-            Self::Running(_) => "The engine is running".to_owned(),
+            Self::Starting => "Starting the gateway".to_owned(),
+            Self::Running(_) => "The gateway is running".to_owned(),
+            Self::Attached(_) => "Found the shared gateway".to_owned(),
             Self::Restarting { retry_in, reason } => {
                 let seconds = retry_in.as_secs();
                 let unit = if seconds == 1 { "second" } else { "seconds" };
-                format!("{reason}. Starting it again in {seconds} {unit}.")
+                format!("{reason}. Trying again in {seconds} {unit}.")
             }
             Self::Stopped { reason } => reason.clone(),
+        }
+    }
+
+    /// The loopback address, credential and run to dial once a gateway is ready.
+    #[must_use]
+    pub fn dial_target(&self) -> Option<(SocketAddr, GatewayToken, u64)> {
+        match self {
+            Self::Running(ready) => Some((ready.addr, ready.token.to_gateway_token(), ready.run)),
+            Self::Attached(ready) => Some((ready.addr, ready.ticket.clone(), ready.run)),
+            Self::Starting | Self::Restarting { .. } | Self::Stopped { .. } => None,
         }
     }
 }

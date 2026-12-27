@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Reformed Agent</title>
+<link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+<header>
+<span class="brand">Reformed Agent</span>
+{% if signed_in %}
+<nav aria-label="Dashboard">
+{% for path, label in pages %}
+<a href="{{ path }}"{% if label == title %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+<form method="post" action="/logout"><button type="submit">Sign out</button></form>
+</nav>
+{% endif %}
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

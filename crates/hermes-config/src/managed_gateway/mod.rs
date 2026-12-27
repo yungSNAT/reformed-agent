@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Managed-tool-gateway resolver layer ported from Python's
 //! `tools/managed_tool_gateway.py` and `tools/tool_backend_helpers.py`.
 //!

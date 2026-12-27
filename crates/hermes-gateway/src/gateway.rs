@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway orchestrator: starts, stops, and routes messages to platform adapters.
 //!
 //! Implements the full message flow:
@@ -12,7 +15,6 @@
 use jiff::Timestamp;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -22,7 +24,7 @@ use tracing::{debug, error, info, warn};
 use hermes_config::{normalize_service_tier, DisplayConfig, QuickCommandConfig};
 use hermes_core::errors::GatewayError;
 use hermes_core::subprocess::CommandNoWindowExt;
-use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
+use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter, SendMessageOptions};
 use hermes_core::types::{Message, MessageRole};
 use hermes_intelligence::{
     build_model_switch_preflight_warning as format_model_switch_preflight_warning,
@@ -42,6 +44,8 @@ use crate::dm::{DmDecision, DmManager};
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::media::validate_media_delivery_path;
 use crate::platforms::helpers::{extract_inline_images, extract_media_markers};
+use crate::platforms::send_limit::limit_send;
+use crate::platforms::unconfirmed::may_have_arrived;
 use crate::session::{
     Session, SessionAdmission, SessionGeneration, SessionManager, SessionTransition,
 };
@@ -174,19 +178,28 @@ pub struct IncomingMessage {
 }
 
 /// Sender metadata carried by platform adapters when routing a message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IncomingSender {
     /// True when the source user is a bot/webhook account.
     pub is_bot: bool,
+    /// True when the user forwarded the message, or sent it through an inline bot,
+    /// rather than writing it. Its text goes to the agent and is never a command.
+    pub is_forwarded: bool,
 }
 
 impl IncomingSender {
     pub fn human() -> Self {
-        Self { is_bot: false }
+        Self {
+            is_bot: false,
+            is_forwarded: false,
+        }
     }
 
     pub fn bot() -> Self {
-        Self { is_bot: true }
+        Self {
+            is_bot: true,
+            ..Self::human()
+        }
     }
 }
 
@@ -244,6 +257,9 @@ pub struct GatewayRuntimeContext {
     pub browser: Option<BrowserLease>,
     /// Permission scope of the conversation that admitted this turn.
     pub session_generation: Option<SessionGeneration>,
+    /// Session a `/background` run is saved as, apart from the chat's. Blank for
+    /// `/btw`, whose side question is not saved.
+    pub background_session: Option<String>,
     pub platform: String,
     pub chat_id: String,
     pub thread_id: Option<String>,
@@ -269,6 +285,19 @@ pub struct GatewayRuntimeContext {
 }
 
 impl GatewayRuntimeContext {
+    /// The session this turn is saved as, and the conversation it belongs to.
+    pub fn stored_session(&self) -> (&str, Option<&str>) {
+        match self.background_session.as_deref() {
+            Some(session) => (session, None),
+            None => (
+                self.session_key.as_str(),
+                self.session_generation
+                    .as_ref()
+                    .map(SessionGeneration::conversation_id),
+            ),
+        }
+    }
+
     /// What this conversation's earlier turns spent, in US dollars: seed the
     /// agent's cost guard with it so `max_session_cost_usd` caps the
     /// conversation, not each message. `/new`, a reset policy and switching
@@ -326,6 +355,9 @@ pub type StreamingMessageHandlerWithContext = Arc<
 pub struct BusyControlRegistration {
     session_key: String,
     coordinator: Arc<RwLock<BusySessionCoordinator>>,
+    /// Set for a background task's run, whose control stops that task and not the
+    /// conversation's own turn.
+    background_task: Option<(Arc<BackgroundTaskManager>, String)>,
 }
 
 impl std::fmt::Debug for BusyControlRegistration {
@@ -344,10 +376,14 @@ impl BusyControlRegistration {
         Self {
             session_key: session_key.into(),
             coordinator,
+            background_task: None,
         }
     }
 
     pub async fn attach(&self, control: Arc<dyn ActiveSessionControl>) -> bool {
+        if let Some((tasks, id)) = &self.background_task {
+            return tasks.attach_control(id, control);
+        }
         self.coordinator
             .write()
             .await
@@ -562,6 +598,7 @@ include!("gateway/slash_command_methods.rs");
 
 include!("gateway/routing_send.rs");
 mod agent_turn;
+mod native_send;
 mod reply_recovery_methods;
 #[cfg(test)]
 use reply_recovery_methods::*;
@@ -569,6 +606,10 @@ use reply_recovery_methods::*;
 #[cfg(test)]
 #[path = "gateway/tests/routing_send_contracts.rs"]
 mod routing_send_tests;
+
+#[cfg(test)]
+#[path = "gateway/tests/stop_all.rs"]
+mod stop_all_tests;
 
 #[cfg(test)]
 mod tests;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-eval
 //!
 //! Agent evaluation harness for Hermes Agent. Provides a benchmark-agnostic
@@ -25,7 +28,7 @@
 //!
 //! ## Adapters
 //!
-//! - [`tblite`] — OpenThoughts TBLite **smoke** subset (no HF / Docker); CI wiring only.
+//! - [`tblite`] — deterministic [`SmokeRollout`](crate::tblite::SmokeRollout) for CI wiring.
 //!
 //! ## Planned (larger scope)
 //!
@@ -66,7 +69,5 @@ pub use error::{EvalError, EvalResult};
 pub use reporter::{JsonReporter, Reporter};
 pub use result::{AggregateMetrics, RunRecord, TaskResult, TaskStatus};
 pub use runner::{Runner, RunnerConfig, TaskRollout};
-pub use tblite::{
-    tblite_smoke_tasks, NoopRollout, SmokePassVerifier, SmokeRollout, TbliteSmokeAdapter,
-};
+pub use tblite::SmokeRollout;
 pub use verifier::{VerificationOutcome, Verifier};

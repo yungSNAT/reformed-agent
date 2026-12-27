@@ -15,7 +15,8 @@ See [`docs/decisions/0002-rust-runtime-no-python.md`](docs/decisions/0002-rust-r
 - `crates/hermes-gateway` & `crates/hermes-desktop-gateway`: messaging platform adapters and local desktop JSON-RPC/WebSocket gateway.
 - `crates/hermes-mcp`: Model Context Protocol client and `mcp serve` server.
 - `crates/hermes-cron`: scheduled job runner and lifecycle guards.
-- `crates/hermes-cli`, `crates/hermes-cli-ui`, `crates/reformed-desktop`: CLI, terminal UI, and native Rust desktop app.
+- `crates/hermes-cli`, `crates/hermes-cli-ui`: CLI and terminal UI.
+- `desktop/`: the Tauri v2 desktop app, a separate Cargo workspace with its own `Cargo.lock`, `deny.toml` and `Desktop (Tauri v2)` workflow.
 - `crates/hermes-parity-tools`, `crates/hermes-parity-tests`, `crates/hermes-source-parity-tests`, `crates/hermes-protocol-parity-tests`: parity governance, fixture replay, and architecture checks.
 
 ## Engineering Conventions

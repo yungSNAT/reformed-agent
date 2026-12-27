@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[test]
@@ -180,7 +183,7 @@ async fn send_text_propagates_error() {
         .await;
     let a = make_adapter(&server.uri());
     let err = a.send_ilink_text("u1", "hello").await.unwrap_err();
-    assert!(matches!(err, GatewayError::ConnectionFailed(_)));
+    assert!(matches!(err, GatewayError::SendFailed(_)));
 }
 
 async fn mount_upload_full_url(server: &MockServer, with_header: bool) {

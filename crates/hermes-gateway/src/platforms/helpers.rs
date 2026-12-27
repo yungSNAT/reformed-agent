@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared platform helper functions.
 //!
 //! Common text manipulation utilities used across platform adapters.
@@ -5,6 +8,9 @@
 use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
+
+#[path = "media_markers.rs"]
+mod media_markers;
 
 /// Write downloaded remote image bytes to a unique temporary file under `dir`,
 /// preserving the extension from `file_name` (defaulting to `png`).
@@ -296,76 +302,64 @@ pub async fn download_media_url_with_limit(
 /// - HTML images: `<img src="https://...">`
 ///
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
-/// the text and captured in `images`.
-pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
-    let md_re = Regex::new(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)").expect("valid regex");
+/// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
+/// The rest keeps its line breaks and indentation, and text without an image is returned as is.
+fn inline_image_gap(before: &str, after: &str) -> String {
+    if before.is_empty() { after } else { before }.to_string()
+}
+
+fn strip_html_inline_images(text: &str, images: &mut Vec<InlineImageRef>) -> String {
     let html_re =
-        Regex::new(r#"<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>"#).expect("valid regex");
-
-    let mut images: Vec<InlineImageRef> = Vec::new();
-
-    let without_md = md_re
+        Regex::new(r#"([ \t]*)<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>([ \t]*)"#)
+            .expect("valid regex");
+    html_re
         .replace_all(text, |caps: &regex::Captures| {
-            let url = caps.get(2).map(|m| m.as_str().trim()).unwrap_or_default();
-            let alt = caps
-                .get(1)
-                .map(|m| m.as_str().trim())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            if looks_like_image_url(url) {
-                images.push(InlineImageRef {
-                    url: url.to_string(),
-                    alt_text: alt,
-                });
-                "".to_string()
-            } else {
-                caps.get(0)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default()
-            }
-        })
-        .to_string();
-
-    let without_html = html_re
-        .replace_all(&without_md, |caps: &regex::Captures| {
-            let url = caps.get(1).map(|m| m.as_str().trim()).unwrap_or_default();
+            let url = &caps[2];
             if looks_like_image_url(url) {
                 images.push(InlineImageRef {
                     url: url.to_string(),
                     alt_text: None,
                 });
-                "".to_string()
+                inline_image_gap(&caps[1], &caps[3])
             } else {
-                caps.get(0)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default()
+                caps[0].to_string()
+            }
+        })
+        .to_string()
+}
+
+pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
+    let md_re =
+        Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex");
+    let mut images: Vec<InlineImageRef> = Vec::new();
+    let without_md = md_re
+        .replace_all(text, |caps: &regex::Captures| {
+            let url = &caps[3];
+            if looks_like_image_url(url) {
+                let alt = caps[2].trim();
+                images.push(InlineImageRef {
+                    url: url.to_string(),
+                    alt_text: (!alt.is_empty()).then(|| alt.to_string()),
+                });
+                inline_image_gap(&caps[1], &caps[4])
+            } else {
+                caps[0].to_string()
             }
         })
         .to_string();
+    let without_html = strip_html_inline_images(&without_md, &mut images);
 
-    let cleaned = without_html
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    if images.is_empty() {
+        return (text.to_string(), images);
+    }
+    let mut cleaned = media_markers::collapse_blank_lines(&without_html)
         .trim()
         .to_string();
+    if cleaned.chars().all(media_markers::is_marker_residue) {
+        cleaned.clear();
+    }
 
     (cleaned, images)
-}
-
-fn clean_media_marker_path(raw: &str) -> String {
-    let mut cleaned = raw
-        .trim()
-        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
-        .to_string();
-    while cleaned
-        .chars()
-        .last()
-        .is_some_and(|c| matches!(c, ',' | '}' | ']' | '"' | '\'' | '`'))
-    {
-        cleaned.pop();
-    }
-    cleaned.trim().to_string()
 }
 
 /// Extract `MEDIA:<path>` output markers and `[[audio_as_voice]]` directives.
@@ -374,30 +368,7 @@ fn clean_media_marker_path(raw: &str) -> String {
 /// inside tool JSON or plain text. The gateway strips these markers from the
 /// chat text and delivers the local paths through platform-native file APIs.
 pub fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>) {
-    let as_voice = text.contains("[[audio_as_voice]]");
-    let voice_re = Regex::new(r"\[\[audio_as_voice\]\]").expect("valid regex");
-    let media_re = Regex::new(r"MEDIA:([^\r\n]+)").expect("valid regex");
-    let blank_re = Regex::new(r"\n{3,}").expect("valid regex");
-
-    let mut media = Vec::new();
-    for caps in media_re.captures_iter(text) {
-        let path = caps
-            .get(1)
-            .map(|m| clean_media_marker_path(m.as_str()))
-            .unwrap_or_default();
-        if !path.is_empty() {
-            media.push(MediaMarkerRef { path, as_voice });
-        }
-    }
-
-    let without_voice = voice_re.replace_all(text, "");
-    let without_media = media_re.replace_all(&without_voice, "");
-    let cleaned = blank_re
-        .replace_all(&without_media, "\n\n")
-        .trim()
-        .to_string();
-
-    (cleaned, media)
+    media_markers::extract_media_markers(text)
 }
 
 /// Format a code block with optional language tag.
@@ -408,18 +379,19 @@ pub fn format_code_block(code: &str, lang: Option<&str>) -> String {
     }
 }
 
-/// Sanitize HTML by stripping tags, keeping only text content.
+/// Sanitize HTML by stripping tags, comments, and script/style blocks into
+/// whitespace-normalized text (replacing stripped markup and `&nbsp;` with
+/// spaces) with common HTML entities decoded.
 pub fn sanitize_html(text: &str) -> String {
-    let re = Regex::new(r"<[^>]+>").expect("valid regex");
-    let cleaned = re.replace_all(text, "");
-    // Decode common HTML entities
+    let stripped = hermes_core::html_strip::strip_html_to_text(text).replace("&nbsp;", " ");
+    let cleaned = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Decode common HTML entities (decode `&amp;` last to avoid double-unescaping).
     cleaned
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 /// Estimate reading time in seconds for the given text.
@@ -600,6 +572,45 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_inline_images_drops_punctuation_left_alone() {
+        for (text, expected) in [
+            ("(![a](https://example.com/a.png)).", ""),
+            ("- <img src=\"https://example.com/a.png\">", ""),
+            (":) ![a](https://example.com/a.png)", ":)"),
+            ("...", "..."),
+        ] {
+            assert_eq!(extract_inline_images(text).0, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn test_extract_inline_images_keeps_the_reply_layout() {
+        let image = "![chart](https://example.com/a.png)";
+        for (text, expected) in [
+            (
+                format!(
+                    "# Sales\n\n{image}\n\n- one\n  - two\n\n```\nfn a() {{\n    b();\n}}\n```"
+                ),
+                "# Sales\n\n- one\n  - two\n\n```\nfn a() {\n    b();\n}\n```",
+            ),
+            (format!("First\n{image}\nSecond"), "First\n\nSecond"),
+            (format!("See {image} below"), "See below"),
+            (format!("See{image} below"), "See below"),
+            (format!("See {image}\nbelow"), "See \nbelow"),
+            (format!("{image}{image}\nTwo"), "Two"),
+            (
+                "A\n<img src=\"https://example.com/a.png\">\nB".to_string(),
+                "A\n\nB",
+            ),
+        ] {
+            assert_eq!(extract_inline_images(&text).0, expected, "{text}");
+        }
+        // Text without an image comes back untouched.
+        let plain = "  One  two\n\n\n![doc](https://example.com/not-image)\tthree \n";
+        assert_eq!(extract_inline_images(plain), (plain.to_string(), vec![]));
+    }
+
+    #[test]
     fn test_extract_inline_images_keeps_non_image_html() {
         let text = "A <img src=\"https://example.com/not-image\"> B";
         let (cleaned, images) = extract_inline_images(text);
@@ -642,6 +653,16 @@ mod tests {
         assert_eq!(
             sanitize_html("<b>bold</b> &amp; <i>italic</i>"),
             "bold & italic"
+        );
+        assert_eq!(
+            sanitize_html("<script>alert(1)</script><!-- comment --><b>safe</b> &amp;lt;"),
+            "safe &lt;"
+        );
+        assert_eq!(sanitize_html("&nbsp;a&nbsp;&nbsp;b&nbsp;"), "a b");
+        assert_eq!(sanitize_html("<a title=x&nbsp;y>ok</a>"), "ok");
+        assert_eq!(
+            sanitize_html("&amp;gt; &amp;quot; &amp;#39; &amp;nbsp; &amp;amp;"),
+            "&gt; &quot; &#39; &nbsp; &amp;"
         );
     }
 

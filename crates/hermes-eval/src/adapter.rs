@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Benchmark adapter trait.
 //!
 //! Each supported benchmark (Terminal-Bench 2.0, SWE-bench, etc.) implements

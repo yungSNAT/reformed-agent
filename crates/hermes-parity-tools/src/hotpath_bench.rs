@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Run zero-copy hot-path benchmark tests and emit a JSON report.
 //! Port of `scripts/run-zero-copy-hotpath-bench.py`.
 

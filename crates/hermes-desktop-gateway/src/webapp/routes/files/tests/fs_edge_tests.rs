@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::ffi::{CString, OsStr};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;

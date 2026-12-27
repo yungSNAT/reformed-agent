@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use axum::http::{HeaderValue, Method};
 use axum::{middleware, routing::any, Router};
@@ -178,6 +181,7 @@ fn oidc_required_security() -> HttpSecurity {
         dashboard_auth: DashboardAuthConfig {
             mode: crate::dashboard_oidc::DashboardAuthMode::Oidc,
             oidc: None,
+            basic: None,
             config_error: Some("OIDC fixture is not configured".to_owned()),
         },
     }

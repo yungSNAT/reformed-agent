@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-tools
 //!
 //! Tool registry, toolset system, and tool implementations for Hermes Agent.
@@ -13,6 +16,7 @@ pub mod ansi_strip;
 pub mod approval;
 pub mod backends;
 pub mod circuit_breaker;
+pub mod cloud_guard;
 pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
@@ -64,9 +68,10 @@ pub use dispatch::{dispatch_single, dispatch_tools, DispatchedResult};
 // Re-export approval types
 pub use approval::{check_approval, ApprovalDecision, ApprovalManager};
 
-// Re-export credential guard
+// Re-export credential guard and secret redaction
 pub mod credential_guard;
 pub use credential_guard::CredentialGuard;
+pub use hermes_intelligence::redact_sensitive_text;
 
 // Re-export all tool handler implementations and their backend traits
 pub use tools::alpha_snapshot::{MissionSnapshotHandler, ObjectiveSnapshotHandler};
@@ -190,18 +195,19 @@ pub use teams_pipeline::{
     default_change_type_for_resource, expected_client_state, extract_meeting_id_from_resource,
     heuristic_summary, maintain_graph_subscriptions, parse_summary_json, render_summary_markdown,
     resolve_teams_pipeline_store_path, select_preferred_transcript, sync_graph_subscription_record,
-    GraphSubscription, HeuristicTeamsSummarizer, MeetingArtifact, MicrosoftGraphClient,
-    MicrosoftGraphTeamsBackend, MicrosoftGraphTokenProvider, SummaryParts, TeamsGraphBackend,
-    TeamsMeetingPipeline, TeamsMeetingPipelineJob, TeamsMeetingRef, TeamsMeetingSummaryPayload,
-    TeamsPipelineConfig, TeamsPipelineError, TeamsPipelineResult, TeamsPipelineStore,
-    TeamsSinkKind, TeamsSinkWriter, TeamsSummarizer, TeamsTranscriber,
-    TranscriptionToolTeamsTranscriber, DEFAULT_TEAMS_PIPELINE_STORE_FILENAME,
+    GraphDownloadResult, GraphSubscription, HeuristicTeamsSummarizer, MeetingArtifact,
+    MicrosoftGraphClient, MicrosoftGraphTeamsBackend, MicrosoftGraphTokenProvider, SummaryParts,
+    TeamsGraphBackend, TeamsMeetingPipeline, TeamsMeetingPipelineJob, TeamsMeetingRef,
+    TeamsMeetingSummaryPayload, TeamsPipelineConfig, TeamsPipelineError, TeamsPipelineResult,
+    TeamsPipelineStore, TeamsSinkKind, TeamsSinkWriter, TeamsSummarizer, TeamsTranscriber,
+    TranscriptionToolTeamsTranscriber, DEFAULT_GRAPH_MAX_RETRIES,
+    DEFAULT_TEAMS_PIPELINE_STORE_FILENAME, DEFAULT_TOKEN_SKEW_SECONDS,
 };
 
 // Re-export builtin registration helper
 pub use register_builtins::{
     register_builtin_tools, register_builtin_tools_with_browser,
-    register_builtin_tools_with_data_dir,
+    register_builtin_tools_with_data_dir, WITHHELD_TOOLS,
 };
 pub use session_browsers::{browser_overrides, unbound_browser, SessionBrowsers};
 

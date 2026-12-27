@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! WeCom callback-mode adapter.
 //! Inbound: signature verify + AES-CBC decrypt callback XML.
 //! Outbound: proactive `message/send`.
@@ -25,6 +28,7 @@ use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
 use crate::platforms::helpers::download_media_url;
 use crate::platforms::remote_image::*;
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
 const DEDUP_TTL_SECS: u64 = 300;
@@ -161,12 +165,63 @@ impl WeComCallbackAdapter {
         *self.inbound_tx.write().await = Some(tx);
     }
 
+    const CDATA_OPEN: &str = "<![CDATA[";
+    const CDATA_CLOSE: &str = "]]>";
+
+    /// Text of the first `<tag>` in `xml`, without the CDATA section WeCom puts
+    /// around most values.
     fn xml_tag(xml: &str, tag: &str) -> Option<String> {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
-        let start = xml.find(&open)? + open.len();
-        let end = xml[start..].find(&close)? + start;
-        Some(xml[start..end].to_string())
+        let mut rest = xml;
+        loop {
+            rest = &rest[rest.find('<')?..];
+            if let Some(section) = rest.strip_prefix(Self::CDATA_OPEN) {
+                // A sender's own text is in here, and it may look like a tag.
+                rest = section.split_once(Self::CDATA_CLOSE)?.1;
+            } else if let Some(value) = rest.strip_prefix(&open) {
+                return Self::read_xml_tag_body(value, &close);
+            } else {
+                rest = &rest[1..];
+            }
+        }
+    }
+
+    fn read_xml_tag_body(mut rest: &str, close: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut saw_cdata = false;
+        let mut saw_non_ws_text = false;
+        loop {
+            let lt = rest.find('<')?;
+            let plain = &rest[..lt];
+            let plain_is_ws = plain.trim().is_empty();
+            if !plain_is_ws {
+                out.push_str(plain);
+                saw_non_ws_text = true;
+            }
+            rest = &rest[lt..];
+            if let Some(section) = rest.strip_prefix(Self::CDATA_OPEN) {
+                let (inner, after) = section.split_once(Self::CDATA_CLOSE)?;
+                if plain_is_ws && (saw_non_ws_text || saw_cdata) {
+                    out.push_str(plain);
+                }
+                out.push_str(inner);
+                saw_cdata = true;
+                rest = after;
+            } else if rest.starts_with(close) {
+                if plain_is_ws && (!saw_cdata || saw_non_ws_text) {
+                    out.push_str(plain);
+                }
+                return Some(out);
+            } else {
+                if plain_is_ws {
+                    out.push_str(plain);
+                }
+                out.push('<');
+                saw_non_ws_text = true;
+                rest = &rest[1..];
+            }
+        }
     }
 
     fn sha1_signature(token: &str, timestamp: &str, nonce: &str, encrypt: &str) -> String {
@@ -525,10 +580,7 @@ impl PlatformAdapter for WeComCallbackAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!(
-                    "WeCom callback media send failed: {}",
-                    e.without_url()
-                ))
+                GatewayError::SendFailed(describe_lost_reply("WeCom callback media send failed", e))
             })?;
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -586,6 +638,7 @@ impl PlatformAdapter for WeComCallbackAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,
@@ -781,6 +834,7 @@ fn log_callback_accept_error(e: &std::io::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link_fallback_tests::check_link_fallback;
     use std::path::Path;
 
     fn app() -> WeComCallbackApp {
@@ -792,6 +846,24 @@ mod tests {
             token: "token-abc".to_string(),
             encoding_aes_key: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG".to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn an_image_that_may_have_arrived_is_not_repeated_as_a_link() {
+        let path = "/message/send";
+        check_link_fallback(path, path, |server_url, proxy| {
+            let mut adapter = WeComCallbackAdapter::new(WeComCallbackConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+                path: "/wecom/callback".into(),
+                apps: vec![app()],
+                proxy,
+            })
+            .unwrap();
+            adapter.api_base = server_url;
+            adapter
+        })
+        .await;
     }
 
     #[test]
@@ -881,6 +953,18 @@ mod tests {
     #[test]
     fn strip_group_mention_prefix_handles_mention_only() {
         assert_eq!(strip_group_mention_prefix("@HermesBot"), "");
+        assert_eq!(
+            WeComCallbackAdapter::xml_tag("<A>a < <![CDATA[b]]></A>", "A").as_deref(),
+            Some("a < b")
+        );
+        assert_eq!(
+            WeComCallbackAdapter::xml_tag("<A>\n<![CDATA[keep ]]>\n</A>", "A").as_deref(),
+            Some("keep ")
+        );
+        assert_eq!(
+            WeComCallbackAdapter::xml_tag("<A>   </A>", "A").as_deref(),
+            Some("   ")
+        );
     }
 
     #[test]

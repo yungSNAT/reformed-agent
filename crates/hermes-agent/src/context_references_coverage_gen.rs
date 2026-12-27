@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use tempfile::tempdir;
 use wiremock::matchers::{method, path as url_path};
@@ -323,6 +326,8 @@ fn resolve_path_without_allowed_root() {
     let td = tempdir().unwrap();
     let resolved = resolve_path(td.path(), "a/../zz_missing_cov.txt", None).unwrap();
     assert_eq!(resolved, td.path().join("zz_missing_cov.txt"));
+    let root = if cfg!(windows) { r"C:\" } else { "/" };
+    assert!(resolve_path(td.path(), root, None).is_ok());
 }
 
 #[test]

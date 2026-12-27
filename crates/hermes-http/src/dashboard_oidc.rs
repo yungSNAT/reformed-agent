@@ -1,11 +1,14 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native dashboard OpenID Connect auth.
 //!
 //! This is intentionally scoped to dashboard/API-server auth and keeps machine
 //! access via `HERMES_HTTP_API_KEY` working as a bearer-token bypass in the
 //! request guard.
 
-mod config;
-mod cookies;
+pub(crate) mod config;
+pub(crate) mod cookies;
 mod http_client;
 mod jwt;
 mod validate;
@@ -50,7 +53,7 @@ pub use self::cookies::verify_session_from_headers;
 pub use self::jwt::verify_id_token_with_jwks;
 
 const SESSION_COOKIE: &str = "hermes_dashboard_session";
-const LOGIN_COOKIE: &str = "hermes_dashboard_oidc_login";
+pub(crate) const LOGIN_COOKIE: &str = "hermes_dashboard_oidc_login";
 
 #[derive(Clone, Deserialize, Serialize)]
 struct LoginCookie {

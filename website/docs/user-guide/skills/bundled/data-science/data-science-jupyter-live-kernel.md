@@ -2,6 +2,7 @@
 title: "Jupyter Live Kernel — Iterative Python via live Jupyter kernel (hamelnb)"
 sidebar_label: "Jupyter Live Kernel"
 description: "Iterative Python via live Jupyter kernel (hamelnb)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Iterative Python via live Jupyter kernel (hamelnb).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/data-science/jupyter-live-kernel` |
@@ -30,10 +31,10 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Jupyter Live Kernel (hamelnb)
+## Jupyter Live Kernel (hamelnb)
 
 Gives you a **stateful Python REPL** via a live Jupyter kernel. Variables persist
-across executions. Use this instead of `execute_code` when you need to build up
+across executions. Use this instead of one-shot scripts when you need to build up
 state incrementally, explore APIs, inspect DataFrames, or iterate on complex code.
 
 ## When to Use This vs Other Tools
@@ -41,8 +42,7 @@ state incrementally, explore APIs, inspect DataFrames, or iterate on complex cod
 | Tool | Use When |
 |------|----------|
 | **This skill** | Iterative exploration, state across steps, data science, ML, "let me try this and check" |
-| `execute_code` | One-shot scripts needing hermes tool access (web_search, file ops). Stateless. |
-| `terminal` | Shell commands, builds, installs, git, process management |
+| `terminal` | Shell commands, one-shot Python scripts, builds, installs, git, process management |
 
 **Rule of thumb:** If you'd want a Jupyter notebook for the task, use this skill.
 

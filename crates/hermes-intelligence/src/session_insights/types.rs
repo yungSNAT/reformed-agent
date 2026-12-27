@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Data types for the session insights engine.
 //!
 //! These mirror the dictionaries `agent.insights.InsightsEngine` returns

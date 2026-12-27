@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::sync::{Arc, OnceLock};
 
 use hermes_core::{AgentError, CommandOutput, Skill, SkillMeta, SkillProvider, TerminalBackend};
@@ -287,7 +290,7 @@ async fn noop_fixtures_env_guard_and_project_plugin_toggle() {
 
 #[tokio::test]
 async fn memory_panel_reports_client_build_failure() {
-    let panel = memory_panel_with_builder(
+    let panel = memory::memory_panel_with_builder(
         "http://127.0.0.1:9",
         true,
         reqwest::Client::builder().user_agent("\n"),

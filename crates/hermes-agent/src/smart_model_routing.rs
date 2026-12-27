@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Python `agent.smart_model_routing` parity: cheap-route detection and `resolve_turn_route` structure.
 //!
 //! Baseline: `NousResearch/hermes-agent` tag `v2026.4.13`.
@@ -350,7 +353,7 @@ pub fn detect_api_mode_for_url(base_url: &str) -> Option<ApiMode> {
     {
         return Some(ApiMode::CodexResponses);
     }
-    if path == "/anthropic" || path.ends_with("/anthropic") {
+    if host == "api.anthropic.com" || path == "/anthropic" || path.ends_with("/anthropic") {
         return Some(ApiMode::AnthropicMessages);
     }
     None

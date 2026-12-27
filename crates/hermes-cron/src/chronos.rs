@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Chronos managed-cron provider.
 //!
 //! Chronos is the NAS-mediated cron provider used for hosted agents that can
@@ -6,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -217,7 +221,8 @@ struct PortalOp {
 #[derive(Clone)]
 pub struct ChronosNasCronProvider {
     config: ChronosConfig,
-    clients: Result<ChronosHttpClients, &'static str>,
+    connect_timeout: Duration,
+    clients: Arc<OnceLock<Result<ChronosHttpClients, &'static str>>>,
     #[cfg(test)]
     test_token: Option<String>,
     #[cfg(test)]
@@ -230,7 +235,7 @@ impl fmt::Debug for ChronosNasCronProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChronosNasCronProvider")
             .field("config", &self.config)
-            .field("http_ready", &self.clients.is_ok())
+            .field("http_ready", &self.clients.get().is_some_and(Result::is_ok))
             .finish()
     }
 }
@@ -245,7 +250,8 @@ impl ChronosNasCronProvider {
         let connect_timeout = PORTAL_CONNECT_CAP.min(total_timeout);
         Self {
             config,
-            clients: ChronosHttpClients::new(connect_timeout),
+            connect_timeout,
+            clients: Arc::new(OnceLock::new()),
             #[cfg(test)]
             test_token: None,
             #[cfg(test)]
@@ -253,6 +259,11 @@ impl ChronosNasCronProvider {
             #[cfg(test)]
             test_peek_count: None,
         }
+    }
+
+    fn clients(&self) -> &Result<ChronosHttpClients, &'static str> {
+        self.clients
+            .get_or_init(|| ChronosHttpClients::new(self.connect_timeout))
     }
 
     #[cfg(test)]
@@ -264,7 +275,8 @@ impl ChronosNasCronProvider {
     ) -> Self {
         Self {
             config,
-            clients,
+            connect_timeout: PORTAL_CONNECT_CAP,
+            clients: Arc::new(OnceLock::from(clients)),
             test_token,
             test_timeout,
             test_peek_count: None,
@@ -308,7 +320,7 @@ impl ChronosNasCronProvider {
         }
         read_nous_access_token(None).ok_or_else(|| {
             CronError::Scheduler(
-                "Chronos requires a Nous Portal access token; run `hermes auth add nous`"
+                "Chronos requires a Nous Portal access token; run `reformed auth add nous`"
                     .to_string(),
             )
         })
@@ -321,7 +333,7 @@ impl ChronosNasCronProvider {
         deadline: Instant,
     ) -> Result<reqwest::Response, CronError> {
         let endpoint = build_portal_endpoint(&self.config.portal_url, op.segments, op.failed)?;
-        let clients = require_clients(&self.clients, op.failed)?;
+        let clients = require_clients(self.clients(), op.failed)?;
         let token = self.access_token()?;
         let mut request = clients
             .for_endpoint(&endpoint)
@@ -1083,5 +1095,38 @@ cron:
             .await
             .expect_err("symmetric jwk");
         assert!(err.to_string().contains("asymmetric signing keys"), "{err}");
+    }
+
+    #[test]
+    fn chronos_provider_initialises_http_clients_lazily() {
+        let provider = ChronosNasCronProvider::new(ChronosConfig::default());
+        let cloned = provider.clone();
+        assert!(
+            provider.clients.get().is_none(),
+            "ChronosNasCronProvider::new must defer HTTP client construction"
+        );
+        let before_debug = format!("{provider:?}");
+        assert!(
+            before_debug.contains("ChronosNasCronProvider")
+                && before_debug.contains("http_ready: false"),
+            "Debug formatting must stay lazy: {before_debug}"
+        );
+        assert!(
+            provider.clients.get().is_none(),
+            "Debug formatting must not initialise HTTP clients"
+        );
+        assert!(
+            provider.clients().is_ok(),
+            "lazy HTTP client initialisation should succeed"
+        );
+        assert!(
+            cloned.clients.get().is_some(),
+            "cloned providers must share the initialised OnceLock"
+        );
+        let after_debug = format!("{provider:?}");
+        assert!(
+            after_debug.contains("http_ready: true"),
+            "Debug should report http_ready after initialisation: {after_debug}"
+        );
     }
 }

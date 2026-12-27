@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Silent-completion control-marker detection shared by cron runner and
 //! gateway/CLI delivery paths.
 

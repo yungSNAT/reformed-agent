@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes Skills Crate
 //!
 //! Implements the skills system (Requirement 12) for Hermes Agent.
@@ -10,6 +13,7 @@ mod hub;
 pub mod index_desc;
 pub mod proposals;
 mod provenance;
+mod revocation;
 mod skill;
 mod store;
 mod sync;
@@ -33,11 +37,7 @@ pub use guard::{
     SkillScanFinding, SkillScanReport, SkillScanVerdict, SkillTrustLevel,
     MAX_SINGLE_SKILL_FILE_BYTES, MAX_SKILL_FILE_COUNT,
 };
-pub use hub::{
-    clawhub_file_refs, clawhub_finalize_search_results, clawhub_latest_version,
-    clawhub_meta_from_payload, clawhub_metas_from_listing, ClawHubBundle, ClawHubFileRef,
-    RegistrySkillMeta, SkillsHubClient,
-};
+pub use hub::SkillsHubClient;
 pub use index_desc::{
     clamp_index_desc_limit, effective_index_desc_limit, truncate_skill_description,
     SkillIndexCache, SkillIndexCacheKey, DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT,
@@ -53,15 +53,20 @@ pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,
     set_current_write_origin, WriteOriginGuard, ASSISTANT_TOOL, BACKGROUND_REVIEW, FOREGROUND,
 };
+pub use revocation::{
+    installed_entries, read_install_record, revoked_install, revoked_install_refusal, revoked_repo,
+    revoked_repo_refusal, RevokedInstalls, MAX_INSTALL_RECORD_BYTES,
+};
 pub use skill::{SkillError, SkillManager, MAX_SKILL_CONTENT_CHARS};
 pub use store::{FileSkillStore, SkillStore, MAX_SKILL_NAME_LENGTH};
 pub use sync::{
     bundled_skills_opt_out_marker, compute_relative_dest, dir_hash, discover_bundled_skills,
-    is_bundled_skills_opt_out, read_manifest, read_skill_name, remove_pristine_bundled_skills,
-    reset_bundled_skill, restore_official_optional_skill, set_bundled_skills_opt_out, sync_skills,
-    write_manifest, BundledSkill, BundledSkillsOptOutResult, OfficialOptionalRestoreResult,
-    PristineBundledSkillSkip, RemovePristineBundledSkillsResult, SkillResetResult, SkillSyncConfig,
-    SkillSyncResult, NO_BUNDLED_SKILLS_MARKER,
+    files_hash, is_bundled_skills_opt_out, read_manifest, read_skill_name,
+    remove_pristine_bundled_skills, reset_bundled_skill, restore_official_optional_skill,
+    set_bundled_skills_opt_out, sync_skills, write_manifest, BundledSkill,
+    BundledSkillsOptOutResult, OfficialOptionalRestoreResult, PristineBundledSkillSkip,
+    RemovePristineBundledSkillsResult, SkillResetResult, SkillSyncConfig, SkillSyncResult,
+    NO_BUNDLED_SKILLS_MARKER,
 };
 pub use usage::{
     agent_created_report, archive_skill, bump_patch, bump_use, bump_view, forget, get_record,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `model.save_key` and `model.disconnect` for a provider whose key start-up took from a variable
 //! other than its first. Its own test binary: start-up sets `ARCEE_API_KEY` and `KIMI_CN_API_KEY`
 //! for the whole process.

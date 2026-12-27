@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cargo surface audit, clippy allowlist gate and targeted Rust suite runners.
 //! Ports of `scripts/clippy-warning-gate.sh`, `scripts/audit-cargo-build-surface.sh`,
 //! `scripts/run-deterministic-replay-suite.sh`, `scripts/run-openhuman-p0-p1-gate.sh` and

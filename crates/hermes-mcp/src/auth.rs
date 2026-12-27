@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! MCP OAuth Authentication (Requirement 14.4)
 //!
 //! Provides authentication for remote MCP servers:

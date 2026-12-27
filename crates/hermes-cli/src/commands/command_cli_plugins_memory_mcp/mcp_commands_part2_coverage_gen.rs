@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn mcp_test_rejects_invalid_http_url_during_config_load() {
     let sandbox = McpSandbox::new();

@@ -24,7 +24,11 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" covers .github/workflows and a root action.yml only, so each folder
+    # with a composite action is named.
+    directories:
+      - "/"
+      - "/tests/desktop-ui"
     schedule:
       interval: "weekly"
       day: "monday"

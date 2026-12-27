@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! UTC instants in the text forms the workspace wrote while it used chrono,
 //! so stored records, file names and output keep their exact shape.
 
@@ -186,6 +189,18 @@ pub mod serde_utc {
             Ok(Option::<Wrapped>::deserialize(deserializer)?.map(|Wrapped(ts)| ts))
         }
     }
+}
+
+/// `23 December 2026, 9:00 am (UTC+11:00)`: `ts` in this computer's own time zone, for a person.
+/// The offset is always shown, as a reader can be in another zone.
+pub fn local_words(ts: Timestamp) -> String {
+    words_in(ts, TimeZone::system())
+}
+
+fn words_in(ts: Timestamp, zone: TimeZone) -> String {
+    ts.to_zoned(zone)
+        .strftime("%-d %B %Y, %-I:%M %P (UTC%:z)")
+        .to_string()
 }
 
 /// The calendar date and clock time of `ts` in UTC.

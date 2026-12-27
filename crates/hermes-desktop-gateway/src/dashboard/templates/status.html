@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% macro source_line(row) %}
+{%- if row.source_kind == "env_invalid" -%}
+<code>{{ row.env_name }}</code> in the <code>.env</code> file is not valid, so the gateway does not start. Fix or remove it.
+{%- elif row.source_kind == "env_replaces" -%}
+From <code>{{ row.env_name }}</code> in the <code>.env</code> file. It replaces <code>{{ row.yaml_key }}</code> in <code>config.yaml</code>, which says: {{ row.yaml_value }}.
+{%- elif row.source_kind == "env" -%}
+From <code>{{ row.env_name }}</code> in the <code>.env</code> file.
+{%- elif row.source_kind == "unlimited" -%}
+<code>{{ row.env_name }}</code> is on in the <code>.env</code> file.
+{%- elif row.source_kind == "yaml" -%}
+From <code>{{ row.yaml_key }}</code> in <code>config.yaml</code>.
+{%- else -%}
+Default. <code>{{ row.yaml_key }}</code> is not set in <code>config.yaml</code>.
+{%- endif -%}
+{% endmacro %}
+{% block content %}
+<h1>Status</h1>
+{% if config_problem == "missing" %}
+<p>There is no <code>config.yaml</code> yet. Run <code>reformed setup</code> to create it.</p>
+{% elif config_problem == "too_large" %}
+<p class="warning"><strong>Warning:</strong> <code>config.yaml</code> is larger than 1 MiB, so the platforms and settings are not shown.</p>
+{% elif config_problem %}
+<p class="warning"><strong>Warning:</strong> <code>config.yaml</code> could not be read here, so the platforms and settings are not shown. A gateway that cannot use this file ignores it or does not start. Run <code>reformed doctor</code> to see why.</p>
+{% endif %}
+<dl>
+<dt>Version</dt>
+<dd>{{ version }}</dd>
+<dt>Home folder</dt>
+<dd><code>{{ home }}</code></dd>
+<dt>Gateway</dt>
+<dd>{% if not gateway_checked %}Could not be checked. Run <code>reformed doctor --deep</code>.{% elif gateway_pid %}Running (PID {{ gateway_pid }}){% else %}Not running. Start it with <code>reformed gateway run</code>.{% endif %}</dd>
+{% if not config_problem %}
+<dt>Platforms enabled</dt>
+<dd>{% if platforms %}{{ platforms|join(", ") }}{% else %}None in <code>config.yaml</code>{% endif %}</dd>
+{% endif %}
+</dl>
+{% if not config_problem %}
+<h2>Settings</h2>
+{% if settings_hidden == "env" %}
+<p class="warning"><strong>Warning:</strong> the <code>.env</code> file could not be read here or is larger than 64 KiB, so the settings are not shown. It can replace them.</p>
+{% elif settings_hidden == "managed" %}
+<p>The settings are not shown. Managed settings are in use on this computer and can replace them.</p>
+{% elif settings_hidden == "cli_config" %}
+<p>The settings are not shown. <code>cli-config.yaml</code> is also in the home folder and can replace them, even with a default.</p>
+{% else %}
+<p>
+{%- if restart_state == "off" -%}
+The gateway reads these settings when it starts.
+{%- elif restart_state == "unknown" -%}
+This page cannot tell whether a settings file was saved after the gateway started.
+{%- elif restart_state == "none" -%}
+No settings file has been saved since the gateway started.
+{%- elif restart_state == "env" -%}
+The <code>.env</code> file was saved after the gateway started. A change to these settings needs a gateway restart.
+{%- elif restart_state == "config" -%}
+<code>config.yaml</code> was saved after the gateway started. A model chosen with <code>/model</code> is already in use in chats. Any other change to these settings needs a gateway restart.
+{%- elif restart_state == "both" -%}
+<code>config.yaml</code> and the <code>.env</code> file were saved after the gateway started. A model chosen with <code>/model</code> is already in use in chats. Any other change to these settings needs a gateway restart.
+{%- endif -%}
+</p>
+<dl>
+{% for row in settings_rows %}
+<dt>{{ row.label }}</dt>
+<dd>{{ row.value }}{% if row.value_gateway_json %}<code>gateway.json</code> can name one.{% endif %}<br>{{ source_line(row) }}{% if row.invalid_number_env %}<br><code>{{ row.invalid_number_env }}</code> in the <code>.env</code> file is not a valid number, so the gateway ignores it.{% endif %}{% if row.unused_terminal_backend %}<br><code>TERMINAL_BACKEND</code> in the <code>.env</code> file is not used.{% endif %}{% if row.always_note == "model_chat" %}<br>A chat can use a different model. Send <code>/status</code> in that chat to see it.{% elif row.always_note == "timeout_override" %}<br>The agent can ask for a different limit.{% endif %}</dd>
+{% endfor %}
+</dl>
+{% endif %}
+{% endif %}
+<p class="note">This page is read-only. Reload it to update.{% if not config_problem and not settings_hidden %} The platforms come from <code>config.yaml</code>. Tokens and other variables can turn on more. The settings come from <code>config.yaml</code> and the <code>.env</code> file in the home folder. The gateway also uses the environment and options it was started with, which this page cannot see. They can replace a value that the <code>.env</code> file does not set.{% endif %}</p>
+{% endblock %}

@@ -1,12 +1,19 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Splits a server-sent-events byte stream into event blocks.
 
-use hermes_core::AgentError;
+use hermes_core::{secret_values::mask_with, AgentError};
+use std::time::Duration;
 
 /// Default maximum size in bytes for a single buffered SSE event block.
 pub(crate) const DEFAULT_MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Maximum number of bytes read from a non-2xx HTTP error response body.
 pub(crate) const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// Default whole-body deadline for reading a non-2xx HTTP error response body.
+pub(crate) const DEFAULT_ERROR_BODY_READ_DEADLINE: Duration = Duration::from_secs(10);
 
 const TRUNCATED_SUFFIX: &str = "...[truncated]";
 
@@ -24,12 +31,21 @@ fn event_too_large_error(max_event_bytes: usize) -> AgentError {
     ))
 }
 
-async fn read_bounded_error_body(mut response: reqwest::Response, max_bytes: usize) -> String {
+/// Reads up to `max_bytes` of an error response body within a single whole-body `deadline`.
+/// Returns `"<no body>"` if reading fails or hits `deadline` before any bytes arrive,
+/// or appends `"...[truncated]"` when the body exceeds `max_bytes`, fails mid-stream,
+/// or hits `deadline` after partial bytes.
+async fn read_bounded_error_body_with_deadline(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    deadline: Duration,
+) -> String {
+    let deadline_at = tokio::time::Instant::now() + deadline;
     let mut buf = Vec::new();
     let mut truncated = false;
     loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
+        match tokio::time::timeout_at(deadline_at, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
                 let remaining = max_bytes.saturating_sub(buf.len());
                 if chunk.len() > remaining {
                     buf.extend_from_slice(&chunk[..remaining]);
@@ -38,9 +54,9 @@ async fn read_bounded_error_body(mut response: reqwest::Response, max_bytes: usi
                 }
                 buf.extend_from_slice(&chunk);
             }
-            Ok(None) => break,
-            Err(_) if buf.is_empty() => return "<no body>".to_string(),
-            Err(_) => {
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) | Err(_) if buf.is_empty() => return "<no body>".to_string(),
+            Ok(Err(_)) | Err(_) => {
                 truncated = true;
                 break;
             }
@@ -53,6 +69,42 @@ async fn read_bounded_error_body(mut response: reqwest::Response, max_bytes: usi
     text
 }
 
+/// Reads up to `max_bytes` of an error response body within the default deadline.
+pub(crate) async fn read_bounded_error_body(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> String {
+    read_bounded_error_body_with_deadline(response, max_bytes, DEFAULT_ERROR_BODY_READ_DEADLINE)
+        .await
+}
+
+/// Formats a body-read failure after an HTTP 200 status has arrived. Timeouts
+/// keep `NO_REPLY_IN_TIME` so user fallbacks can run, whilst truncated or
+/// corrupt bodies are not labelled as retryable lost connections.
+pub(crate) fn format_response_body_read_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        crate::provider::format_reqwest_error(err)
+    } else {
+        tracing::debug!(%err, "provider reply body ended before completion");
+        "the body ended early".to_string()
+    }
+}
+
+/// Reads a whole JSON reply after an HTTP 200 status has arrived.
+pub(crate) async fn read_json_reply(
+    response: reqwest::Response,
+) -> Result<serde_json::Value, AgentError> {
+    let body = response.bytes().await.map_err(|err| {
+        let reason = format_response_body_read_error(&err);
+        AgentError::LlmApi(format!("Failed to read response: {reason}"))
+    })?;
+    serde_json::from_slice(&body).map_err(|err| {
+        // Its line and column could be taken for an HTTP status.
+        tracing::debug!(%err, "provider reply is not JSON");
+        AgentError::LlmApi("Failed to parse response: the body is not JSON".into())
+    })
+}
+
 /// The event blocks of a streaming response, read chunk by chunk.
 pub(crate) struct SseEvents {
     response: reqwest::Response,
@@ -61,20 +113,31 @@ pub(crate) struct SseEvents {
 
 impl SseEvents {
     /// Starts reading the response's events, or returns its error status
-    /// with a bounded snippet of the body text.
-    pub(crate) async fn open(response: reqwest::Response) -> Result<Self, AgentError> {
-        Self::open_with_limits(response, DEFAULT_MAX_EVENT_BYTES, MAX_ERROR_BODY_BYTES).await
+    /// with a bounded snippet of the body text, in which `api_key` is masked.
+    pub(crate) async fn open(
+        response: reqwest::Response,
+        api_key: &str,
+    ) -> Result<Self, AgentError> {
+        Self::open_with_limits(
+            response,
+            api_key,
+            DEFAULT_MAX_EVENT_BYTES,
+            MAX_ERROR_BODY_BYTES,
+        )
+        .await
     }
 
     /// Starts reading events with explicit per-event and error-body byte caps.
     pub(crate) async fn open_with_limits(
         response: reqwest::Response,
+        api_key: &str,
         max_event_bytes: usize,
         max_error_body_bytes: usize,
     ) -> Result<Self, AgentError> {
         let status = response.status();
         if !status.is_success() {
             let body_text = read_bounded_error_body(response, max_error_body_bytes).await;
+            let body_text = mask_with(&body_text, api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -247,3 +310,7 @@ impl SseBuffer {
 #[cfg(test)]
 #[path = "sse_buffer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sse_buffer_deadline_tests.rs"]
+mod deadline_tests;

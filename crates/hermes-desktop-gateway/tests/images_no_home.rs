@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `image.attach` with no home folder or an empty `HOME`: with neither `HOME` nor `USERPROFILE`,
 //! `~` stays as written (`./~/shot.png`); with `HOME=""` and a valid `USERPROFILE`, `~` falls
 //! back to `USERPROFILE`. One test on a current-thread runtime, since it mutates process-wide

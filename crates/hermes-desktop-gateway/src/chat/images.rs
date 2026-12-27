@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `image.attach` and `image.detach`: an image the client names by a path on the gateway's
 //! host, as the terminal UI and a desktop on the same machine send it, staged for the session's
 //! next prompt; and a staged image taken back when the client removes it.

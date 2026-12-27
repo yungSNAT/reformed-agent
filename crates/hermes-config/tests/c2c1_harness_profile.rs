@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! C2C-1 thin harness presentation profile and turn_resource_meter config tests.
 
 use hermes_config::{
@@ -30,6 +33,15 @@ fn harness_presentation_profile_resolves_conservatively_and_trims_nothing_by_def
             .resolve_prompt_profile("openai/gpt-6", PromptProfile::Standard),
         PromptProfile::Minimal
     );
+    // The setup defaults for AI Studio and Vertex AI.
+    for frontier in ["gemini-4-neon", "google/gemini-helium"] {
+        assert_eq!(
+            HarnessPresentationProfile::Auto
+                .resolve_prompt_profile(frontier, PromptProfile::Standard),
+            PromptProfile::Minimal,
+            "setup default must select Thin: {frontier}"
+        );
+    }
     // Conservative Auto negative tests: prefix collisions, unknown suffixes and local/unrecognised providers stay Full/explicit.
     for non_frontier in [
         "",
@@ -45,6 +57,7 @@ fn harness_presentation_profile_resolves_conservatively_and_trims_nothing_by_def
         "ollama/qwen2.5-coder:7b",
         "local/claude-opus-4",
         "custom/gemini-3",
+        "gemini-3.5-flash-lite",
         "lmstudio/o3",
     ] {
         assert_eq!(

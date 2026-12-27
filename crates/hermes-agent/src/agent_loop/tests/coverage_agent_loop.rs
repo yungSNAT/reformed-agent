@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 mod coverage_agent_loop {
     use super::*;
     use hermes_core::{FunctionCall, FunctionCallDelta, StreamDelta, ToolCallDelta};
@@ -234,6 +237,11 @@ mod coverage_agent_loop {
                 EnvVarGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", &format!("http://{addr}"));
             let _key = EnvVarGuard::set("CONTEXTLATTICE_API_KEY", "secret-token");
             assert!(write_contextlattice_checkpoint("t", "f", "c").is_ok());
+
+            // Reqwest rejects the scheme before any I/O, and its error names the address.
+            std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", "file:///secret-path");
+            let scheme_err = write_contextlattice_checkpoint("t", "f", "c").unwrap_err();
+            assert_eq!(scheme_err, "builder error");
         }
         let _ = server.join();
 

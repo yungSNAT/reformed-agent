@@ -9,11 +9,15 @@
 # so files created in the container stay writable from the host.
 #
 # Security notes:
-#   - Dashboard binds to 127.0.0.1 by default.
-#   - To expose API server beyond localhost, set API_SERVER_KEY and API_SERVER_HOST.
-#   - Without API_SERVER_KEY, the API server on Linux answers only clients running
-#     as HERMES_UID. Host tools running as another user, root and health checks
-#     get 403 Forbidden: set API_SERVER_KEY and send it as a Bearer token.
+#   - The dashboard is a separate command (reformed dashboard) on 127.0.0.1 only.
+#   - The API server is off until platforms.api_server in the mounted config.yaml
+#     turns it on. Keep it on loopback.
+#   - Other Linux users need a Bearer token, including for health checks.
+#     On every system, so do requests addressed to a host other than localhost
+#     or a loopback IP address.
+#     Set platforms.api_server.auth_token in the mounted config.yaml. It can
+#     reference a variable in the profile's .env file.
+#   - A network bind requires a token of 32 to 512 bytes.
 #
 services:
   gateway:
@@ -31,7 +35,4 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
-      # - API_SERVER_HOST=0.0.0.0
-      # - API_SERVER_KEY=${API_SERVER_KEY}
-    # Dashboard configures the API before starting this profile's single gateway.
-    command: ["reformed", "dashboard", "--host", "127.0.0.1", "--no-open"]
+    command: ["reformed", "gateway", "run"]

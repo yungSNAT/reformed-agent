@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;

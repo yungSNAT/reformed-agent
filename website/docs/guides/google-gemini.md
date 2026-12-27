@@ -102,10 +102,10 @@ The `hermes model` picker lists supported Gemini models in the curated registry.
 |-------|-------------------------|-------------------------|-------|
 | Gemini 4 Neon | `gemini-4-neon` | `google/gemini-4-neon` | Default for new AI Studio setup; frontier coding and reasoning |
 | Gemini Helium | `gemini-helium` | `google/gemini-helium` | Default for new Vertex AI setup; fast, high-throughput tasks |
-| Gemini 3.5 Flash | `gemini-3.5-flash` | `google/gemini-3.5-flash` | Legacy Flash option where still needed |
-| Gemini 3.1 Flash Lite Preview | `gemini-3.1-flash-lite-preview` | `google/gemini-3.1-flash-lite-preview` | Lightweight preview option when available |
+| Gemini 3.8 Flash | `gemini-3.8-flash` | `google/gemini-3.8-flash` | Flash model for long coding and agent tasks |
+| Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | `google/gemini-3.5-flash-lite` | Lightweight, low-cost option |
 
-Model availability changes over time. If a model is unavailable for your key or region, run `hermes model` and select another supported entry. Existing saved configurations are preserved unless you overwrite them.
+Model availability changes over time. If a model is unavailable for your key or region, run `hermes model` and select another supported entry. Existing saved configurations are preserved unless you overwrite them. On AI Studio, Google routes `gemini-3.5-flash` to `gemini-3.6-flash`.
 
 :::info Model IDs
 Use unprefixed Gemini model IDs such as `gemini-4-neon` or `gemini-helium` when `provider: gemini`. Use `google/`-prefixed IDs such as `google/gemini-helium` or `google/gemini-4-neon` for `provider: vertex` and OpenRouter.
@@ -158,7 +158,7 @@ Use `/model` during a conversation:
 ```text
 /model gemini-4-neon
 /model gemini-helium
-/model gemini-3.5-flash
+/model gemini-3.8-flash
 /model gemini-pro-latest
 /model gemini-flash-latest
 /model gemma-4-31b-it

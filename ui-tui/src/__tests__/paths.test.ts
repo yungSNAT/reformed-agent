@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { fmtCwdBranch, shortCwd } from '../domain/paths.js'

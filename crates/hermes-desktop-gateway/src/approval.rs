@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Wire types for the `approval` server request and the `approval.respond` method.
 //!
 //! `kind` selects the card Hermes Desktop shows; absent means `command`, a dangerous command.

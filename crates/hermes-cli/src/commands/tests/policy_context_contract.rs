@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[test]
@@ -256,6 +259,34 @@ async fn pet_command_validates_changes_and_reloads_saved_preferences() {
     drop(app);
     let restored = build_test_app_with_stream(&home).await;
     assert_eq!(restored.pet_settings(), &expected);
+}
+
+#[tokio::test]
+async fn recap_prints_stored_messages_without_terminal_controls() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::policy_context_contract::recap_prints_stored_messages_without_terminal_controls",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let mut app = build_test_app_with_stream(&home).await;
+    app.messages = vec![
+        hermes_core::Message::user("\x1b[2Jfixture\rquestion\x07"),
+        hermes_core::Message::assistant("\x1b]0;retitled\x07fixture \u{9b}31manswer\x08"),
+    ];
+    let recap = command_output(&mut app, "/recap", &[]).await;
+    assert!(
+        recap.contains("latest_user: fixture\nquestion\n"),
+        "{recap:?}"
+    );
+    assert!(
+        recap.ends_with("latest_hermes: fixture answer"),
+        "{recap:?}"
+    );
+    assert!(
+        !recap.contains(|c: char| c.is_control() && c != '\n'),
+        "{recap:?}"
+    );
 }
 
 #[tokio::test]
@@ -701,8 +732,38 @@ async fn runtime_skin_commands_list_and_validate_changes_before_queuing_them() {
     assert_eq!(app.take_pending_theme_change(), None);
     let listed = command_output(&mut app, "/skin", &["list"]).await;
     assert!(
-        listed.contains("Built-in skins (active: ultra-cyberpunk)"),
+        listed.contains("Available skins (active: ultra-cyberpunk)"),
         "{listed}"
     );
     assert!(listed.contains("✓ ultra-cyberpunk"), "{listed}");
+
+    let skins_dir = hermes_config::hermes_home().join("skins");
+    std::fs::create_dir_all(&skins_dir).expect("create skins dir");
+    let theme = crate::theme::Theme {
+        name: "catppuccin".into(),
+        ..crate::theme::light_theme()
+    };
+    std::fs::write(
+        skins_dir.join("catppuccin.json"),
+        serde_json::to_string(&theme).expect("serialize theme"),
+    )
+    .expect("write custom skin");
+
+    let with_custom = command_output(&mut app, "/skin", &["list"]).await;
+    assert!(with_custom.contains("catppuccin"), "{with_custom}");
+    assert!(with_custom.contains("Custom skin"), "{with_custom}");
+    let switched_custom = command_output(&mut app, "/skin", &["set", "catppuccin"]).await;
+    assert!(
+        switched_custom.contains("Skin switched to `catppuccin`"),
+        "{switched_custom}"
+    );
+    assert_eq!(
+        app.take_pending_theme_change().as_deref(),
+        Some("catppuccin")
+    );
+    let active_custom = command_output(&mut app, "/skin", &[]).await;
+    assert!(
+        active_custom.contains("Current skin: catppuccin"),
+        "{active_custom}"
+    );
 }
