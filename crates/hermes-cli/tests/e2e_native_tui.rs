@@ -910,6 +910,8 @@ streaming:
 
     // A slash command holds the interface, so nobody could answer: refused without a wait.
     set_mode(0o600);
+    // Enter also rests after a prompt closes.
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\x1b[200~/retry\x1b[201~\r").unwrap();
     read_until(&mut terminal, b"AmberEcho").await;
     assert_eq!(mode(), 0o600);
