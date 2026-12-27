@@ -650,15 +650,9 @@ fn resolve_saved_session_entry<'a>(
     }
 }
 
-fn message_from_snapshot_entry(entry: &serde_json::Value) -> hermes_core::Message {
-    let role_str = entry.get("role").and_then(|r| r.as_str()).unwrap_or("User");
-    let content_str = entry.get("content").and_then(|c| c.as_str()).unwrap_or("");
-    match role_str {
-        "Assistant" => hermes_core::Message::assistant(content_str),
-        "System" => hermes_core::Message::system(content_str),
-        "Tool" => hermes_core::Message::assistant(content_str),
-        _ => hermes_core::Message::user(content_str),
-    }
+/// A saved session's messages, without tool rows that a provider would refuse.
+fn messages_from_snapshot_rows(rows: &[serde_json::Value]) -> Vec<hermes_core::Message> {
+    crate::app::paired_tool_rows(crate::app::messages_from_rows(rows))
 }
 
 fn load_messages_from_snapshot(path: &Path) -> Result<Vec<hermes_core::Message>, AgentError> {
@@ -670,7 +664,7 @@ fn load_messages_from_snapshot(path: &Path) -> Result<Vec<hermes_core::Message>,
         .get("messages")
         .and_then(|m| m.as_array())
         .ok_or_else(|| AgentError::Config("Session file has no messages array.".to_string()))?;
-    Ok(messages.iter().map(message_from_snapshot_entry).collect())
+    Ok(messages_from_snapshot_rows(messages))
 }
 
 fn message_signature(message: &hermes_core::Message) -> String {
@@ -755,11 +749,8 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages.clear();
+    app.messages = messages_from_snapshot_rows(messages);
     app.ui_messages.clear();
-    for msg in messages {
-        app.messages.push(message_from_snapshot_entry(msg));
-    }
 
     let session_info = data.get("session_info");
     if resume_mode {

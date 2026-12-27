@@ -917,6 +917,8 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
                     appended += 1;
                 }
             }
+            // A row skipped as a duplicate can leave a tool call or result alone.
+            let merged_messages = crate::app::paired_tool_rows(merged_messages);
             let merged_total = merged_messages.len();
             app.messages = merged_messages;
             app.ui_messages

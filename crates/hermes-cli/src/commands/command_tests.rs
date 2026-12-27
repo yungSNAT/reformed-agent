@@ -1878,6 +1878,7 @@ note the fixtures"));
     mod personality_contract;
     #[cfg(unix)]
     mod policy_context_contract;
+    mod reload_contract;
     #[cfg(unix)]
     mod replay_command_contract;
     #[cfg(unix)]
