@@ -122,6 +122,8 @@ You can also rename existing sessions from the command line:
 hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name auth-refactor
 ```
 
+`/title My Research` gives the current session a title without changing its name. The desktop app and the TUI show it. `/title` alone prints it. The session needs at least 1 saved message.
+
 ### /title in Messaging Platforms
 
 The `/title` command works in all gateway platforms (Telegram, Discord, Slack, WhatsApp):
