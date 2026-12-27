@@ -54,6 +54,7 @@ impl App {
         let stream_handle_shared: Arc<StdMutex<Option<StreamHandle>>> =
             Arc::new(StdMutex::new(None));
         let terminal_backend = build_terminal_backend(&config);
+        let command_approval = CommandApproval::new(Arc::clone(&terminal_backend));
         let skill_store = Arc::new(FileSkillStore::new(hermes_config::skills_dir()));
         let skill_provider: Arc<dyn hermes_core::SkillProvider> =
             Arc::new(SkillManager::new(skill_store));
@@ -93,6 +94,7 @@ impl App {
             &tool_registry,
             &tool_schemas,
             &interrupt_controller,
+            &command_approval,
         ));
 
         let session_id = Uuid::new_v4().to_string();
@@ -145,6 +147,7 @@ impl App {
             preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared,
+            command_approval,
             mouse_enabled: default_mouse_enabled(),
             pending_theme: None,
             pending_image_hint: None,

@@ -61,6 +61,9 @@ use crate::runtime_tool_wiring::{connect_configured_mcp_servers, wire_stdio_clar
 use crate::terminal_backend::build_terminal_backend;
 use crate::tui::StreamHandle;
 
+mod command_approval;
+pub(crate) use command_approval::{ApprovalRequest, CommandApproval};
+
 // Keep these includes in original item order. This is a layout-only split that
 // leaves the app surface in the same module namespace while making each major
 // subsystem independently reviewable.

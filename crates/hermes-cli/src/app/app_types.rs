@@ -282,6 +282,8 @@ pub struct App {
     pub stream_handle: Option<StreamHandle>,
     /// Shared streaming sink used by agent callbacks for progress events.
     stream_handle_shared: Arc<StdMutex<Option<StreamHandle>>>,
+    /// Where `terminal` calls ask the user about a risky command.
+    pub(crate) command_approval: CommandApproval,
     /// Whether TUI mouse events are enabled.
     pub mouse_enabled: bool,
     /// Pending skin/theme slug to apply in the TUI loop.
@@ -374,6 +376,7 @@ impl Clone for App {
             preserve_interrupt_on_next_run: self.preserve_interrupt_on_next_run,
             stream_handle: self.stream_handle.clone(),
             stream_handle_shared: self.stream_handle_shared.clone(),
+            command_approval: self.command_approval.clone(),
             mouse_enabled: self.mouse_enabled,
             pending_theme: self.pending_theme.clone(),
             pending_image_hint: self.pending_image_hint.clone(),

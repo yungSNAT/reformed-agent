@@ -283,6 +283,33 @@ Hermes Agent has been suspended. Run `fg` to bring Hermes Agent back.
 
 Type `fg` in your shell to resume the session exactly where you left off. This is not supported on Windows.
 
+## Allowing a Risky Command
+
+When the agent wants to run a terminal command that needs your approval, such as `chmod 777` or a recursive delete, a prompt opens over the chat. It shows why the command was flagged, the folder, the whole command and every other setting the call uses. Control characters and invisible characters appear as escapes such as `\u{1b}`.
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓`, `PgUp` / `PgDn` | Scroll |
+| `Tab`, `←` / `→` | Switch between **Refuse** and **Allow once** |
+| `Enter` | Confirm the marked choice |
+| `Esc` | Refuse |
+| `Ctrl+C` | Refuse every waiting command and stop the turn |
+
+**Refuse** is marked first. You can choose **Allow once** only after every row of the prompt has been on the screen, so scroll to the end of a long command. It allows that one call. The same command asks again next time.
+
+- Keys count only after the prompt has been on the screen and you have not typed for half a second. Pasted text and held keys do not answer it
+- Several commands wait in a queue and are shown one at a time
+- A command is refused if you do not answer within 5 minutes, if you close the chat or if the window is smaller than 48 columns by 12 rows
+
+Some commands are refused without a prompt:
+
+- Commands that the security policy denies, such as wiping a disk or `git push`
+- Commands over 3,000 characters, and commands that contain a backslash, a backtick, a tab, a character outside plain ASCII, a blank line, 3 spaces in a row, HTML-like markup or a credential
+- Risky input to a process that is already running
+- Risky commands in a turn that a slash command started, such as `/retry`
+
+The prompt does not ask for passwords. A command that waits for a `sudo` password cannot get one from it.
+
 ## Tool Progress Display
 
 The CLI shows animated feedback as the agent works:

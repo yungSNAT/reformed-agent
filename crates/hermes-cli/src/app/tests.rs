@@ -152,6 +152,9 @@ mod tests {
             preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared: Arc::new(StdMutex::new(None)),
+            command_approval: CommandApproval::new(build_terminal_backend(
+                &GatewayConfig::default(),
+            )),
             mouse_enabled: true,
             pending_theme: None,
             pending_image_hint: None,

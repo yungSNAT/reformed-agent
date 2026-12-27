@@ -228,7 +228,10 @@ fn draw_frame_now(
     );
     let active_theme = tui.theme().clone();
     tui.terminal
-        .draw(|f| render(f, app, state, &active_theme))
+        .draw(|f| {
+            render(f, app, state, &active_theme);
+            approval_prompt::render(f, state, &active_theme, Instant::now());
+        })
         .map(|_| ())
         .map_err(|e| AgentError::Config(e.to_string()))
 }

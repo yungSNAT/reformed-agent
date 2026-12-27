@@ -109,6 +109,8 @@ pub struct TuiState {
     backtrack_primed: bool,
     /// Picked prompt whose edit rewinds the session when sent.
     backtrack_edit: Option<BacktrackEdit>,
+    /// Commands that wait for the user to allow or refuse them.
+    approvals: approval_prompt::ApprovalPrompts,
 }
 
 /// A section of tool output that can be folded/expanded.
@@ -207,6 +209,7 @@ impl Default for TuiState {
             managed_prompt: None,
             stopped_at: None,
             backtrack_edit: None,
+            approvals: approval_prompt::ApprovalPrompts::default(),
         }
     }
 }

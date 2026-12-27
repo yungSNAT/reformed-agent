@@ -828,6 +828,103 @@ streaming:
     assert_eq!(message["content"], prompt);
 }
 
+/// A local model that asks to run `command`, answers `first`, asks again and answers `second`.
+async fn provider_that_runs_twice(command: &str, first: &str, second: &str) -> MockServer {
+    let call = json!({
+        "id": "call-1", "type": "function",
+        "function": {"name": "terminal", "arguments": json!({"command": command}).to_string()}
+    });
+    let call = json!({"role": "assistant", "content": null, "tool_calls": [call]});
+    let say = |text: &str| json!({"role": "assistant", "content": text});
+    let provider = MockServer::start().await;
+    for (message, finish_reason) in [
+        (call.clone(), "tool_calls"),
+        (say(first), "stop"),
+        (call, "tool_calls"),
+        (say(second), "stop"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "fixture", "object": "chat.completion", "created": 0,
+                "model": "deterministic",
+                "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}]
+            })))
+            .up_to_n_times(1)
+            .mount(&provider)
+            .await;
+    }
+    provider
+}
+
+#[tokio::test]
+async fn native_tui_runs_a_risky_command_only_once_the_user_allows_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let fixture = sandbox.path().join("fixture");
+    std::fs::write(&fixture, "").unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = || std::fs::metadata(&fixture).unwrap().permissions().mode() & 0o777;
+    set_mode(0o600);
+    let command = format!("chmod 777 {}", fixture.display());
+    let provider = provider_that_runs_twice(&command, "QuartzEcho", "AmberEcho").await;
+    std::fs::write(
+        home.join("config.yaml"),
+        format!(
+            r#"model: local-test:deterministic
+llm_providers:
+  local-test:
+    base_url: {}
+    api_key: local-provider-fixture
+    discover_models: false
+    models:
+      deterministic: {{}}
+streaming:
+  enabled: false
+"#,
+            provider.uri()
+        ),
+    )
+    .unwrap();
+
+    let (mut child, mut terminal, _) = start_in_pty(sandbox.path(), &["--ignore-rules"], true);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~Open the fixture\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "▶ Refuse".as_bytes()).await;
+    assert_eq!(mode(), 0o600, "ran before the answer");
+    // A key counts once the keyboard has rested for half a second.
+    sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\t").unwrap();
+    read_until(&mut terminal, "▶ Allow".as_bytes()).await;
+    sleep(Duration::from_millis(200)).await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"QuartzEcho").await;
+    assert_eq!(mode(), 0o777);
+
+    // A slash command holds the interface, so nobody could answer: refused without a wait.
+    set_mode(0o600);
+    terminal.write_all(b"\x1b[200~/retry\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"AmberEcho").await;
+    assert_eq!(mode(), 0o600);
+    let requests = provider.received_requests().await.unwrap();
+    let last = String::from_utf8_lossy(&requests.last().unwrap().body);
+    assert!(last.contains("Silence is not consent"), "{last}");
+
+    close_with_ctrl_c(&mut terminal).await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+}
+
 #[tokio::test]
 async fn native_tui_ctrl_c_ends_a_running_command_and_keeps_the_chat_open() {
     let sandbox = tempfile::tempdir().unwrap();

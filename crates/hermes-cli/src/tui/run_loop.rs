@@ -170,6 +170,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         .unwrap_or_else(Instant::now);
     let mut last_pet_tick = Instant::now();
     app.set_stream_handle(Some(StreamHandle::from(tui.stream_sender())));
+    let (approval_sender, mut approval_requests) = mpsc::unbounded_channel();
 
     // Spawn crossterm event reader on a dedicated thread. Crossterm polling and
     // reads are synchronous; running them on the Tokio runtime can make abort
@@ -216,6 +217,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
     // Main event loop
     'main_loop: while app.running {
+        app.command_approval.ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
             .map_err(|e| AgentError::Config(e.to_string()))?;
 
@@ -234,6 +236,10 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         tokio::select! {
             biased;
             Some(event) = next_terminal_event(&mut pending_events, &mut terminal_events) => {
+                let Some(event) = approval_prompt::intercept(event, &mut state, Instant::now()) else {
+                    needs_redraw = true;
+                    continue;
+                };
                 match event {
                     TerminalEvent::Paste(text) => {
                         if state.modal_active() {
@@ -319,6 +325,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         let prepared_charge_key = draw_slash_command_frame(&mut app, &mut state, &input, draw_fn)?;
                                         let session_before_command = app.session_id.clone();
                                         let stop = app.interrupt_controller.clone();
+                                        // No prompt can be drawn or answered until the command ends.
+                                        app.command_approval.ask_through(None);
                                         let command = app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref());
                                         match run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await {
                                             Ok(_) => {
@@ -444,6 +452,10 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         break 'main_loop;
                     }
                 }
+            }
+            Some(request) = approval_requests.recv() => {
+                state.approvals.push(request);
+                needs_redraw = true;
             }
             Some(first) = tui.stream_events.recv() => {
                 let (drain_cap, drain_budget) =

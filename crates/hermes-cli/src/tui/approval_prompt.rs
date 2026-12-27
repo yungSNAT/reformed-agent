@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+// ---------------------------------------------------------------------------
+// Approval prompt: shows a risky command in full and takes the answer
+// ---------------------------------------------------------------------------
+//
+// Only one path allows a command: every row of it has been on the screen, the user moves from
+// Refuse to Allow once, and then presses Enter. Everything else drops the request, which refuses
+// the command: Esc, Ctrl+C, closing the app, a window too small to read it in and a call that
+// stopped waiting. An answer goes down its own request's channel, so it cannot reach another.
+//
+// A prompt can appear whilst the user types, so a key counts as an answer only once the prompt
+// has been drawn and the keyboard has then rested. Pasted text and repeats of a held key never
+// count.
+
+use std::collections::VecDeque;
+
+use hermes_tools::approval::detect_dangerous_command;
+use serde_json::Value;
+
+use super::*;
+use crate::app::ApprovalRequest;
+use crate::commands::format_bootstrap_text;
+use crate::theme::RatatuiColors;
+
+/// How long the keyboard must rest after a prompt is drawn before a key can answer it.
+const REST: Duration = Duration::from_millis(500);
+/// The shortest pause between 2 keys that answer. Keys that come faster are pasted or held, and
+/// the keyboard must then rest again.
+const KEY_GAP: Duration = Duration::from_millis(100);
+
+const MAX_COLS: u16 = 100;
+const MIN_COLS: u16 = 48;
+const MIN_ROWS: u16 = 12;
+/// The side borders, and the margin that marks a wrapped row.
+const SIDE_COLS: u16 = 4;
+/// The top and bottom borders, the choices and the hint.
+const FRAME_ROWS: usize = 4;
+
+const TOO_SMALL: &str = "Command refused: the window is too small to show it";
+const PASTE_IGNORED: &str = "Paste ignored whilst a command waits for your answer";
+
+/// Commands that wait for an answer, oldest first. The first one is shown.
+#[derive(Default)]
+pub(super) struct ApprovalPrompts {
+    queue: VecDeque<Prompt>,
+}
+
+struct Prompt {
+    request: ApprovalRequest,
+    /// When the prompt was first drawn, or the last key after that. No key counts before.
+    last_key: Option<Instant>,
+    /// The keyboard has rested since the prompt was drawn, or since keys came too fast.
+    rested: bool,
+    /// `Allow once` is selected, not `Refuse`.
+    allow: bool,
+    view: View,
+}
+
+/// What of a prompt has been on the screen, in rows as wrapped at `cols`.
+#[derive(Default)]
+struct View {
+    cols: usize,
+    rows: usize,
+    page: usize,
+    top: usize,
+    /// How many rows, from the first and without a gap, have been drawn.
+    read: usize,
+}
+
+impl ApprovalPrompts {
+    pub(super) fn push(&mut self, request: ApprovalRequest) {
+        self.queue.push_back(Prompt {
+            request,
+            last_key: None,
+            rested: false,
+            allow: false,
+            view: View::default(),
+        });
+    }
+
+    fn drop_abandoned(&mut self) {
+        self.queue.retain(|prompt| !prompt.request.is_abandoned());
+    }
+
+    fn on_key(&mut self, key: KeyEvent, now: Instant) {
+        self.drop_abandoned();
+        let Some(prompt) = self.queue.front_mut() else {
+            return;
+        };
+        let answers = prompt.keyboard_rested(now) && key.kind == KeyEventKind::Press;
+        let view = &mut prompt.view;
+        match key.code {
+            KeyCode::Up => view.top = view.top.saturating_sub(1),
+            KeyCode::Down => view.top = view.top.saturating_add(1),
+            KeyCode::PageUp => view.top = view.top.saturating_sub(view.page),
+            KeyCode::PageDown => view.top = view.top.saturating_add(view.page),
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab if answers => {
+                prompt.allow = !prompt.allow && prompt.view.read_in_full();
+            }
+            KeyCode::Enter if answers => self.confirm(),
+            KeyCode::Esc if answers => {
+                self.queue.pop_front();
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the selected answer. Dropping a prompt refuses its command.
+    fn confirm(&mut self) {
+        if let Some(prompt) = self.queue.pop_front().filter(|prompt| prompt.allow) {
+            prompt.request.allow_once();
+        }
+    }
+}
+
+impl Prompt {
+    /// Whether a key at `now` was pressed for this prompt, not typed ahead, pasted or held.
+    fn keyboard_rested(&mut self, now: Instant) -> bool {
+        let Some(last) = self.last_key else {
+            return false;
+        };
+        self.last_key = Some(now);
+        let pause = if self.rested { KEY_GAP } else { REST };
+        self.rested = now.duration_since(last) >= pause;
+        self.rested
+    }
+
+    /// Notes that the rows that fit `page` are drawn. Text wrapped anew must be read anew.
+    fn drawn(&mut self, cols: usize, rows: usize, page: usize, now: Instant) {
+        if self.view.cols != cols {
+            self.allow = false;
+            self.view = View {
+                cols,
+                ..View::default()
+            };
+        }
+        let view = &mut self.view;
+        view.rows = rows;
+        view.page = page;
+        view.top = view.top.min(rows.saturating_sub(page));
+        if view.top <= view.read {
+            view.read = view.read.max(rows.min(view.top + page));
+        }
+        self.last_key.get_or_insert(now);
+    }
+
+    /// The choices, with the selected one marked, and what the keys do.
+    fn footer(&self, colors: &RatatuiColors, base: Style) -> [Line<'static>; 2] {
+        let choice = |label: &str, selected: bool| {
+            if selected {
+                let style = colors.selection_style().add_modifier(Modifier::BOLD);
+                Span::styled(format!(" ▶ {label} "), style)
+            } else {
+                Span::styled(format!("   {label} "), base)
+            }
+        };
+        let hint = if self.view.read_in_full() {
+            "Tab choose • Enter confirm • Esc refuse".to_string()
+        } else {
+            let View { read, rows, .. } = self.view;
+            format!("Read {read} of {rows} rows • ↓ PgDn • Esc refuse")
+        };
+        [
+            Line::from(vec![
+                choice("Refuse", !self.allow),
+                choice("Allow once", self.allow),
+            ]),
+            Line::styled(hint, Style::default().fg(colors.status_bar_dim)),
+        ]
+    }
+}
+
+impl View {
+    fn read_in_full(&self) -> bool {
+        self.read >= self.rows
+    }
+}
+
+/// Gives `event` to the prompt, if one waits. Returns it when the interface must act on it too.
+pub(super) fn intercept(
+    event: TerminalEvent,
+    state: &mut TuiState,
+    now: Instant,
+) -> Option<TerminalEvent> {
+    if state.approvals.queue.is_empty() {
+        return Some(event);
+    }
+    match event {
+        TerminalEvent::Key(key) if is_ctrl_c(&key) => {
+            state.approvals.queue.clear();
+            // With no turn to stop, Ctrl+C would close the app.
+            state.processing.then_some(TerminalEvent::Key(key))
+        }
+        TerminalEvent::Key(key) => {
+            state.approvals.on_key(key, now);
+            None
+        }
+        TerminalEvent::Paste(_) => {
+            state.status_message = PASTE_IGNORED.to_string();
+            None
+        }
+        TerminalEvent::Shutdown => {
+            state.approvals.queue.clear();
+            Some(TerminalEvent::Shutdown)
+        }
+        other => Some(other),
+    }
+}
+
+/// Draws the oldest prompt over the frame, or refuses every command when it could not be read.
+pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme, now: Instant) {
+    state.approvals.drop_abandoned();
+    let waiting = state.approvals.queue.len();
+    let Some(prompt) = state.approvals.queue.front_mut() else {
+        return;
+    };
+    let area = frame.area();
+    if area.width < MIN_COLS || area.height < MIN_ROWS {
+        state.approvals.queue.clear();
+        state.status_message = TOO_SMALL.to_string();
+        return;
+    }
+
+    let colors = theme.colors.to_ratatui_colors();
+    let width = area.width.min(MAX_COLS);
+    let cols = usize::from(width.saturating_sub(SIDE_COLS));
+    let rows = rows(&prompt.request.params, cols, &colors);
+    let height = u16::try_from(rows.len().saturating_add(FRAME_ROWS))
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let popup = area.centered(Constraint::Length(width), Constraint::Length(height));
+    let base = Style::default()
+        .fg(colors.status_bar_text)
+        .bg(colors.status_bar_bg);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" Allow this command? 1 of {waiting} "))
+        .style(base)
+        .border_style(Style::default().fg(colors.status_bar_strong));
+    let [body, choices, hint] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(block.inner(popup));
+
+    let page = usize::from(body.height);
+    prompt.drawn(cols, rows.len(), page, now);
+    let shown: Vec<_> = rows.into_iter().skip(prompt.view.top).take(page).collect();
+    let [choices_line, hint_line] = prompt.footer(&colors, base);
+
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    frame.render_widget(Paragraph::new(shown), body);
+    frame.render_widget(choices_line, choices);
+    frame.render_widget(hint_line, hint);
+    // The composer's cursor would show through.
+    frame.set_cursor_position(choices.as_position());
+}
+
+/// Everything the call would run with, each value under its heading and wrapped at `cols`.
+fn rows(params: &Value, cols: usize, colors: &RatatuiColors) -> Vec<Line<'static>> {
+    let mut others = params.as_object().cloned().unwrap_or_default();
+    let mut take = |name: &str| {
+        others.remove(name).map(|value| match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        })
+    };
+    let command = take("command").unwrap_or_default();
+    let folder = take("workdir").unwrap_or_else(|| "the terminal's default".to_string());
+    let input = take("stdin_data");
+    let reason = detect_dangerous_command(&command).map_or_else(
+        || "it matches a rule for risky commands".to_string(),
+        |finding| finding.description,
+    );
+    let mut sections = vec![("Reason", reason), ("Folder", folder), ("Command", command)];
+    sections.extend(input.map(|input| ("Input", input)));
+    if !others.is_empty() {
+        let settings: Vec<_> = others
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        sections.push(("Other settings", settings.join("\n")));
+    }
+
+    let heading = Style::default()
+        .fg(colors.accent)
+        .add_modifier(Modifier::BOLD);
+    let mut rows = Vec::new();
+    for (name, text) in sections {
+        rows.push(Line::styled(name, heading));
+        for line in text.split('\n') {
+            // A wrapped row is marked, so it cannot pass for a line of its own.
+            let mut margin = "  ";
+            for row in wrap(&format_bootstrap_text(line), cols) {
+                rows.push(Line::from(format!("{margin}{row}")));
+                margin = "↪ ";
+            }
+        }
+    }
+    rows
+}
+
+/// `text` cut into rows of at most `cols` columns, with every character kept.
+fn wrap(text: &str, cols: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let wide = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + wide > cols {
+            rows.push(std::mem::take(&mut row));
+            used = 0;
+        }
+        row.push(ch);
+        used += wide;
+    }
+    rows.push(row);
+    rows
+}
+
+#[cfg(test)]
+#[path = "tests/approval_prompt_contract.rs"]
+mod tests;

@@ -513,6 +513,7 @@ impl App {
                 &self.tool_registry,
                 tool_schemas,
                 &self.interrupt_controller,
+                &self.command_approval,
             ));
 
             let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::with_interrupt(
