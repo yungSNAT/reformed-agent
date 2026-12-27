@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use http_body_util::BodyExt;
 use tempfile::TempDir;
 use tokio::sync::{Mutex, Semaphore};
 
 use super::http_handlers::{
-    password_login_with_limits, throttle_user_key, LoginFailureThrottle, PasswordLoginRequest,
+    password_login, password_login_with_limits, throttle_user_key, LoginFailureThrottle,
+    PasswordLoginRequest,
 };
 use super::http_tests::{build_basic_security, sample_input};
 use crate::security::HttpSecurity;
@@ -68,6 +73,33 @@ async fn repeated_failures_block_one_user_and_a_busy_gate_refuses_more_work() {
     let (status, body) = fixture.sign_in("other-user", "wrong").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(body.contains("sign-in verification busy"), "{body}");
+}
+
+#[tokio::test]
+async fn failures_count_against_the_address_they_came_from() {
+    let dir = TempDir::new().unwrap();
+    let security = Arc::new(build_basic_security(&dir, true, None));
+    let sign_in = |address: &str| {
+        let address: SocketAddr = address.parse().unwrap();
+        let request = PasswordLoginRequest {
+            username: "address-user".to_string(),
+            password: "wrong".to_string(),
+        };
+        password_login(
+            Extension(Arc::clone(&security)),
+            Some(Extension(ConnectInfo(address))),
+            Json(request),
+        )
+    };
+    // A new port is still the same address.
+    for port in 1..=5 {
+        let response = sign_in(&format!("192.0.2.1:{port}")).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked = sign_in("192.0.2.1:6").await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let other = sign_in("192.0.2.2:1").await;
+    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -182,11 +214,13 @@ fn a_full_table_admits_new_peers_and_forgets_the_least_used_first() {
     assert!(table.is_blocked("newcomer", user, at(2)));
     assert_eq!(blocked(&mut table), 4_094);
     // Of equally used peers, the one idle longest goes first, so the newcomer stays.
-    table.record_attempt("second newcomer", user, at(3));
+    let forgotten = table.record_attempt("second newcomer", user, at(3));
     assert!(table.is_blocked("newcomer", user, at(3)));
     assert_eq!(blocked(&mut table), 4_093);
     // The next one takes the place of the second newcomer, which has a single attempt.
     table.record_attempt("third newcomer", user, at(3));
+    // A sign-in that succeeds after its peer was forgotten changes nothing.
+    table.record_success("second newcomer", forgotten);
     assert_eq!(blocked(&mut table), 4_093);
     assert!(table.is_blocked("attacker", user, at(3)));
 
