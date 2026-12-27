@@ -1791,7 +1791,6 @@ mod tests {
             Arc::new(ToolRegistry::new()),
             terminal,
             make_gateway(),
-            ClarifyDispatcher::new(),
         );
 
         for streaming in [false, true] {

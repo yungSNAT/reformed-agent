@@ -182,6 +182,7 @@ fn admissions_lock_probe_allows_missing_or_unlocked_and_refuses_held_or_unreadab
     holder.try_lock().expect("hold exclusive lock");
     let held_err = check_admissions_lock(temp.path()).expect_err("held lock must fail");
     assert!(held_err.contains("Another gateway is already using"));
+    holder.unlock().expect("release the admissions lock");
     drop(holder);
     assert_eq!(check_admissions_lock(temp.path()), Ok(()));
 

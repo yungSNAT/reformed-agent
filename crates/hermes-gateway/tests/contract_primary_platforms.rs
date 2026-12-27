@@ -324,7 +324,6 @@ async fn contract_streaming_final_response_is_delivered_before_deferred_messages
     assert_eq!(
         state.sent_texts.lock().unwrap().clone(),
         vec![
-            "...".to_string(),
             "stream-final".to_string(),
             "deferred-after-final".to_string()
         ]

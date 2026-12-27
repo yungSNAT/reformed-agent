@@ -3,8 +3,7 @@
 
 use super::*;
 
-#[tokio::test]
-async fn streaming_preview_and_final_reply_keep_the_incoming_thread() {
+async fn assert_streaming_sends_once_without_draft(is_dm: bool) {
     let sends = Arc::new(Mutex::new(Vec::new()));
     let mut dm_manager = DmManager::with_pair_behavior();
     dm_manager.authorize_user("user1");
@@ -24,53 +23,40 @@ async fn streaming_preview_and_final_reply_keep_the_incoming_thread() {
             }),
         )
         .await;
-    let preview = "The timetable and the first section of the workshop outline are ready.";
-    let observed = sends.clone();
     gateway
-        .set_streaming_handler(Arc::new(move |_, on_chunk| {
-            let observed = observed.clone();
+        .set_streaming_handler(Arc::new(|_, on_chunk| {
             Box::pin(async move {
-                on_chunk(preview.to_owned());
-                tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                    while {
-                        let sends = observed.lock().unwrap();
-                        !sends.iter().any(|send| send.1 == preview)
-                    } {
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                for _ in 0..10 {
+                    on_chunk("x".repeat(60));
+                    for _ in 0..10 {
+                        tokio::task::yield_now().await;
                     }
-                })
-                .await
-                .expect("the preview reached the adapter during the turn");
-                Ok("The complete workshop outline is ready.".to_owned())
+                }
+                Ok("x".repeat(600))
             })
         }))
         .await;
     let mut input = test_incoming("Prepare the workshop outline");
     input.thread_id = Some("workshop-thread".into());
-
+    input.is_dm = is_dm;
     gateway.route_message(&input).await.unwrap();
-
-    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
-    let sends = sends.lock().unwrap();
-    let deliveries: Vec<_> = sends
-        .iter()
-        .map(|(chat, text, thread, notify)| {
-            (chat.as_str(), text.as_str(), thread.as_deref(), *notify)
-        })
-        .collect();
     assert_eq!(
-        deliveries,
-        [
-            ("chat1", "...", Some("workshop-thread"), false),
-            ("chat1", preview, Some("workshop-thread"), false),
-            (
-                "chat1",
-                "The complete workshop outline is ready.",
-                Some("workshop-thread"),
-                true,
-            ),
-        ]
+        *sends.lock().unwrap(),
+        [(
+            "chat1".to_string(),
+            "x".repeat(600),
+            Some("workshop-thread".to_string()),
+            true
+        )],
+        "is_dm={is_dm}"
     );
+}
+
+#[tokio::test]
+async fn streaming_sends_the_reply_once_when_the_adapter_cannot_draft() {
+    for is_dm in [true, false] {
+        assert_streaming_sends_once_without_draft(is_dm).await;
+    }
 }
 
 #[tokio::test]
@@ -189,76 +175,39 @@ async fn gateway_reports_background_cancellation_and_its_status() {
     );
 }
 
-#[tokio::test]
-async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
-    let cases = [
-        (
-            "later",
-            " /queue ",
-            "review the notes",
-            "🧵 Queued follow-up for the active session: review the notes",
-        ),
-        (
-            "guide",
-            "/steer",
-            "use the draft",
-            "🧭 Steering instruction accepted: use the draft",
-        ),
-        (
-            "modelpick",
-            "/model",
-            "fixture-model",
-            "🔀 Model switch alias parsed: fixture-model",
-        ),
-        (
-            "label",
-            "/title",
-            "Review notes",
-            "🏷 Session title set to: Review notes",
-        ),
-        (
-            "showlabel",
-            "/title",
-            "",
-            "Quick command `showlabel` routed to `/title`.",
-        ),
-        (
-            "empty",
-            " ",
-            "",
-            "Quick command `empty` has no target defined.",
-        ),
-        ("fresh", "/new", "", "🆕 New conversation started."),
-        ("detail", "/verbose", "", "📝 Verbose mode toggled."),
-        (
-            "thinkmore",
-            "/reasoning",
-            "",
-            "🧠 Reasoning display toggled.",
-        ),
-        ("usageinfo", "/usage", "", "Usage statistics will be shown."),
-        ("compact", "/compress", "", "📦 Context compressed."),
-        ("halt", "/stop", "", "⏹ Agent stopped."),
-        (
-            "speed",
-            "/fast",
-            "off",
-            "⚡ Priority processing disabled for this gateway session.",
-        ),
-    ];
+async fn quick_alias_test_gateway() -> (
+    Arc<SessionManager>,
+    Gateway,
+    Arc<Mutex<Vec<(String, String)>>>,
+) {
     let mut config = GatewayConfig::default();
-    for (name, target, _, _) in cases {
+    for (name, kind, target) in [
+        ("fresh", "alias", Some("/new")),
+        ("pick", " Alias ", Some(" /model ")),
+        ("label", "alias", Some("/title")),
+        ("status", "alias", Some("status")),
+        ("again", "alias", Some("/fresh")),
+        ("check", "alias", Some("/unfinished")),
+        ("unfinished", "exec", Some("/new")),
+        ("empty", "alias", Some(" ")),
+        ("slashes", "alias", Some("///")),
+        ("missing", "alias", None),
+        ("double", "alias", Some("//status")),
+        ("reload_mcp", "alias", Some("/new")),
+    ] {
         config.quick_commands.insert(
             name.to_owned(),
             QuickCommandConfig {
-                kind: "alias".to_owned(),
-                target: Some(target.to_owned()),
+                kind: kind.to_owned(),
+                target: target.map(str::to_owned),
                 ..Default::default()
             },
         );
     }
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-    let gateway = Gateway::with_defaults(sessions, config);
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(sessions.clone(), dm_manager, config);
     let messages = Arc::new(Mutex::new(Vec::new()));
     gateway
         .register_adapter(
@@ -268,28 +217,139 @@ async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
             }),
         )
         .await;
+    (sessions, gateway, messages)
+}
 
-    for (index, (name, _, arguments, expected)) in cases.into_iter().enumerate() {
-        let command = format!("/{name} {arguments}");
-        let command = command.trim_end();
-        let incoming = test_incoming(command);
-        let outcome = gateway
-            .execute_slash_command(
-                &incoming,
-                "fixture-session",
-                command,
-                handle_command(command),
-                None,
-                None,
-            )
+async fn assert_quick_alias_replies(
+    gateway: &Gateway,
+    messages: &Mutex<Vec<(String, String)>>,
+    cases: &[(&str, &str)],
+) {
+    for &(command, expected) in cases {
+        gateway
+            .route_message(&test_incoming(command))
             .await
             .unwrap();
-        assert!(matches!(outcome, SlashCommandOutcome::Handled), "{command}");
-        let messages = messages.lock().unwrap();
-        assert_eq!(messages.len(), index + 1, "{command}");
-        assert_eq!(messages[index].0, incoming.chat_id, "{command}");
-        assert_eq!(messages[index].1, expected, "{command}");
+        let (chat, reply) = messages.lock().unwrap().pop().unwrap();
+        assert_eq!(chat, "chat1", "{command}");
+        assert!(reply.starts_with(expected), "{command}: {reply}");
+        assert!(messages.lock().unwrap().is_empty(), "{command}");
     }
+}
+
+#[tokio::test]
+async fn quick_aliases_run_their_target_command() {
+    let (sessions, gateway, messages) = quick_alias_test_gateway().await;
+    let key = sessions.compose_session_key("test", "chat1", "user1");
+    assert_eq!(gateway.resolve_quick_command("/fresh").await.unwrap(), None);
+
+    assert_quick_alias_replies(
+        &gateway,
+        &messages,
+        &[
+            (
+                "/label Review notes",
+                "🏷 Session title set to: Review notes",
+            ),
+            ("/label", "🏷 Current session title: Review notes"),
+            (
+                "/pick fixture-model --session",
+                "🔀 Model switched to: fixture-model\n",
+            ),
+            ("/status", "🧭 Gateway status\n"),
+            ("/again", "Unknown command: /fresh."),
+            (
+                "/check",
+                "Quick command `unfinished` has no command defined.",
+            ),
+            (
+                "/unfinished",
+                "Quick command `unfinished` has no command defined.",
+            ),
+            ("/empty", "Quick command `empty` has no target defined."),
+            ("/slashes", "Quick command `slashes` has no target defined."),
+            ("/missing", "Quick command `missing` has no target defined."),
+            ("/double", "🧭 Gateway status\n"),
+            ("/reload-mcp", "`/reload-mcp` is now `/reload mcp`"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        gateway.runtime_state.read().await[&key].model.as_deref(),
+        Some("fixture-model")
+    );
+    sessions
+        .add_message(&key, Message::user("Review the notes"))
+        .await;
+    let before = sessions.get_session(&key).await.unwrap().id;
+    gateway
+        .route_message(&test_incoming("/fresh"))
+        .await
+        .unwrap();
+    assert_eq!(
+        *messages.lock().unwrap(),
+        [(
+            "chat1".to_owned(),
+            "🆕 New conversation started.".to_owned()
+        )]
+    );
+    assert!(sessions.get_messages(&key).await.is_empty());
+    assert_ne!(sessions.get_session(&key).await.unwrap().id, before);
+}
+
+#[tokio::test]
+async fn quick_alias_reset_uses_early_reset_whilst_direct_overrides_stay_handled() {
+    let make_gateway = |quick: QuickCommandConfig| {
+        let mut config = GatewayConfig::default();
+        config.quick_commands.insert("new".to_owned(), quick);
+        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+        let mut dm_manager = DmManager::with_pair_behavior();
+        dm_manager.authorize_user("user1");
+        Gateway::new(sessions, dm_manager, config)
+    };
+
+    let alias_gw = make_gateway(QuickCommandConfig {
+        kind: "alias".into(),
+        target: Some("/new".into()),
+        ..Default::default()
+    });
+    assert!(!alias_gw.handles_quick_command_directly("/new"));
+
+    let empty_alias_gw = make_gateway(QuickCommandConfig {
+        kind: "alias".into(),
+        target: None,
+        ..Default::default()
+    });
+    assert!(empty_alias_gw.handles_quick_command_directly("/new"));
+    let empty_msgs = Arc::new(Mutex::new(Vec::new()));
+    empty_alias_gw
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: empty_msgs.clone(),
+            }),
+        )
+        .await;
+    empty_alias_gw
+        .route_message(&test_incoming("/new"))
+        .await
+        .unwrap();
+    assert_eq!(
+        *empty_msgs.lock().unwrap(),
+        [(
+            "chat1".to_owned(),
+            "Quick command `new` has no target defined.".to_owned()
+        )]
+    );
+    // A direct override is an ordinary message, so it is admitted to a session.
+    assert_eq!(empty_alias_gw.session_manager.session_count().await, 1);
+
+    let exec_gw = make_gateway(QuickCommandConfig {
+        kind: "exec".into(),
+        command: Some("echo override".into()),
+        ..Default::default()
+    });
+    assert!(exec_gw.handles_quick_command_directly("/new"));
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ tests/test_shipped_script_hardening.py``.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import sqlite3
@@ -23,8 +24,10 @@ import sys
 import tempfile
 import types
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -424,6 +427,121 @@ class HolographicRetrievalTests(unittest.TestCase):
         db.execute("DROP TABLE fact_entities")
         with self.assertRaisesRegex(sqlite3.OperationalError, "fact_entities"):
             self.retriever.contradict()
+
+
+class RealtimeSessionTests(unittest.TestCase):
+    def test_failed_session_update_closes_the_socket(self):
+        client = _load("plugins/google_meet/realtime/openai_client.py")
+        socket = mock.Mock()
+        socket.send.side_effect = ConnectionError("update failed")
+        session = client.RealtimeSession(api_key="fake")
+        with (
+            mock.patch.object(client, "_require_websockets", return_value=mock.Mock(return_value=socket)),
+            self.assertRaisesRegex(ConnectionError, "update failed"),
+        ):
+            session.connect()
+        self.assertEqual(json.loads(socket.send.call_args.args[0])["type"], "session.update")
+        socket.close.assert_called_once_with()
+        session.close()
+        socket.close.assert_called_once_with()
+
+
+class MeetLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.bot = _load("plugins/google_meet/meet_bot.py")
+        bridge = _load("plugins/google_meet/audio_bridge.py")
+        self.page = mock.MagicMock()
+        browser = mock.MagicMock()
+        browser.new_context.return_value.new_page.return_value = self.page
+        playwright = mock.MagicMock()
+        playwright.return_value.__enter__.return_value.chromium.launch.return_value = browser
+        self.session = mock.Mock()
+        modules = _stub_modules({
+            "playwright.sync_api": {"sync_playwright": playwright},
+            "plugins.google_meet.audio_bridge": {"AudioBridge": bridge.AudioBridge},
+            "plugins.google_meet.realtime.openai_client": {
+                "RealtimeSession": mock.Mock(return_value=self.session), "RealtimeSpeaker": mock.Mock(),
+            },
+        })
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = {"HERMES_MEET_URL": "https://meet.google.com/abc-defg-hij", "HERMES_MEET_OUT_DIR": tmp.name,
+               "HERMES_MEET_MODE": "realtime", "HERMES_MEET_REALTIME_KEY": "fake", "HERMES_MEET_DURATION": "1s"}
+        self.pactl = mock.Mock(side_effect=[mock.Mock(stdout="21"), mock.Mock(stdout="22"), None, None])
+        self.pump = mock.Mock()
+        for patcher in (
+            mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(self.bot.signal, "signal"), mock.patch.object(bridge.platform, "system", return_value="Linux"),
+            mock.patch.object(bridge.subprocess, "run", self.pactl),
+            mock.patch.object(bridge.subprocess, "Popen", return_value=self.pump),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def assert_unloaded(self):
+        self.assertEqual([call.args[0] for call in self.pactl.call_args_list[2:]], [
+            ["pactl", "unload-module", "22"], ["pactl", "unload-module", "21"]
+        ])
+
+    def test_navigation_failure_unloads_audio(self):
+        self.page.goto.side_effect = RuntimeError("offline")
+        self.assertEqual(self.bot.run_bot(), 4)
+        self.assert_unloaded()
+
+    def test_duration_expiry_stops_speaker_before_join(self):
+        speaker = sys.modules["plugins.google_meet.realtime.openai_client"].RealtimeSpeaker.return_value
+        thread = mock.Mock()
+        stopped = []
+        thread.join.side_effect = lambda timeout: stopped.append(speaker.run_until_stopped.call_args.args[0]())
+
+        def start_thread(target, **kwargs):
+            thread.start.side_effect = target
+            return thread
+
+        with mock.patch.object(self.bot, "_try_guest_name"), mock.patch.object(self.bot, "_click_join"), \
+                mock.patch.object(self.bot.threading, "Thread", start_thread), \
+                mock.patch.object(self.bot, "time", time=mock.Mock(side_effect=range(0, 1000, 10))):
+            self.assertEqual(self.bot.run_bot(), 0)
+        self.assertEqual(stopped, [True])
+        self.session.close.assert_called_once()
+        self.pump.terminate.assert_called_once()
+        self.pump.wait.assert_called_once()
+        self.assert_unloaded()
+
+
+class MapResultTests(unittest.TestCase):
+    def test_nearby_prints_one_json_value_across_mirrors(self):
+        maps = _load("skills/productivity/maps/scripts/maps_client.py")
+        maps.OVERPASS_URLS = ["https://one.invalid", "https://two.invalid"]
+        args = types.SimpleNamespace(lat=1, lon=2, category="cafe", radius=300, limit=5)
+        missing = HTTPError(maps.OVERPASS_URLS[0], 404, "missing", {}, None)
+        self.addCleanup(missing.close)
+        failures = [missing, URLError("offline")]
+        for count in range(3):
+            replies = failures[:count] + [io.BytesIO(b'{"elements":[]}')]
+            with self.subTest(failures=count), redirect_stdout(io.StringIO()) as output, \
+                    mock.patch.object(maps.urllib.request, "urlopen", side_effect=replies) as send, \
+                    mock.patch.object(maps.time, "sleep"):
+                if count == 2:
+                    with self.assertRaises(SystemExit) as error:
+                        maps.cmd_nearby(args)
+                    self.assertEqual(error.exception.code, 1)
+                    self.assertEqual(json.loads(output.getvalue())["status"], "error")
+                else:
+                    maps.cmd_nearby(args)
+                    self.assertEqual(json.loads(output.getvalue())["count"], 0)
+                self.assertEqual([call.args[0].full_url for call in send.call_args_list], maps.OVERPASS_URLS[:count + 1])
+
+    def test_timezone_prefers_current_offset_and_falls_back_to_standard(self):
+        maps = _load("skills/productivity/maps/scripts/maps_client.py")
+        info = {"timeZone": "Australia/Adelaide", "standardUtcOffset": {"hours": 9, "minutes": 30}}
+        for extra, expected in [({}, "+09:30"), ({"currentUtcOffset": None}, "+09:30"),
+                                ({"currentUtcOffset": {"hours": 10, "minutes": 30}}, "+10:30"),
+                                ({"currentUtcOffset": {"hours": 0}}, "+00:00")]:
+            maps.http_get = mock.Mock(return_value={**info, **extra})
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()) as output:
+                maps.cmd_timezone(types.SimpleNamespace(lat=-35, lon=139))
+                self.assertEqual(json.loads(output.getvalue())["utc_offset"], expected)
 
 
 class MapsRouteTests(unittest.TestCase):

@@ -170,6 +170,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         .unwrap_or_else(Instant::now);
     let mut last_pet_tick = Instant::now();
     app.set_stream_handle(Some(StreamHandle::from(tui.stream_sender())));
+    if let Some(reason) = crate::skin_engine::active_skin_refusal() {
+        app.push_ui_assistant(reason);
+    }
 
     // Spawn crossterm event reader on a dedicated thread. Crossterm polling and
     // reads are synchronous; running them on the Tokio runtime can make abort

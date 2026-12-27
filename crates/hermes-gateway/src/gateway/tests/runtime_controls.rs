@@ -748,7 +748,7 @@ async fn gateway_quick_alias_routes_to_builtin_command() {
     let replies = adapter.messages.lock().unwrap();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].0, "chat1");
-    assert!(replies[0].1.contains("Status information"));
+    assert!(replies[0].1.contains("Gateway status"));
 }
 
 #[tokio::test]
@@ -1901,18 +1901,14 @@ async fn assert_gateway_review_notification_order(streaming: bool) {
     };
     gateway.route_message(&incoming).await.unwrap();
 
-    let expected: &[&str] = if streaming {
-        &["...", "main-response", "💾 deferred-memory-update"]
-    } else {
-        &["main-response", "💾 deferred-memory-update"]
-    };
+    let expected = ["main-response", "💾 deferred-memory-update"];
     {
         let messages = sent.lock().unwrap();
         let ordered: Vec<_> = messages
             .iter()
             .map(|(_, text, _, _)| text.as_str())
             .collect();
-        assert_eq!(ordered.as_slice(), expected);
+        assert_eq!(ordered, expected);
     }
 
     let notify = receiver
