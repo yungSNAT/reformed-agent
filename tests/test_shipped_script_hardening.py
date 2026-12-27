@@ -864,13 +864,13 @@ class SkillShellScriptTests(unittest.TestCase):
         path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         path.chmod(0o755)
 
-    def run_script(self, relative, *args):
+    def run_script(self, relative, *args, path=os.environ["PATH"]):
         env = {
             "HOME": str(self.home), "HERMES_HOME": str(self.home), "PYTHONPATH": str(self.tmp),
-            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "PATH": f"{self.bin}{os.pathsep}{path}",
         }
         return subprocess.run(
-            ["bash", str(ROOT / relative), *args], cwd=self.tmp, env=env,
+            [shutil.which("bash"), str(ROOT / relative), *args], cwd=self.tmp, env=env,
             capture_output=True, encoding="utf-8", timeout=60, check=False,
         )
 
@@ -926,6 +926,17 @@ class SkillShellScriptTests(unittest.TestCase):
                 self.assertEqual(self.config.read_bytes(), contents)
                 self.assertEqual(list(self.home.iterdir()), [self.config])
 
+    def test_touchdesigner_setup_cleans_up_when_a_write_fails(self):
+        contents = json.dumps({"api_key": KEY}).encode()
+        self.config.write_bytes(contents)
+        backup = self.home / "config.yaml.bak"
+        backup.mkdir()
+        output = self.set_up_touchdesigner()
+        self.assertIn("Could not update config", output)
+        self.assertNotIn(KEY, output)
+        self.assertEqual(self.config.read_bytes(), contents)
+        self.assertEqual(set(self.home.iterdir()), {self.config, backup})
+
     def test_p5js_server_listens_on_loopback_in_the_chosen_folder(self):
         self.stub("python3", 'printf "%s\\n" "${PWD##*/}" "$@"')
         script = "skills/creative/p5js/scripts/serve.sh"
@@ -949,6 +960,17 @@ class SkillShellScriptTests(unittest.TestCase):
         result = self.run_script(script, "8080", str(self.tmp / "missing"))
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn("directory not accessible", result.stderr)
+
+    def test_p5js_server_uses_node_without_python_and_stops_without_either(self):
+        script = "skills/creative/p5js/scripts/serve.sh"
+        only_stubs = str(self.bin)
+        result = self.run_script(script, path=only_stubs)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("need python3 or npx", result.stderr)
+        self.stub("npx", 'printf "%s\\n" "${PWD##*/}" "$@"')
+        result = self.run_script(script, "3000", str(self.home), path=only_stubs)
+        self.assertEqual(result.stdout.splitlines()[-4:],
+                         [self.home.name, "serve", "--listen", "tcp://127.0.0.1:3000"])
 
 
 class StopAtPrompt(Exception):

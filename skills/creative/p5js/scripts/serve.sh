@@ -23,8 +23,12 @@ if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
   echo "Error: invalid port '$PORT' (expected 1-65535)" >&2
   exit 1
 fi
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "Error: python3 is required for the local loopback server" >&2
+if command -v python3 >/dev/null 2>&1; then
+  SERVER=(python3 -m http.server "$PORT" --bind 127.0.0.1)
+elif command -v npx >/dev/null 2>&1; then
+  SERVER=(npx serve --listen "tcp://127.0.0.1:$PORT")
+else
+  echo "Error: need python3 or npx (Node.js) for the local server" >&2
   exit 1
 fi
 ABS_DIR="$(CDPATH= cd -- "$DIR" && pwd)" || {
@@ -39,4 +43,4 @@ echo "Press Ctrl+C to stop"
 echo ""
 
 CDPATH= cd -- "$ABS_DIR" || exit 1
-exec python3 -m http.server "$PORT" --bind 127.0.0.1
+exec "${SERVER[@]}"
