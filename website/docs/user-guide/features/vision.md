@@ -23,7 +23,7 @@ Hermes holds 1 path at a time. Another `/image <path>` replaces it, `/image` on 
 
 You can also write a question that includes the file's path or a web address, such as `What does /home/you/error.png show?`. Do not start the message with `/`, because the chat reads that as a command.
 
-The desktop app cannot attach pictures yet, and its agent has no tool that can look at one.
+The desktop app cannot attach pictures yet.
 
 ## In the TUI
 
@@ -31,13 +31,11 @@ The TUI is a newer interface that you [run from a checkout of the repository](ht
 
 The TUI takes PNG, JPEG, GIF, WebP and BMP files of up to 25 MB each.
 
-Whether your chat model sees the picture depends on the model:
+Whether your chat model sees the picture depends on the provider:
 
-- It sees the picture, with that 1 message only, if you use the `anthropic`, `openrouter`, `nous`, `qwen-oauth` or `xiaomi` provider and the model can read pictures. The same goes for models on a short built-in list, such as `gpt-4o`, `gpt-4.1`, `o3` and `gemini-2.5-pro`. GPT-5 models are not on that list.
-- Do not attach a picture on the `openai-codex` provider, or on GitHub Copilot with GPT-5 or later, except `gpt-5-mini`. The model gets the file's raw data as text, which it cannot see as a picture and which can use a very large number of tokens.
-- Most other models get only the path of the file and cannot open it, because the TUI does not offer `vision_analyze` yet. If your model can read pictures, set `image_input_mode: native` under `agent:` in `~/.reformed-agent/config.yaml`.
-
-If your model cannot see pictures in the TUI, use `/image` in the `hermes` chat.
+- On `anthropic`, `openrouter`, `nous`, `qwen-oauth` and `xiaomi`, a model that can read pictures sees it, with that 1 message only. So do the models on a short built-in list, such as `gpt-4o`, `gpt-4.1`, `o3` and `gemini-2.5-pro`.
+- For another model that can read pictures, set `image_input_mode: native` under `agent:` in `~/.reformed-agent/config.yaml`.
+- On `openai-codex`, and on GitHub Copilot with GPT-5 or later except `gpt-5-mini`, use `/image` in the `hermes` chat instead.
 
 `/terminal-setup` is a TUI command that sets up key bindings in VS Code, Cursor and Windsurf, and it does not affect pictures.
 
