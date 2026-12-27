@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Keep the test filter `handler::prompt_parts::coverage_gen::` usable when
 // prompt_parts.rs is included directly into the handler module.
 mod handler {

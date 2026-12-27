@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Atomic per-source token cache state and single-flight refresh coalescing for Vertex AI.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

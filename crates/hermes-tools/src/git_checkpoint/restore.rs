@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded workspace restoration from a captured checkpoint (`T3C-1`).
 //!
 //! Preflights repository provenance, commit/ref integrity, submodule boundaries,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Environment overrides, cache invalidation and workspace call-site parity tests for i18n.
 
 use super::*;

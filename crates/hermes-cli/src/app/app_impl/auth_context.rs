@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl App {
     fn should_force_preflight_auth_refresh(provider: &str) -> bool {
         if let Some(explicit) = Self::bool_env("HERMES_FORCE_RUNTIME_AUTH_REFRESH") {
@@ -181,6 +184,7 @@ impl App {
     fn auth_error_requires_nous_login(err: &AgentError) -> bool {
         let text = err.to_string().to_ascii_lowercase();
         text.contains("not logged into nous portal")
+            || text.contains("run `reformed portal`")
             || text.contains("run `hermes portal`")
             || text.contains("re-run `hermes auth nous`")
             || text.contains("stored nous auth state is invalid")

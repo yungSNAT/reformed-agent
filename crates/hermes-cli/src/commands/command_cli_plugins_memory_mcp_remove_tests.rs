@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // `hermes plugins remove` after `verify` reports a plugin missing, run in the
 // isolated worker of `command_cli_plugins_memory_mcp_coverage_gen.rs`.
 
@@ -7,7 +10,7 @@ fn removing_a_missing_plugin_keeps_an_installed_one_of_that_name() {
     assert_output(
         &stdout,
         &[
-            "run `hermes plugins remove notes` to drop its record; that run removes no installed plugin",
+            "run `reformed plugins remove notes` to drop its record; that run removes no installed plugin",
             "  Dropped the provenance record of 1 missing plugin(s) named 'notes'.",
             "  Plugin 'notes' was not removed, as a recorded plugin of that name was missing",
             "Plugin 'notes' removed.",

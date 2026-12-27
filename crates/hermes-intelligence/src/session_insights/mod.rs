@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Historical session usage insights.
 //!
 //! Port of Python `agent.insights` (790 LoC). The engine consumes session +

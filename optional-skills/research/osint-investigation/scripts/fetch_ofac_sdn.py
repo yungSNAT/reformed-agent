@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Fetch OFAC SDN list (CSV format) and normalize.
 
 Public endpoint: https://www.treasury.gov/ofac/downloads/sdn.csv

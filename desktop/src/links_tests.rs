@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit tests for the web address check, the browser command and the navigation guard.
 
 use std::path::Path;

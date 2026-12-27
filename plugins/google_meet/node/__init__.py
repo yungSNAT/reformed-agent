@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Remote 'node host' primitive for the google_meet plugin.
 
 Lets the Meet bot (Playwright + Chrome) run on a different machine than

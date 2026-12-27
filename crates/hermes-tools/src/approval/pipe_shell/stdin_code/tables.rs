@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Name tables and compiled patterns for stdin classification.
 
 use std::sync::LazyLock;

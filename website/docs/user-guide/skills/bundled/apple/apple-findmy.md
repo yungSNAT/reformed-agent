@@ -1,18 +1,19 @@
 ---
-title: "Findmy — Track Apple devices/AirTags via FindMy"
-sidebar_label: "Findmy"
+title: "FindMy — Track Apple devices/AirTags via FindMy"
+sidebar_label: "FindMy"
 description: "Track Apple devices/AirTags via FindMy"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Findmy
+# FindMy
 
 Track Apple devices/AirTags via FindMy.app on macOS.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/apple/findmy` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Find My (Apple)
+## Find My (Apple)
 
 Track Apple devices and AirTags via the FindMy.app on macOS. Since Apple doesn't
 provide a CLI for FindMy, this skill uses AppleScript to open the app and

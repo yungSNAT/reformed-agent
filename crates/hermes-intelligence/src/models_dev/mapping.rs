@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes provider ID ↔ models.dev provider ID mapping.
 //!
 //! Port of `PROVIDER_TO_MODELS_DEV` in `agent/models_dev.py`. Python's

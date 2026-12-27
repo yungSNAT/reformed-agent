@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Browserbase cloud browser provider — plugin form.
 
 Subclasses :class:`agent.browser_provider.BrowserProvider` (the plugin-facing

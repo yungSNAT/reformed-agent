@@ -50,9 +50,9 @@ Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so yo
 
 Forgot something from your last session? Run `hermes -c` to resume exactly where you left off, with full conversation history restored. You can also resume by title: `hermes -r "my research project"`.
 
-### Clipboard Image Paste
+### Show the Agent a Picture
 
-Press **Ctrl+V** to paste an image from your clipboard directly into the chat. The agent uses vision to analyze screenshots, diagrams, error popups, or UI mockups — no need to save to a file first.
+Save the picture to a file, type `/image` and its full path, press Enter, then ask your question. This works for screenshots, diagrams, error messages and UI mockups. You cannot paste a picture from the clipboard yet. See [Vision and pictures](/user-guide/features/vision).
 
 ### Slash Command Autocomplete
 

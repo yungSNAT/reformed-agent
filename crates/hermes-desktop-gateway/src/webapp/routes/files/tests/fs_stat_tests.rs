@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `fs/stat`: the change validator a file preview polls, and the guards it shares with the reads.
 
 use std::os::unix::fs::symlink;

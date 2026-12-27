@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Doc ids left out of the build and the sidebar; see the docs-site inventory.
 
 // Pages for upstream features this port lacks.
@@ -76,7 +79,6 @@ export const deferred = [
   'reference/profile-commands',
   'reference/tools-reference',
   'reference/toolsets-reference',
-  'user-guide/checkpoints-and-rollback',
   'user-guide/cli',
   'user-guide/configuration',
   'user-guide/configuring-models',

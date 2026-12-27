@@ -2,6 +2,7 @@
 title: "Document To Action Items — Extract cited obligations, deadlines, tasks from documents"
 sidebar_label: "Document To Action Items"
 description: "Extract cited obligations, deadlines, tasks from documents"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Extract cited obligations, deadlines, tasks from documents.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/document-to-action-items` |

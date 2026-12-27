@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Named profiles served from child gateways, one process per profile, as upstream hot-serves
 //! a profile from its own runtime.
 //!

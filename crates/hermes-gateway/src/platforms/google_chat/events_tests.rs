@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Event parsing tests on recorded webhook and Pub/Sub payloads.
 
 use base64::engine::general_purpose::STANDARD;

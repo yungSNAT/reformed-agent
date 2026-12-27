@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pre-handler JSON-RPC scope, session-ownership and batch authorization (`T3C-5`).
 
 use std::collections::BTreeSet;

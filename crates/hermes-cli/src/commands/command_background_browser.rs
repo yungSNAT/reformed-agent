@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn background_job_counts() -> (usize, usize, usize, usize) {
     let jobs_dir = hermes_config::hermes_home().join("background_jobs");
     let mut queued = 0usize;
@@ -647,17 +650,6 @@ fn resolve_saved_session_entry<'a>(
     }
 }
 
-fn message_from_snapshot_entry(entry: &serde_json::Value) -> hermes_core::Message {
-    let role_str = entry.get("role").and_then(|r| r.as_str()).unwrap_or("User");
-    let content_str = entry.get("content").and_then(|c| c.as_str()).unwrap_or("");
-    match role_str {
-        "Assistant" => hermes_core::Message::assistant(content_str),
-        "System" => hermes_core::Message::system(content_str),
-        "Tool" => hermes_core::Message::assistant(content_str),
-        _ => hermes_core::Message::user(content_str),
-    }
-}
-
 fn load_messages_from_snapshot(path: &Path) -> Result<Vec<hermes_core::Message>, AgentError> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| AgentError::Io(format!("Failed to read session: {}", e)))?;
@@ -667,7 +659,7 @@ fn load_messages_from_snapshot(path: &Path) -> Result<Vec<hermes_core::Message>,
         .get("messages")
         .and_then(|m| m.as_array())
         .ok_or_else(|| AgentError::Config("Session file has no messages array.".to_string()))?;
-    Ok(messages.iter().map(message_from_snapshot_entry).collect())
+    Ok(crate::app::messages_from_rows(messages))
 }
 
 fn message_signature(message: &hermes_core::Message) -> String {
@@ -677,11 +669,13 @@ fn message_signature(message: &hermes_core::Message) -> String {
         hermes_core::MessageRole::Assistant => "assistant",
         hermes_core::MessageRole::Tool => "tool",
     };
-    format!(
-        "{}|{}",
-        role,
-        message.content.as_deref().unwrap_or_default()
-    )
+    // Most calls have no words, and results repeat, so their IDs count too.
+    let calls = message.tool_calls.iter().flatten().map(|call| &call.id);
+    [role, message.content.as_deref().unwrap_or_default()]
+        .into_iter()
+        .chain(message.tool_call_id.iter().chain(calls).map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 fn summarize_branch_diff(
@@ -752,11 +746,8 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages.clear();
+    app.messages = crate::app::messages_from_rows(messages);
     app.ui_messages.clear();
-    for msg in messages {
-        app.messages.push(message_from_snapshot_entry(msg));
-    }
 
     let session_info = data.get("session_info");
     if resume_mode {

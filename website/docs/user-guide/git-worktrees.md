@@ -31,9 +31,9 @@ If you run multiple agents in the **same checkout**, their changes can interfere
 With worktrees, each agent gets:
 
 - Its **own branch and working directory**
-- Its **own Checkpoint Manager history** for `/rollback`
+- Its **own uncommitted changes**, so you can undo one agent's work without touching another's
 
-See also: [Checkpoints and /rollback](./checkpoints-and-rollback.md).
+See also: [Undo and rollback](./checkpoints-and-rollback.md).
 
 ## Quick Start: Creating a Worktree
 
@@ -65,7 +65,6 @@ Hermes will:
 
 - See `../repo-feature` as the project root.
 - Use that directory for context files, code edits, and tools.
-- Use a **separate checkpoint history** for `/rollback` scoped to this worktree.
 
 ## Running Multiple Agents in Parallel
 
@@ -93,8 +92,7 @@ hermes
 Each Hermes process:
 
 - Works on its own branch (`feature/hermes-a` vs `feature/hermes-b`).
-- Writes checkpoints under a different shadow repo hash (derived from the worktree path).
-- Can use `/rollback` independently without affecting the other.
+- Changes files in its own directory without affecting the other.
 
 This is especially useful when:
 
@@ -122,7 +120,6 @@ Notes:
 
 - `git worktree remove` will refuse to remove a worktree with uncommitted changes unless you force it.
 - Removing a worktree does **not** automatically delete the branch; you can delete or keep the branch using normal `git branch` commands.
-- Hermes checkpoint data under `~/.hermes/checkpoints/` is not automatically pruned when you remove a worktree, but it is usually very small.
 
 ## Best Practices
 
@@ -133,7 +130,7 @@ Notes:
   - e.g. `feature/hermes-checkpoints-docs`, `feature/hermes-refactor-tests`.
 - **Commit frequently**
   - Use git commits for high‑level milestones.
-  - Use [checkpoints and /rollback](./checkpoints-and-rollback.md) as a safety net for tool‑driven edits in between.
+  - Commit before a large change too: `/rollback` [does not restore files](./checkpoints-and-rollback.md).
 - **Avoid running Hermes from the bare repo root when using worktrees**
   - Prefer the worktree directories instead, so each agent has a clear scope.
 
@@ -164,7 +161,7 @@ For parallel agents, open multiple terminals and run `hermes -w` in each — eve
 
 - Use **git worktrees** to give each Hermes session its own clean checkout.
 - Use **branches** to capture the high‑level history of your experiments.
-- Use **checkpoints + `/rollback`** to recover from mistakes inside each worktree.
+- Use **commits and `git restore`** to recover from mistakes inside each worktree.
 
 This combination gives you:
 

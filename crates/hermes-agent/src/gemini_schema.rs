@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Tool parameter schemas cut to the subset Google's Gemini `Schema` accepts.
 //!
 //! Port of upstream `agent/gemini_schema.py`: Hermes tool schemas are

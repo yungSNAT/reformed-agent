@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("evolve_and_ops/self_evolution_dashboard.rs");
 
 async fn handle_dashboard_command(

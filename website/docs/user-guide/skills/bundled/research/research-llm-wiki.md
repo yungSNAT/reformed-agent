@@ -1,18 +1,19 @@
 ---
-title: "Llm Wiki — Karpathy's LLM Wiki: build/query interlinked markdown KB"
-sidebar_label: "Llm Wiki"
+title: "LLM Wiki — Karpathy's LLM Wiki: build/query interlinked markdown KB"
+sidebar_label: "LLM Wiki"
 description: "Karpathy's LLM Wiki: build/query interlinked markdown KB"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Llm Wiki
+# LLM Wiki
 
 Karpathy's LLM Wiki: build/query interlinked markdown KB.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/llm-wiki` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Karpathy's LLM Wiki
+## Karpathy's LLM Wiki
 
 Build and maintain a persistent, compounding knowledge base as interlinked markdown files.
 Based on [Andrej Karpathy's LLM Wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f).

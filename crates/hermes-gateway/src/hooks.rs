@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway event-hook system.
 //!
 //! Mirrors Python's `gateway/hooks.py` event registry while remaining

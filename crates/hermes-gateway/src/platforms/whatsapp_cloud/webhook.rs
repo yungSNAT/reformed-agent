@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Meta WhatsApp Cloud API webhook verification and inbound message parsing.
 
 use hmac::{Hmac, Mac};

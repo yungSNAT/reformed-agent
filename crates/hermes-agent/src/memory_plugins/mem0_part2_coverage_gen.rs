@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn list_memories_success_fallback_and_failure() {
     if run_isolated("list_memories_success_fallback_and_failure") {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Outbound batching, reply-token fallback and partial-delivery tests on recorded responses.
 
 use std::sync::{Arc, Mutex};

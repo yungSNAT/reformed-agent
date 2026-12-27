@@ -1,18 +1,19 @@
 ---
-title: "Sdlc Review — Review Kanban handoffs and route verified outcomes"
-sidebar_label: "Sdlc Review"
+title: "SDLC Review — Review Kanban handoffs and route verified outcomes"
+sidebar_label: "SDLC Review"
 description: "Review Kanban handoffs and route verified outcomes"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Sdlc Review
+# SDLC Review
 
 Review Kanban handoffs and route verified outcomes.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/devops/sdlc-review` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# SDLC Review Skill
+## SDLC Review Skill
 
 Independently verify work handed from a Kanban implementation run to the review lane, then approve it, request changes, or escalate. This skill reviews the deliverable and its evidence; it does not take over the implementer's work.
 

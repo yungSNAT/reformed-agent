@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { createContext, useCallback, useContext, useMemo } from 'react'
 
 import { isProgressReportingAvailable, type Progress } from './terminal.js'

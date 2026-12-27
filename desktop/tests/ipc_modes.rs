@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! End-to-end Tauri IPC integration tests verifying both ordinary shared token-mode gateways
 //! (no subprotocol, omitted `session_authority`, `submission_id` refused) and ticket-mode
 //! canonical gateways (`hermes-gateway-v1` + `hermes-gateway-ticket.*`).

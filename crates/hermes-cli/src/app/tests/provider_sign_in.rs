@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Each caller runs in its own process so the provider environment and auth store are private.
 async fn nous_sign_in_portal() -> MockServer {
     use base64::{engine::general_purpose::STANDARD, Engine as _};

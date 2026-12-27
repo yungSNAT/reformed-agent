@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // graph_backend.rs is a module, so these tests already sit under
 // `teams_pipeline::graph_backend::coverage_gen`; the nested modules repeat that path.
 mod teams_pipeline {

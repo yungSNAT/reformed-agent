@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 async fn assert_fail_closed_login_and_callback(expected: &str) {
     let response = oidc_login(Query(OidcLoginParams { return_to: None })).await;
     assert!(!response.headers().contains_key(SET_COOKIE));

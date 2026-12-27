@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Startup only. The verdict never supplies an endpoint or credentials.
 
 use std::sync::mpsc::Receiver;

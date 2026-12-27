@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """DeepSeek provider profile.
 
 DeepSeek's V4 family, ``deepseek-flash`` and the retired ``deepseek-reasoner``

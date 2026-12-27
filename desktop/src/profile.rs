@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Profile directory selection, override expansion, and implicit upstream-link refusal
 //! matching `hermes-config` before single-instance lock acquisition or child launch.
 

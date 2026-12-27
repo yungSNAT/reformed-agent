@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Validate one fresh, complete cargo-mutants 27.1.0 run before emitting a badge.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, env, fs, io::Read, path::Path};
@@ -283,7 +286,7 @@ fn write_report(data: &Value, counts: [usize; 4], tests: usize) -> Result<()> {
     let scope = env::var("SCOPE")?;
     let date = env::var("MEASURED")?;
     let badge = json!({"schemaVersion":1,"label":format!("Mutation score ({scope})"),
-        "message":format!("{value} · {date}"),"color":"23297A","labelColor":"000000","style":"flat"});
+        "message":format!("{value} · {date}"),"color":"005EB8","labelColor":"000000","style":"flat"});
     fs::write("badge.json", format!("{badge}\n"))?;
     println!(
         "**{value}** from {caught} caught, {missed} missed and {timeout} timed out. \

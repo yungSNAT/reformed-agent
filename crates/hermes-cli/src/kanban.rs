@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -7,6 +10,7 @@ mod attachments;
 mod specify;
 mod store;
 mod tools;
+mod view;
 mod worker;
 
 pub use attachments::{
@@ -20,6 +24,7 @@ pub use tools::{
     register_kanban_tools, KanbanWorkerBinding, ENV_WORKER_SCOPE, KANBAN_TOOLSET,
     KANBAN_WORKER_ENV,
 };
+pub use view::{render_kanban_view_once, render_kanban_view_once_in, run_kanban_view_cli};
 pub use worker::{
     build_worker_context, run_kanban_goal_loop, KanbanGoalBlockFn, KanbanGoalJudgeFn,
     KanbanGoalJudgment, KanbanGoalLoopCallbacks, KanbanGoalLoopOutcome, KanbanGoalLoopResult,

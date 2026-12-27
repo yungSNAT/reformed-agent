@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn configure_quorum_fixture_environment(home: &Path) -> EnvSnapshot {
     let env = EnvSnapshot::capture(&[
         "HOME",

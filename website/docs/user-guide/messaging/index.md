@@ -168,7 +168,7 @@ Each profile runs its own gateway, either on its own or, with `gateway.multiplex
 
 Sessions persist across messages until they reset. The agent remembers your conversation context.
 
-After a reset (`/new`, a reset policy or a gateway restart) the chat starts afresh. The earlier conversation stays in `sessions.db` as a session of its own, and session search can find it from any chat on the same gateway. In the same chat it can be found once the first reply after the reset has been saved. To delete it, take its ID from the search results and run `hermes sessions delete <id>`. If the conversation was compressed, its older turns are stored as separate sessions. Search again after each deletion and delete those IDs too.
+After a reset (`/new`, a reset policy or a gateway restart) the chat starts afresh. The earlier conversation stays in `sessions.db` as a session of its own, and session search can find it from any chat on the same gateway. In the same chat it can be found once the first reply after the reset has been saved. To delete it, take its ID from the search results and run `hermes sessions delete <id>`. If the conversation was compressed, its older turns are deleted with it.
 
 ### Reset Policies
 

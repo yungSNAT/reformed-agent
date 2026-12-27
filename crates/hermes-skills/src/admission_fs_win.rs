@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Windows kernel handle-anchored (`NtCreateFile` + `GetFileInformationByHandleEx`)
 //! skill bundle traversal with live entry budgets and reparse-point rejection.
 

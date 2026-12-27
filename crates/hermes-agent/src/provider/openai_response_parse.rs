@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // ---------------------------------------------------------------------------
 // SSE chunk parsing helpers
 // ---------------------------------------------------------------------------
@@ -274,6 +277,17 @@ fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, Agent
     })
 }
 
+/// The HTTP status inside the error of a reply sent with 200, as OpenRouter sends one once the
+/// request has started. A 404 is left out: it can mean that no endpoint takes the tools, and the
+/// retry without tools answers that.
+fn error_code_status(json: &Value) -> Option<i64> {
+    let code = json.get("error")?.get("code")?;
+    let code = code
+        .as_i64()
+        .or_else(|| code.as_str()?.trim().parse().ok())?;
+    ((400..600).contains(&code) && code != 404).then_some(code)
+}
+
 /// `error` with the key the request sent masked, since a reply can quote it.
 fn mask_key_in_error(mut error: AgentError, api_key: &str) -> AgentError {
     if let AgentError::LlmApi(text) = &mut error {
@@ -296,7 +310,8 @@ fn summarize_openai_response_shape(json: &Value) -> String {
     }
 
     let mut parts = Vec::new();
-    if let Some(status) = json.get("status").and_then(|v| v.as_i64()) {
+    let status = json.get("status").and_then(|v| v.as_i64());
+    if let Some(status) = status.or_else(|| error_code_status(json)) {
         parts.push(format!("status={status}"));
     }
     if let Some(message) = json.get("message").and_then(|v| v.as_str()) {

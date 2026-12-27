@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Program-name helpers, write-target tracking and code-loading hook checks.
 
 use super::super::lexer::{Op, Token, Word};

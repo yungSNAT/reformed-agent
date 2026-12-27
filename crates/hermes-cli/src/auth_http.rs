@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hardened async HTTP client and raw endpoint validation shared across
 //! CLI credential-bearing authentication and live model-catalog paths.
 

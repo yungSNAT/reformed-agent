@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Canvas LMS API CLI for Hermes Agent.
 
 A thin CLI wrapper around the Canvas REST API.

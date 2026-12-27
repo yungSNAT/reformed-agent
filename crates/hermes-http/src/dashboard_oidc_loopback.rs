@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const LOOPBACK_OIDC_ISSUER: &str = "HERMES_HTTP_OIDC_FIXTURE_ISSUER";
 const LOOPBACK_CLIENT: &str = "fixture-dashboard";
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Explicit API-key self-verification with zero env/store/OAuth fallback.
 
 mod builder;

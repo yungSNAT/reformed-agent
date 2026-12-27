@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded reads of user files and stores: a regular file only, never more than a limit.
 
 use std::fs::File;

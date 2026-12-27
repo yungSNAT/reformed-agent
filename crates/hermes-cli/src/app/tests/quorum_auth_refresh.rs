@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Keep the synthetic voter stable when the local provider catalogue changes.
 const NOUS_VOTER: &str = "fixture-voter-20260101";
 

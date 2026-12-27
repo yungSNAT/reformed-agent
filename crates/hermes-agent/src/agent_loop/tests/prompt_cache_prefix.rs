@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn strip_cache_control(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {

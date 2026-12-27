@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded async subprocess execution with kill-on-drop and per-stream output caps.
 
 use std::future::Future;

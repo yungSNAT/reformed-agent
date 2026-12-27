@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{checked_mtime, ConfinedFsError, RestoredFileId, RestoredFileMeta, WrittenFileOutcome};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode, CWD};
 use rustix::io::Errno;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native autonomy cockpit inspired by external harness product surfaces.
 //!
 //! This module intentionally builds on Hermes primitives instead of creating a

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_http_transport_new() {
     let transport = HttpTransport::new("http://localhost:8080/mcp", None);
@@ -121,7 +124,8 @@ fn test_classify_http_status_error_redacts_and_truncates_rejection_body() {
         "x".repeat(200),
         token
     );
-    let rate_limited = classify_http_status_error(reqwest::StatusCode::TOO_MANY_REQUESTS, &straddling);
+    let rate_limited =
+        classify_http_status_error(reqwest::StatusCode::TOO_MANY_REQUESTS, &straddling);
     match rate_limited {
         McpError::ConnectionError(msg) => {
             assert!(!msg.contains(&token[40..80]));
@@ -307,28 +311,52 @@ fn balanced_profile_blocks_windows_and_posix_shells_by_any_spelling() {
 }
 
 #[test]
-fn test_sanitize_child_env_balanced_removes_secrets() {
-    let mut env = HashMap::new();
-    env.insert("PATH".to_string(), "/usr/bin".to_string());
-    env.insert("OPENAI_API_KEY".to_string(), "secret".to_string());
-    env.insert("CUSTOM_FLAG".to_string(), "1".to_string());
-    let sanitized = sanitize_child_env(&env, McpSandboxProfile::Balanced);
-    assert!(sanitized.contains_key("PATH"));
-    assert!(sanitized.contains_key("CUSTOM_FLAG"));
-    assert!(!sanitized.contains_key("OPENAI_API_KEY"));
+fn balanced_child_env_keeps_the_secrets_configured_for_the_server() {
+    let configured = HashMap::from([
+        (
+            "GITHUB_PERSONAL_ACCESS_TOKEN".to_string(),
+            "pat".to_string(),
+        ),
+        ("CUSTOM_FLAG".to_string(), "1".to_string()),
+    ]);
+    let transport = StdioTransport::new("echo", &[], &configured, false);
+    let env = transport.effective_child_env(McpSandboxProfile::Balanced);
+    for (key, value) in &configured {
+        assert_eq!(env.get(key), Some(value), "{key}");
+    }
+
+    let strict = transport.effective_child_env(McpSandboxProfile::Strict);
+    assert!(configured.keys().all(|key| !strict.contains_key(key)));
 }
 
 #[test]
 fn test_sanitize_child_env_strict_allows_whitelist_only() {
-    let mut env = HashMap::new();
-    env.insert("PATH".to_string(), "/usr/bin".to_string());
-    env.insert("HOME".to_string(), "/tmp".to_string());
+    let allowed = [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/tmp"),
+        ("USER", "tester"),
+        ("SHELL", "/bin/sh"),
+        ("TMPDIR", "/tmp"),
+        ("TEMP", "/tmp"),
+        ("TZ", "UTC"),
+        ("LANG", "C.UTF-8"),
+        ("TERM", "xterm"),
+        ("LC_ALL", "C.UTF-8"),
+        ("MCP_ENDPOINT", "x"),
+        ("HERMES_MCP_LOG", "info"),
+        ("APPDATA", "C:\\AppData"),
+    ];
+    let mut env: HashMap<String, String> = allowed
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
     env.insert("CUSTOM_FLAG".to_string(), "1".to_string());
-    env.insert("MCP_ENDPOINT".to_string(), "x".to_string());
+    env.insert("MCP_API_KEY".to_string(), "secret".to_string());
     let sanitized = sanitize_child_env(&env, McpSandboxProfile::Strict);
-    assert!(sanitized.contains_key("PATH"));
-    assert!(sanitized.contains_key("HOME"));
-    assert!(sanitized.contains_key("MCP_ENDPOINT"));
+    for (key, _) in allowed {
+        assert!(sanitized.contains_key(key), "strict should allow {key}");
+    }
+    assert!(!sanitized.contains_key("MCP_API_KEY"));
     assert!(!sanitized.contains_key("CUSTOM_FLAG"));
 }
 

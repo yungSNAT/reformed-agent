@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway lifecycle guard for cron job creation.
 //!
 //! A cron job that restarts or stops the gateway from inside the gateway (`hermes gateway

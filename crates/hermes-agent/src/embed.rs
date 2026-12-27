@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Embed the agent loop in another program.
 //!
 //! [`Agent::builder`] takes any [`LlmProvider`], a model name and the host's own tools, and

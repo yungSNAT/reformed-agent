@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use assert_cmd::Command;
 use serde::Deserialize;
 use std::path::PathBuf;

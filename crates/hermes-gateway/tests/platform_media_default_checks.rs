@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A platform adapter sending an image URL, with the default setting: a
 //! private URL is refused before the adapter connects, and the image goes
 //! as text instead.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unix control socket discovery: owner and mode refusals, stale sockets, and bounded replies.
 
 use std::io::BufRead;

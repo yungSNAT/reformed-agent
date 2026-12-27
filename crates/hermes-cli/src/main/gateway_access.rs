@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -> String {
     if let Some(model) = &ctx.model {
         if model.contains(':') {
@@ -203,8 +206,13 @@ fn build_agent_for_gateway_context(
     agent_tools: Arc<hermes_agent::agent_loop::ToolRegistry>,
 ) -> AgentLoop {
     let config = &*config_for_home(config, ctx.home.as_deref());
-    let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
+    let effective_model = resolve_model_for_gateway(
+        config
+            .model
+            .as_deref()
+            .unwrap_or(hermes_provider_runtime::DEFAULT_GATEWAY_MODEL),
+        ctx,
+    );
     let effective_model = select_startup_model_with_fallback_and_auth_resolver(
         config,
         &effective_model,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";

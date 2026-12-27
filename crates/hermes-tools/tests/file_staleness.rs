@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `write_file` refuses, before touching the disk, to overwrite an existing
 //! file the session never read in full or that changed on disk since that
 //! read; `patch` only warns. Every call goes through the tool registry, so

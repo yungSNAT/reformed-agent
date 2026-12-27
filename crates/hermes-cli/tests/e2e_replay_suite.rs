@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use assert_cmd::Command;
 use flate2::read::GzDecoder;
 use serde_json::Value;

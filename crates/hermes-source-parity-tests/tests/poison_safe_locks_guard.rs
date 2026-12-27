@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Source guard ensuring production Rust code does not panic on poisoned
 //! `Mutex` or `RwLock` locks via `.lock().unwrap()`, `.read().unwrap()`,
 //! `.write().unwrap()`, or `.expect(...)`.

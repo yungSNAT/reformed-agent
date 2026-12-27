@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};

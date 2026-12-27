@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Voice mode toggle.
 //!
 //! Maintains a process-wide atomic flag reflecting whether voice mode

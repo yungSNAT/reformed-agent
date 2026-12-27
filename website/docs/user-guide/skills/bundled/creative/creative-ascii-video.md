@@ -1,18 +1,19 @@
 ---
-title: "Ascii Video — ASCII video: convert video/audio to colored ASCII MP4/GIF"
-sidebar_label: "Ascii Video"
+title: "ASCII Video — ASCII video: convert video/audio to colored ASCII MP4/GIF"
+sidebar_label: "ASCII Video"
 description: "ASCII video: convert video/audio to colored ASCII MP4/GIF"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Ascii Video
+# ASCII Video
 
 ASCII video: convert video/audio to colored ASCII MP4/GIF.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/ascii-video` |
@@ -26,7 +27,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# ASCII Video Production Pipeline
+## ASCII Video Production Pipeline
 
 ## When to use
 

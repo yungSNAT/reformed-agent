@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Search the Internet Archive Wayback Machine via the CDX server.
 
 The CDX API indexes ~900B+ archived web pages. Anonymous read access,

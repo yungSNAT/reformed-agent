@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real [`CronjobBackend`] implementation backed by [`CronScheduler`].
 //!
 //! This backend bridges the `cronjob` agent tool (from `hermes-tools`) to the

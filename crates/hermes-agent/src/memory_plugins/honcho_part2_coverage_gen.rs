@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn generated_runtime_peer_id_variants() {
     let config = test_config("");
@@ -166,7 +169,7 @@ fn sync_turn_skips_and_posts_messages() {
         .insert("messages".to_string(), "/m/{session}".to_string());
     let plugin = plugin_with(config);
     plugin.sync_turn("hello", "   ", "sess-1");
-    assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
     plugin.sync_turn("  hello  ", " world ", "sess-1");
     let req = rx.recv_timeout(WAIT).expect("request");

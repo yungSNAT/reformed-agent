@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway-owned native PTY session manager with per-owner binding, monotonic attachment
 //! generations, atomic write revocation fencing, bounded ring buffers and non-blocking registry
 //! operations (PR M4).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Where the token store's sealing key lives, with a credential store that can be told to fail.
 
 use super::*;

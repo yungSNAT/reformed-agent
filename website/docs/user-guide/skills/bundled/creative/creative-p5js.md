@@ -1,18 +1,19 @@
 ---
-title: "P5Js — p5"
-sidebar_label: "P5Js"
+title: "p5js — p5"
+sidebar_label: "p5js"
 description: "p5"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# P5Js
+# p5js
 
 p5.js sketches: gen art, shaders, interactive, 3D.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/p5js` |
@@ -29,7 +30,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# p5.js Production Pipeline
+## p5.js Production Pipeline
 
 ## When to use
 

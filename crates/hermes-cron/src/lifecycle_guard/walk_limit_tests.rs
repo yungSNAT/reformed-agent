@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The referenced-script walk's limits: the work budget, and reads refused or stalled before
 //! any text is scanned. Every file is synthetic and lives in a temporary directory.
 

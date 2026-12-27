@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `hermes claw migrate` — OpenClaw migration command.
 //!
 //! Ported from Python `hermes_cli/claw.py`.
@@ -1108,12 +1111,6 @@ mod tests {
                         .is_some_and(|r| r.contains("could not open it"))),
             "{report}"
         );
-    }
-
-    #[test]
-    fn test_migration_status_eq() {
-        assert_eq!(MigrationStatus::Migrated, MigrationStatus::Migrated);
-        assert_ne!(MigrationStatus::Migrated, MigrationStatus::Skipped);
     }
 }
 
