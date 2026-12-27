@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """
 SQLite-backed fact store with entity resolution and trust scoring.
 Single-user Hermes memory store plugin.

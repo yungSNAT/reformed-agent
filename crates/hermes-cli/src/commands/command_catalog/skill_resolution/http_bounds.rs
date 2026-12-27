@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 pub(super) const REGISTRY_ERROR_BODY_MAX_BYTES: usize = 64 * 1024;

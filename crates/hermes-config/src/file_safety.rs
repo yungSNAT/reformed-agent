@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Read guard for local files the agent sends to a provider: a port of upstream
 //! Hermes's `get_read_block_error` (`agent/file_safety.py`), which its
 //! `raise_if_read_blocked` wraps. It checks paths only, so it is defence in depth:

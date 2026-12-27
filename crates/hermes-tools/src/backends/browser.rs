@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real browser backend: CDP (Chrome DevTools Protocol) via WebSocket.
 //!
 //! This backend connects to a running Chrome/Chromium instance via CDP

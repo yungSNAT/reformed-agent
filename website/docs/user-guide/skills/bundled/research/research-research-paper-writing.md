@@ -2,6 +2,7 @@
 title: "Research Paper Writing — Write ML papers for NeurIPS/ICML/ICLR: design→submit"
 sidebar_label: "Research Paper Writing"
 description: "Write ML papers for NeurIPS/ICML/ICLR: design→submit"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Write ML papers for NeurIPS/ICML/ICLR: design→submit.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/research/research-paper-writing` |
@@ -32,7 +33,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Research Paper Writing Pipeline
+## Research Paper Writing Pipeline
 
 End-to-end pipeline for producing publication-ready ML/AI research papers targeting **NeurIPS, ICML, ICLR, ACL, AAAI, and COLM**. This skill covers the full research lifecycle: experiment design, execution, monitoring, analysis, paper writing, review, revision, and submission.
 

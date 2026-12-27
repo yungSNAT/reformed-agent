@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Unit IPC tests covering shared token-mode, ticket-mode, disconnect-during-init,
 //! and lock-serialized stream emission.
 

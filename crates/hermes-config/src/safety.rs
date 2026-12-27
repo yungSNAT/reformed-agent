@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's cloud rule, `safety.cloud_escalation`: whether a model call may leave this
 //! computer.
 

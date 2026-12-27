@@ -2,6 +2,7 @@
 title: "One Three One Rule — Structured decision-making framework for technical proposals and trade-off analysis"
 sidebar_label: "One Three One Rule"
 description: "Structured decision-making framework for technical proposals and trade-off analysis"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Structured decision-making framework for technical proposals and trade-off analy
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/communication/one-three-one-rule` |
 | Path | `optional-skills/communication/one-three-one-rule` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# 1-3-1 Communication Rule
+## 1-3-1 Communication Rule
 
 Structured decision-making format for when a task has multiple viable approaches and the user needs a clear recommendation. Produces a concise problem framing, three options with trade-offs, and an actionable plan for the recommended path.
 

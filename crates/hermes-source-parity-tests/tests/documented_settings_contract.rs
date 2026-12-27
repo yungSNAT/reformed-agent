@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Every setting a guide names must exist in the code.
 //!
 //! A setting is upper-case words joined by underscores. In the guides it counts

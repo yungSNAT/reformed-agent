@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The profile's mandatory tool guard, `security.tool_guard` in `config.yaml`.
 //!
 //! When a profile names a guard, every local `terminal` command, `write_file`

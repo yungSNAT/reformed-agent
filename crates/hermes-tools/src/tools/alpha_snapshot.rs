@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Read-only alpha objective and mission runtime snapshots.
 //!
 //! The CLI owns mutation-capable `/objective` and `/mission` slash commands.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill YAML frontmatter parsing, rendering, validation, and bounded file I/O.
 
 use std::fs;

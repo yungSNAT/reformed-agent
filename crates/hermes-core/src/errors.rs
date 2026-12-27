@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Primary error type for agent operations.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AgentError {

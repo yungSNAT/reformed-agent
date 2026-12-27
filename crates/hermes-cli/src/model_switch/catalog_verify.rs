@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Signed provider catalogue cache: bounded no-follow reads and constant-time HMAC checks.
 
 use super::*;

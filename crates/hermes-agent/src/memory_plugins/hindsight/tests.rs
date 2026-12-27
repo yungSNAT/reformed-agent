@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +512,33 @@ mod tests {
             retain_tags: Vec::new(),
             observation_scopes: None,
             timeout_secs: 5,
+        }
+    }
+
+    #[tokio::test]
+    async fn prefetch_limits_the_recall_query_to_whole_utf8_characters() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for (limit, expected) in [(0, "a日b"), (2, "a"), (4, "a日"), (8, "a日b")] {
+            let server = MockServer::start().await;
+            let post = Mock::given(method("POST"))
+                .and(path("/v1/default/banks/hermes/memories/recall"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let plugin = HindsightPlugin::new();
+            let mut config = retain_config(server.uri());
+            config.recall_max_input_chars = limit;
+            *plugin.config.lock().unwrap() = Some(config);
+            plugin.queue_prefetch("a日b", "session");
+            tokio::time::timeout(Duration::from_secs(5), post.wait_until_satisfied())
+                .await
+                .expect("no recall request");
+            let requests = server.received_requests().await.unwrap();
+            let body = requests[0].body_json::<Value>().unwrap();
+            assert_eq!(body["query"], expected, "recall limit {limit}");
         }
     }
 

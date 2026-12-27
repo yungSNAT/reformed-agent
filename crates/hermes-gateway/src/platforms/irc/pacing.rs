@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Flood control and keepalive timing for the IRC link.
 
 use std::time::{Duration, Instant};

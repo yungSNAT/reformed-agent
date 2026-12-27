@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The connection contract Hermes Desktop's remote mode relies on: a public `/api/status`
 //! probe, then a WebSocket to `/api/ws?token=...` whose first frame is `gateway.ready`.
 //! Every refusal happens before the upgrade, so a refused client never gets a socket.

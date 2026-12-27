@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Message sync helpers. Expected values follow the Python plugin this port replaced
 //! (OpenViking `e855796c`, `examples/hermes-plugin/__init__.py`: `_preview`,
 //! `_tool_call_input`, `_tool_result_status`, `_extract_current_turn_messages`, `_TurnUpload`).

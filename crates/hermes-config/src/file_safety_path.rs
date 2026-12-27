@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Path lexical normalization, Windows NT/UNC guards and bounded symlink-chain resolution.
 
 use std::collections::{HashMap, HashSet};

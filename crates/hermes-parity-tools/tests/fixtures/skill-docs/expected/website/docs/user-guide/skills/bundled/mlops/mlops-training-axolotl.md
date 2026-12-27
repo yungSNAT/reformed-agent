@@ -2,6 +2,7 @@
 title: "Axolotl Trainer"
 sidebar_label: "Axolotl Trainer"
 description: "Long catalog text Long catalog text Long catalog text Long catalog text Long catalog text Long catalog text Long catalog text Long catalog text Long catalog ..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Long catalog text Long catalog text Long catalog text Long catalog text Long cat
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/mlops/training/axolotl` |

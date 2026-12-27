@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill management: SkillManager implementing the SkillProvider trait.
 
 use std::sync::Arc;

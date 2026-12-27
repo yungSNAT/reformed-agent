@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cross-process persistent revocation list for dashboard basic-auth sessions.
 //!
 //! Stores `{ "<sid>": <expiry_unix_seconds> }` atomically under

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Read-only integration control-plane snapshots.
 //!
 //! The CLI exposes `/integrations status|all|auth|providers|gateway|memory|repair|snapshot`.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Memory of N one-shot sessions running at once (Linux only: it samples `/proc`).
 //!
 //! Each session runs the given command with only `PATH`, its own `HOME` and its own

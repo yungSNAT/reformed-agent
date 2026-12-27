@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! ACP tool metadata helpers.
 //!
 //! These helpers keep ACP tool events compact but informative for clients.

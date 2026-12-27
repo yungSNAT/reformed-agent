@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Helpers for persisting Google Workspace credentials securely."""
 
 from __future__ import annotations

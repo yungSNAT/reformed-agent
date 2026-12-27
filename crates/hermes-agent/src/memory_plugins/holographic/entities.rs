@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Transactional fact persistence and wildcard-safe entity resolution
 //! for the holographic memory provider plugin.
 

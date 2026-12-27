@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded export and staged import of `hermes skills snapshot` archives.
 
 #[path = "snapshot_ops/export.rs"]

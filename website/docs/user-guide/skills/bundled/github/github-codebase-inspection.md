@@ -2,6 +2,7 @@
 title: "Codebase Inspection — Inspect codebases w/ pygount: LOC, languages, ratios"
 sidebar_label: "Codebase Inspection"
 description: "Inspect codebases w/ pygount: LOC, languages, ratios"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Inspect codebases w/ pygount: LOC, languages, ratios.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/github/codebase-inspection` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Codebase Inspection with pygount
+## Codebase Inspection with pygount
 
 Analyze repositories for lines of code, language breakdown, file counts, and code-vs-comment ratios using `pygount`.
 

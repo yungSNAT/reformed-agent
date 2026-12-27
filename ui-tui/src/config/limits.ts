@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 export const LARGE_PASTE = { chars: 8000, lines: 80 }
 
 export const LIVE_RENDER_MAX_CHARS = 16_000

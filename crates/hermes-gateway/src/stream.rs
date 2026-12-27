@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Streaming output management for progressive message updates.
 //!
 //! Provides two layers:
@@ -278,15 +281,6 @@ impl StreamManager {
     pub async fn finish_stream(&self, stream_id: &str) -> Option<String> {
         let mut streams = self.streams.write().await;
         streams.remove(stream_id).map(|h| h.content)
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn has_buffered_preview(&self, preview: &str) -> bool {
-        self.streams
-            .read()
-            .await
-            .values()
-            .any(|stream| stream.content == preview)
     }
 
     /// Get the current content of a stream without finishing it.

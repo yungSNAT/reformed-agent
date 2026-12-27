@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn env_optional_nonempty(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()

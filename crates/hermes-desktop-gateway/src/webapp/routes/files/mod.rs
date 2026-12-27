@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Host folders, file bytes and repository state for the Webapp's file picker, attachments and
 //! coding rail: `/api/fs/list`, `/api/fs/read-data-url`, `/api/fs/stat`, `/api/git/status` and
 //! `/api/git/review/rev-parse`.

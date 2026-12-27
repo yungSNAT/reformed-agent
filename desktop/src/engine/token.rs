@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Session token for private child gateways: 32 OS-random bytes encoded as 64 lowercase hex
 //! characters in a zeroising buffer.
 

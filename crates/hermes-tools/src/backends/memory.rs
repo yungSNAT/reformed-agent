@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real memory backend: read/write MEMORY.md and USER.md in ~/.hermes/
 
 use async_trait::async_trait;

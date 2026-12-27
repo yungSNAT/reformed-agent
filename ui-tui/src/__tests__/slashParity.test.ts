@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'

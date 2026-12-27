@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Sub-agent results that never reached a finished parent turn.
 //!
 //! Each lineage record keeps its child's answer until a parent turn receives

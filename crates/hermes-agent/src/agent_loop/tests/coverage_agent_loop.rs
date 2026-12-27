@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 mod coverage_agent_loop {
     use super::*;
     use hermes_core::{FunctionCall, FunctionCallDelta, StreamDelta, ToolCallDelta};

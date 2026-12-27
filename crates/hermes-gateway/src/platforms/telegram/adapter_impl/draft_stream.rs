@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[path = "draft_stream_session.rs"]
@@ -130,7 +133,7 @@ fn api_error_detail(err: &GatewayError) -> Option<&str> {
 }
 
 #[must_use]
-fn is_telegram_parse_error(err: &GatewayError) -> bool {
+pub(super) fn is_telegram_parse_error(err: &GatewayError) -> bool {
     let Some(message) = api_error_detail(err) else {
         return false;
     };

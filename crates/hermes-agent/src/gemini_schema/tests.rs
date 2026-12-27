@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Cases from upstream `tests/agent/test_gemini_schema.py`.
 
 use super::*;

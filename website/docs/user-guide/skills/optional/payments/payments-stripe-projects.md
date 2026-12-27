@@ -2,6 +2,7 @@
 title: "Stripe Projects — Provision SaaS services + sync creds via Stripe Projects"
 sidebar_label: "Stripe Projects"
 description: "Provision SaaS services + sync creds via Stripe Projects"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Provision SaaS services + sync creds via Stripe Projects.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/payments/stripe-projects` |
 | Path | `optional-skills/payments/stripe-projects` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Stripe Projects Skill
+## Stripe Projects Skill
 
 Wraps the [Stripe Projects](https://projects.dev) CLI plugin so Hermes can provision SaaS services (Neon, Twilio, Vercel, etc.), generate and sync credentials into the user's `.env`, and manage billing across providers from one place.
 

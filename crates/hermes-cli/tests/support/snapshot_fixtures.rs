@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared fixtures for the skills snapshot tests, which include this file with `#[path]`.
 #![allow(dead_code)]
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn gateway_api_inbound_routes_requests_with_session_overrides_after_handler_failure() {
     if !crate::isolated_test_profile::enter(

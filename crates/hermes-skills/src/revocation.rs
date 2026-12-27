@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Skill repositories revoked as malicious: the list shipped with each release, and the check that
 //! keeps a skill already installed from one of them from loading.
 //!

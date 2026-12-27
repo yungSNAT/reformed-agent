@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 let _npmSemver: typeof import('semver') | undefined
 
 function getNpmSemver(): typeof import('semver') {

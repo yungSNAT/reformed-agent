@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_cron::JobStatus;
 
 use super::jobs::{assert_says, assert_silent, job, text};

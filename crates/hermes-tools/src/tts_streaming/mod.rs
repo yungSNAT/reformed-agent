@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! TTS streaming pipeline ported from Python `tools/tts_tool.py`.
 //!
 //! This module owns the zero-Python portions of the Python TTS stack:

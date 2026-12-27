@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[derive(Debug, Clone)]
 pub struct ApiInboundRequest {
     pub request_id: String,

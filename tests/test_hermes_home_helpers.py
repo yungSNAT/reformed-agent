@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Both standalone home helpers select the home as the agent does, including an
 install from before the rename whose data is still in ``~/.hermes-agent-ultra``."""
 

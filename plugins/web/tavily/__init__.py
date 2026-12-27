@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Tavily web search + extract + crawl plugin — bundled, auto-loaded.
 
 First plugin in this codebase to advertise ``supports_crawl=True``. The

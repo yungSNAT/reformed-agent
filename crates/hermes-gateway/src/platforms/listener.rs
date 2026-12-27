@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Dispatch accepted connections until shutdown, continuing after individual accept errors.
 pub(super) async fn serve_connections<F>(
     mut shutdown: tokio::sync::oneshot::Receiver<()>,

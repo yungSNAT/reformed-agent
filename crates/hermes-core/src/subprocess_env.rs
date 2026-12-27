@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Credential-safe environment construction for spawned subprocesses.
 //!
 //! Terminal execution paths may opt specific keys through a configured

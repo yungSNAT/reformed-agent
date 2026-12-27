@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("command_ops_eval/session_eval.rs");
 
 include!("command_ops_eval/performance_autopilot.rs");

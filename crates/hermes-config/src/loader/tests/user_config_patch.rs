@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn an_empty_model_template_cannot_reassign_the_original_provider_key() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -12,7 +15,10 @@ fn an_empty_model_template_cannot_reassign_the_original_provider_key() {
     remove_test_env("REFORMED_TEST_EMPTY_ALIAS");
     let prior = prior.unwrap();
     assert_eq!(prior.model.as_deref(), Some("original:first"));
-    assert_eq!(prior.llm_providers["original"].api_key.as_deref(), Some("synthetic"));
+    assert_eq!(
+        prior.llm_providers["original"].api_key.as_deref(),
+        Some("synthetic")
+    );
     assert!(matches!(result, Err(ConfigError::ValidationError(_))));
     assert_eq!(std::fs::read_to_string(path).unwrap(), input);
 }
@@ -176,7 +182,11 @@ fn config_set_cannot_move_a_saved_credential_to_another_destination() {
     // A new key at the same endpoint, or an endpoint without a key, is saved.
     std::fs::write(&path, office).unwrap();
     set_user_config_value(home.path(), "llm.office.api_key", "synthetic-new").unwrap();
-    std::fs::write(&path, "llm_providers: {office: {base_url: 'https://old.invalid'}}\n").unwrap();
+    std::fs::write(
+        &path,
+        "llm_providers: {office: {base_url: 'https://old.invalid'}}\n",
+    )
+    .unwrap();
     set_user_config_value(home.path(), "llm.office.base_url", "https://new.invalid").unwrap();
     let saved = load_user_config_file(&path).unwrap();
     assert_eq!(
@@ -316,6 +326,104 @@ fn config_set_handles_blank_files_and_preserves_bytes_on_validation_error() {
     let invalid = set_user_config_value(dir.path(), "max_turns", "-2").unwrap_err();
     assert!(matches!(invalid, ConfigError::ParseError(message) if message.contains("u32")));
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn config_set_stores_a_value_in_the_type_its_setting_takes() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    for (key, value) in [
+        ("agent.max_session_cost_usd", "2.50"),
+        ("agent.coding_context", "off"),
+        ("display.tool_progress", "off"),
+        ("delegation.model", "4.10"),
+        ("platforms.telegram.home_channel", "-1001234567890"),
+        ("platforms.telegram.enabled", "on"),
+        ("max_turns", "32"),
+    ] {
+        set_user_config_value(home.path(), key, value).unwrap();
+    }
+    let config = load_user_config_file(&path).unwrap();
+    assert_eq!(config.agent.max_session_cost_usd, Some(2.5));
+    assert_eq!(config.agent.coding_context, "off");
+    assert_eq!(config.display.tool_progress.as_deref(), Some("off"));
+    assert_eq!(config.delegation.model.as_deref(), Some("4.10"));
+    let telegram = &config.platforms["telegram"];
+    assert_eq!(telegram.home_channel.as_deref(), Some("-1001234567890"));
+    assert!(telegram.enabled);
+    assert_eq!(config.max_turns, 32);
+
+    // A value that fits in no form is refused for what it looks like.
+    let before = std::fs::read(&path).unwrap();
+    for (value, reason) in [
+        ("abc", "string"),
+        ("-2", "integer"),
+        ("2.5", "floating point"),
+    ] {
+        let error = set_user_config_value(home.path(), "max_turns", value).unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ParseError(message) if message.contains(reason)),
+            "{value}: {error}"
+        );
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn config_set_keeps_a_long_decimal_for_an_unknown_setting_as_text() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    for (value, expected) in [
+        ("42", serde_json::json!(42)),
+        ("0", serde_json::json!(0)),
+        ("00123", serde_json::json!("00123")),
+        ("+00123", serde_json::json!("+00123")),
+        ("-00123", serde_json::json!("-00123")),
+        ("off", serde_json::json!(false)),
+        ("0.75", serde_json::json!(0.75)),
+        (" -0.5 ", serde_json::json!(-0.5)),
+        ("+1.5", serde_json::json!(1.5)),
+        ("123456789012.345", serde_json::json!(123456789012.345)),
+        ("1234567890123.456", serde_json::json!("1234567890123.456")),
+        ("1.2.3", serde_json::json!("1.2.3")),
+        ("1e5", serde_json::json!("1e5")),
+        ("inf", serde_json::json!("inf")),
+        ("-", serde_json::json!("-")),
+    ] {
+        set_user_config_value(home.path(), "future.value", value).unwrap();
+        let saved: serde_json::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["future"]["value"], expected, "{value}");
+    }
+}
+
+#[test]
+fn config_set_text_repairs_a_setting_and_leaves_an_equal_one_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    // Hand-written without quotes, `off` can reach the file as a boolean.
+    std::fs::write(&path, "display:\n  tool_progress: false\n").unwrap();
+    assert!(load_user_config_file(&path).is_err());
+    set_user_config_value(home.path(), "display.tool_progress", "off").unwrap();
+    let config = load_user_config_file(&path).unwrap();
+    assert_eq!(config.display.tool_progress.as_deref(), Some("off"));
+
+    let commented = "display:\n  tool_progress: 'off' # quiet\n";
+    std::fs::write(&path, commented).unwrap();
+    set_user_config_value(home.path(), "display.tool_progress", "off").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), commented);
+
+    // A file with 2 invalid settings can still be repaired one key at a time.
+    std::fs::write(
+        &path,
+        "max_turns: many\nagent:\n  max_session_cost_usd: bad\n",
+    )
+    .unwrap();
+    set_user_config_value(home.path(), "max_turns", "32").unwrap();
+    set_user_config_value(home.path(), "agent.max_session_cost_usd", "2.50").unwrap();
+    let repaired = load_user_config_file(&path).unwrap();
+    assert_eq!(repaired.max_turns, 32);
+    assert_eq!(repaired.agent.max_session_cost_usd, Some(2.5));
 }
 
 #[test]
@@ -955,5 +1063,17 @@ fn apply_patch_dotted_auxiliary_values() {
     assert_eq!(
         user_config_field_display(&c, "auxiliary.vision.timeout").unwrap(),
         "120"
+    );
+}
+
+#[test]
+fn config_set_retries_leading_zero_number_for_numeric_fields() {
+    let home = tempfile::tempdir().unwrap();
+    set_user_config_value(home.path(), "max_turns", "032").unwrap();
+    assert_eq!(
+        load_user_config_file(&home.path().join("config.yaml"))
+            .unwrap()
+            .max_turns,
+        32
     );
 }

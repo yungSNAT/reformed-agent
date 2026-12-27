@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Environment scrubbing and bounded subprocess pipe capture for the
 //! Singularity/Apptainer backend.
 

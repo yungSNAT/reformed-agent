@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The version check on a shared gateway, read from its `GET /api/health` answer. That answer
 //! needs no credential, so the request carries none.
 

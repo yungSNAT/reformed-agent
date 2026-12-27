@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Search court records via CourtListener (Free Law Project).
 
 Covers ~10M federal and state court opinions, plus PACER docket data

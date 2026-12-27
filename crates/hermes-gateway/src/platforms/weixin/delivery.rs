@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Failed iLink calls, and whether the message may still have arrived.
 
 use std::time::Duration;

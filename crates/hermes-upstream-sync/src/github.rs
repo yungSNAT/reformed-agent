@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The worker's issue comments and issues (`gh_issue_comment` and
 //! `gh_issue_create` in the script): `gh` in the repository, skipped when
 //! it was not found.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local storage usage breakdown for `reformed storage [--json]` and
 //! `/backup storage|status [--json]`.
 

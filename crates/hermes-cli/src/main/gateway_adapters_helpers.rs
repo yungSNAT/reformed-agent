@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 fn report_uncompiled_gateway_adapters_with(
     config: &hermes_config::GatewayConfig,
     missing_feature: fn(&str) -> Option<&'static str>,
