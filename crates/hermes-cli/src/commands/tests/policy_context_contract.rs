@@ -688,6 +688,9 @@ async fn runtime_skin_commands_list_and_validate_changes_before_queuing_them() {
         return;
     }
     let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    let skins = hermes_config::hermes_home().join("skins");
+    std::fs::create_dir_all(&skins).unwrap();
+    std::fs::write(skins.join("broken-fixture.json"), "{").unwrap();
     let original = crate::skin_engine::active_skin_name();
     let summary = command_output(&mut app, "/skin", &[]).await;
     assert!(
@@ -701,6 +704,11 @@ async fn runtime_skin_commands_list_and_validate_changes_before_queuing_them() {
             "/skin",
             &["set", "unknown-fixture-skin"],
             "Unknown skin `unknown-fixture-skin`",
+        ),
+        (
+            "/skin",
+            &["broken-fixture"],
+            "Skin `broken-fixture` cannot be used. Parse error",
         ),
         ("/fast", &[], "Fast mode compatibility command received"),
         (
