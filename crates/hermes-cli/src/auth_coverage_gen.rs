@@ -199,7 +199,7 @@ fn blank_nous_access_token_is_rejected_without_overwriting_the_agent_key() {
         assert_nous_invoke_jwt_usable(&state, None, 0),
         Err(AgentError::AuthFailed(message))
             if message.contains("(access_token_not_jwt)")
-                && message.contains("hermes auth add nous")
+                && message.contains("reformed auth add nous")
     ));
 
     let before = serde_json::to_value(&state).unwrap();
