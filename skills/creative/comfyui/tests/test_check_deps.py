@@ -57,11 +57,6 @@ class TestSuggestInstallCommand:
 
 
 class TestNodePackageMap:
-    def test_no_duplicates(self):
-        # Each node should map to exactly one package
-        keys = list(NODE_TO_PACKAGE.keys())
-        assert len(keys) == len(set(keys))
-
     def test_packages_are_safe_for_shell(self):
         # Registry slugs must be alphanumerics + hyphens/underscores only
         # (passed straight to `comfy node install <pkg>`).

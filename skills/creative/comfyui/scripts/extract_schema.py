@@ -96,37 +96,29 @@ def trace_to_node(workflow: dict, link: list, *, max_hops: int = 8) -> str | Non
     return nid
 
 
-def find_negative_prompt_node(workflow: dict) -> str | None:
-    """Trace `negative` input of a sampler back to the source text encoder."""
-    for nid, node in iter_nodes(workflow):
+def _find_prompt_node(workflow: dict, input_name: str) -> str | None:
+    for _, node in iter_nodes(workflow):
         if node["class_type"] not in SAMPLER_NODE_FAMILY:
             continue
         inputs = node.get("inputs", {}) or {}
-        neg = inputs.get("negative")
-        if not is_link(neg):
+        link = inputs.get(input_name)
+        if not is_link(link):
             continue
-        src = trace_to_node(workflow, neg)
+        src = trace_to_node(workflow, link)
         if src and isinstance(workflow.get(src), dict):
             cls = workflow[src].get("class_type", "")
             if cls.startswith("CLIPTextEncode") or cls in {"smZ CLIPTextEncode", "BNK_CLIPTextEncodeAdvanced"}:
                 return src
     return None
+
+
+def find_negative_prompt_node(workflow: dict) -> str | None:
+    """Trace `negative` input of a sampler back to the source text encoder."""
+    return _find_prompt_node(workflow, "negative")
 
 
 def find_positive_prompt_node(workflow: dict) -> str | None:
-    for nid, node in iter_nodes(workflow):
-        if node["class_type"] not in SAMPLER_NODE_FAMILY:
-            continue
-        inputs = node.get("inputs", {}) or {}
-        pos = inputs.get("positive")
-        if not is_link(pos):
-            continue
-        src = trace_to_node(workflow, pos)
-        if src and isinstance(workflow.get(src), dict):
-            cls = workflow[src].get("class_type", "")
-            if cls.startswith("CLIPTextEncode") or cls in {"smZ CLIPTextEncode", "BNK_CLIPTextEncodeAdvanced"}:
-                return src
-    return None
+    return _find_prompt_node(workflow, "positive")
 
 
 def extract_schema(workflow: dict) -> dict:
