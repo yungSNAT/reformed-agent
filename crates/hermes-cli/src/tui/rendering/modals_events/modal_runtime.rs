@@ -612,6 +612,7 @@ fn handle_managed_app_run_complete(
             state.push_activity(format!("managed run finished in {:.2}s", elapsed_secs));
         }
         Err(err) => {
+            keep_managed_prompt(app, state);
             state.finish_processing_cycle("✖ failed after");
             state.status_message = format!("Error: {}", err);
             state.push_activity(format!("✖ {}", err));
@@ -958,9 +959,7 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
             result,
             elapsed_secs,
         } => {
-            let normally = result
-                .as_ref()
-                .is_ok_and(|done| !done.last_run_interrupted && done.cost_guard_note().is_none());
+            let normally = result.as_ref().is_ok_and(|done| done.last_run_finished);
             handle_managed_app_run_complete(app, state, result, elapsed_secs);
             queued_messages::reply_ended(app, state, normally);
             true

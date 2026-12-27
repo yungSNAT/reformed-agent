@@ -144,6 +144,7 @@ impl App {
             history_index: 0,
             interrupt_controller,
             last_run_interrupted: false,
+            last_run_finished: false,
             preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared,

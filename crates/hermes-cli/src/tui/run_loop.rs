@@ -556,13 +556,7 @@ async fn stop_running_turn(
     }
     if state.processing {
         // The turn was dropped before it could report what it did.
-        if let Some(prompt) = state.managed_prompt.take() {
-            app.ui_messages.pop();
-            app.input_history.push(prompt.clone());
-            app.history_index = app.input_history.len();
-            app.messages.push(Message::user(prompt));
-            app.abandon_quorum_turn();
-        }
+        keep_managed_prompt(app, state);
         finalize_interrupted_tui_session(app, state, "ctrl_c");
         app.push_ui_assistant(INTERRUPTED_NOTICE);
         state.finish_processing_cycle(INTERRUPTED_ACTIVITY);
@@ -574,6 +568,18 @@ async fn stop_running_turn(
     }
     queued_messages::reply_stopped(app, state, redirect_requeued);
     true
+}
+
+/// After a managed turn that left no copy of the app: moves its prompt from the display into the
+/// conversation and the input history.
+fn keep_managed_prompt(app: &mut App, state: &mut TuiState) {
+    if let Some(prompt) = state.managed_prompt.take() {
+        app.ui_messages.pop();
+        app.input_history.push(prompt.clone());
+        app.history_index = app.input_history.len();
+        app.messages.push(Message::user(prompt));
+        app.abandon_quorum_turn();
+    }
 }
 
 /// Returns the next held event before reading newer live events from `rx`.
