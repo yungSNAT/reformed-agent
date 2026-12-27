@@ -194,6 +194,8 @@ pub(crate) fn sanitize_display_text(text: &str) -> String {
     replaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The active skin's colours. This reads the settings, so each picker calls it
+/// once when it opens and not on every redraw.
 fn skin_colors() -> RatatuiColors {
     crate::skin_engine::resolve_theme(&crate::skin_engine::active_skin_name())
         .colors
@@ -206,28 +208,27 @@ fn write_styled(out: &mut impl Write, style: Style, text: &str) -> io::Result<()
     write!(out, "{}", style.into_crossterm().apply(text))
 }
 
-fn render_note(out: &mut impl Write, text: &str) -> io::Result<()> {
-    let colors = skin_colors();
+fn render_note(out: &mut impl Write, colors: &RatatuiColors, text: &str) -> io::Result<()> {
     let style = Style::default()
         .fg(colors.status_bar_dim)
         .bg(colors.status_bar_bg);
     write_styled(out, style, text)
 }
 
-fn render_current_row(out: &mut impl Write, text: &str) -> io::Result<()> {
-    let style = skin_colors().selection_style();
+fn render_current_row(out: &mut impl Write, colors: &RatatuiColors, text: &str) -> io::Result<()> {
+    let style = colors.selection_style();
     write_styled(out, style.add_modifier(Modifier::BOLD), text)
 }
 
 fn render_header_line(
     stdout: &mut impl Write,
+    colors: &RatatuiColors,
     y: u16,
     text: &str,
     max_x: usize,
 ) -> Result<(), io::Error> {
     let shown = truncate_for_terminal(text, max_x);
     execute!(stdout, cursor::MoveTo(0, y))?;
-    let colors = skin_colors();
     let style = Style::default()
         .fg(colors.accent)
         .bg(colors.background)
@@ -235,11 +236,13 @@ fn render_header_line(
     write_styled(stdout, style, &shown)
 }
 
-fn render_select_hint(stdout: &mut impl Write, count: usize) -> io::Result<()> {
-    render_note(
-        stdout,
-        &format!("  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)"),
-    )
+fn render_select_hint(
+    out: &mut impl Write,
+    colors: &RatatuiColors,
+    count: usize,
+) -> io::Result<()> {
+    let hint = format!("  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)");
+    render_note(out, colors, &hint)
 }
 
 fn adjust_scroll(cursor_pos: usize, scroll_offset: &mut usize, visible_rows: usize) {
@@ -334,6 +337,7 @@ fn curses_checklist_inner(
     let mut chosen = initial_selected.clone();
     let mut cursor_pos: usize = 0;
     let mut scroll_offset: usize = 0;
+    let colors = skin_colors();
     let mut stdout = io::stdout();
 
     enable_raw_mode()?;
@@ -354,13 +358,13 @@ fn curses_checklist_inner(
         execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
 
         let title_text = format!("✦ {title}");
-        render_header_line(&mut stdout, 0, &title_text, max_x)?;
+        render_header_line(&mut stdout, &colors, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
         let sel_count = chosen.len();
         let hint = format!(
             "  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {sel_count} selected"
         );
-        render_note(&mut stdout, &hint)?;
+        render_note(&mut stdout, &colors, &hint)?;
 
         // Items
         for (draw_i, i) in
@@ -375,7 +379,7 @@ fn curses_checklist_inner(
 
             execute!(stdout, cursor::MoveTo(0, y as u16))?;
             if i == cursor_pos {
-                render_current_row(&mut stdout, &truncated)?;
+                render_current_row(&mut stdout, &colors, &truncated)?;
             } else {
                 write!(stdout, "{}", truncated)?;
             }
@@ -392,7 +396,7 @@ fn curses_checklist_inner(
             max_x,
         );
         execute!(stdout, cursor::MoveTo(0, (max_y.saturating_sub(1)) as u16))?;
-        render_note(&mut stdout, &page_hint)?;
+        render_note(&mut stdout, &colors, &page_hint)?;
 
         if let Some(status_text) = status_fn.and_then(|sfn| {
             let text = sfn(&chosen);
@@ -402,7 +406,7 @@ fn curses_checklist_inner(
             let sy = max_y.saturating_sub(2) as u16;
             let shown = truncate_for_terminal(&status_text, max_x);
             execute!(stdout, cursor::MoveTo(sx, sy))?;
-            render_note(&mut stdout, &shown)?;
+            render_note(&mut stdout, &colors, &shown)?;
         }
 
         stdout.flush()?;
@@ -495,6 +499,7 @@ fn curses_select_inner(
 ) -> Result<SelectResult, io::Error> {
     let mut cursor_pos = initial_index;
     let mut scroll_offset: usize = 0;
+    let colors = skin_colors();
     let mut stdout = io::stdout();
 
     if manage_terminal {
@@ -515,9 +520,9 @@ fn curses_select_inner(
         execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
 
         let title_text = format!("✦ {title}");
-        render_header_line(&mut stdout, 0, &title_text, max_x)?;
+        render_header_line(&mut stdout, &colors, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
-        render_select_hint(&mut stdout, items.len())?;
+        render_select_hint(&mut stdout, &colors, items.len())?;
 
         for (draw_i, i) in
             (scroll_offset..items.len().min(scroll_offset + visible_rows)).enumerate()
@@ -530,7 +535,7 @@ fn curses_select_inner(
 
             execute!(stdout, cursor::MoveTo(0, y as u16))?;
             if i == cursor_pos {
-                render_current_row(&mut stdout, &truncated)?;
+                render_current_row(&mut stdout, &colors, &truncated)?;
             } else {
                 write!(stdout, "{}", truncated)?;
             }
@@ -546,7 +551,7 @@ fn curses_select_inner(
             max_x,
         );
         execute!(stdout, cursor::MoveTo(0, max_y.saturating_sub(1) as u16))?;
-        render_note(&mut stdout, &footer)?;
+        render_note(&mut stdout, &colors, &footer)?;
 
         stdout.flush()?;
 

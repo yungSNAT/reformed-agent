@@ -105,9 +105,9 @@ ANSI index (for example `"7"`).
 }
 ```
 
-A file that does not parse as a skin is not listed, and a skin selected through
-`display.skin` or `HERMES_THEME` that cannot be read falls back to the default
-skin. A custom skin is responsible for its own colour contrast.
+A file that does not parse as a skin, or that has a colour the terminal does not
+know, is not listed. If `display.skin` or `HERMES_THEME` selects one, the
+terminal uses the default skin and logs the reason. A custom skin is responsible for its own colour contrast.
 
 ## What skins do not cover
 

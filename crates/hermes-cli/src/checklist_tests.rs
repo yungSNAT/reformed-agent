@@ -8,13 +8,13 @@ fn select_hint_shows_the_option_count_and_propagates_a_full_output_buffer() {
     // The palette test changes the colour setting of the whole process.
     let _lock = crate::test_env_lock::lock();
     let mut output = Vec::new();
-    render_select_hint(&mut output, 3).unwrap();
+    render_select_hint(&mut output, &skin_colors(), 3).unwrap();
     assert!(std::str::from_utf8(&output)
         .unwrap()
         .contains("3 option(s)"));
 
     let mut limited = [0; 4];
-    let err = render_select_hint(&mut limited.as_mut_slice(), 3).unwrap_err();
+    let err = render_select_hint(&mut limited.as_mut_slice(), &skin_colors(), 3).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::WriteZero);
     assert_eq!(limited.as_slice(), &output[..4]);
 }
@@ -40,10 +40,12 @@ fn picker_text_sets_both_palette_colours_on_dark_and_light_skins() {
         ),
     ] {
         std::env::set_var("HERMES_THEME", skin);
+        // Each opening reads the settings afresh, so a changed skin shows.
+        let colors = skin_colors();
         let mut output = Vec::new();
-        render_header_line(&mut output, 0, "Title", 80).unwrap();
-        render_note(&mut output, "Note").unwrap();
-        render_current_row(&mut output, "Row").unwrap();
+        render_header_line(&mut output, &colors, 0, "Title", 80).unwrap();
+        render_note(&mut output, &colors, "Note").unwrap();
+        render_current_row(&mut output, &colors, "Row").unwrap();
         let output = String::from_utf8(output).unwrap();
         for ((fg, bg), text) in [
             (header, "\x1b[1mTitle"),
