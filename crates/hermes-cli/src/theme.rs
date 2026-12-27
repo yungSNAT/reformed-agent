@@ -85,7 +85,9 @@ impl ThemeColors {
             "cyan" => Color::Cyan,
             "white" => Color::White,
             "gray" | "grey" => Color::Gray,
-            "darkgray" | "dark_grey" | "dark-grey" => Color::DarkGray,
+            "darkgray" | "dark_gray" | "dark-gray" | "darkgrey" | "dark_grey" | "dark-grey" => {
+                Color::DarkGray
+            }
             "lightred" | "light_red" | "light-red" => Color::LightRed,
             "lightgreen" | "light_green" | "light-green" => Color::LightGreen,
             "lightyellow" | "light_yellow" | "light-yellow" => Color::LightYellow,

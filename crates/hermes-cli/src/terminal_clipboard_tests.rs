@@ -23,6 +23,16 @@ fn only_a_terminal_over_ssh_gets_the_text() {
 }
 
 #[test]
+fn tmux_loads_its_buffer_only_inside_tmux() {
+    let inside = |key: &str| (key == "TMUX").then(|| "/tmp/tmux-1000/default,1,0".to_string());
+    let command = tmux_command(inside).expect("inside tmux");
+    assert_eq!(command.get_program(), "tmux");
+    assert!(command.get_args().eq(["load-buffer", "-w", "-"]));
+    assert!(tmux_command(|_| None).is_none());
+    assert!(tmux_command(|_| Some(String::new())).is_none());
+}
+
+#[test]
 fn text_reaches_the_terminal_as_osc_52() {
     let mut output = Vec::new();
     assert_eq!(send("λ🦀", None, &mut output).unwrap(), Copied::Terminal);
@@ -60,6 +70,18 @@ fn tmux_gets_the_text_and_a_failure_falls_back_to_the_terminal() {
     let refused = send("λ🦀", Some(shell("cat > /dev/null; exit 1")), &mut output);
     assert_eq!(refused.unwrap(), Copied::Terminal);
     assert_eq!(String::from_utf8(output).unwrap(), SEQUENCE);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stuck_command_is_stopped() {
+    let mut stuck = Command::new("sleep");
+    stuck.arg("60");
+    let started = Instant::now();
+    // More than a pipe holds, so writing blocks too.
+    let text = "x".repeat(1 << 20);
+    assert!(!feed(stuck, &text, Duration::from_millis(50)));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]

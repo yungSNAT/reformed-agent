@@ -85,7 +85,14 @@ pub fn resolve_skin_name(home: &Path, requested: &str) -> Option<String> {
         return Some(canonical.to_string());
     }
     let (key, path) = custom_skin_path(home, requested)?;
-    Theme::load_theme(&path).ok().map(|_| key)
+    load_custom_skin(&key, &path).map(|_| key)
+}
+
+/// The skin at `path`, or `None` with the reason logged.
+fn load_custom_skin(key: &str, path: &Path) -> Option<Theme> {
+    Theme::load_theme(path)
+        .inspect_err(|error| tracing::warn!(skin = %key, %error, "could not load custom skin"))
+        .ok()
 }
 
 /// Names of custom skin files in `<home>/skins/`, sorted and excluding names
@@ -171,16 +178,9 @@ pub fn resolve_theme_in(home: &Path, name: &str) -> Theme {
     if let Some(canonical) = canonical_skin_name(name) {
         return builtin_theme(canonical);
     }
-    let Some((key, path)) = custom_skin_path(home, name) else {
-        return crate::theme::reformation_theme();
-    };
-    match Theme::load_theme(&path) {
-        Ok(theme) => theme,
-        Err(error) => {
-            tracing::warn!(skin = %key, %error, "could not load custom skin; using the default");
-            crate::theme::reformation_theme()
-        }
-    }
+    custom_skin_path(home, name)
+        .and_then(|(key, path)| load_custom_skin(&key, &path))
+        .unwrap_or_else(crate::theme::reformation_theme)
 }
 
 fn builtin_theme(name: &str) -> Theme {
@@ -360,6 +360,33 @@ mod tests {
             DEFAULT_SKIN
         );
         assert!(configured_skin_name(home).is_some());
+    }
+
+    #[test]
+    fn a_refused_display_skin_is_logged_with_its_reason() {
+        // Alone in its process, so that no other test shares the log's callsites.
+        if !crate::isolated_test_profile::enter(
+            "skin_engine::tests::a_refused_display_skin_is_logged_with_its_reason",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let mut theme = custom_theme("odd");
+        theme.colors.primary = "octarine".to_string();
+        write_skin(home, "odd.json", &theme);
+        write_config(home, "display:\n  skin: odd\n");
+
+        let log_path = home.join("log");
+        let log = std::sync::Mutex::new(std::fs::File::create(&log_path).expect("create log"));
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(log);
+        let active = tracing::subscriber::with_default(subscriber.finish(), || {
+            active_skin_name_from(home, None)
+        });
+        assert_eq!(active, DEFAULT_SKIN);
+        let log = std::fs::read_to_string(log_path).expect("read log");
+        assert!(log.contains("skin=odd"), "{log}");
+        assert!(log.contains(r#"unknown colour "octarine""#), "{log}");
     }
 
     #[test]
