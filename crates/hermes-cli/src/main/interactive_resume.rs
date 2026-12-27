@@ -320,6 +320,7 @@ struct ResumeSessionPayload {
     personality: Option<String>,
     system_prompt: Option<String>,
     session_start: Option<String>,
+    worktree: Option<String>,
     messages: Vec<hermes_core::Message>,
 }
 
@@ -354,16 +355,19 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
         .clone()
         .filter(|name| !name.trim().is_empty());
     app.resume_session_id(hermes_cli::app::resumed_session_id(&payload.session_id));
+    let worktree_note =
+        hermes_cli::commands::resume_worktree(&mut app, payload.worktree.as_deref());
     app.messages = payload.messages;
     app.ui_messages.clear();
     app.input_history.clear();
     app.history_index = 0;
     app.session_objective = extract_session_objective(&app.messages);
     app.push_ui_assistant(format!(
-        "Resumed session `{}` from {} ({} messages).",
+        "Resumed session `{}` from {} ({} messages).{}",
         payload.resolved_id,
         payload.source_path.display(),
-        app.messages.len()
+        app.messages.len(),
+        worktree_note
     ));
 
     hermes_cli::tui::run(app).await
@@ -528,6 +532,11 @@ fn parse_resume_payload_file(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let worktree = info
+        .and_then(|v| v.get("worktree"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+
     let messages_value = doc
         .get("messages")
         .and_then(|v| v.as_array())
@@ -548,6 +557,7 @@ fn parse_resume_payload_file(
         personality,
         system_prompt,
         session_start,
+        worktree,
         messages,
     })
 }

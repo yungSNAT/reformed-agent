@@ -1972,9 +1972,12 @@ mod tests {
             personality: Some("helpful".to_string()),
             message_count: 5,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            worktree: None,
         };
         let json = serde_json::to_string(&info).unwrap();
+        assert!(!json.contains("worktree"), "{json}");
         let back: SessionInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.worktree, None);
         assert_eq!(back.session_id, "test-123");
         assert_eq!(back.model, "dynamic");
     }

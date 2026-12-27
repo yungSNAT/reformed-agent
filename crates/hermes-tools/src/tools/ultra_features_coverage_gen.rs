@@ -1148,6 +1148,48 @@ async fn subagent_git_workspace_tracks_its_branch_and_removes_only_its_checkout(
     );
     assert!(!state.agents_dir().join("duplicate").exists());
 
+    // From a session's worktree, a new workspace starts at that tree's commit.
+    let tree = root.join("tree");
+    ufcg_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "tree",
+            tree.to_str().unwrap(),
+        ],
+    );
+    write(&tree.join("tree-only.txt"), "Later notes\n");
+    ufcg_git(&tree, &["add", "tree-only.txt"]);
+    ufcg_git(
+        &tree,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Later notes",
+        ],
+    );
+    for action in ["create", "remove"] {
+        hermes_core::traits::with_tool_worktree_async(
+            tree.clone(),
+            subagent_workspace(
+                json!({ "action": action, "id": "from-tree", "git_worktree": true }),
+                &state,
+            ),
+        )
+        .await
+        .unwrap();
+        let file = state.agents_dir().join("from-tree/tree-only.txt");
+        assert_eq!(file.is_file(), action == "create");
+    }
+    ufcg_git(&root, &["worktree", "remove", tree.to_str().unwrap()]);
+
     let removed = parse(
         &subagent_workspace(json!({ "action": "remove", "id": "notes" }), &state)
             .await

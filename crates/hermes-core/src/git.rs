@@ -233,7 +233,9 @@ pub fn is_git_2_39_1_or_later(version: &str) -> bool {
 /// off stops `git log` running `gpg.program`, and `--no-optional-locks` keeps
 /// `git status` from writing the index, so no index hook runs. Disable every
 /// configured filter too: status can run clean/process commands while hashing
-/// tracked files. Reading config names itself does not execute those commands.
+/// tracked files. Hooks that config defines (`hook.<name>.command`, from git
+/// 2.54) are disabled by name, as `core.hooksPath` does not cover them. Reading
+/// config names itself does not execute those commands.
 /// Git must not fetch an object the repository lacks from a promisor remote
 /// either, which runs `core.sshCommand` or a remote helper: `guard` says how.
 /// A repository whose own config names a user (see [`names_a_user`]) gets
@@ -444,7 +446,9 @@ fn workspace_git_with(
         };
         let last = key.iter().rposition(|byte| *byte == b'.').unwrap_or(first);
         match (&key[..first], &key[last + 1..]) {
-            (b"filter", b"clean" | b"smudge" | b"process" | b"required") => {
+            (b"filter", b"clean" | b"smudge" | b"process" | b"required") | (b"hook", _)
+                if first != last =>
+            {
                 if filter_keys == 256 {
                     return None;
                 }
@@ -492,12 +496,17 @@ fn workspace_git_with(
     };
     let mut config_count = 0;
     for driver in drivers.keys() {
-        for (setting, value) in [
-            ("clean", ""),
-            ("smudge", ""),
-            ("process", ""),
-            ("required", "false"),
-        ] {
+        let settings: &[(&str, &str)] = if driver.starts_with("hook.") {
+            &[("enabled", "false")]
+        } else {
+            &[
+                ("clean", ""),
+                ("smudge", ""),
+                ("process", ""),
+                ("required", "false"),
+            ]
+        };
+        for (setting, value) in settings {
             // -c splits on '=', which is also valid inside a driver name.
             // Indexed environment entries keep the key separate from its value.
             cmd.env(
@@ -1371,6 +1380,9 @@ pub fn output_within_timeout(cmd: &mut Command, timeout: Duration) -> Option<Out
         stderr: Vec::new(),
     })
 }
+
+mod linked_worktree;
+pub use linked_worktree::{linked_worktree, main_checkout_folder};
 
 #[cfg(test)]
 mod tests;

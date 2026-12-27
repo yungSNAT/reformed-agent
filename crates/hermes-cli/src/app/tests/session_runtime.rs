@@ -560,6 +560,7 @@ fn write_test_snapshot(root: &Path, stem: &str) -> Result<PathBuf, AgentError> {
         personality: None,
         message_count: 1,
         created_at: String::new(),
+        worktree: None,
     };
     let source = is_oneshot_session_id(stem).then_some("oneshot");
     let messages = [hermes_core::Message::user("snapshot payload")];

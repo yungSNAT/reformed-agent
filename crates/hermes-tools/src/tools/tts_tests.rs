@@ -352,6 +352,18 @@ async fn assert_symlinked_safe_root_cases(alias: &Path, real: &Path, real_canon:
 }
 
 #[test]
+fn a_relative_output_path_lands_in_the_worktree() {
+    let tree = tempfile::tempdir().unwrap();
+    let folder = simplify_canonical_path(std::fs::canonicalize(tree.path()).unwrap());
+    let path = crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", None)], || {
+        hermes_core::traits::with_tool_worktree(tree.path().to_path_buf(), || {
+            check_output_path("voice.mp3")
+        })
+    });
+    assert_eq!(Path::new(&path.unwrap()), folder.join("voice.mp3"));
+}
+
+#[test]
 fn symlinked_safe_root_allows_contained_writes_and_blocks_escapes() {
     let test = "symlinked_safe_root_allows_contained_writes_and_blocks_escapes";
     if crate::test_env::run_isolated_test(module_path!(), test) {

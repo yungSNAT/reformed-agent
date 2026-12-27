@@ -808,7 +808,8 @@ fn read_agent_resource(spec: &str, state: &UltraFeatureState) -> Result<String, 
 
 fn read_conflict_resource(spec: &str) -> Result<String, ToolError> {
     let idx = spec.parse::<usize>().unwrap_or(0);
-    let conflicts = find_conflicts(Path::new("."))?;
+    let folder = crate::credential_guard::in_tool_worktree(PathBuf::from("."));
+    let conflicts = find_conflicts(&folder)?;
     conflicts
         .get(idx)
         .map(|c| json!(c).to_string())
@@ -1451,6 +1452,18 @@ struct SubagentManifest {
     status: String,
 }
 
+/// `git worktree <args> <workspace>`, run in the session's `/worktree` tree if
+/// it has one, so that `HEAD` is the commit the session works on.
+fn git_worktree(args: &[&str], workspace: &Path) -> tokio::process::Command {
+    let workspace = std::path::absolute(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let mut git = tokio::process::Command::new("git");
+    git.arg("worktree").args(args).arg(workspace);
+    if let Some(tree) = hermes_core::traits::tool_worktree() {
+        git.current_dir(tree);
+    }
+    git
+}
+
 async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let action = params
         .get("action")
@@ -1477,9 +1490,7 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
             let path = state.agents_dir().join(&id);
             if git_worktree {
                 let branch_name = branch.clone().unwrap_or_else(|| format!("subagent/{id}"));
-                let status = tokio::process::Command::new("git")
-                    .args(["worktree", "add", "-b", &branch_name])
-                    .arg(&path)
+                let status = git_worktree(&["add", "-b", &branch_name], &path)
                     .arg("HEAD")
                     .status()
                     .await
@@ -1571,9 +1582,7 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
             let manifest = read_subagent_manifest_path(&workspace.join("manifest.json"))?;
             refuse_guarded_delete(&workspace)?;
             if manifest.git_worktree {
-                let status = tokio::process::Command::new("git")
-                    .args(["worktree", "remove", "--force"])
-                    .arg(&workspace)
+                let status = git_worktree(&["remove", "--force"], &workspace)
                     .status()
                     .await
                     .map_err(|e| {

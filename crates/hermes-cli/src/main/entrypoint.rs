@@ -360,6 +360,8 @@ async fn run_prepared_cli(
         }
 
         tracing::debug!("Hermes Agent starting");
+        // After the config, which can set the folder that tools work in.
+        hermes_cli::commands::hold_current_worktree();
 
         if let Some(prompt) = cli.oneshot.clone() {
             match handle_local_slash_query(cli.clone(), &prompt).await {

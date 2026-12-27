@@ -382,7 +382,7 @@ impl ToolHandler for TranscriptionHandler {
             &reqwest::Client::new(),
             None,
         )?;
-        let bytes = tokio::fs::read(path)
+        let bytes = tokio::fs::read(crate::credential_guard::in_tool_worktree(path.into()))
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("Cannot read audio file: {e}")))?;
 
@@ -875,6 +875,16 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Transcription API"));
+
+        // A relative path is read from the session's worktree, so the request
+        // is made and fails like the one above.
+        let err = hermes_core::traits::with_tool_worktree_async(
+            scope._tmp.path().to_path_buf(),
+            h.execute(json!({"audio_path": "sample.wav", "provider": "openai"})),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Transcription API"), "{err}");
 
         // Body read error: server advertises Content-Length: 100 and closes early.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

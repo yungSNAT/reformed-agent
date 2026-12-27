@@ -762,6 +762,7 @@ fn load_session_from_path(
     }
 
     let session_info = data.get("session_info");
+    let mut worktree_note = String::new();
     if resume_mode {
         if let Some(restored_id) = session_info
             .and_then(|s| s.get("session_id"))
@@ -771,6 +772,12 @@ fn load_session_from_path(
         {
             app.resume_session_id(crate::app::resumed_session_id(restored_id));
         }
+        worktree_note = resume_worktree(
+            app,
+            session_info
+                .and_then(|s| s.get("worktree"))
+                .and_then(|v| v.as_str()),
+        );
     }
 
     let mut model_note = String::new();
@@ -800,12 +807,13 @@ fn load_session_from_path(
     emit_command_output(
         app,
         format!(
-            "{} session '{}' ({} messages; session_id={}){}",
+            "{} session '{}' ({} messages; session_id={}){}{}",
             verb,
             session_name,
             app.messages.len(),
             app.session_id,
-            model_note
+            model_note,
+            worktree_note
         ),
     );
     Ok(CommandResult::Handled)

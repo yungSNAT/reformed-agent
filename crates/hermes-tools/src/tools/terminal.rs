@@ -16,6 +16,7 @@ use hermes_core::{
 };
 
 use crate::ansi_strip::{strip_ansi, strip_ansi_in_value};
+use crate::credential_guard::in_tool_worktree;
 use crate::gateway_approval::GatewayApprovalBinding;
 use crate::tools::command_gate::{CommandGate, GatedText};
 
@@ -348,9 +349,12 @@ impl ToolHandler for TerminalHandler {
                         .and_then(|value| value.as_str())
                         .map(str::to_string)
                         .or_else(|| std::env::var("HERMES_SESSION_KEY").ok());
+                    // The backend ran a relative or missing `workdir` in the worktree.
+                    let tree = hermes_core::traits::tool_worktree()
+                        .map(|root| in_tool_worktree(workdir.map_or(root, Into::into)));
                     let _ = crate::verification_evidence::record_terminal_result(
                         command,
-                        workdir.map(Path::new),
+                        tree.as_deref().or(workdir.map(Path::new)),
                         session_id.as_deref(),
                         output.exit_code,
                         &raw_rendered,
@@ -1232,6 +1236,38 @@ mod tests {
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
         let result = block_on(handler.execute(json!({"command": "echo hello"}))).unwrap();
         assert!(result.contains("echo hello"));
+    }
+
+    #[test]
+    fn verification_evidence_belongs_to_the_worktree_the_command_ran_in() {
+        let _lock = lock_env();
+        let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
+        let _sudo = EnvGuard::remove("SUDO_PASSWORD");
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", tmp.path().join("home").to_str().unwrap());
+        let _recording = EnvGuard::set("HERMES_RECORD_VERIFICATION_EVIDENCE_IN_TESTS", "1");
+        let _session = EnvGuard::remove("HERMES_SESSION_KEY");
+        let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
+        for (name, workdir) in [("whole", None), ("part", Some("member"))] {
+            let tree = tmp.path().join(name);
+            let ran_in = workdir.map_or(tree.clone(), |dir| tree.join(dir));
+            std::fs::create_dir_all(&ran_in).unwrap();
+            std::fs::write(
+                ran_in.join("Cargo.toml"),
+                "[package]\nname='tree'\nversion='0.1.0'\n",
+            )
+            .unwrap();
+            let mut params = json!({"command": "cargo test", "session_id": name});
+            if let Some(dir) = workdir {
+                params["workdir"] = dir.into();
+            }
+            hermes_core::traits::with_tool_worktree(tree, || {
+                block_on(handler.execute(params)).unwrap()
+            });
+            let status =
+                crate::verification_evidence::verification_status(Some(name), Some(&ran_in));
+            assert_eq!(status.status, "passed", "{name}");
+        }
     }
 
     #[test]

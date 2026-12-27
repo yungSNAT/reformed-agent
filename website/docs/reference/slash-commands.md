@@ -246,9 +246,11 @@ Apart from the commands that the interactive screen handles itself, the command 
 
 A name keeps only letters, digits, `.`, `_` and `-`. Without one, `new` picks a random `hermes-` name. `prune` never forces a deletion, so a branch stays when Git calls it unmerged. It keeps trees with changed, untracked or ignored files, unmerged commits or a lock. It also keeps trees made by hand and anything reached through a link.
 
-A session keeps its worktree in use until it switches trees, starts another session or closes. Pruning skips trees in use by other sessions. It reports files or Git records it cannot check. Stop other programs writing to a tree before pruning it. Git can delete ignored files created after the final status check.
+A session keeps its worktree in use until it switches trees, starts another session or closes. A session started inside a tree that `new` made also keeps it in use. Pruning skips trees in use by other sessions. It reports files or Git records it cannot check. Stop other programs writing to a tree before pruning it. Git can delete ignored files created after the final status check.
 
 Relative paths for project tools, including `cwd: "."`, start in the selected tree. Absolute paths still select the folder you name. `@file:`, `@folder:`, `@diff`, `@staged` and `@git:` references in your messages read the selected tree and nothing outside it. The integrations, ops, harness and telemetry snapshots still describe the process folder.
+
+Background jobs run in the tree that was selected when you queued them, and fail if that tree has gone. `/resume` returns a session to its tree. If the tree has gone or belongs to another repository, the session says that it is back in the original checkout. A change previewed with `transaction_preview` can only be accepted in the folder where it was previewed. A repository and its worktrees share one project memory, kept in the main checkout.
 
 Desktop chats that allow workspace instructions also use their selected workspace for automatic coding mode, project memory, the code index and `@` references. With coding tools available, a recognised project enables coding guidance and filters the skills shown.
 

@@ -398,6 +398,15 @@ pub fn local_write_path(path: &Path) -> Option<PathBuf> {
     Some(std::path::absolute(&path).unwrap_or(path))
 }
 
+/// `path` as [`local_write_path`] gives it when this call's session works in
+/// a `/worktree` tree, else unchanged: for a tool that reads or writes a local
+/// file itself and otherwise takes relative paths from the process folder.
+pub(crate) fn in_tool_worktree(path: PathBuf) -> PathBuf {
+    hermes_core::traits::tool_worktree()
+        .and_then(|_| local_write_path(&path))
+        .unwrap_or(path)
+}
+
 /// Whether the write to `path` lands under `/dev`, `/proc` or `/sys`, as
 /// written or as its links resolve, for a refusal that names the reason. A
 /// path that cannot be judged is left to `is_write_denied`, which refuses it.

@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::credential_guard::{is_link_target_write_denied, CredentialGuard};
+use crate::credential_guard::{in_tool_worktree, is_link_target_write_denied, CredentialGuard};
 
 // ---------------------------------------------------------------------------
 // TtsBackend trait
@@ -353,7 +353,7 @@ fn check_raw_path_syntax(raw: &str, windows: bool) -> Result<(), ToolError> {
 
 fn validate_raw_output_path(raw: &str, fs: PathFs<'_>, win: bool) -> Result<PathBuf, ToolError> {
     check_raw_path_syntax(raw, win)?;
-    let expanded = expand_tilde_path(raw, false, fs)?;
+    let expanded = in_tool_worktree(expand_tilde_path(raw, false, fs)?);
     if is_directory_like_path(raw, &expanded) {
         return Err(invalid(format!(
             "output_path must name a file, not a directory: {raw}"

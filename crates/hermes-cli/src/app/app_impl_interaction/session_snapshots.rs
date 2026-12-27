@@ -256,6 +256,11 @@ impl App {
             personality: self.current_personality.clone(),
             message_count: self.messages.len(),
             created_at: hermes_core::time::now_rfc3339(),
+            worktree: self
+                .active_worktree
+                .as_ref()
+                .and_then(|tree| tree.path.to_str())
+                .map(str::to_string),
         }
     }
 
@@ -461,6 +466,7 @@ pub fn save_oneshot_session(
         personality,
         message_count: messages.len(),
         created_at: hermes_core::time::now_rfc3339(),
+        worktree: None,
     };
     let path = write_session_snapshot(
         state_root,

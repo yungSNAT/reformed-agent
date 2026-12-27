@@ -15,6 +15,21 @@ const JPEG_BYTES: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF";
 const GIF87_BYTES: &[u8] = b"GIF87a\x01\x00\x01\x00";
 const WEBP_BYTES: &[u8] = b"RIFF\x04\x00\x00\x00WEBP";
 
+#[tokio::test]
+async fn a_relative_image_is_read_from_the_worktree() {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("tree-only.png"), PNG_BYTES).unwrap();
+    let backend = OpenAiVisionBackend::new("k".into(), "http://127.0.0.1:1".into(), "m".into());
+    let image = hermes_core::traits::with_tool_worktree_async(
+        tree.path().to_path_buf(),
+        backend.encode_image_if_local("tree-only.png"),
+    )
+    .await
+    .unwrap();
+    let url = image["image_url"]["url"].as_str().unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "{url}");
+}
+
 struct FailingReader;
 
 impl Read for FailingReader {

@@ -63,9 +63,62 @@ fn worktree_git_lists_repo_and_tool_worktree_scopes_root() {
     assert!(crate::traits::tool_worktree().is_none());
 }
 
+#[test]
+fn a_folder_of_a_linked_worktree_maps_to_the_main_checkout() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = canonicalize_clean(tmp.path()).expect("canonical tempdir");
+    let repo = base.join("repo");
+    new_repo(&repo);
+    std::fs::create_dir(repo.join("docs")).expect("create docs");
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ],
+    );
+    let tree = base.join("side");
+    let tree_arg = tree.to_str().expect("utf8 tree path");
+    git(&repo, &["worktree", "add", "-q", "-b", "side", tree_arg]);
+    for folder in ["docs", "only-here"] {
+        std::fs::create_dir(tree.join(folder)).expect("create folder in tree");
+    }
+
+    let (top, admin) = linked_worktree(&tree.join("docs")).expect("linked worktree");
+    assert_eq!(top, tree);
+    assert!(admin.starts_with(repo.join(".git")), "{admin:?}");
+    for (folder, main) in [
+        (tree.clone(), repo.clone()),
+        (tree.join("docs"), repo.join("docs")),
+        (tree.join("only-here"), repo.clone()),
+    ] {
+        assert_eq!(main_checkout_folder(&folder), Some(main), "{folder:?}");
+    }
+    assert_eq!(linked_worktree(&repo), None);
+    assert_eq!(main_checkout_folder(&repo), None);
+    let nested = tree.join("nested");
+    new_repo(&nested);
+    assert_eq!(linked_worktree(&nested), Some((tree.clone(), admin)));
+    assert_eq!(main_checkout_folder(&nested), None);
+
+    // A folder that only claims another repository's worktree is not one.
+    let copy = base.join("copy");
+    std::fs::create_dir(&copy).expect("create copy");
+    std::fs::copy(tree.join(".git"), copy.join(".git")).expect("copy gitfile");
+    assert_eq!(linked_worktree(&copy), None);
+}
+
 /// `worktree add` runs `post-checkout` and `reference-transaction` from the
 /// hooks folder the repository names and checks files out through its smudge
-/// filter, and `branch -d` runs `reference-transaction`; a [`WorktreeGit`]
+/// filter, and `branch -d` runs `reference-transaction`, and git 2.54 also
+/// runs the hook that config defines for them; a [`WorktreeGit`]
 /// runs none of them, and git still refuses to remove a dirty tree.
 #[cfg(unix)]
 fn install_worktree_hooks_and_filter(tmp: &Path, repo: &Path, log: &Path) {
@@ -107,6 +160,26 @@ fn install_worktree_hooks_and_filter(tmp: &Path, repo: &Path, log: &Path) {
         );
     }
     git(repo, &["config", "filter.x.required", "true"]);
+    let command = format!("echo config-hook >> '{}'", log.display());
+    git(repo, &["config", "hook.cfg.command", &command]);
+    for event in ["post-checkout", "reference-transaction"] {
+        git(repo, &["config", "--add", "hook.cfg.event", event]);
+    }
+}
+
+/// Whether this git runs hooks that config defines, new in 2.54.
+#[cfg(unix)]
+fn git_runs_config_hooks() -> bool {
+    let out = isolated_git_cmd()
+        .arg("version")
+        .output()
+        .expect("run git version");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut numbers = text
+        .trim_start_matches("git version ")
+        .split('.')
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    (numbers.next(), numbers.next()) >= (Some(2), Some(54))
 }
 
 #[cfg(unix)]
@@ -153,4 +226,19 @@ fn a_worktree_git_runs_no_hook_or_filter_and_never_forces() {
     for name in ["post-checkout", "reference-transaction", "filter"] {
         assert!(ran.contains(name), "{name} did not run: {ran}");
     }
+    assert_eq!(ran.contains("config-hook"), git_runs_config_hooks());
+
+    // Every git gets the override, whether or not it runs these hooks.
+    let cmd = workspace_git(&repo, LazyFetchGuard::NoPromisorRemote)
+        .expect("workspace git")
+        .command(GitRead::Status);
+    let env = |key: &str| {
+        cmd.get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value?.to_str())
+    };
+    let hook = (0..64)
+        .find(|n| env(&format!("GIT_CONFIG_KEY_{n}")) == Some("hook.cfg.enabled"))
+        .expect("the hook is overridden");
+    assert_eq!(env(&format!("GIT_CONFIG_VALUE_{hook}")), Some("false"));
 }

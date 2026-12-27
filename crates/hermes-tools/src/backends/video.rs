@@ -52,7 +52,7 @@ impl VisionFrameSamplingVideoBackend {
             })?;
             Ok(path)
         } else {
-            let path = PathBuf::from(video_url);
+            let path = crate::credential_guard::in_tool_worktree(PathBuf::from(video_url));
             if !path.exists() {
                 return Err(ToolError::ExecutionFailed(format!(
                     "video path does not exist: {}",
@@ -325,6 +325,20 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_relative_video_source_is_read_from_the_worktree() {
+        let tree = tempfile::tempdir().unwrap();
+        let clip = tree.path().join("clip.mp4");
+        std::fs::write(&clip, [0_u8, 1, 2, 3]).unwrap();
+        let source = hermes_core::traits::with_tool_worktree_async(
+            tree.path().to_path_buf(),
+            source_validation_backend().materialize_source("clip.mp4", tree.path()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source, clip);
     }
 
     #[tokio::test]

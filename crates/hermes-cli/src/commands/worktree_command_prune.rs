@@ -12,9 +12,9 @@ use super::{
 
 /// A registered worktree: its canonical path, its branch and whether it is
 /// locked.
-struct Registered {
-    path: PathBuf,
-    branch: Option<String>,
+pub(super) struct Registered {
+    pub(super) path: PathBuf,
+    pub(super) branch: Option<String>,
     locked: bool,
 }
 
@@ -26,7 +26,7 @@ struct PruneCtx<'a> {
     dry_run: bool,
 }
 
-fn registered(root: &Path) -> Result<Vec<Registered>, String> {
+pub(super) fn registered(root: &Path) -> Result<Vec<Registered>, String> {
     let (ok, out) = write(root, WorktreeOp::List { porcelain: true })?;
     let out = ok
         .then_some(out)
@@ -213,7 +213,9 @@ pub(super) fn not_made_here(
     let Ok(mut file) = std::fs::File::open(admin.join(OWNER_MARK)) else {
         return Some("not made by /worktree new");
     };
-    if file.try_lock_shared().is_err() {
+    // Every user of the tree holds a shared lock, so an exclusive one shows
+    // that there is none.
+    if file.try_lock().is_err() {
         return Some("in use or cannot lock ownership marker");
     }
     let mut made = String::new();
@@ -260,7 +262,21 @@ const DIRTY: &str = "uncommitted, untracked or ignored files";
 fn clean(tree: &Path) -> Result<bool, String> {
     let args = ["--porcelain", "--ignored", "--untracked-files=normal"];
     let (ok, out) = read(tree, GitRead::Status, args, GIT_TIMEOUT)?;
-    Ok(ok && out.is_empty())
+    if !ok || !out.is_empty() {
+        return Ok(false);
+    }
+    // Git reports no file inside a submodule folder, even one that is not
+    // initialised, but `worktree remove` deletes them.
+    let (ok, index) = read(tree, GitRead::LsFiles, ["-s", "-z"], GIT_TIMEOUT)?;
+    for entry in index.split_terminator('\0') {
+        let submodule = entry.strip_prefix("160000 ");
+        if let Some((_, path)) = submodule.and_then(|entry| entry.split_once('\t')) {
+            if !super::entries(&tree.join(path))?.is_empty() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(ok)
 }
 
 pub(super) fn remove(root: &Path, tree: &Path, name: &str, branch: &str) -> Result<String, String> {
@@ -271,6 +287,10 @@ pub(super) fn remove(root: &Path, tree: &Path, name: &str, branch: &str) -> Resu
     // Git refuses untracked work itself, but will silently delete ignored files.
     if !clean(tree)? {
         return Err(DIRTY.into());
+    }
+    // A session may have started in the tree since the first check.
+    if let Some(reason) = not_made_here(&admin_dirs(root)?, tree, Some(branch)) {
+        return Err(reason.into());
     }
     if !write(root, WorktreeOp::Remove(tree))?.0 {
         return Err("failed to remove worktree".into());

@@ -11,7 +11,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::cloud_guard::parse_checked_http_url;
-use crate::credential_guard::{CredentialGuard, ProtectedPaths};
+use crate::credential_guard::{in_tool_worktree, CredentialGuard, ProtectedPaths};
 use crate::tools::url_safety::{is_always_blocked_ip, is_blocked_ip, is_metadata_hostname};
 use hermes_config::file_safety::{normalize_path_lexical, ReadSafetyGuard};
 use hermes_core::ToolError;
@@ -319,7 +319,7 @@ pub(super) fn read_local_image_data_url(
     max_bytes: u64,
 ) -> Result<Value, ToolError> {
     validate_local_image_path_syntax(raw, windows)?;
-    let expanded = expand_local_tilde_with(raw, home, windows)?;
+    let expanded = in_tool_worktree(expand_local_tilde_with(raw, home, windows)?);
     let canon = resolve_and_guard_local_image(&expanded, raw, home)?;
     let data = open_and_read_local_image(&canon, raw, max_bytes)?;
     let Some(mime) = detect_image_mime_from_bytes(&data) else {

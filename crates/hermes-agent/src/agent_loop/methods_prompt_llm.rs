@@ -289,14 +289,9 @@ impl AgentLoop {
             if let Some(block) = user_block {
                 builder = builder.with_block(&block);
             }
-            let workspace_root = self.config.workspace_dir.clone().or_else(|| {
-                std::env::var("TERMINAL_CWD")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(std::path::PathBuf::from)
-            });
+            let project = project_memory_folder(self.config.workspace_dir.clone());
             if let Some(project_block) =
-                crate::context::load_project_memory_snapshot(workspace_root.as_deref())
+                crate::context::load_project_memory_snapshot(project.as_deref())
             {
                 builder = builder.with_block(&project_block);
             }
@@ -1470,6 +1465,28 @@ impl AgentLoop {
             }));
         }
     }
+}
+
+/// The folder whose project memory the prompt shows: `workspace`, else
+/// `TERMINAL_CWD`. A linked worktree has no memory of its own. It shares its
+/// main checkout's, at the folder the memory tool writes to.
+fn project_memory_folder(workspace: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    use hermes_core::git::main_checkout_folder;
+    let terminal = std::env::var("TERMINAL_CWD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .map(|folder| main_checkout_folder(&folder).unwrap_or(folder));
+    let Some(workspace) = workspace else {
+        return terminal;
+    };
+    let Some(main) = main_checkout_folder(&workspace) else {
+        return Some(workspace);
+    };
+    let root = main.canonicalize().ok()?;
+    terminal
+        .filter(|folder| folder.canonicalize().is_ok_and(|f| f.starts_with(&root)))
+        .or(Some(main))
 }
 
 /// Shown in the stream when a dropped connection is retried. It is not part of the reply.

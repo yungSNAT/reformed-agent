@@ -524,3 +524,6 @@ fn removing_a_tree_may_take_as_long_as_making_it() {
 
 #[path = "worktree_command_prune_tests.rs"]
 mod prune_tests;
+
+#[path = "worktree_command_session_tests.rs"]
+mod session_tests;

@@ -179,6 +179,7 @@ fn edit_and_transaction_io_enforce_bounds_and_non_regular_refusal() {
         status: "pending".into(),
         created_at: "t0".into(),
         updated_at: "t0".into(),
+        workspace: None,
         payload: json!({}),
     };
     assert!(commit_transaction(&state, &dummy).is_err());
@@ -297,6 +298,48 @@ async fn conflict_backup_and_hash_edit_refuse_symlinks() {
     .await
     .is_err());
     assert!(find_conflicts(&link_edit).expect("skip symlink").is_empty());
+}
+
+#[test]
+fn conflict_resources_come_from_the_worktree() {
+    let tree = tempfile::tempdir().expect("tempdir");
+    let text = "<<<<<<< ours\ntree side\n=======\nother side\n>>>>>>> theirs\n";
+    fs::write(tree.path().join("notes.txt"), text).expect("write conflict");
+    let found = hermes_core::traits::with_tool_worktree(tree.path().to_path_buf(), || {
+        read_conflict_resource("0")
+    });
+    let found = found.expect("the tree's conflict");
+    assert!(found.contains("tree side"), "{found}");
+}
+
+#[tokio::test]
+async fn a_transaction_applies_only_in_the_workspace_it_was_previewed_in() {
+    use hermes_core::traits::with_tool_worktree_async;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = UltraFeatureState::new(tmp.path().join("state"));
+    let trees = ["one", "two"].map(|name| tmp.path().join(name));
+    for tree in &trees {
+        fs::create_dir(tree).expect("create tree");
+    }
+    let created = with_tool_worktree_async(
+        trees[0].clone(),
+        transaction_preview(
+            json!({"action": "create", "kind": "file_write", "payload": {"path": "a.txt", "content": "new"}}),
+            &state,
+        ),
+    )
+    .await
+    .expect("create txn");
+    let id = serde_json::from_str::<Value>(&created).expect("json")["id"].clone();
+    let accept = |tree: &PathBuf| {
+        let params = json!({"action": "accept", "id": id});
+        with_tool_worktree_async(tree.clone(), transaction_preview(params, &state))
+    };
+    let refused = accept(&trees[1]).await.expect_err("another workspace");
+    assert!(refused.to_string().contains("previewed in"), "{refused}");
+    assert!(!trees[1].join("a.txt").exists());
+    accept(&trees[0]).await.expect("same workspace");
+    assert_eq!(fs::read_to_string(trees[0].join("a.txt")).unwrap(), "new");
 }
 
 #[cfg(unix)]

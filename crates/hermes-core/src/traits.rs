@@ -111,6 +111,14 @@ pub fn with_tool_worktree<R>(root: std::path::PathBuf, call: impl FnOnce() -> R)
     TOOL_WORKTREE.sync_scope(root, call)
 }
 
+/// [`with_tool_worktree`] for async work, such as a slash command.
+pub async fn with_tool_worktree_async<R>(
+    root: std::path::PathBuf,
+    call: impl std::future::Future<Output = R>,
+) -> R {
+    TOOL_WORKTREE.scope(root, call).await
+}
+
 /// The local working tree selected by this call's interactive session.
 #[must_use]
 pub fn tool_worktree() -> Option<std::path::PathBuf> {

@@ -2080,6 +2080,43 @@ fn test_build_system_prompt_includes_workspace_project_memory_snapshot() {
 }
 
 #[test]
+fn a_linked_worktree_shows_the_main_checkouts_project_memory() {
+    let _lock = env_test_lock();
+    let home = tempfile::tempdir().expect("tempdir");
+    let repo = home.path().join("repo");
+    let tree = repo.join(".worktrees").join("task");
+    // The files by which git links a worktree to its repository.
+    let admin = repo.join(".git").join("worktrees").join("task");
+    let memory = std::path::Path::new(".hermes").join("project-memory");
+    for folder in [&admin, &repo.join(&memory), &tree.join(&memory)] {
+        std::fs::create_dir_all(folder).expect("create folder");
+    }
+    let dot_git = tree.join(".git");
+    std::fs::write(&dot_git, format!("gitdir: {}\n", admin.display())).expect("write .git");
+    std::fs::write(admin.join("gitdir"), dot_git.to_str().unwrap()).expect("write gitdir");
+    for (folder, note) in [(&repo, "Shared note"), (&tree, "Stray note")] {
+        std::fs::write(folder.join(&memory).join("MEMORY.md"), note).expect("write memory");
+    }
+
+    // A session that entered the tree, then one that started inside it.
+    for (terminal_cwd, workspace_dir) in [(&repo, Some(tree.clone())), (&tree, None)] {
+        let _cwd = EnvVarGuard::set("TERMINAL_CWD", terminal_cwd.to_str().unwrap());
+        let agent = AgentLoop::new(
+            AgentConfig {
+                hermes_home: Some(home.path().to_string_lossy().into_owned()),
+                workspace_dir,
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        let prompt = agent.build_system_prompt("", &[], "gpt-4o");
+        assert!(prompt.contains("Shared note"), "{terminal_cwd:?}");
+        assert!(!prompt.contains("Stray note"), "{terminal_cwd:?}");
+    }
+}
+
+#[test]
 fn test_default_personality_name_does_not_add_overlay_block() {
     // An empty home, so a real SOUL.md cannot replace the default identity.
     let home = tempfile::tempdir().expect("tempdir");

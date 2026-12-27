@@ -69,6 +69,7 @@ fn follow_tip_returns_payload_when_no_parent() {
         personality: None,
         system_prompt: None,
         session_start: None,
+        worktree: None,
         messages: Vec::new(),
     };
     let out = follow_resume_compression_tip(payload).unwrap();
@@ -83,6 +84,7 @@ fn follow_tip_returns_payload_when_no_parent() {
         personality: None,
         system_prompt: None,
         session_start: None,
+        worktree: None,
         messages: Vec::new(),
     };
     let out = follow_resume_compression_tip(payload).unwrap();
@@ -104,6 +106,7 @@ fn follow_tip_with_unknown_session_keeps_payload() {
         personality: None,
         system_prompt: None,
         session_start: None,
+        worktree: None,
         messages: vec![hermes_core::Message::user("hello".to_string())],
     };
     let out = follow_resume_compression_tip(payload).unwrap();
@@ -170,8 +173,17 @@ fn parse_payload_file_uses_legacy_metadata_and_resolved_id() {
         Some("2026-06-05T09:00:00Z")
     );
     assert_eq!(payload.system_prompt, None);
+    assert_eq!(payload.worktree, None);
     assert_eq!(payload.source_path, path);
     assert_eq!(payload.messages, vec![hermes_core::Message::user("hi")]);
+
+    let path = write_json(
+        dir.path(),
+        "tree.json",
+        serde_json::json!({"session_info": {"worktree": "/repo/.worktrees/x"}, "messages": []}),
+    );
+    let payload = parse_resume_payload_file("tree".into(), path).unwrap();
+    assert_eq!(payload.worktree.as_deref(), Some("/repo/.worktrees/x"));
 }
 
 #[test]

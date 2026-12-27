@@ -423,6 +423,9 @@ pub struct SessionInfo {
     pub personality: Option<String>,
     pub message_count: usize,
     pub created_at: String,
+    /// The `/worktree` folder the session works in, for `/resume`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
 }
 
 /// A TUI-local transcript message anchored to a conversation position.

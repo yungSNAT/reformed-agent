@@ -297,7 +297,7 @@ fn git_bash_paths_become_drive_paths_on_windows_only() {
     assert_eq!(git_bash_path("/c/x", false), PathBuf::from("/c/x"));
 }
 
-async fn fixture_app(tmp: &Path) -> App {
+pub(super) async fn fixture_app(tmp: &Path) -> App {
     use clap::Parser;
     let cfg = tmp.join("config");
     tokio::fs::create_dir_all(&cfg)

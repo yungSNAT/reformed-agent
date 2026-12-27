@@ -10,7 +10,8 @@
 //! `prune [--dry-run]` removes only trees `new` made, inside the real
 //! `.worktrees/` folder, with no changed, untracked or ignored file, no lock
 //! and no commit beyond the trunk, through git's own `worktree remove` and
-//! `branch -d`. Each tree carries [`OWNER_MARK`] in its Git admin folder.
+//! `branch -d`. Each tree carries [`OWNER_MARK`] in its Git admin folder, and
+//! every session that works in the tree holds a shared lock on it.
 //! Git runs through [`hermes_core::git::read_only_git`] and
 //! [`hermes_core::git::worktree_git`], so the repository's configuration
 //! cannot run a filter or a hook.
@@ -29,7 +30,7 @@ use super::{emit_command_output, AgentError, App, CommandResult};
 pub(crate) struct Active {
     pub(crate) path: PathBuf,
     branch: String,
-    // Keep the ownership marker locked until the last session clone drops it.
+    // Keeps the ownership marker locked until the last session clone drops it.
     _lease: Option<std::sync::Arc<std::fs::File>>,
 }
 
@@ -59,8 +60,7 @@ pub(super) async fn handle_worktree_command(
     let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     let active = app.active_worktree.clone();
     let cwd = super::diff_command::session_cwd(app);
-    let local = app.config.terminal.backend == hermes_config::TerminalBackendType::Local
-        && hermes_tools::terminal_requirements::non_local_terminal_backend().is_none();
+    let local = is_local(app);
     let result = tokio::task::spawn_blocking(move || {
         if !local {
             return Err("/worktree requires a local terminal.".into());
@@ -75,6 +75,11 @@ pub(super) async fn handle_worktree_command(
     };
     emit_command_output(app, text);
     Ok(CommandResult::Handled)
+}
+
+fn is_local(app: &App) -> bool {
+    app.config.terminal.backend == hermes_config::TerminalBackendType::Local
+        && hermes_tools::terminal_requirements::non_local_terminal_backend().is_none()
 }
 
 #[derive(Debug)]
@@ -147,6 +152,12 @@ fn status(active: Option<&Active>, in_repo: bool) -> String {
 fn enter(app: &mut App, tree: Active, created: String) -> String {
     if let Err(err) = app.enter_worktree(tree.clone()) {
         return format!("{created}\n  ⚠ Created worktree but could not enter it: {err}");
+    }
+    // Saved now, as the session may close before its next turn does so.
+    if !app.messages.is_empty() {
+        if let Err(err) = app.persist_session_snapshot(None) {
+            tracing::warn!(error = %err, "Could not save the session's worktree");
+        }
     }
     format!(
         "{created}\n  ✅ Worktree ready: {}\n  Branch: {}\n  \
@@ -352,6 +363,9 @@ fn mark(root: &Path, tree: &Path, branch: &str) -> Result<std::fs::File, String>
         std::fs::File::create_new(admin.join(OWNER_MARK)).map_err(|err| err.to_string())?;
     file.try_lock().map_err(|err| err.to_string())?;
     writeln!(file, "{branch}").map_err(|err| err.to_string())?;
+    // Shared from here on, so other sessions can use the tree as well.
+    file.unlock().map_err(|err| err.to_string())?;
+    file.lock_shared().map_err(|err| err.to_string())?;
     Ok(file)
 }
 
@@ -525,6 +539,10 @@ fn append_ignore(path: &Path, mut file: std::fs::File) -> std::io::Result<()> {
 mod worktree_command_prune;
 
 use worktree_command_prune::prune;
+
+#[path = "worktree_command_session.rs"]
+mod worktree_command_session;
+pub use worktree_command_session::{hold_current_worktree, resume_worktree};
 
 #[cfg(test)]
 #[path = "worktree_command_tests.rs"]

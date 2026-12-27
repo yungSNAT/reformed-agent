@@ -365,7 +365,17 @@ struct PreviewTransaction {
     status: String,
     created_at: String,
     updated_at: String,
+    /// The folder relative paths meant when the preview was made. Absent from
+    /// previews saved by an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
     payload: Value,
+}
+
+fn transaction_workspace() -> String {
+    let folder = clean_path(PathBuf::from("."));
+    let folder = folder.canonicalize().unwrap_or(folder);
+    folder.to_string_lossy().into_owned()
 }
 
 pub(super) async fn transaction_preview(
@@ -384,6 +394,7 @@ pub(super) async fn transaction_preview(
                 status: "pending".into(),
                 created_at: now.clone(),
                 updated_at: now,
+                workspace: Some(transaction_workspace()),
                 payload: params.get("payload").cloned().unwrap_or_else(|| json!({})),
             };
             commit_transaction(state, &txn)?;
@@ -419,6 +430,14 @@ pub(super) async fn transaction_preview(
                 )));
             }
             if action == "accept" {
+                let here = transaction_workspace();
+                if let Some(previewed) = txn.workspace.as_ref().filter(|made| **made != here) {
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "cannot accept transaction {}: it was previewed in {previewed}, \
+                         but this session now works in {here}. Preview the change again here",
+                        txn.id
+                    )));
+                }
                 txn.status = "accepted".into();
             } else {
                 txn.status = "rejected".into();
