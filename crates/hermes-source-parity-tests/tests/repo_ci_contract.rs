@@ -422,3 +422,48 @@ fn joined_coverage_halves_keep_every_line_and_refuse_a_cut_off_report() {
         assert!(refused.stdout.is_empty(), "{bad:?}");
     }
 }
+
+/// CI measures a pull request with each half, and SonarCloud's draft job with the whole suite.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_coverage_runs_the_given_slice_or_every_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        ("rustc", "echo host: test"),
+        // Stands in for the test run: records the command, then stops the script.
+        ("xvfb-run", "echo \"$*\" > \"$RUNNER_TEMP/command\"; exit 1"),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    for (slice, end) in [
+        (None, "--output-path coverage-rust.lcov\n"),
+        (
+            Some("2/2"),
+            "--output-path coverage-rust.lcov --partition slice:2/2\n",
+        ),
+    ] {
+        let output = std::process::Command::new("bash")
+            .args(["-c", &read("scripts/ci-linux-coverage.sh"), "coverage"])
+            .args(slice)
+            .current_dir(dir.path())
+            .env("PATH", &path)
+            .env("RUNNER_TEMP", dir.path())
+            .output()
+            .expect("run the coverage script");
+        assert!(!output.status.success(), "a failed test run must fail");
+        let command = fs::read_to_string(dir.path().join("command")).unwrap();
+        assert!(
+            command.contains(" nextest --locked --workspace "),
+            "{command}"
+        );
+        assert!(command.ends_with(end), "{command}");
+    }
+}

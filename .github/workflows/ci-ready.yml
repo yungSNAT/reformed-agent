@@ -403,7 +403,9 @@ jobs:
   # Process trees, command lines, program lookup and file access lists differ
   # on Windows. One half runs the suites on the hermes-cli and hermes-auth builds,
   # the other those of the libraries below them, which share almost no build with
-  # the first. The required windows-test check below stands for both.
+  # the first. The libraries half also runs the credential store test with debug
+  # assertions off, a build of its own. The required windows-test check below
+  # stands for both.
   windows-half:
     needs: [changes]
     if: >-
