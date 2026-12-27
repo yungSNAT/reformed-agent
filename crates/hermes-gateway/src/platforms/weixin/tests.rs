@@ -83,6 +83,71 @@ mod weixin_send_file_tests {
     }
 
     #[tokio::test]
+    async fn only_a_successful_upload_can_supply_a_media_reference() {
+        let mut file = tempfile::Builder::new()
+            .suffix(".txt")
+            .tempfile()
+            .expect("file");
+        file.write_all(b"attachment").expect("write");
+        for (verb, status, header) in [
+            ("POST", 403, true),
+            ("POST", 200, false),
+            ("PUT", 502, true),
+            ("PUT", 500, false),
+            ("PUT", 201, false),
+        ] {
+            let server = MockServer::start().await;
+            let upload = if verb == "POST" {
+                json!({"upload_param": "param"})
+            } else {
+                json!({"upload_full_url": format!("{}/upload", server.uri())})
+            };
+            Mock::given(path("/ilink/bot/getuploadurl"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(upload))
+                .mount(&server)
+                .await;
+            let mut reply = ResponseTemplate::new(status);
+            if header {
+                reply = reply.insert_header("x-encrypted-param", "rejected");
+            }
+            Mock::given(method(verb))
+                .and(path("/upload"))
+                .respond_with(reply)
+                .mount(&server)
+                .await;
+            Mock::given(path("/ilink/bot/sendmessage"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ret": 0})))
+                .mount(&server)
+                .await;
+            let adapter = WeChatAdapter::new(sample_cfg(&server.uri())).expect("adapter");
+            let result = adapter.send_ilink_file("target", file.path(), None).await;
+            let requests = server.received_requests().await.expect("requests");
+            assert_eq!(requests[1].url.path(), "/upload");
+            if status == 201 {
+                result.expect("a successful PUT can fall back to the file key");
+                let upload: Value = serde_json::from_slice(&requests[0].body).expect("upload");
+                let sent: Value = serde_json::from_slice(&requests[2].body).expect("send");
+                let key = upload["filekey"].as_str().expect("file key");
+                assert_eq!(
+                    sent.pointer("/msg/item_list/0/file_item/media/encrypt_query_param")
+                        .and_then(Value::as_str),
+                    Some(key)
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(GatewayError::ConnectionFailed(_))),
+                    "{verb} {status}"
+                );
+                assert_eq!(
+                    requests.len(),
+                    2,
+                    "{verb} {status} must stop before sending"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn send_ilink_file_upload_param_path_end_to_end() {
         let server = MockServer::start().await;
 
@@ -237,6 +302,20 @@ mod weixin_image_url_tests {
     fn image_fallback_text_with_caption() {
         let text = image_fallback_text("https://cdn.example.com/path/diagram", Some("Figure 1"));
         assert_eq!(text, "Figure 1\nhttps://cdn.example.com/path/diagram");
+    }
+
+    #[test]
+    fn poll_errors_back_off_until_application_success() {
+        let mut failures = 0;
+        let mut delay = |response| {
+            WeChatAdapter::poll_retry_delay(&response, &mut failures).map(|d| d.as_secs())
+        };
+        assert_eq!(delay(json!({"ret": 1})), Some(2));
+        assert_eq!(delay(json!({"errcode": 1})), Some(2));
+        assert_eq!(delay(json!({"ret": 1})), Some(30));
+        assert_eq!(delay(json!({"errcode": SESSION_EXPIRED})), Some(600));
+        assert_eq!(delay(json!({"ret": 0, "errcode": 0})), None);
+        assert_eq!(delay(json!({"ret": 1})), Some(2));
     }
 
     #[tokio::test(start_paused = true)]

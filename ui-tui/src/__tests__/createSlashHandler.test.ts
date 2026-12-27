@@ -293,6 +293,29 @@ describe('createSlashHandler', () => {
     }
   })
 
+  it.each([
+    ['another command', (run: (cmd: string) => boolean) => run('/help')],
+    ['a session change', () => patchUiState({ sid: 'other-session' })]
+  ])('applies the reloaded catalogue after %s', async (_name, interrupt) => {
+    const canon = { '/new-skill': '/new-skill' }
+
+    let answer = (_catalog: unknown) => {}
+
+    const rpc = vi.fn((method: string) =>
+      method === 'commands.catalog' ? new Promise(resolve => (answer = resolve)) : Promise.resolve({ output: 'Reloaded' })
+    )
+
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+    const run = createSlashHandler(ctx)
+
+    run('/reload skills')
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('commands.catalog', expect.anything()))
+    interrupt(run)
+    answer({ canon, pairs: [['/new-skill', 'demo']] })
+
+    await vi.waitFor(() => expect(ctx.local.setCatalog).toHaveBeenCalledWith(expect.objectContaining({ canon })))
+  })
+
   // Regressions from Copilot review on #19835: /voice output + frontend
   // binding state must both track the gateway's fresh ``record_key`` on
   // every response, or a config edit shows the new shortcut in text
