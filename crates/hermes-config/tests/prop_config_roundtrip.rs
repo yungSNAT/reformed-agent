@@ -202,7 +202,7 @@ fn gateway_config(
         prompt: Default::default(),
         prompt_caching: Default::default(),
         gateway: Default::default(),
-        worktree: max_turns % 2 == 0,
+        worktree: max_turns.is_multiple_of(2),
         home_dir: None,
     }
 }
