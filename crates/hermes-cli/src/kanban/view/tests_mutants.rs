@@ -170,6 +170,8 @@ fn live_key_reducer_guards_repeats_modifiers_bounds_and_reload() {
     assert_eq!(state.loaded.current_index, 0);
     apply_key_event(&mut state, repeat(KeyCode::BackTab));
     assert_eq!(state.loaded.current_index, 0);
+    // Back from the first board is All Boards, which leaves `current_index` alone.
+    assert!(!state.loaded.all_boards_mode);
     apply_key_event(&mut state, repeat(KeyCode::Char('a')));
     assert!(!state.options.archived);
     apply_key_event(&mut state, repeat(KeyCode::Char('e')));
@@ -285,9 +287,11 @@ fn build_column_lines_and_append_extra_columns_check_exact_boundaries() {
         .collect();
     assert_eq!(clamped.first().map(String::as_str), Some("^ 2 above"));
     assert!(clamped.iter().any(|l| l.contains("K-3")));
+    // No row limit, so neither overflow marker.
     assert!(!build_column_lines(&cards[..3], 1, 0, 30)
         .iter()
-        .any(|l| l.to_string().contains("above")));
+        .map(ToString::to_string)
+        .any(|l| l.contains("above") || l.contains("more")));
     assert_eq!(
         build_column_lines(&cards[..3], 0, 4, 30)
             .last()
@@ -406,7 +410,9 @@ fn sqlite_required_columns_and_integer_priority() {
         let conn = Connection::open(&bad).unwrap();
         conn.execute_batch(ddl).unwrap();
         drop(conn);
-        assert!(read_sqlite_board_readonly(&bad, "bad", false).is_err());
+        // SQLite's own "no such column" error must not stand in for the check.
+        let err = read_sqlite_board_readonly(&bad, "bad", false).unwrap_err();
+        assert!(err.to_string().contains("lacks required"), "{err}");
     }
 
     let ok_db = dir.path().join("ok.db");
