@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Centralised execution authority and field-specific opaque identifier contract (V1-1B).
 //!
 //! `V1-1B` owns all authoritative execution-permission decisions; `C2C-3` attaches

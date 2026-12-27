@@ -2,6 +2,7 @@
 title: "Guidance"
 sidebar_label: "Guidance"
 description: "Control LLM output with regex and grammars, guarantee valid JSON/XML/code generation, enforce structured formats, and build multi-step workflows with Guidanc..."
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Control LLM output with regex and grammars, guarantee valid JSON/XML/code genera
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/guidance` |
 | Path | `optional-skills/mlops/guidance` |
@@ -31,7 +32,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Guidance: Constrained LLM Generation
+## Guidance: Constrained LLM Generation
 
 ## When to Use This Skill
 

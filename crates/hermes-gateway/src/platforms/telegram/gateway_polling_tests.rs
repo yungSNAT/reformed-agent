@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::platforms::telegram::ChatKind;
 
@@ -134,6 +137,7 @@ fn telegram_gateway_message_preserves_group_topic_in_chat_id() {
         message_thread_id: Some(17585),
         chat_type: ChatKind::Supergroup,
         is_group: true,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -173,6 +177,7 @@ fn telegram_gateway_message_preserves_private_topic_in_chat_id() {
         message_thread_id: Some(17585),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -212,6 +217,7 @@ fn telegram_gateway_message_treats_general_topic_as_root_lobby() {
         message_thread_id: Some(1),
         chat_type: ChatKind::Private,
         is_group: false,
+        is_forwarded: false,
         callback_query_id: None,
         callback_data: None,
     };
@@ -328,6 +334,15 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
         .mount(&server)
         .await;
 
+    Mock::given(method("POST"))
+        .and(path("/getMe"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "result": {"id": 1, "is_bot": true, "username": "fixture_bot"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
     let user = |id| json!({"id": id, "is_bot": false, "first_name": "Fixture"});
     let update = |id, sender, text| {
         json!({"update_id": id, "message": {
@@ -406,7 +421,10 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
         "ok": true, "result": {"message_id": 99}
     }));
     for (reply, response) in [
-        ("Received [photo message]", unavailable),
+        (
+            "Received [The user sent a photo, but it could not be downloaded.]",
+            unavailable,
+        ),
         ("Received First update\nSecond update", delivered.clone()),
         ("Received Show details", delivered),
     ] {

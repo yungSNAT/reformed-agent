@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     create_migrated_config, ensure_migration_target_absent, resolve_editor_command,
     run_config_edit, run_config_migrate,

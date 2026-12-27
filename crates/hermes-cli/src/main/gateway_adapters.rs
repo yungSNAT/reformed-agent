@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 include!("gateway_adapters_helpers.rs");
 
 #[cfg(feature = "gateway-api-server")]
@@ -387,7 +390,7 @@ async fn register_gateway_adapters(
 
     #[cfg(feature = "gateway-whatsapp")]
     if let Some(platform_cfg) = config.platforms.get("whatsapp").filter(|c| c.enabled) {
-        if let Some(token) = platform_token_or_extra(platform_cfg) {
+        if let Some(token) = whatsapp_platform_token(platform_cfg) {
             let wa_cfg = WhatsAppConfig {
                 token,
                 phone_number_id: extra_string(platform_cfg, "phone_number_id"),

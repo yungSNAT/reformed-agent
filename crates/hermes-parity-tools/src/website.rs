@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared site generator helpers and the standalone `extract-skills` command.
 
 use std::collections::BTreeMap;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Generate the upstream patch queue with the recorded parity disposition policy.
 
 mod classification;
@@ -151,6 +154,7 @@ struct Queue<'a> {
     patch_equivalent: &'a HashSet<String>,
     cited: &'a HashSet<String>,
     allow_python_tests: bool,
+    mirrored_paths: BTreeMap<String, bool>,
 }
 
 struct Row {
@@ -194,19 +198,28 @@ impl Row {
 }
 
 impl Queue<'_> {
-    fn mirrored(&self, files: &[String]) -> Result<bool, String> {
+    fn mirrored(&mut self, files: &[String]) -> Result<bool, String> {
         if files.is_empty() {
             return Ok(false);
         }
         for file in files {
-            if blob(self.root, self.local, file)? != blob(self.root, self.upstream, file)? {
+            // Every row compares the same two tips. Keep only the verdict, not the blobs.
+            let same = if let Some(&same) = self.mirrored_paths.get(file) {
+                same
+            } else {
+                let same =
+                    blob(self.root, self.local, file)? == blob(self.root, self.upstream, file)?;
+                self.mirrored_paths.insert(file.clone(), same);
+                same
+            };
+            if !same {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    fn row(&self, commit: Commit) -> Result<Row, String> {
+    fn row(&mut self, commit: Commit) -> Result<Row, String> {
         let files: Vec<_> = commit.files.into_iter().collect();
         let previous = self.prior.by_sha.get(&commit.sha);
         let mut disposition = previous.cloned().unwrap_or_default();
@@ -434,7 +447,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
     let patch_equivalent = equivalent_patches(&root, local, &upstream)?;
     let cited = cited_shas(&root, local, &upstream)?;
     let overrides = Overrides::load(&overrides_path);
-    let queue = Queue {
+    let mut queue = Queue {
         root: &root,
         local,
         upstream: &upstream,
@@ -443,6 +456,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         patch_equivalent: &patch_equivalent,
         cited: &cited,
         allow_python_tests: args.allow_python_test_surfaces,
+        mirrored_paths: BTreeMap::new(),
     };
     let rows: Vec<_> = commits
         .into_iter()

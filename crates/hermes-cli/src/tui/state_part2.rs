@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 impl TuiState {
     fn open_modal(&mut self, modal: PickerModal) {
         self.modal = Some(modal);
@@ -87,10 +90,7 @@ impl TuiState {
                     ModalAction::None
                 }
             }
-            KeyCode::Char(ch)
-                if (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-                    && !is_interactive_question =>
-            {
+            KeyCode::Char(ch) if typed_char(&key).is_some() && !is_interactive_question => {
                 modal.query.push(ch);
                 modal.refresh_filter();
                 ModalAction::None

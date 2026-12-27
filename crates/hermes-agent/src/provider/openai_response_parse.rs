@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // ---------------------------------------------------------------------------
 // SSE chunk parsing helpers
 // ---------------------------------------------------------------------------
@@ -202,20 +205,27 @@ fn parse_openai_message_role(role: &str) -> MessageRole {
     }
 }
 
-fn parse_openai_message(message_obj: &Value) -> Message {
+fn parse_openai_message(message_obj: &Value, joins: bool) -> Message {
     let content = message_obj
         .get("content")
         .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
+    // Every field a server may use, so that an answer is told apart from inline reasoning.
+    let server_reasoning = crate::reasoning::extract_reasoning_from_obj(message_obj)
+        .or_else(|| message_obj.get("thinking")?.as_str().map(str::to_string))
+        .filter(|text| !text.trim().is_empty());
+    let (content, hidden) = think_scrubber::split_reasoning(
+        content,
+        server_reasoning.as_deref().unwrap_or_default(),
+        joins,
+    );
     let role = message_obj
         .get("role")
         .and_then(|r| r.as_str())
         .unwrap_or("assistant");
-    let reasoning_content = message_obj
-        .get("reasoning_content")
-        .and_then(|r| r.as_str())
-        .map(str::to_string);
+    let reasoning_content = server_reasoning
+        .or_else(|| (!hidden.is_empty()).then_some(hidden))
+        .or_else(|| Some(message_obj.get("reasoning_content")?.as_str()?.to_string()));
     Message {
         role: parse_openai_message_role(role),
         content: Some(content),
@@ -228,8 +238,8 @@ fn parse_openai_message(message_obj: &Value) -> Message {
     }
 }
 
-/// Parse an OpenAI-style chat completion response.
-fn parse_openai_response(json: &Value) -> Result<LlmResponse, AgentError> {
+/// Parse an OpenAI-style chat completion response. `joins` says it is the rest of a cut reply.
+fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, AgentError> {
     let choices = json
         .get("choices")
         .and_then(|c| c.as_array())
@@ -260,11 +270,30 @@ fn parse_openai_response(json: &Value) -> Result<LlmResponse, AgentError> {
         .to_string();
 
     Ok(LlmResponse {
-        message: parse_openai_message(message_obj),
+        message: parse_openai_message(message_obj, joins),
         usage: parse_openai_usage(json),
         model,
         finish_reason,
     })
+}
+
+/// The HTTP status inside the error of a reply sent with 200, as OpenRouter sends one once the
+/// request has started. A 404 is left out: it can mean that no endpoint takes the tools, and the
+/// retry without tools answers that.
+fn error_code_status(json: &Value) -> Option<i64> {
+    let code = json.get("error")?.get("code")?;
+    let code = code
+        .as_i64()
+        .or_else(|| code.as_str()?.trim().parse().ok())?;
+    ((400..600).contains(&code) && code != 404).then_some(code)
+}
+
+/// `error` with the key the request sent masked, since a reply can quote it.
+fn mask_key_in_error(mut error: AgentError, api_key: &str) -> AgentError {
+    if let AgentError::LlmApi(text) = &mut error {
+        *text = mask_with(text, api_key);
+    }
+    error
 }
 
 fn summarize_openai_response_shape(json: &Value) -> String {
@@ -281,7 +310,8 @@ fn summarize_openai_response_shape(json: &Value) -> String {
     }
 
     let mut parts = Vec::new();
-    if let Some(status) = json.get("status").and_then(|v| v.as_i64()) {
+    let status = json.get("status").and_then(|v| v.as_i64());
+    if let Some(status) = status.or_else(|| error_code_status(json)) {
         parts.push(format!("status={status}"));
     }
     if let Some(message) = json.get("message").and_then(|v| v.as_str()) {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenAI-compatible HTTP API server platform adapter.
 //!
 //! Exposes `/v1/chat/completions` (streaming SSE + non-streaming) and
@@ -22,10 +25,12 @@ use hermes_cron::{
     verify_nas_fire_token, ChronosConfig, CronError, CronJob, CronScheduler, DeliverConfig,
     DeliverTarget, JobStatus,
 };
+use hermes_tools::skill_utils::RevokedInstalls;
 use hermes_tools::{ToolRegistry, ToolsetManager};
 
 use crate::adapter::BasePlatformAdapter;
 
+mod origin_guard;
 mod peer_owner;
 mod run_persistence;
 
@@ -1299,6 +1304,8 @@ include!("api_server/http_runtime.rs");
 include!("api_server/http_runtime_handlers.rs");
 
 #[cfg(test)]
+mod origin_guard_tests;
+#[cfg(test)]
 mod peer_owner_refusal_tests;
 #[cfg(test)]
 mod peer_owner_tests;
@@ -1373,7 +1380,8 @@ mod cov_tests {
         let missing = tmp.path().join("nonexistent");
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        collect_skill_entries(&missing, &missing, &mut seen, &mut out);
+        let revoked = RevokedInstalls::read(&[&missing]);
+        collect_skill_entries(&missing, &missing, &revoked, &mut seen, &mut out);
         assert!(out.is_empty());
         assert_eq!(skill_description(&missing.join("SKILL.md")), "");
 

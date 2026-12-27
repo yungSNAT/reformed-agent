@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Report closure of the four scoped GPAR queue tickets.
 
 use std::collections::BTreeMap;

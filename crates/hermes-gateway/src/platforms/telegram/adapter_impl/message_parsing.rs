@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::platforms::telegram::gateway_polling::quote_trust;
 
@@ -143,6 +146,7 @@ impl TelegramAdapter {
             message_thread_id: msg.message_thread_id,
             chat_type,
             is_group,
+            is_forwarded: msg.is_forwarded(),
             callback_query_id: None,
             callback_data: None,
         })
@@ -186,6 +190,7 @@ impl TelegramAdapter {
             message_thread_id: msg.and_then(|m| m.message_thread_id),
             chat_type,
             is_group,
+            is_forwarded: msg.is_some_and(TelegramMessage::is_forwarded),
             callback_query_id: Some(cq.id.clone()),
             callback_data: cq.data.clone(),
         })

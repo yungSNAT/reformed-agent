@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::{is_loopback_memory_url, memory_panel, memory_probe_client_builder};
+use super::memory::{is_loopback_memory_url, memory_panel, memory_probe_client_builder};
 
 const MEM_PROXY_CHILD_ENV: &str = "HERMES_INTEGRATIONS_MEMORY_PROXY_CHILD";
 const MEM_PROXY_CHILD_OK: &str = "INTEGRATIONS_MEMORY_PROXY_OK";

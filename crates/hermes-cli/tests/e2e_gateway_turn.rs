@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #![cfg(all(unix, feature = "gateway-api-server"))]
 
 #[path = "support/isolated_hermes.rs"]
@@ -415,8 +418,14 @@ platforms:
         for request in &received {
             let sent: Value = serde_json::from_slice(&request.body).unwrap();
             assert_eq!(sent["stream"].as_bool().unwrap_or(false), streaming);
-            // Even when a platform asks for it, as `platform_toolsets` does here.
-            assert!(!sent["tools"].to_string().contains("clarify"), "{sent}");
+            assert!(
+                !sent["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|tool| tool["function"]["name"] == "clarify")
+                }),
+                "a chat turn offered clarify despite the gateway restriction"
+            );
         }
     }
 }

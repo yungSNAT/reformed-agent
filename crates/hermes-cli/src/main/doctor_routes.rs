@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Handle `reformed doctor`.
 use hermes_core::subprocess::CommandNoWindowExt;
 
@@ -160,10 +163,7 @@ async fn run_doctor(
     }));
 
     let env_path = config_dir.join(".env");
-    let project_env = std::env::current_dir()
-        .ok()
-        .map(|p| p.join(".env"))
-        .filter(|p| p.exists());
+    let project_env = hermes_config::loader::project_env_path(&config_dir);
     let env_ok = env_path.exists() || project_env.is_some();
     print!("~/.hermes/.env... ");
     if env_path.exists() {
@@ -195,7 +195,6 @@ async fn run_doctor(
     }));
 
     let env_file = config_dir.join(".env");
-    let project_env_file = std::env::current_dir().ok().map(|p| p.join(".env"));
     let has_key = |key: &str| -> bool {
         std::env::var(key)
             .ok()
@@ -203,7 +202,7 @@ async fn run_doctor(
             || read_env_key(&env_file, key)
                 .map(|v| !v.trim().is_empty())
                 .unwrap_or(false)
-            || project_env_file
+            || project_env
                 .as_ref()
                 .and_then(|p| read_env_key(p, key))
                 .map(|v| !v.trim().is_empty())
@@ -502,8 +501,11 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
             serde_yaml::from_str::<GatewayConfig>(&text)
                 .err()
                 .filter(|raw| {
+                    // The loader's error gives the key and expected type; anchor the key prefix and
+                    // expected suffix so another field whose name or value matches cannot claim the line.
+                    let raw = raw.to_string();
                     matches!(&error, hermes_core::ConfigError::ParseError(message)
-                        if raw.to_string().contains(message))
+                        if raw_error_matches_key_and_expected(&raw, message))
                 })
                 .and_then(|raw| raw.location()),
         ),
@@ -512,6 +514,115 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
         Some(at) => format!("{kind}: line {}, column {}", at.line(), at.column()),
         None => kind.to_string(),
     })
+}
+
+fn strip_trailing_location(raw: &str) -> &str {
+    let Some((head, tail)) = raw.rsplit_once(" at line ") else {
+        return raw;
+    };
+    let Some((line, col)) = tail.split_once(" column ") else {
+        return raw;
+    };
+    if [line, col].into_iter().all(|n| n.parse::<usize>().is_ok()) {
+        head
+    } else {
+        raw
+    }
+}
+
+fn is_root_expected_fault(text: &str) -> bool {
+    [
+        "invalid type: ",
+        "invalid value: ",
+        "invalid length ",
+        "unknown variant ",
+        "unknown field ",
+    ]
+    .into_iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
+fn raw_error_matches_key_and_expected(raw: &str, message: &str) -> bool {
+    let before_location = strip_trailing_location(raw);
+    if let Some(expected) = message.strip_prefix("expected ") {
+        return is_root_expected_fault(before_location)
+            && before_location
+                .rsplit_once(", expected ")
+                .is_some_and(|(_, raw_expected)| raw_expected == expected);
+    }
+    if let Some((key, expected)) = message.split_once(": expected ") {
+        return before_location
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .and_then(|rest| rest.rsplit_once(", expected "))
+            .is_some_and(|(_, raw_expected)| raw_expected == expected);
+    }
+    before_location == message
+}
+
+#[cfg(test)]
+mod doctor_route_error_match_tests {
+    use super::raw_error_matches_key_and_expected;
+
+    #[test]
+    fn anchors_key_prefix_and_expected_type() {
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line value\", expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line value\", expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line 1 column 2\", expected u32",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "model: invalid type: string \"bad at line 1 column 2\", expected u32 at line 2 column 12",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "invalid type: string \"hello\", expected struct GatewayConfig at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "invalid type: sequence, expected struct GatewayConfig at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "model: invalid type: string \"x\", expected struct GatewayConfig at line 1 column 8",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "invalid type: string \"hello\", expected u32 at line 1 column 1",
+            "expected struct GatewayConfig",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "fallback_model: invalid type: string `model: expected u32`, expected string",
+            "model: expected u32",
+        ));
+        assert!(raw_error_matches_key_and_expected(
+            "mcp_servers[0]: missing field `name` at line 1 column 15",
+            "mcp_servers[0]: missing field `name`",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "fallback_model: invalid type: string `mcp_servers[0]: missing field `name``, expected string",
+            "mcp_servers[0]: missing field `name`",
+        ));
+        assert!(!raw_error_matches_key_and_expected(
+            "model: invalid type: integer `1`, expected string at line 2 column 12",
+            "model: expected u32",
+        ));
+    }
 }
 
 async fn append_deep_doctor_checks(

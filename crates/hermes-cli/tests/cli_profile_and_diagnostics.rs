@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[path = "support/isolated_hermes.rs"]
 mod support;
 
@@ -289,14 +292,39 @@ async fn doctor_says_why_config_yaml_is_not_used_without_quoting_it() {
             format!("model: example\nmax_turns: {CANARY}\n"),
             "a setting is not valid: line 2, column 12",
         ),
-        // The loader refuses this one, with an error that quotes the value.
+        // The loader refuses this one.
         (
             format!("terminal:\n  backend: docker\nmax_turns: {CANARY}\n"),
             "a setting is not valid: line 3, column 12",
         ),
-        // The fault is in the variable's value, so it has no place in the file.
+        (
+            format!("display:\n  tool_progress_command: {CANARY}\n"),
+            "a setting is not valid: line 2, column 26",
+        ),
+        (
+            "mcp_servers: [{}]\n".to_string(),
+            "a setting is not valid: line 1, column 15",
+        ),
+        (
+            format!("max_turns: '{CANARY} at line value'\n"),
+            "a setting is not valid: line 1, column 12",
+        ),
+        (
+            format!("{CANARY}\n"),
+            "a setting is not valid: line 1, column 1",
+        ),
+        (
+            format!("- {CANARY}\n"),
+            "a setting is not valid: line 1, column 1",
+        ),
+        // The fault is in the variable's value; the place is where the file uses it.
         (
             "model: example\nmax_turns: ${HERMES_HOME}\n".to_string(),
+            "a setting is not valid: line 2, column 12",
+        ),
+        // The raw text fails first at a setting that the loader can read, so there is no place.
+        (
+            "model:\n  default: example\nmax_turns: many\n".to_string(),
             "a setting is not valid",
         ),
     ] {
@@ -380,6 +408,8 @@ async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
         .mount(&server)
         .await;
 
+    // The current folder's `.env`, which nothing loads, is no fallback for the home's.
+    fs::write(root.join(".env"), "ANTHROPIC_API_KEY=project-fixture\n").unwrap();
     let snapshot = "doctor.json";
     let signed = command(
         root,
@@ -399,6 +429,11 @@ async fn doctor_snapshot_verification_detects_tampering_and_key_rotation() {
     ] {
         let check = checks.iter().find(|check| check["name"] == name).unwrap();
         assert_eq!(check["reachable"], reachable, "{name}");
+    }
+    for name in ["env_file", "api_key_ANTHROPIC_API_KEY"] {
+        let check = checks.iter().find(|check| check["name"] == name).unwrap();
+        assert_eq!(check["ok"], false, "{name}");
+        assert_eq!(check["fallback"], Value::Null, "{name}");
     }
 
     let verify = ["verify-provenance", snapshot, "--json"];

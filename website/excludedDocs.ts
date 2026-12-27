@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Doc ids left out of the build and the sidebar; see the docs-site inventory.
 
 // Pages for upstream features this port lacks.
@@ -13,8 +16,6 @@ export const portLacks = [
   'guides/python-library',
   'user-guide/features/batch-processing',
   'user-guide/features/rl-training',
-  'user-guide/messaging/google_chat',
-  'user-guide/messaging/line',
   'user-guide/messaging/msgraph-webhook',
   'user-guide/messaging/teams',
   'user-guide/messaging/yuanbao',

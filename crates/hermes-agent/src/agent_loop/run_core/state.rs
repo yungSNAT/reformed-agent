@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Mutable per-run state shared across all phases of the unified agent loop.
 struct RunLoopState {
     ctx: ContextManager,
@@ -47,6 +50,9 @@ struct RunLoopState {
     finalizer_task_focus_retries: u32,
     finalizer_repo_research_plan_retries: u32,
     governor_window_limit: usize,
+    /// A text reply cut at the output limit whilst its rest is asked for. The last 2 history
+    /// rows are then this reply and that request.
+    cut_reply: Option<LlmResponse>,
 }
 
 struct RunLoopInit {
@@ -117,20 +123,85 @@ impl RunLoopState {
             finalizer_task_focus_retries: 0,
             finalizer_repo_research_plan_retries: 0,
             governor_window_limit: governor_window_size(),
+            cut_reply: None,
         }
     }
 
+    /// Take back the reply being continued, dropping it and the request for its rest from the
+    /// history.
+    fn take_cut_reply(&mut self) -> Option<LlmResponse> {
+        let cut = self.cut_reply.take()?;
+        let messages = self.ctx.get_messages_mut();
+        messages.truncate(messages.len().saturating_sub(2));
+        Some(cut)
+    }
+
+    /// Put the reply being continued, if any, in front of `message`. Returns whether there was
+    /// one. Nothing goes between the texts: the limit can cut inside a word, number or JSON string,
+    /// and the user has already seen them streamed that way.
+    fn join_cut_reply(&mut self, message: &mut Message) -> bool {
+        let Some(LlmResponse { message: cut, .. }) = self.take_cut_reply() else {
+            return false;
+        };
+        let head = cut.content.unwrap_or_default();
+        // Signed thinking is refused once an earlier row is gone, as the request for the rest is.
+        message.anthropic_content_blocks = None;
+        let rest = message.content.as_deref().unwrap_or_default();
+        message.content = Some(head + rest);
+        if let Some(reasoning) = cut.reasoning_content {
+            // Each request reasons afresh, so these are 2 thoughts, not one that was cut.
+            message.reasoning_content = Some(match message.reasoning_content.take() {
+                Some(rest) => format!("{reasoning}\n{rest}"),
+                None => reasoning,
+            });
+        }
+        true
+    }
+
+    /// Add what the user saw of a failed request for the rest to the reply being continued.
+    fn extend_cut_reply(&mut self, seen: &str) {
+        if let Some(cut) = self.cut_reply.as_mut() {
+            cut.message
+                .content
+                .get_or_insert_with(String::new)
+                .push_str(seen);
+        }
+    }
+
+    fn run_cost_usd(&self, agent: &AgentLoop) -> f64 {
+        // What requests without a reported cost were charged.
+        self.session_cost_usd + (agent.session_spent_usd() - self.spent_before_run_usd)
+    }
+
     fn graceful_interrupt(&mut self, agent: &AgentLoop) -> AgentResult {
+        let mut reply = Message::assistant("");
+        if self.join_cut_reply(&mut reply) {
+            self.ctx.add_message(reply);
+        }
+        let cost = self.run_cost_usd(agent);
         agent.graceful_interrupt_result(
             &mut self.ctx,
             self.total_turns,
             &self.tool_errors,
             self.accumulated_usage.clone(),
-            self.session_cost_usd,
+            cost,
             self.session_started_hooks_fired,
             self.persist_user_idx,
             self.prefill_range.clone(),
         )
+    }
+
+    /// Store `results` straight after the assistant message at `assistant_idx`.
+    /// A policy or plugin note may follow that message by now, and
+    /// OpenAI-compatible APIs reject a message between a tool call and its result.
+    fn insert_tool_results(
+        &mut self,
+        assistant_idx: usize,
+        results: impl IntoIterator<Item = Message>,
+    ) {
+        let messages = self.ctx.get_messages_mut();
+        let at = assistant_idx + 1;
+        messages.splice(at..at, results);
     }
 
     fn reset_finalizer_retries(&mut self) {
@@ -141,5 +212,26 @@ impl RunLoopState {
         self.finalizer_google_workspace_retries = 0;
         self.finalizer_task_focus_retries = 0;
         self.finalizer_repo_research_plan_retries = 0;
+    }
+}
+
+impl AgentLoop {
+    fn stopped_result(&self, state: &mut RunLoopState) -> AgentResult {
+        AgentResult {
+            messages: self.messages_for_persisted_result(
+                &state.ctx,
+                state.persist_user_idx,
+                state.prefill_range.clone(),
+            ),
+            finished_naturally: false,
+            total_turns: state.total_turns,
+            tool_errors: std::mem::take(&mut state.tool_errors),
+            usage: state.accumulated_usage.take(),
+            interrupted: false,
+            reply_cut_off: false,
+            session_cost_usd: Some(state.run_cost_usd(self)),
+            session_started_hooks_fired: state.session_started_hooks_fired,
+            compressed_transcripts: state.ctx.take_compressed_transcripts(),
+        }
     }
 }

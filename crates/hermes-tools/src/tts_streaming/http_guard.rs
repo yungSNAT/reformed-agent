@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hardened HTTP endpoint validation, redirect-free client construction, and
 //! bounded response body readers shared across `hermes-tools`.
 

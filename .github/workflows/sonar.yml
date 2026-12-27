@@ -50,6 +50,7 @@ jobs:
       number: ${{ steps.target.outputs.number }}
       comparison: ${{ steps.target.outputs.comparison }}
       rust: ${{ steps.scope.outputs.rust }}
+      webview: ${{ steps.scope.outputs.webview }}
       checksum: ${{ steps.package.outputs.checksum }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -61,6 +62,7 @@ jobs:
           sparse-checkout: |
             .github/sonar
             crates/hermes-core/src
+            desktop/ui
       - name: Resolve the run against the repository and pull request
         id: target
         env:
@@ -118,14 +120,21 @@ jobs:
               exit 1
             fi
           fi
-      - name: Require coverage for main and Rust changes
+      - name: Require coverage for main and changed sources
         id: scope
         if: steps.target.outputs.sha
         env:
           COMPARISON: ${{ steps.target.outputs.comparison }}
         run: |
+          webview=main
           if [[ -n "$COMPARISON" ]]; then
             git -C source merge-base "$COMPARISON" HEAD > /dev/null
+            webview=$(git -C source diff --name-only "$COMPARISON...HEAD" -- desktop/ui/app.js)
+          fi
+          if [[ -n "$webview" && -f source/desktop/ui/app.js ]]; then
+            echo 'webview=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -n "$COMPARISON" ]]; then
             if git -C source diff --quiet "$COMPARISON...HEAD" -- 'crates/*.rs'; then
               if git -C source diff --quiet "$COMPARISON...HEAD" -- '.github/sonar/*.rs'; then
                 echo "No Rust source changes" >> "$GITHUB_STEP_SUMMARY"
@@ -139,6 +148,21 @@ jobs:
             fi
           fi
           echo 'rust=true' >> "$GITHUB_OUTPUT"
+      - name: Fetch this run's WebView report
+        if: steps.scope.outputs.webview == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-webview
+          path: ${{ runner.temp }}/webview
+          github-token: ${{ github.token }}
+          run-id: ${{ env.RUN_ID }}
+      - name: Match the WebView and tests to the target before reading coverage
+        if: steps.scope.outputs.webview == 'true'
+        shell: bash
+        run: |
+          git -C source ls-tree HEAD -- desktop/ui tests/desktop-ui | cmp - "$RUNNER_TEMP/webview/trees"
+          "$RUNNER_TEMP/reader" report source "$RUNNER_TEMP/webview/lcov.info" webview > "$RUNNER_TEMP/webview.lcov"
+          echo "Validated WebView coverage for desktop/ui/app.js" >> "$GITHUB_STEP_SUMMARY"
       - name: Fetch only this run's Linux report
         if: steps.scope.outputs.rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -206,8 +230,8 @@ jobs:
         id: package
         if: steps.target.outputs.sha
         run: |
-          touch "$RUNNER_TEMP/rust.lcov"
-          tar -cf "$RUNNER_TEMP/inputs.tar" source -C "$RUNNER_TEMP" target rust.lcov
+          touch "$RUNNER_TEMP/rust.lcov" "$RUNNER_TEMP/webview.lcov"
+          tar -cf "$RUNNER_TEMP/inputs.tar" source -C "$RUNNER_TEMP" target rust.lcov webview.lcov
           echo "checksum=$(sha256sum "$RUNNER_TEMP/inputs.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -246,6 +270,7 @@ jobs:
         env:
           CHECKSUM: ${{ needs.prepare.outputs.checksum }}
           RUST_CHANGED: ${{ needs.prepare.outputs.rust }}
+          WEBVIEW_CHANGED: ${{ needs.prepare.outputs.webview }}
         run: |
           archive="$RUNNER_TEMP/prepared/inputs.tar"
           [[ "$CHECKSUM" =~ ^[a-f0-9]{64}$ ]]
@@ -255,6 +280,11 @@ jobs:
             [[ -s rust.lcov ]]
             mv rust.lcov "$RUNNER_TEMP/rust.lcov"
             echo "sonar.rust.lcov.reportPaths=$RUNNER_TEMP/rust.lcov" >> source/sonar-project.properties
+          fi
+          if [[ "$WEBVIEW_CHANGED" == true ]]; then
+            [[ -s webview.lcov ]]
+            mv webview.lcov "$RUNNER_TEMP/webview.lcov"
+            echo "sonar.javascript.lcov.reportPaths=$RUNNER_TEMP/webview.lcov" >> source/sonar-project.properties
           fi
       - name: Recheck the revision before authentication
         env:
@@ -277,7 +307,7 @@ jobs:
           [[ "$ORGANIZATION" == equitybot ]]
           [[ "$PROJECT" == yungSNAT_reformed-agent ]]
           echo "Validated $PROJECT for run $RUN_ID ($MODE)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Import Rust coverage and wait for the quality gate
+      - name: Import coverage and wait for the quality gate
         if: env.MODE == 'live'
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
         with:

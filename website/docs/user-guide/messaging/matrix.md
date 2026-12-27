@@ -74,7 +74,7 @@ The first 3 values are required. Include `https://` in the homeserver URL and le
 
 ### Use config.yaml instead
 
-You can keep the homeserver URL and user ID in the profile's `config.yaml`. Leave the token and `MATRIX_HOME_ROOM` in the `.env` file, because scheduled jobs read the home room only from there or the environment. Merge this into any existing `platforms` section.
+You can keep the homeserver URL, user ID and home room in the profile's `config.yaml`. Leave the token in the `.env` file. Merge this into any existing `platforms` section.
 
 ```yaml
 platforms:
@@ -83,13 +83,14 @@ platforms:
     homeserver_url: https://matrix.example.org
     user_id: "@reformed-bot:matrix.example.org"
     token: ${MATRIX_ACCESS_TOKEN}
+    room_id: "!abc123:matrix.example.org"
 ```
 
 `${MATRIX_ACCESS_TOKEN}` refers to the variable in the environment or the profile's `.env`. If a Matrix variable from Step 4 is also set there, it takes priority over the value in `config.yaml`.
 
 ### Use the setup wizard
 
-Run `reformed gateway setup`, select Matrix with the space bar and press Enter. The wizard asks for the homeserver URL, user ID, access token and room ID, then saves them in `config.yaml`. This includes the access token, so do not share or commit that file. Scheduled jobs do not use the room ID that it saves, so set `MATRIX_HOME_ROOM` in the `.env` file as well.
+Run `reformed gateway setup`, select Matrix with the space bar and press Enter. The wizard asks for the homeserver URL, user ID, access token and room ID, then saves them in `config.yaml`. This includes the access token, so do not share or commit that file. Scheduled jobs use the room ID that it saves as the home room, unless `MATRIX_HOME_ROOM` is set.
 
 ## Step 5: Start the Gateway
 
@@ -111,7 +112,7 @@ The greeting should appear in the room after the job runs. Do not test with `ref
 
 ## Home Room
 
-`--deliver matrix` sends the result to the home room, which you set in `MATRIX_HOME_ROOM`. To send a job to a different room, add its ID.
+`--deliver matrix` sends the result to the home room. This is the room in `MATRIX_HOME_ROOM` or, when that is unset, the room ID that setup saved in `config.yaml`. To send a job to a different room, add its ID.
 
 ```bash
 reformed cron create --schedule '0 9 * * *' --name 'Morning news' --prompt 'Summarise the latest technology news.' --deliver matrix --deliver-chat-id '!def456:matrix.example.org'

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! SuperMemory memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for SuperMemory — semantic long-term memory

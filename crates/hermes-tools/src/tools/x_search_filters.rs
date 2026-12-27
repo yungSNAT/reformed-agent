@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `x_search` filter checks, run before any request because xAI accepts
 //! malformed dates silently and bills the call.
 

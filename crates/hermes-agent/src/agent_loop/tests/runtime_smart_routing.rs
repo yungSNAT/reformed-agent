@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
     #[test]
     fn test_runtime_provider_command_args_override_primary_acp_metadata() {
         let mut runtime_providers = HashMap::new();
@@ -833,7 +836,7 @@
                 Arc::new(DummyProvider),
             );
             assert_eq!(
-                agent.resolve_retry_failover_chain("fixture:primary"),
+                agent.resolve_retry_failover_chain("fixture:primary", true),
                 ["fixture:Nearby", "fixture:backup"]
             );
             assert_eq!(
@@ -841,6 +844,60 @@
                 Some("fixture:backup".into())
             );
             assert_eq!(agent.resolve_cost_degrade_model().as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn timeout_failover_chain_excludes_automatic_degrade_candidates() {
+        let mut config = AgentConfig {
+            model: "fixture:primary".into(),
+            provider: Some("fixture".into()),
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        config.retry.fallback_models = vec!["fixture:Nearby".into()];
+        config.retry.fallback_model = None;
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        assert_eq!(
+            agent.resolve_retry_failover_chain("fixture:primary", false),
+            ["fixture:Nearby"]
+        );
+        assert!(agent.resolve_retry_failover_chain("fixture:primary", true).len() > 1);
+    }
+
+    #[test]
+    fn a_route_to_another_provider_drops_the_primarys_reasoning_off() {
+        let key = |key: &str| RuntimeProviderConfig {
+            api_key: Some(key.to_string()),
+            ..RuntimeProviderConfig::default()
+        };
+        let agent = AgentLoop::new(
+            AgentConfig {
+                model: "deepseek:deepseek-v4-flash".to_string(),
+                provider: Some("deepseek".to_string()),
+                runtime_providers: HashMap::from([
+                    ("deepseek".to_string(), key("deepseek-fixture-key")),
+                    ("anthropic".to_string(), key("anthropic-fixture-key")),
+                ]),
+                extra_body: Some(serde_json::json!({"reasoning": {"enabled": false}})),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        for (model, keeps) in [
+            ("deepseek:deepseek-v4-pro", true),
+            ("anthropic:claude-haiku-4-5", false),
+        ] {
+            let route = agent.turn_route_cost_guard(model.to_string());
+            let target = agent.attempt_runtime(Some(&route), model);
+            assert!(!target.primary_fallback, "{model}");
+            let sent = target.extra_body.expect("extra body");
+            assert_eq!(sent.get("reasoning").is_some(), keeps, "{model}: {sent}");
         }
     }
 

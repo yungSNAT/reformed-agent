@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real video backend: sample video frames with ffmpeg and analyze with vision.
 
 use std::ffi::OsStr;

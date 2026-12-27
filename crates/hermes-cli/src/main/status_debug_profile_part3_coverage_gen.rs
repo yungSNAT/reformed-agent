@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[tokio::test]
 async fn profile_import_paths() {
     let tmp = tempfile::tempdir().unwrap();
@@ -360,16 +363,32 @@ async fn debug_actions() {
     let reports = debug_reports_dir_for_cli(&cli);
     assert!(reports.starts_with(tmp.path()));
 
-    run_debug(cli_for(tmp.path()), Some("list".into()), None, 5, 30, true)
-        .await
-        .unwrap();
+    run_debug(
+        cli_for(tmp.path()),
+        Some("list".into()),
+        None,
+        5,
+        30,
+        true,
+        false,
+    )
+    .await
+    .unwrap();
     assert!(reports.exists());
 
     let keep = reports.join("keep.md");
     std::fs::write(&keep, "x").unwrap();
-    run_debug(cli_for(tmp.path()), Some("list".into()), None, 5, 30, true)
-        .await
-        .unwrap();
+    run_debug(
+        cli_for(tmp.path()),
+        Some("list".into()),
+        None,
+        5,
+        30,
+        true,
+        false,
+    )
+    .await
+    .unwrap();
     assert!(keep.exists());
 
     let m = config_err(
@@ -380,6 +399,7 @@ async fn debug_actions() {
             5,
             30,
             true,
+            false,
         )
         .await,
     );
@@ -394,6 +414,7 @@ async fn debug_actions() {
         5,
         30,
         true,
+        false,
     )
     .await
     .unwrap();
@@ -405,12 +426,23 @@ async fn debug_actions() {
         5,
         30,
         true,
+        false,
     )
     .await
     .unwrap();
 
-    let m =
-        config_err(run_debug(cli_for(tmp.path()), Some("bogus".into()), None, 5, 30, true).await);
+    let m = config_err(
+        run_debug(
+            cli_for(tmp.path()),
+            Some("bogus".into()),
+            None,
+            5,
+            30,
+            true,
+            false,
+        )
+        .await,
+    );
     assert!(m.contains("Unknown debug action 'bogus'"));
 }
 
@@ -441,7 +473,7 @@ async fn debug_share_local_prunes_and_writes_report() {
     )
     .unwrap();
 
-    run_debug(cli, Some("share".into()), None, 5, 1, true)
+    run_debug(cli, Some("share".into()), None, 5, 1, true, false)
         .await
         .unwrap();
     assert!(!old.exists());
@@ -515,12 +547,9 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
             assert_eq!(std::fs::read_to_string(&reports[0]).unwrap(), report);
         };
         let started = jiff::Timestamp::now().as_second();
-        share_debug_report(reports_dir, report.to_string(), 2, false, || {
-            assert_report_saved();
-            client.post(target)
-        })
-        .await
-        .unwrap();
+        let (path, saved) = save_debug_report(reports_dir, report).await.unwrap();
+        assert_report_saved();
+        let told = upload_debug_report(reports_dir, &path, saved, 2, client.post(target)).await;
         let latest = jiff::Timestamp::now().as_second();
         assert_report_saved();
         let pending = debug_pending_pastes_path(reports_dir);
@@ -529,8 +558,17 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
                 serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].url, paste_url);
+            let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+            assert_eq!(
+                told,
+                format!(
+                    "Shared debug report URL: {paste_url}\nTo delete that page, run:\n  {curl} -X DELETE {paste_url}"
+                )
+            );
             assert!((started + 172_800..=latest + 172_800).contains(&entries[0].expires_at_unix));
         } else {
+            assert!(told.starts_with("Debug share upload failed"), "{told}");
+            assert!(told.ends_with(&path.display().to_string()), "{told}");
             assert!(!pending.exists());
         }
     }

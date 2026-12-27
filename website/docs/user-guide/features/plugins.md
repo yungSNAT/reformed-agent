@@ -18,10 +18,10 @@ core tools that live in `tools/` and `toolsets.py`.
 
 ## Quick overview
 
-Drop a directory into `~/.hermes/plugins/` with a `plugin.yaml` and Python code:
+Drop a directory into `~/.reformed-agent/plugins/` with a `plugin.yaml` and Python code:
 
 ```
-~/.hermes/plugins/my-plugin/
+~/.reformed-agent/plugins/my-plugin/
 ├── plugin.yaml      # manifest
 ├── __init__.py      # register() — wires schemas to handlers
 ├── schemas.py       # tool schemas (what the LLM sees)
@@ -34,7 +34,7 @@ Start Hermes — your tools appear alongside built-in tools. The model can call 
 
 Here is a complete plugin that adds a `hello_world` tool and logs every tool call via a hook.
 
-**`~/.hermes/plugins/hello-world/plugin.yaml`**
+**`~/.reformed-agent/plugins/hello-world/plugin.yaml`**
 
 ```yaml
 name: hello-world
@@ -42,7 +42,7 @@ version: "1.0"
 description: A minimal example plugin
 ```
 
-**`~/.hermes/plugins/hello-world/__init__.py`**
+**`~/.reformed-agent/plugins/hello-world/__init__.py`**
 
 ```python
 """Minimal Hermes plugin — registers a tool and a hook."""
@@ -87,7 +87,7 @@ def register(ctx):
     ctx.register_hook("post_tool_call", on_tool_call)
 ```
 
-Drop both files into `~/.hermes/plugins/hello-world/`, restart Hermes, and the model can immediately call `hello_world`. The hook prints a log line after every tool invocation.
+Drop both files into `~/.reformed-agent/plugins/hello-world/`, restart Hermes, and the model can immediately call `hello_world`. The hook prints a log line after every tool invocation.
 
 Project-local plugins under `./.hermes/plugins/` are disabled by default. Enable them only for trusted repositories by setting `HERMES_ENABLE_PROJECT_PLUGINS=true` before starting Hermes.
 
@@ -114,7 +114,7 @@ Every `ctx.*` API below is available inside a plugin's `register(ctx)` function.
 | Source | Path | Use case |
 |--------|------|----------|
 | Bundled | `<repo>/plugins/` | Ships with Hermes — see [Built-in Plugins](/user-guide/features/built-in-plugins) |
-| User | `~/.hermes/plugins/` | Personal plugins |
+| User | `~/.reformed-agent/plugins/` | Personal plugins |
 | Project | `.hermes/plugins/` | Project-specific plugins (requires `HERMES_ENABLE_PROJECT_PLUGINS=true`) |
 | pip | `hermes_agent.plugins` entry_points | Distributed packages |
 | Nix | `services.hermes-agent.extraPlugins` / `extraPythonPackages` | NixOS declarative installs — see [Nix Setup](/getting-started/nix-setup#plugins) |
@@ -134,11 +134,11 @@ Within each source, Hermes also recognizes sub-category directories that route p
 | `plugins/context_engine/<name>/` | Context-compression engines (`ctx.register_context_engine()`) | **Own loader** in `plugins/context_engine/__init__.py` (one active at a time) |
 | `plugins/model-providers/<name>/` | LLM provider profiles (`register_provider(ProviderProfile(...))`) | **Own loader** in `providers/__init__.py` (lazily scanned on first `get_provider_profile()` call) |
 
-User plugins at `~/.hermes/plugins/model-providers/<name>/` and `~/.hermes/plugins/memory/<name>/` override bundled plugins of the same name — last-writer-wins in `register_provider()` / `register_memory_provider()`. Drop a directory in, and it replaces the built-in without any repo edits.
+User plugins at `~/.reformed-agent/plugins/model-providers/<name>/` and `~/.reformed-agent/plugins/memory/<name>/` override bundled plugins of the same name — last-writer-wins in `register_provider()` / `register_memory_provider()`. Drop a directory in, and it replaces the built-in without any repo edits.
 
 ## Plugins are opt-in (with a few exceptions)
 
-**General plugins and user-installed backends are disabled by default** — discovery finds them (so they show up in `hermes plugins` and `/plugins`), but nothing with hooks or tools loads until you add the plugin's name to `plugins.enabled` in `~/.hermes/config.yaml`. This stops third-party code from running without your explicit consent.
+**General plugins and user-installed backends are disabled by default** — discovery finds them (so they show up in `hermes plugins` and `/plugins`), but nothing with hooks or tools loads until you add the plugin's name to `plugins.enabled` in `~/.reformed-agent/config.yaml`. This stops third-party code from running without your explicit consent.
 
 ```yaml
 plugins:
@@ -171,13 +171,13 @@ Several categories of plugin bypass `plugins.enabled` — they're part of Hermes
 | **Context engines** (`plugins/context_engine/`) | All discovered; one is active, chosen by `context.engine` in `config.yaml`. |
 | **Model providers** (`plugins/model-providers/`) | All bundled providers under `plugins/model-providers/` discover and register at the first `get_provider_profile()` call. The user picks one at a time via `--provider` or `config.yaml`. |
 | **Pip-installed `backend` plugins** | Opt-in via `plugins.enabled` (same as general plugins). |
-| **User-installed platforms** (under `~/.hermes/plugins/platforms/`) | Opt-in via `plugins.enabled` — third-party gateway adapters need explicit consent. |
+| **User-installed platforms** (under `~/.reformed-agent/plugins/platforms/`) | Opt-in via `plugins.enabled` — third-party gateway adapters need explicit consent. |
 
-In short: **bundled "always-works" infrastructure loads automatically; third-party general plugins are opt-in.** The `plugins.enabled` allow-list is the gate specifically for arbitrary code a user drops into `~/.hermes/plugins/`.
+In short: **bundled "always-works" infrastructure loads automatically; third-party general plugins are opt-in.** The `plugins.enabled` allow-list is the gate specifically for arbitrary code a user drops into `~/.reformed-agent/plugins/`.
 
 ### Migration for existing users
 
-When you upgrade to a version of Hermes that has opt-in plugins (config schema v21+), any user plugins already installed under `~/.hermes/plugins/` that weren't already in `plugins.disabled` are **automatically grandfathered** into `plugins.enabled`. Your existing setup keeps working. Bundled standalone plugins are NOT grandfathered — even existing users have to opt in explicitly. (Bundled platform/backend plugins never needed grandfathering because they were never gated.)
+When you upgrade to a version of Hermes that has opt-in plugins (config schema v21+), any user plugins already installed under `~/.reformed-agent/plugins/` that weren't already in `plugins.disabled` are **automatically grandfathered** into `plugins.enabled`. Your existing setup keeps working. Bundled standalone plugins are NOT grandfathered — even existing users have to opt in explicitly. (Bundled platform/backend plugins never needed grandfathering because they were never gated.)
 
 ## Available hooks
 
@@ -202,7 +202,7 @@ Hermes has four kinds of plugins:
 
 | Type | What it does | Selection | Location |
 |------|-------------|-----------|----------|
-| **General plugins** | Add tools, hooks, slash commands, CLI commands | Multi-select (enable/disable) | `~/.hermes/plugins/` |
+| **General plugins** | Add tools, hooks, slash commands, CLI commands | Multi-select (enable/disable) | `~/.reformed-agent/plugins/` |
 | **Memory providers** | Replace or augment built-in memory | Single-select (one active) | `plugins/memory/` |
 | **Context engines** | Replace the built-in context compressor | Single-select (one active) | `plugins/context_engine/` |
 | **Model providers** | Declare an inference backend (OpenRouter, Anthropic, …) | Multi-register, picked by `--provider` / `config.yaml` | `plugins/model-providers/` |
@@ -223,10 +223,9 @@ The table above shows the four plugin categories, but within "General plugins" t
 | An **inference backend** (LLM provider: OpenAI-compat, Codex, Anthropic-Messages, Bedrock) | Provider plugin — `register_provider(ProviderProfile(...))` in `plugins/model-providers/<name>/` |  · [Adding Providers](/developer-guide/adding-providers) |
 | A **gateway channel** (Discord / Telegram / IRC / Teams / etc.) | Platform plugin — `ctx.register_platform()` in `plugins/platforms/<name>/` | [Adding Platform Adapters](/developer-guide/adding-platform-adapters) |
 | A **TTS backend** (any CLI — Piper, VoxCPM, Kokoro, xtts, voice-cloning scripts, …) | Config-driven — declare under `tts.providers.<name>` with `type: command` in `config.yaml` | [TTS setup](/user-guide/features/tts#custom-command-providers) |
-| An **STT backend** (custom whisper binary, local ASR CLI) | Config-driven — set `HERMES_LOCAL_STT_COMMAND` env var to a shell template | [Voice Message Transcription (STT)](/user-guide/features/tts#voice-message-transcription-stt) |
 | **External tools via MCP** (filesystem, GitHub, Linear, Notion, any MCP server) | Config-driven — declare `mcp_servers.<name>` with `command:` / `url:` in `config.yaml`. Hermes auto-discovers the server's tools and registers them alongside built-ins. | [MCP](/user-guide/features/mcp) |
 | **Additional skill sources** (custom GitHub repos, private skill indexes) | CLI — `hermes skills tap add <repo>` | [Skills Hub](/user-guide/features/skills#skills-hub) · [Publishing a custom tap](/user-guide/features/skills#publishing-a-custom-skill-tap) |
-| **Gateway event hooks** (fire on `gateway:startup`, `session:start`, `agent:end`, `command:*`) | Drop `HOOK.yaml` + `handler.py` into `~/.hermes/hooks/<name>/` | [Event Hooks](/user-guide/features/hooks#gateway-event-hooks) |
+| **Gateway event hooks** (fire on `gateway:startup`, `session:start`, `agent:end`, `command:*`) | Drop `HOOK.yaml` + `handler.py` into `~/.reformed-agent/hooks/<name>/` | [Event Hooks](/user-guide/features/hooks#gateway-event-hooks) |
 | **Shell hooks** (run a shell command on events — notifications, audit logs, desktop alerts) | Config-driven — declare under `hooks:` in `config.yaml` | [Shell Hooks](/user-guide/features/hooks#shell-hooks) |
 
 :::note
@@ -269,9 +268,9 @@ hermes plugins record my-plugin --local      # mark a plugin you develop in plac
 
 ### Provenance
 
-`hermes plugins install` records where each plugin came from in `~/.hermes/plugin-provenance.json`: the source (repository URL, or the folder path for a plugin recorded in place), the commit, the ref given with `--ref` (if any), the time and a SHA-256 fingerprint of the plugin's files. Only 2 acts create or re-pin an entry: an install, and `hermes plugins record <name>` after you review the files, which prints the folder, source, commit and fingerprint it pinned. `hermes plugins list` shows each plugin's state on a `provenance:` line, and `hermes plugins verify` prints the same list and exits non-zero when a recorded plugin is `changed` or `missing` or is not listed any more (its folder or `plugin.yaml` is gone, a link, unreadable or not valid, or the folder now has another spelling of its name), when a plugins folder or one of its entries cannot be read, or when the record cannot be read. `verify` accounts for every entry in the record, each exactly once: it is a listed plugin, which is fingerprinted; or `missing`, because nothing is at its recorded path (probed without following a final link), wherever it was recorded; or 'not listed', because something is at its recorded path but no plugins folder scanned listed it, and it is then fingerprinted by that path; or another project's (below). So a plugins folder that is removed, that is a link to a folder that is gone or not mounted, or that is replaced by a link to another folder, or a project whose whole `.hermes` folder is removed, fails `verify` and names each plugin recorded there; a plugins folder that is a link to a folder that is gone also fails as a folder that cannot be listed. Discovery warns about each `missing` plugin the same way.
+`hermes plugins install` records where each plugin came from in `~/.reformed-agent/plugin-provenance.json`: the source (repository URL, or the folder path for a plugin recorded in place), the commit, the ref given with `--ref` (if any), the time and a SHA-256 fingerprint of the plugin's files. Only 2 acts create or re-pin an entry: an install, and `hermes plugins record <name>` after you review the files, which prints the folder, source, commit and fingerprint it pinned. `hermes plugins list` shows each plugin's state on a `provenance:` line, and `hermes plugins verify` prints the same list and exits non-zero when a recorded plugin is `changed` or `missing` or is not listed any more (its folder or `plugin.yaml` is gone, a link, unreadable or not valid, or the folder now has another spelling of its name), when a plugins folder or one of its entries cannot be read, or when the record cannot be read. `verify` accounts for every entry in the record, each exactly once: it is a listed plugin, which is fingerprinted; or `missing`, because nothing is at its recorded path (probed without following a final link), wherever it was recorded; or 'not listed', because something is at its recorded path but no plugins folder scanned listed it, and it is then fingerprinted by that path; or another project's (below). So a plugins folder that is removed, that is a link to a folder that is gone or not mounted, or that is replaced by a link to another folder, or a project whose whole `.hermes` folder is removed, fails `verify` and names each plugin recorded there; a plugins folder that is a link to a folder that is gone also fails as a folder that cannot be listed. Discovery warns about each `missing` plugin the same way.
 
-Plugins scanned are those in `~/.hermes/plugins` and, with `HERMES_ENABLE_PROJECT_PLUGINS` on, in `.hermes/plugins` of the folder Hermes runs in, so one record can hold plugins of other projects. A recorded plugin that is still there, in a folder named `.hermes/plugins` that is neither scanned folder under any spelling (with each of its parent folders resolved through links, or not), is another project's: `verify` counts such plugins on one line as not checked, and does not fail on them; run `verify` in that project to check them. Any other plugin that is there but not listed fails, wherever it is. A recorded plugin that is gone always fails, whichever project it belongs to, since the folder that would show whose it was may be the one that is gone; `hermes plugins remove <name>` drops the entry of a gone plugin of that name wherever it was recorded. Only 'not found' counts as gone: an entry whose folder cannot be checked for another reason, such as a folder that cannot be searched, is kept and reported. A `remove` run that finds such an entry, gone or kept, removes no plugin folder, so a plugin of that name that is still installed is removed only by a later run that finds none. A kept entry blocks that removal until its folder can be checked; no command drops it, so if the folder will never be checkable (another user's project, a share you lost access to), the only way out is to edit the record by hand. A run whose record can be read but not changed (it cannot be locked or written) ends with that error and removes no plugin folder. A plugin with no record of its own that reads `changed` because the record of a missing plugin of that name beside it holds it (a recorded plugin altered and renamed) is not removed and no record is dropped: review it, then `hermes plugins record <name>`, which drops that record. If a removal succeeds but the record cannot then be written, the removed plugin's entry stays and `verify` reports it `missing`, with the command that drops it.
+Plugins scanned are those in `~/.reformed-agent/plugins` and, with `HERMES_ENABLE_PROJECT_PLUGINS` on, in `.hermes/plugins` of the folder Hermes runs in, so one record can hold plugins of other projects. A recorded plugin that is still there, in a folder named `.hermes/plugins` that is neither scanned folder under any spelling (with each of its parent folders resolved through links, or not), is another project's: `verify` counts such plugins on one line as not checked, and does not fail on them; run `verify` in that project to check them. Any other plugin that is there but not listed fails, wherever it is. A recorded plugin that is gone always fails, whichever project it belongs to, since the folder that would show whose it was may be the one that is gone; `hermes plugins remove <name>` drops the entry of a gone plugin of that name wherever it was recorded. Only 'not found' counts as gone: an entry whose folder cannot be checked for another reason, such as a folder that cannot be searched, is kept and reported. A `remove` run that finds such an entry, gone or kept, removes no plugin folder, so a plugin of that name that is still installed is removed only by a later run that finds none. A kept entry blocks that removal until its folder can be checked; no command drops it, so if the folder will never be checkable (another user's project, a share you lost access to), the only way out is to edit the record by hand. A run whose record can be read but not changed (it cannot be locked or written) ends with that error and removes no plugin folder. A plugin with no record of its own that reads `changed` because the record of a missing plugin of that name beside it holds it (a recorded plugin altered and renamed) is not removed and no record is dropped: review it, then `hermes plugins record <name>`, which drops that record. If a removal succeeds but the record cannot then be written, the removed plugin's entry stays and `verify` reports it `missing`, with the command that drops it.
 
 No part of Hermes runs plugin bundle code yet: Python dispatch is off and Rust plugins are compiled in. Today the record is checked by `list`, `verify`, `update` and `/plugins`; the discovery functions that a future bundle loader will use apply the 'Loaded by discovery?' column below. Nothing here protects a plugin while it runs, as none runs yet. Provenance is a recorded source, commit and local fingerprint: a `verified` plugin's files match what was recorded, which says nothing of who published them and is no proof that the publisher is authentic.
 

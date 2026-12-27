@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Gateway event-hook system.
 //!
 //! Mirrors Python's `gateway/hooks.py` event registry while remaining
@@ -497,7 +500,11 @@ impl HookHandler for CommandHookHandler {
 
         let mut cmd = tokio::process::Command::new(&self.argv[0]);
         cmd.env_clear()
-            .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+            .envs(
+                hermes_core::subprocess_env::hermes_subprocess_env_with_passthrough(
+                    &hermes_tools::tools::env_passthrough::get_all_passthrough(),
+                ),
+            )
             .args(&self.argv[1..])
             .current_dir(&self.cwd)
             .env("HERMES_HOOK_EVENT", &event.event_type);

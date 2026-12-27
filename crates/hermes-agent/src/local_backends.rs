@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local OpenAI-compatible backend registry.
 //!
 //! The agent loop and provider-runtime crate both need the same local/private

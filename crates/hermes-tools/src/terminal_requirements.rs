@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Runtime availability checks for terminal-backed tools.
 //!
 //! These checks mirror the upstream terminal requirements gate without making
 //! tool discovery crash or block indefinitely. They are deliberately scoped to
-//! terminal-backed tools; Rust `execute_code` is local and independently gated.
+//! terminal-backed tools; Rust `execute_code` is local and withheld at registration.
 
 use std::env;
 use std::ffi::OsString;

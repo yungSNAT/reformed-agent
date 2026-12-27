@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! AWS Bedrock Converse provider and catalog helpers.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,8 +17,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask, AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse,
+    Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema,
+    UsageStats,
 };
 
 use crate::sse_buffer::{read_bounded_error_body, MAX_ERROR_BODY_BYTES};
@@ -246,14 +250,14 @@ impl LlmProvider for BedrockProvider {
                 body.to_string().into_bytes(),
             )
             .await?;
-        let payload = response
-            .text()
-            .await
-            .map_err(|err| AgentError::LlmApi(format!("Bedrock response read failed: {err}")))?;
+        let payload = response.text().await.map_err(|err| {
+            let reason = crate::sse_buffer::format_response_body_read_error(&err);
+            AgentError::LlmApi(format!("Bedrock response read failed: {reason}"))
+        })?;
         let json: Value = serde_json::from_str(&payload).map_err(|err| {
-            AgentError::LlmApi(format!(
-                "Bedrock response JSON parse failed: {err}; body={payload}"
-            ))
+            // Its line and column could be taken for an HTTP status.
+            tracing::debug!(%err, "bedrock reply is not JSON");
+            AgentError::LlmApi("Bedrock response JSON parse failed: the body is not JSON".into())
         })?;
         let mut parsed = parse_bedrock_response(&json, effective_model)?;
         normalize_response_tool_calls(&mut parsed.message, &mut remapper);
@@ -1110,7 +1114,9 @@ mod coverage_extra {
             .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
             .await
             .unwrap_err();
-        assert!(read_err.to_string().contains("response read failed"));
+        assert!(read_err
+            .to_string()
+            .contains("response read failed: the body ended early"));
 
         for (k, v) in saved {
             apply_env(k, v.as_deref());

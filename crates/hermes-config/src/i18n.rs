@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Interface languages for static user-facing text (upstream `agent/i18n.py` and
 //! `agent/i18n_layers.py`).
 //!
@@ -437,4 +440,4 @@ fn fill(text: &str, args: &[Arg]) -> Result<String, String> {
 
 #[cfg(test)]
 #[path = "i18n_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::{
     canonical_store_provider_id, normalize_runtime_provider_name, provider_base_url_from_env,
     provider_default_base_url, CANONICAL_STORE_PROVIDER_IDS, GEMINI_OPENAI_BASE_URL,
@@ -70,6 +73,9 @@ fn canonical_store_provider_id_rejects_non_oauth_and_profile_only_spellings() {
         ("moonshot", "kimi"),
         ("kimi-coding", "kimi"),
         ("kimi-coding-cn", "kimi"),
+        ("minimax-cn", "minimax"),
+        ("minimax_cn", "minimax"),
+        ("minimax-china", "minimax"),
         ("gemini", "gemini"),
         (" Gemini ", "gemini"),
         ("google", "gemini"),

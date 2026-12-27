@@ -157,7 +157,7 @@ $GAPI sheets append SHEET_ID "Sheet1!A:C" --values '[["new","row","data"]]'
 $GAPI docs get DOC_ID
 ```
 
-Returns the document title and full text content.
+Returns the document title and its text. For a document with several tabs it returns only the first tab, with a `warning` that names the others.
 
 ## Contacts
 

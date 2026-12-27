@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn keyboard_completions_wrap_and_accept_the_selected_command() {
     if !crate::isolated_test_profile::enter(

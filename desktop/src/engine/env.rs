@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Explicit environment allow-list for the private child gateway process.
 
 use std::ffi::OsStr;
@@ -8,8 +11,9 @@ use std::path::Path;
 ///
 /// Provider keys, `REFORMED_AGENT_BIN`, `REFORMED_AGENT_HOME`, `HERMES_AGENT_ULTRA_HOME`, and
 /// `HERMES_DASHBOARD_SESSION_TOKEN` are intentionally excluded. `HERMES_DATA_DIR_SUFFIX`,
-/// `HERMES_MANAGED_DIR`, and `HERMES_IGNORE_USER_CONFIG` are explicitly allow-listed as
-/// non-secret profile/policy selectors without adding any `HERMES_` prefix rule.
+/// `HERMES_MANAGED_DIR`, `HERMES_IGNORE_USER_CONFIG` and `HERMES_CLOUD_ESCALATION` are
+/// explicitly allow-listed as non-secret profile/policy selectors without adding any `HERMES_`
+/// prefix rule.
 const PASSED: &[&str] = &[
     "PATH",
     "PATHEXT",
@@ -37,6 +41,7 @@ const PASSED: &[&str] = &[
     "HERMES_DATA_DIR_SUFFIX",
     "HERMES_MANAGED_DIR",
     "HERMES_IGNORE_USER_CONFIG",
+    "HERMES_CLOUD_ESCALATION",
     "PROGRAMDATA",
     "PROGRAMFILES",
     "PROGRAMFILES(X86)",

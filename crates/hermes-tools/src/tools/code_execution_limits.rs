@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Timeout validation, dynamic schema limit formatting, and tool-call budget tracking.
 
 use serde_json::{json, Map, Value};
@@ -100,6 +103,21 @@ impl ToolCallBudget {
     #[must_use]
     pub fn incomplete_batch_warning(&self) -> Option<String> {
         self.refusal_summary().map(|(_, warning)| warning)
+    }
+
+    pub(super) fn decorate_error(&self, mut error: ToolError) -> ToolError {
+        if let Some(warning) = self.incomplete_batch_warning() {
+            let message = match &mut error {
+                ToolError::ExecutionFailed(message)
+                | ToolError::InvalidParams(message)
+                | ToolError::NotFound(message)
+                | ToolError::Timeout(message)
+                | ToolError::SchemaViolation(message) => message,
+            };
+            message.push('\n');
+            message.push_str(&warning);
+        }
+        error
     }
 
     fn insert_refusal_fields(&self, obj: &mut Map<String, Value>, limit: usize, warning: String) {

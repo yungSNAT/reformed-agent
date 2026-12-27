@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Capability-checked provider routing policy composed strictly downstream of
 //! [`ZdrPolicy`] and [`CloudEscalationPolicy`].
 //!

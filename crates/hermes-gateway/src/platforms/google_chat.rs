@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Google Chat pure-Rust platform adapter.
 //!
 //! Send-only for now: the CLI has no route that passes events to
@@ -314,6 +317,11 @@ impl PlatformAdapter for GoogleChatAdapter {
             self.config.home_space.as_deref().unwrap_or_default()
         } else {
             chat_id
+        };
+        // A thread's full name also names its space, so it works as a destination by itself.
+        let (target, thread_id) = match target.split_once("/threads/") {
+            Some((space, _)) => (space, thread_id.or(Some(target))),
+            None => (target, thread_id),
         };
         let space = validate_space_name(target)?;
         // Gateway replies and edits omit a parse mode. Render both alike.

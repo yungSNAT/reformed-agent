@@ -36,26 +36,22 @@ any|ENABLE_OLLAMA_API|Setting of Open WebUI.
 any|ENABLE_TAGS_GENERATION|Setting of Open WebUI.
 any|ENABLE_TITLE_GENERATION|Setting of Open WebUI.
 any|ENABLE_VNC|Setting of the Camofox browser container.
-any|INVALID_CLIENT|Error code from Spotify, not a setting.
 any|LIMIT_TRAIN|Value of the eval_handling option in Atropos.
 any|MAIL_PASSWORD|Example name for a variable the reader chooses.
 any|MAX_OLD_SPACE_SIZE|Setting of the Camofox browser container.
 any|MCP_REMOTE_API_KEY|Example of a ${NAME} reference in the Nix module.
-any|MY_API_KEY|Example key in the model provider plugin guide.
 any|MY_BACKEND_API_KEY|Example key in the image plugin guide.
-any|MY_PLATFORM_TOKEN|Example token in the platform adapter guide.
 any|MY_VAR|Example of a shell variable.
 any|NEWPLAT_*|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOWED_USERS|The made-up platform in the platform adapter guide.
 any|NEWPLAT_ALLOW_ALL_USERS|The made-up platform in the platform adapter guide.
-any|NEWPLAT_HOME_CHANNEL|The made-up platform in the platform adapter guide.
 any|NEWPLAT_TOKEN|The made-up platform in the platform adapter guide.
+any|NPM_TOKEN|Credential that npm configurations use, shown as an example.
 any|OLLAMA_CONTEXT_LENGTH|Setting of the Ollama server.
 any|OLLAMA_HOST|Setting of the Ollama server.
 any|OLLAMA_KEEP_ALIVE|Setting of the Ollama server.
 any|OPENAI_API_BASE_URL|Setting of Open WebUI.
 any|OPENAI_API_CONFIGS|Setting of Open WebUI.
-any|PASTED_URL|Placeholder for the address that the user pastes.
 any|RAM_PCT|Shell variable that the example script sets.
 any|SERPAPI_KEY|Example key in the profile distribution guide.
 any|SERP_API_KEY|Example key in the tools guide.
@@ -79,33 +75,13 @@ any|YOUR_PUBLIC_IP|Placeholder for the reader's own server address.
 any|YOUR_VOICE_ID|Placeholder for the reader's own voice.
 
 # Mistakes still to correct.
-wrong|website/docs/developer-guide/adding-platform-adapters.md|OPTIONAL_ENV_VARS
-wrong|website/docs/developer-guide/adding-providers.md|PROVIDER_REGISTRY
-wrong|website/docs/developer-guide/adding-tools.md|OPTIONAL_ENV_VARS
-wrong|website/docs/developer-guide/creating-skills.md|HERMES_SKILL_DIR
 wrong|website/docs/developer-guide/gateway-internals.md|GATEWAY_KNOWN_COMMANDS
-wrong|website/docs/developer-guide/model-provider-plugin.md|CANONICAL_PROVIDERS
-wrong|website/docs/developer-guide/model-provider-plugin.md|OPTIONAL_ENV_VARS
-wrong|website/docs/developer-guide/model-provider-plugin.md|PROVIDER_REGISTRY
-wrong|website/docs/developer-guide/provider-runtime.md|CLI_CONFIG
-wrong|website/docs/developer-guide/session-storage.md|SCHEMA_SQL
-wrong|website/docs/developer-guide/trajectory-format.md|TOOL_TO_TOOLSET_MAP
 wrong|website/docs/getting-started/nix-setup.md|HERMES_DEV
 wrong|website/docs/getting-started/nix-setup.md|HERMES_MANAGED
-wrong|website/docs/guides/azure-foundry.md|AZURE_ANTHROPIC_KEY
-wrong|website/docs/guides/build-a-hermes-plugin.md|HERMES_LOCAL_STT_COMMAND
-wrong|website/docs/guides/build-a-hermes-plugin.md|HERMES_PLUGINS_DEBUG
-wrong|website/docs/guides/cron-troubleshooting.md|HERMES_CRON_TIMEOUT
-wrong|website/docs/guides/local-llm-on-mac.md|HERMES_API_TIMEOUT
-wrong|website/docs/guides/local-llm-on-mac.md|HERMES_STREAM_READ_TIMEOUT
-wrong|website/docs/guides/local-llm-on-mac.md|HERMES_STREAM_STALE_TIMEOUT
 wrong|website/docs/guides/local-ollama-setup.md|HERMES_API_TIMEOUT
 wrong|website/docs/guides/migrate-from-openclaw.md|BRAVE_API_KEY
 wrong|website/docs/guides/migrate-from-openclaw.md|HERMES_GATEWAY_TOKEN
 wrong|website/docs/guides/migrate-from-openclaw.md|MATTERMOST_BOT_TOKEN
-wrong|website/docs/integrations/providers.md|CUSTOM_BASE_URL
-wrong|website/docs/integrations/providers.md|HERMES_HEADLESS
-wrong|website/docs/integrations/providers.md|LM_API_KEY
 wrong|website/docs/reference/environment-variables.md|TWILIO_ACCOUNT_SID
 wrong|website/docs/reference/environment-variables.md|TWILIO_AUTH_TOKEN
 wrong|website/docs/reference/environment-variables.md|TWILIO_PHONE_NUMBER
@@ -126,25 +102,7 @@ wrong|website/docs/user-guide/configuration.md|VERCEL_OIDC_TOKEN
 wrong|website/docs/user-guide/configuration.md|VERCEL_PROJECT_ID
 wrong|website/docs/user-guide/configuration.md|VERCEL_TEAM_ID
 wrong|website/docs/user-guide/configuration.md|VERCEL_TOKEN
-wrong|website/docs/user-guide/features/browser.md|BROWSER_INACTIVITY_TIMEOUT
-wrong|website/docs/user-guide/features/computer-use.md|HERMES_COMPUTER_USE_BACKEND
-wrong|website/docs/user-guide/features/computer-use.md|HERMES_CUA_DRIVER_VERSION
-wrong|website/docs/user-guide/features/delegation.md|DELEGATION_MAX_CONCURRENT_CHILDREN
-wrong|website/docs/user-guide/features/extending-the-dashboard.md|ICON_MAP
-wrong|website/docs/user-guide/features/fallback-providers.md|LM_API_KEY
-wrong|website/docs/user-guide/features/fallback-providers.md|LM_BASE_URL
 wrong|website/docs/user-guide/features/hooks.md|VALID_HOOKS
-wrong|website/docs/user-guide/features/image-generation.md|IMAGE_TOOLS_DEBUG
-wrong|website/docs/user-guide/features/kanban-worker-lanes.md|DEFAULT_CLAIM_TTL_SECONDS
-wrong|website/docs/user-guide/features/kanban-worker-lanes.md|KANBAN_GUIDANCE
-wrong|website/docs/user-guide/features/plugins.md|HERMES_LOCAL_STT_COMMAND
-wrong|website/docs/user-guide/features/spotify.md|HERMES_SPOTIFY_CLIENT_ID
-wrong|website/docs/user-guide/features/spotify.md|HERMES_SPOTIFY_REDIRECT_URI
-wrong|website/docs/user-guide/features/tools.md|TERMINAL_SSH_KEY
-wrong|website/docs/user-guide/features/tools.md|VERCEL_OIDC_TOKEN
-wrong|website/docs/user-guide/features/tools.md|VERCEL_PROJECT_ID
-wrong|website/docs/user-guide/features/tools.md|VERCEL_TEAM_ID
-wrong|website/docs/user-guide/features/tools.md|VERCEL_TOKEN
 wrong|website/docs/user-guide/features/tts.md|HERMES_LOCAL_STT_COMMAND
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_ALLOWED_USERS
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_ALLOW_ALL_USERS
@@ -153,9 +111,6 @@ wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_SERVER_URL
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_HOST
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_PATH
 wrong|website/docs/user-guide/messaging/bluebubbles.md|BLUEBUBBLES_WEBHOOK_PORT
-wrong|website/docs/user-guide/messaging/dingtalk.md|DINGTALK_FREE_RESPONSE_CHATS
-wrong|website/docs/user-guide/messaging/dingtalk.md|DINGTALK_MENTION_PATTERNS
-wrong|website/docs/user-guide/messaging/dingtalk.md|DINGTALK_REQUIRE_MENTION
 wrong|website/docs/user-guide/messaging/email.md|EMAIL_IMAP_PORT
 wrong|website/docs/user-guide/messaging/email.md|EMAIL_POLL_INTERVAL
 wrong|website/docs/user-guide/messaging/email.md|EMAIL_SMTP_PORT
@@ -181,7 +136,6 @@ wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_DELAY
 wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_CHARS
 wrong|website/docs/user-guide/messaging/feishu.md|HERMES_FEISHU_TEXT_BATCH_MAX_MESSAGES
 wrong|website/docs/user-guide/messaging/index.md|HERMES_BACKGROUND_NOTIFICATIONS
-wrong|website/docs/user-guide/messaging/index.md|WECOM_CALLBACK_ALLOWED_USERS
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_FREE_RESPONSE_CHANNELS
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REPLY_MODE
 wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_REQUIRE_MENTION
@@ -189,8 +143,6 @@ wrong|website/docs/user-guide/messaging/mattermost.md|MATTERMOST_URL
 wrong|website/docs/user-guide/messaging/msgraph-webhook.md|MSGRAPH_WEBHOOK_ACCEPTED_RESOURCES
 wrong|website/docs/user-guide/messaging/msgraph-webhook.md|MSGRAPH_WEBHOOK_ALLOWED_SOURCE_CIDRS
 wrong|website/docs/user-guide/messaging/msgraph-webhook.md|MSGRAPH_WEBHOOK_PORT
-wrong|website/docs/user-guide/messaging/ntfy.md|NTFY_ALLOWED_USERS
-wrong|website/docs/user-guide/messaging/ntfy.md|NTFY_ALLOW_ALL_USERS
 wrong|website/docs/user-guide/messaging/qqbot.md|QQBOT_HOME_CHANNEL
 wrong|website/docs/user-guide/messaging/qqbot.md|QQBOT_HOME_CHANNEL_NAME
 wrong|website/docs/user-guide/messaging/qqbot.md|QQ_STT_API_KEY
@@ -209,9 +161,6 @@ wrong|website/docs/user-guide/messaging/teams-meetings.md|MSGRAPH_WEBHOOK_ACCEPT
 wrong|website/docs/user-guide/messaging/teams-meetings.md|MSGRAPH_WEBHOOK_PORT
 wrong|website/docs/user-guide/messaging/telegram.md|TELEGRAM_PROXY
 wrong|website/docs/user-guide/messaging/telegram.md|TELEGRAM_WEBHOOK_PORT
-wrong|website/docs/user-guide/messaging/webhooks.md|WEBHOOK_ENABLED
-wrong|website/docs/user-guide/messaging/webhooks.md|WEBHOOK_PORT
-wrong|website/docs/user-guide/messaging/webhooks.md|WEBHOOK_SECRET
 wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_AGENT_ID
 wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_ALLOWED_USERS
 wrong|website/docs/user-guide/messaging/wecom-callback.md|WECOM_CALLBACK_ALLOW_ALL_USERS
@@ -225,8 +174,6 @@ wrong|website/docs/user-guide/messaging/wecom.md|WECOM_BOT_ID
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_GROUP_POLICY
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_SECRET
 wrong|website/docs/user-guide/messaging/wecom.md|WECOM_WEBSOCKET_URL
-wrong|website/docs/user-guide/messaging/weixin.md|WEIXIN_SPLIT_MULTILINE_MESSAGES
-wrong|website/docs/user-guide/messaging/whatsapp.md|WHATSAPP_DEBUG
 wrong|website/docs/user-guide/messaging/yuanbao.md|DM_POLICY
 wrong|website/docs/user-guide/messaging/yuanbao.md|GROUP_POLICY
 wrong|website/docs/user-guide/messaging/yuanbao.md|HERMES_LOG_LEVEL
@@ -243,7 +190,3 @@ wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_HOME_CHANNEL
 wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_HOME_CHANNEL_NAME
 wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_ROUTE_ENV
 wrong|website/docs/user-guide/messaging/yuanbao.md|YUANBAO_WS_URL
-wrong|website/docs/user-guide/security.md|TERMINAL_SSH_KEY
-wrong|website/docs/user-guide/security.md|UNRECOVERABLE_BLOCKLIST
-wrong|website/docs/user-guide/tui.md|HERMES_TUI
-wrong|website/docs/user-guide/tui.md|HERMES_TUI_DIR

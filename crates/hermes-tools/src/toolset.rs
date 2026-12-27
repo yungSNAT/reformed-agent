@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Toolset system (Requirement 5)
 //!
 //! Manages named groups of tools (toolsets) with:
@@ -128,6 +131,26 @@ pub const TOOLSET_ULTRA_FEATURES: &[&str] = &[
     "ultra-feature-14",
     "ultra-feature-15",
     "ultra-feature-16",
+];
+/// What most work needs: the command line's default, kept short because every
+/// request carries each tool's schema.
+pub const TOOLSET_CORE: &[&str] = &[
+    "read_file",
+    "write_file",
+    "patch",
+    "search_files",
+    "terminal",
+    "process",
+    "todo",
+    "clarify",
+    "web_search",
+    "web_extract",
+    "skills_list",
+    "skill_view",
+    "skill_manage",
+    "memory",
+    "session_search",
+    "delegate_task",
 ];
 /// Lean coding posture tools.
 pub const TOOLSET_CODING: &[&str] = &[
@@ -369,6 +392,10 @@ impl ToolsetManager {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+        ));
+        self.register(Toolset::new(
+            "core",
+            TOOLSET_CORE.iter().map(|s| s.to_string()).collect(),
         ));
         self.register(Toolset::new(
             "coding",

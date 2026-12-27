@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Real [`MessagingBackend`] implementation backed by a running [`Gateway`].
 //!
 //! It bridges the `send_message` agent tool (declared in `hermes-tools`) to

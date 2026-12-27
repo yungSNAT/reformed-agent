@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::SpotifyHttpMethod::{Delete, Get, Post, Put};
 use super::SpotifyTool::{Albums, Devices, Library, Playback, Playlists, Queue, Search};
 use super::*;

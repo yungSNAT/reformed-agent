@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Byte-cap routing and response-size masking for LLM API error messages.
 //!
 //! Aligns with upstream `NousResearch/hermes-agent` `#171802` and `#171261`.

@@ -15,7 +15,7 @@ slack = []
 whatsapp = []
 whatsapp-cloud = []
 signal = []
-matrix = ["dep:matrix-sdk-crypto", "dep:ruma"]
+matrix = ["dep:matrix-sdk-crypto", "dep:ruma", "nix/signal"]
 irc = []
 mattermost = []
 dingtalk = []
@@ -72,6 +72,7 @@ rusqlite = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
+winsafe = { version = "0.0.19", features = ["kernel"] }
 process-wrap = { version = "10.0.2", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "creation-flags"] }
 
 [target.'cfg(unix)'.dependencies]

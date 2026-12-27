@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // Unit tests for the Kanban specify module. Coverage targets: argument
 // parsing, config validation, specifier client construction, reply size
 // limits, worker error mapping and the empty-board path.
@@ -131,6 +134,31 @@ async fn specify_kanban_rejects_insecure_endpoint() {
     match specify_kanban(&["task-1"], &config).await {
         Err(AgentError::Config(message)) => assert!(message.contains("HTTPS endpoint")),
         other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn specify_kanban_checks_its_own_endpoint_against_the_cloud_rule() {
+    let too_long = "a".repeat(5000);
+    for (endpoint, expected) in [
+        ("https://api.example.com/v1", "api.example.com"),
+        // An endpoint on this computer gets past the rule, to the check of its key.
+        ("http://127.0.0.1:9/v1", "Invalid Kanban specifier API key."),
+    ] {
+        let rule = serde_json::json!({ "cloud_escalation": "never" });
+        let mut config = GatewayConfig {
+            safety: serde_json::from_value(rule).unwrap(),
+            ..GatewayConfig::default()
+        };
+        config
+            .auxiliary
+            .insert(TASK.to_string(), settings(endpoint, &too_long));
+        match specify_kanban(&["task-1"], &config).await {
+            Err(AgentError::Config(message)) => {
+                assert!(message.contains(expected), "{endpoint}: {message}");
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
     }
 }
 

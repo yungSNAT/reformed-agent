@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Identifier hashing, environment parsing, and JSON formatting for write receipts.
 
 use std::sync::Arc;

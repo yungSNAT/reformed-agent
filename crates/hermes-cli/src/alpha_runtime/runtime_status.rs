@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 pub fn set_contextlattice_policy_mode(mode: &str) -> Result<ContextLatticePolicy, AgentError> {
     let mut policy = load_contextlattice_policy()?;
     match mode.trim().to_ascii_lowercase().as_str() {
@@ -278,15 +281,16 @@ pub async fn contextlattice_status() -> ContextLatticeStatus {
         Ok((url, lo)) if url.query().is_none() && url.fragment().is_none() && !u.contains('@') => {
             let none = reqwest::redirect::Policy::none();
             let c = crate::http_client::build_http_client(none, lo, (2, 2));
-            (probe_contextlattice_health(&u, url, c).await, u.as_str())
+            let shown = hermes_core::redact_base_url(&u);
+            (probe_contextlattice_health(&shown, url, c).await, shown)
         }
         Ok(_) => (
             "contextlattice: unreachable (invalid endpoint URL)".to_owned(),
-            "<invalid-url>",
+            "<invalid-url>".to_owned(),
         ),
         Err(reason) => (
             format!("contextlattice: unreachable ({reason})"),
-            "<invalid-url>",
+            "<invalid-url>".to_owned(),
         ),
     };
     let preflight_line =

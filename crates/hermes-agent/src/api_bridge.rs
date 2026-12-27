@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! OpenAI Responses API (Codex) protocol implementation.
 //!
 //! The Responses API (`POST /v1/responses`) is used by OpenAI Codex and similar
@@ -15,8 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_core::{
-    AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse, Message, MessageRole,
-    StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
+    secret_values::mask_with, AgentError, FunctionCall, FunctionCallDelta, LlmProvider,
+    LlmResponse, Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta,
+    ToolSchema, UsageStats,
 };
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
@@ -424,14 +428,21 @@ impl CodexProvider {
             .unwrap_or("unknown")
             .to_string();
 
+        let incomplete_reason = json
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .unwrap_or("max_output_tokens");
         let stop_reason = json
             .get("status")
             .and_then(|s| s.as_str())
             .map(|s| match s {
-                "completed" => "stop".to_string(),
-                "incomplete" => "length".to_string(),
-                other => other.to_string(),
-            });
+                "completed" => "stop",
+                "incomplete" if incomplete_reason == "max_output_tokens" => "length",
+                // Such as `content_filter`, which asking for the rest would not lift.
+                "incomplete" => incomplete_reason,
+                other => other,
+            })
+            .map(str::to_string);
 
         let message = Message {
             role: MessageRole::Assistant,
@@ -484,9 +495,10 @@ impl CodexProvider {
     async fn collect_streaming_response(
         &self,
         resp: reqwest::Response,
+        api_key: &str,
         effective_model: &str,
     ) -> Result<LlmResponse, AgentError> {
-        let mut events = SseEvents::open(resp).await?;
+        let mut events = SseEvents::open(resp, api_key).await?;
         let mut content_text = String::new();
         let mut completed_response: Option<Value> = None;
 
@@ -506,7 +518,10 @@ impl CodexProvider {
                     completed_response = json.get("response").cloned();
                 }
                 "response.failed" => {
-                    return Err(AgentError::LlmApi(format!("response failed: {json}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "response failed: {}",
+                        mask_with(&json.to_string(), api_key)
+                    )));
                 }
                 _ => {}
             }
@@ -607,6 +622,7 @@ impl LlmProvider for CodexProvider {
                 crate::sse_buffer::MAX_ERROR_BODY_BYTES,
             )
             .await;
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
@@ -614,14 +630,11 @@ impl LlmProvider for CodexProvider {
 
         if self.uses_chatgpt_codex_backend() {
             return self
-                .collect_streaming_response(resp, effective_model.as_str())
+                .collect_streaming_response(resp, &api_key, effective_model.as_str())
                 .await;
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = crate::sse_buffer::read_json_reply(resp).await?;
 
         Self::parse_response(&resp_json)
     }
@@ -676,7 +689,7 @@ impl LlmProvider for CodexProvider {
             provider.update_rate_limit(resp.headers());
             mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
-            let mut events = match SseEvents::open(resp).await {
+            let mut events = match SseEvents::open(resp, &api_key).await {
                 Ok(events) => events,
                 Err(e) => {
                     yield Err(e);
@@ -738,6 +751,13 @@ impl LlmProvider for CodexProvider {
                             finish_reason: Some("stop".to_string()),
                             usage,
                         });
+                        return;
+                    }
+                    "response.failed" => {
+                        yield Err(AgentError::LlmApi(format!(
+                            "response failed: {}",
+                            mask_with(&json.to_string(), &api_key)
+                        )));
                         return;
                     }
                     _ => {}
@@ -1069,6 +1089,27 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_response_is_cut_only_at_the_output_limit() {
+        for (details, finish_reason) in [
+            (Value::Null, "length"),
+            (serde_json::json!({"reason": "max_output_tokens"}), "length"),
+            (
+                serde_json::json!({"reason": "content_filter"}),
+                "content_filter",
+            ),
+            (serde_json::json!({"reason": "other"}), "other"),
+        ] {
+            let resp = CodexProvider::parse_response(&serde_json::json!({
+                "output": [],
+                "status": "incomplete",
+                "incomplete_details": details
+            }))
+            .unwrap();
+            assert_eq!(resp.finish_reason.as_deref(), Some(finish_reason));
+        }
+    }
+
+    #[test]
     fn responses_usage_counts_cached_prompt_tokens() {
         let json = serde_json::json!({
             "output": [],
@@ -1190,10 +1231,24 @@ mod tests {
         let sse_url = serve_once(sse_raw).await;
         let resp = reqwest::get(&sse_url).await.unwrap();
         let streamed = provider
-            .collect_streaming_response(resp, "gpt-5")
+            .collect_streaming_response(resp, "test-key", "gpt-5")
             .await
             .unwrap();
         assert!(streamed.message.content.is_none());
+
+        let failed_url = serve_once(
+            b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nevent: response.failed\ndata: {\"error\":\"Bad key made-up-plover-5150\"}\n\n",
+        )
+        .await;
+        let resp = reqwest::get(&failed_url).await.unwrap();
+        let err = provider
+            .collect_streaming_response(resp, "made-up-plover-5150", "gpt-5")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"LLM API error: response failed: {"error":"Bad key ***"}"#
+        );
     }
 }
 

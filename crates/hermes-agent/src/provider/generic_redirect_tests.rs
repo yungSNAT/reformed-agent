@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::redirect_guard::CROSS_ORIGIN_REDIRECT_ERR_PREFIX;
 use super::redirect_test_helpers::{
     assert_chain_refused, assert_cross_port_completion_and_stream, assert_guard_err,
@@ -130,6 +133,7 @@ async fn generic_restrictive_policies_hold_across_timeout_builder_orders() {
         HttpTransportPolicy::NoRedirect,
         HttpTransportPolicy::NoRedirectNoProxy,
         HttpTransportPolicy::LocalOnly,
+        HttpTransportPolicy::Loopback,
     ] {
         let a = GenericProvider::new(same.uri(), KEY, "gpt-4o")
             .with_transport_policy(policy)
@@ -163,6 +167,7 @@ async fn generic_precedence_local_only_above_direct_endpoint_above_default() {
             HttpTransportPolicy::LocalOnly,
             HttpTransportPolicy::LocalOnly,
         ),
+        (HttpTransportPolicy::Loopback, HttpTransportPolicy::Loopback),
     ] {
         let dir_first = GenericProvider::new(same.uri(), KEY, "gpt-4o")
             .with_direct_endpoint()

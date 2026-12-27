@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Splits a server-sent-events byte stream into event blocks.
 
-use hermes_core::AgentError;
+use hermes_core::{secret_values::mask_with, AgentError};
 use std::time::Duration;
 
 /// Default maximum size in bytes for a single buffered SSE event block.
@@ -75,6 +78,33 @@ pub(crate) async fn read_bounded_error_body(
         .await
 }
 
+/// Formats a body-read failure after an HTTP 200 status has arrived. Timeouts
+/// keep `NO_REPLY_IN_TIME` so user fallbacks can run, whilst truncated or
+/// corrupt bodies are not labelled as retryable lost connections.
+pub(crate) fn format_response_body_read_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        crate::provider::format_reqwest_error(err)
+    } else {
+        tracing::debug!(%err, "provider reply body ended before completion");
+        "the body ended early".to_string()
+    }
+}
+
+/// Reads a whole JSON reply after an HTTP 200 status has arrived.
+pub(crate) async fn read_json_reply(
+    response: reqwest::Response,
+) -> Result<serde_json::Value, AgentError> {
+    let body = response.bytes().await.map_err(|err| {
+        let reason = format_response_body_read_error(&err);
+        AgentError::LlmApi(format!("Failed to read response: {reason}"))
+    })?;
+    serde_json::from_slice(&body).map_err(|err| {
+        // Its line and column could be taken for an HTTP status.
+        tracing::debug!(%err, "provider reply is not JSON");
+        AgentError::LlmApi("Failed to parse response: the body is not JSON".into())
+    })
+}
+
 /// The event blocks of a streaming response, read chunk by chunk.
 pub(crate) struct SseEvents {
     response: reqwest::Response,
@@ -83,20 +113,31 @@ pub(crate) struct SseEvents {
 
 impl SseEvents {
     /// Starts reading the response's events, or returns its error status
-    /// with a bounded snippet of the body text.
-    pub(crate) async fn open(response: reqwest::Response) -> Result<Self, AgentError> {
-        Self::open_with_limits(response, DEFAULT_MAX_EVENT_BYTES, MAX_ERROR_BODY_BYTES).await
+    /// with a bounded snippet of the body text, in which `api_key` is masked.
+    pub(crate) async fn open(
+        response: reqwest::Response,
+        api_key: &str,
+    ) -> Result<Self, AgentError> {
+        Self::open_with_limits(
+            response,
+            api_key,
+            DEFAULT_MAX_EVENT_BYTES,
+            MAX_ERROR_BODY_BYTES,
+        )
+        .await
     }
 
     /// Starts reading events with explicit per-event and error-body byte caps.
     pub(crate) async fn open_with_limits(
         response: reqwest::Response,
+        api_key: &str,
         max_event_bytes: usize,
         max_error_body_bytes: usize,
     ) -> Result<Self, AgentError> {
         let status = response.status();
         if !status.is_success() {
             let body_text = read_bounded_error_body(response, max_error_body_bytes).await;
+            let body_text = mask_with(&body_text, api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));

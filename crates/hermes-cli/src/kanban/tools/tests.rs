@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -236,7 +239,7 @@ fn offered_kanban_tools(
     binding: Option<KanbanWorkerBinding>,
 ) -> Vec<String> {
     let registry = Arc::new(ToolRegistry::new());
-    // A built-in from the default `hermes-cli` toolset, so the default plan
+    // A built-in from the default `core` toolset, so the default plan
     // resolves to named tools rather than falling back to every tool.
     registry.register(
         "terminal",
@@ -1430,6 +1433,12 @@ fn a_worker_terminal_may_change_only_the_workers_own_task() {
     let operator = caller(&fx, None, None);
     let error = check_cli_lifecycle_with(board, other, "done", true, false, &operator).unwrap_err();
     assert!(error.contains("re-run with --force"), "{error}");
+    let error =
+        check_cli_lifecycle_with(board, other, "dispatch", false, false, &operator).unwrap_err();
+    assert!(
+        error.contains("or put --force straight after the task"),
+        "{error}"
+    );
     assert!(check_cli_lifecycle_with(board, other, "done", true, true, &operator).is_ok());
 }
 

@@ -1,11 +1,18 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! One test per control at least: each asserts the exact status and headers, so a mutant that
 //! loosens a check fails here. Requests go over a real socket, so `Host`, `Origin` and lengths are
 //! exactly what a browser or an attacker could send.
 
 mod host_and_origin;
+mod jobs;
+mod jobs_over_http;
+mod jobs_text;
 mod limits;
 mod pages_and_secrets;
 mod sessions_and_tickets;
+mod settings;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -134,9 +141,9 @@ impl Reply {
         );
     }
 
-    /// [`Reply::assert_hardened`] with the strict policy (every page but the launch page).
+    /// [`Reply::assert_hardened`] with the strict policy (every response but those for `/launch`).
     fn assert_strict(&self) {
-        self.assert_strict_with("no-referrer");
+        self.assert_strict_with("same-origin");
     }
 
     fn assert_strict_with(&self, referrer: &str) {

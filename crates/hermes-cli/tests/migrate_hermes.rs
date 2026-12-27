@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `hermes migrate` end to end on a fixture Hermes home with fake secrets.
 
 use assert_cmd::Command;

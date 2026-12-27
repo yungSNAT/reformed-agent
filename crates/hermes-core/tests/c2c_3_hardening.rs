@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hardening regression tests for C2C-3 decision ledger (RFC 8785 bounds, JSON nesting,
 //! descriptor-anchored symlink rejection, intermediate directory replacement, and input bounds).
 

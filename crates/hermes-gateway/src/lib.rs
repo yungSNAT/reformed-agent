@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! # hermes-gateway
 //!
 //! Message gateway and platform adapters for the Hermes Agent system.
@@ -34,6 +37,7 @@ pub mod session;
 pub mod session_control;
 pub mod sticker_cache;
 pub mod stream;
+mod telegram_markdown;
 pub mod tool_backends;
 pub mod voice;
 pub mod voice_mixer;
@@ -44,6 +48,17 @@ pub mod voice_mixer;
     reason = "adapter suites that use it sit behind platform features"
 )]
 mod conformance;
+#[cfg(test)]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "mattermost",
+    feature = "qqbot",
+    feature = "signal",
+    feature = "wecom",
+    feature = "wecom-callback",
+))]
+#[path = "tests/link_fallback.rs"]
+mod link_fallback_tests;
 #[cfg(test)]
 #[path = "tests/support.rs"]
 mod test_support;

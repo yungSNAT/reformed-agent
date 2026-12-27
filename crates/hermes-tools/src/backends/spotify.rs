@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native Spotify Web API backend.
 
 use async_trait::async_trait;
@@ -12,7 +15,7 @@ use hermes_core::ToolError;
 
 const DEFAULT_SPOTIFY_API_BASE_URL: &str = "https://api.spotify.com/v1";
 const SPOTIFY_AUTH_ERROR: &str =
-    "Spotify authentication failed or expired. Run `hermes auth spotify` again.";
+    "Spotify authentication failed or expired. Replace HERMES_SPOTIFY_ACCESS_TOKEN if set, or unset it so SPOTIFY_ACCESS_TOKEN takes effect.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpotifyRuntimeCredentials {
@@ -206,7 +209,7 @@ fn friendly_spotify_error_message(
             "Spotify rejected this playback request. Playback control usually requires a Spotify Premium account and an active Spotify Connect device.".to_string()
         }
         403 if normalized_detail.contains("scope") || normalized_detail.contains("permission") => {
-            "Spotify rejected the request because the current auth scope is insufficient. Re-run `hermes auth spotify` to refresh permissions.".to_string()
+            "Spotify rejected the request because the current auth scope is insufficient. Replace HERMES_SPOTIFY_ACCESS_TOKEN if set, or unset it so SPOTIFY_ACCESS_TOKEN takes effect.".to_string()
         }
         403 => {
             "Spotify rejected the request. The account may not have permission for this action."
@@ -263,7 +266,7 @@ fn auth_store_candidates() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     candidates.push(hermes_config::paths::auth_json_path());
-    if let Some(home) = user_home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         candidates.push(home.join(".reformed-agent").join("auth.json"));
         candidates.push(home.join(".hermes").join("auth.json"));
     }
@@ -281,15 +284,6 @@ fn auth_store_candidates() -> Vec<PathBuf> {
             }
         })
         .collect()
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 fn read_spotify_credentials_from_auth_store(path: &PathBuf) -> Option<SpotifyRuntimeCredentials> {
@@ -375,6 +369,23 @@ mod tests {
     }
 
     #[test]
+    fn auth_stores_follow_userprofile_when_home_is_empty() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let store = sandbox.path().join(".hermes").join("auth.json");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(&store, "{}").unwrap();
+        let candidates = crate::test_env::with_env(
+            &[
+                ("HOME", Some(std::path::Path::new(""))),
+                ("USERPROFILE", Some(sandbox.path())),
+                ("HERMES_AUTH_FILE", None),
+            ],
+            auth_store_candidates,
+        );
+        assert!(candidates.contains(&store), "{candidates:?}");
+    }
+
+    #[test]
     fn resolves_credentials_from_env() {
         let _guard = EnvGuard::new();
         std::env::set_var("HERMES_SPOTIFY_ACCESS_TOKEN", "env-token");
@@ -422,7 +433,8 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Run `hermes auth spotify` again"));
+        assert!(err.contains("HERMES_SPOTIFY_ACCESS_TOKEN"));
+        assert!(err.contains("SPOTIFY_ACCESS_TOKEN"));
     }
 
     #[tokio::test]

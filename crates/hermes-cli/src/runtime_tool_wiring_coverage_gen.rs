@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 use std::process::{Command, Stdio};
@@ -142,7 +145,7 @@ async fn stdio_clarify_default_falls_back_to_first_choice_or_reports_missing_inp
 }
 
 #[cfg(target_os = "linux")]
-fn private_clarify_pty() -> (std::fs::File, std::fs::File) {
+pub(crate) fn private_clarify_pty() -> (std::fs::File, std::fs::File) {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let (mut master, mut slave) = (-1, -1);

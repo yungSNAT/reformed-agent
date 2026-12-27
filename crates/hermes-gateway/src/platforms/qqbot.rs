@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! QQ Bot (official QQ v2 API) adapter.
 
 use std::sync::Arc;
@@ -14,6 +17,7 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{image_fallback_text, ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+use crate::platforms::unconfirmed::{describe_lost_reply, may_have_arrived};
 
 const QQ_TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
 const QQ_API_BASE: &str = "https://api.sgroup.qq.com";
@@ -267,7 +271,7 @@ impl QqBotAdapter {
             .send()
             .await
             .map_err(|e| {
-                GatewayError::SendFailed(format!("QQBot image send request failed: {e}"))
+                GatewayError::SendFailed(describe_lost_reply("QQBot image send request failed", e))
             })?;
         if !resp.status().is_success() {
             let text = resp.text().await.unwrap_or_default();
@@ -358,6 +362,7 @@ impl PlatformAdapter for QqBotAdapter {
 
         match send_result {
             Ok(()) => Ok(()),
+            Err(err) if may_have_arrived(&err) => Err(err),
             Err(err) => {
                 warn!(
                     image_url = %image_url,

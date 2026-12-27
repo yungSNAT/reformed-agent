@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Compatibility re-export for CLI tool-preview presentation helpers.
 
 pub use hermes_cli_ui::tool_preview::{

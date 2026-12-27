@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -102,7 +105,8 @@ fn test_persist_session_snapshot_respects_app_state_root() {
 #[test]
 fn app_tracks_actual_usage_from_agent_results_and_resets() {
     let _guard = env_test_lock();
-    let mut app = build_minimal_test_app();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
     let first = hermes_core::UsageStats {
         prompt_tokens: 10,
         completion_tokens: 5,
@@ -125,6 +129,7 @@ fn app_tracks_actual_usage_from_agent_results_and_resets() {
         tool_errors: Vec::new(),
         usage: Some(first.clone()),
         interrupted: false,
+        reply_cut_off: false,
         session_cost_usd: Some(0.002),
         session_started_hooks_fired: false,
         compressed_transcripts: Vec::new(),
@@ -138,6 +143,7 @@ fn app_tracks_actual_usage_from_agent_results_and_resets() {
         tool_errors: Vec::new(),
         usage: Some(second.clone()),
         interrupted: false,
+        reply_cut_off: false,
         session_cost_usd: None,
         session_started_hooks_fired: false,
         compressed_transcripts: Vec::new(),
@@ -196,8 +202,14 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
             .collect()
     }
 
+    fn system_prompts(messages: &[hermes_core::Message]) -> usize {
+        let built = hermes_agent::context::is_built_system_prompt;
+        messages.iter().filter(|msg| built(msg)).count()
+    }
+
     struct ReplyProvider {
         requests: StdMutex<Vec<Vec<(MessageRole, String)>>>,
+        system_prompts: StdMutex<Vec<usize>>,
     }
 
     #[async_trait::async_trait]
@@ -225,6 +237,8 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
         ) -> futures::stream::BoxStream<'static, Result<hermes_core::StreamChunk, AgentError>>
         {
             use futures::StreamExt;
+            let prompts = system_prompts(messages);
+            self.system_prompts.lock().unwrap().push(prompts);
             let mut requests = self.requests.lock().unwrap();
             requests.push(conversation(messages));
             let reply = match requests.len() {
@@ -255,6 +269,7 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
 
     let provider = Arc::new(ReplyProvider {
         requests: StdMutex::new(Vec::new()),
+        system_prompts: StdMutex::new(Vec::new()),
     });
     let mut app = build_minimal_test_app_with_state_root(hermes_home_dir());
     Arc::make_mut(&mut app.config).streaming.enabled = true;
@@ -295,10 +310,12 @@ async fn retry_regenerates_the_last_turn_and_persists_the_replacement() {
             with_question.to_vec()
         ]
     );
+    assert_eq!(*provider.system_prompts.lock().unwrap(), [1, 1, 1]);
     let persisted = load_session();
     let regenerated = expected_turns(REPLACEMENT);
     for messages in [&app.messages, &persisted] {
         assert_eq!(conversation(messages), regenerated);
+        assert_eq!(system_prompts(messages), 1);
     }
     let mut text_and_completion = Vec::new();
     while let Ok(event) = events.try_recv() {
@@ -621,10 +638,47 @@ fn oneshot_saves_never_evict_interactive_snapshots_under_count_or_size_limits() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_save_that_cannot_free_enough_disk_space_deletes_no_other_conversation() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (a, old, b) = snapshots_around_a_oneshot(tmp.path());
+
+    // No disk has this much free, so deleting every snapshot could not help.
+    set_snapshot_limits(0, 0, u64::MAX);
+    let error = write_test_snapshot(tmp.path(), "interactive-c")
+        .expect_err("the save reports the shortage")
+        .to_string();
+    assert!(error.contains("blocked by disk guardrail"), "{error}");
+    assert!(a.exists() && old.exists() && b.exists());
+    assert!(a.with_file_name("interactive-c.json").exists());
+}
+
+#[test]
+fn a_new_save_replaces_the_snapshot_file_instead_of_emptying_it() {
+    let _guard = env_test_lock();
+    let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
+    set_snapshot_limits(0, 0, 0);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = write_test_snapshot(tmp.path(), "interactive-a").expect("write snapshot");
+    std::fs::write(&path, "first save").expect("mark the first save");
+    // Writing in place would change this second name for the same file too.
+    let first = tmp.path().join("first");
+    std::fs::hard_link(&path, &first).expect("link the first save");
+
+    write_test_snapshot(tmp.path(), "interactive-a").expect("write snapshot");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "first save");
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("snapshot payload"));
+}
+
 // The free-space check reads statvfs, so it has no effect off Unix.
 #[cfg(unix)]
 #[test]
-fn oneshot_saves_never_evict_interactive_snapshots_when_disk_is_low() {
+fn oneshot_saves_remove_only_themselves_when_disk_stays_low() {
     let _guard = env_test_lock();
     let _env = EnvSnapshot::capture(&SNAPSHOT_LIMIT_KEYS);
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -633,8 +687,8 @@ fn oneshot_saves_never_evict_interactive_snapshots_when_disk_is_low() {
     set_snapshot_limits(0, 0, u64::MAX);
     let new = write_test_snapshot(tmp.path(), &oneshot_id(2))
         .expect("a one-shot save does not fail on low disk");
-    assert!(!new.exists() && !old.exists(), "one-shots pruned");
-    assert!(a.exists() && b.exists(), "interactive snapshots kept");
+    assert!(!new.exists(), "the new one-shot is not kept");
+    assert!(a.exists() && old.exists() && b.exists());
 }
 
 #[test]
@@ -689,6 +743,20 @@ fn named_snapshots_cannot_take_a_oneshot_id_but_other_oneshot_names_stay_ordinar
     let new = write_test_snapshot(tmp.path(), &oneshot_id(2)).expect("write snapshot");
     assert!(notes.exists(), "the named session is kept");
     assert!(!new.exists(), "the one-shot is not kept");
+}
+
+#[test]
+fn a_session_name_with_a_folder_in_it_is_refused() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+    for name in ["notes/july", "../notes"] {
+        let err = app
+            .persist_session_snapshot(Some(name))
+            .expect_err("a folder in the name")
+            .to_string();
+        assert!(err.contains("must be a plain file name"), "{err}");
+    }
+    assert!(!tmp.path().join("notes.json").exists());
 }
 
 #[test]
@@ -950,6 +1018,27 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_bare_model() {
 }
 
 #[test]
+fn cli_provider_flag_keeps_minimax_and_minimax_china_apart() {
+    for (flag, expected) in [
+        ("minimax-cn", "minimax-cn:MiniMax-M3"),
+        ("minimax_cn", "minimax-cn:MiniMax-M3"),
+        ("MiniMax-China", "minimax-cn:MiniMax-M3"),
+        ("minimax", "minimax:MiniMax-M3"),
+        ("mini-max", "minimax:MiniMax-M3"),
+    ] {
+        let mut cfg = GatewayConfig {
+            model: Some("openai:MiniMax-M3".to_string()),
+            ..Default::default()
+        };
+        let cli = <Cli as clap::Parser>::try_parse_from(["reformed", "--provider", flag])
+            .expect("parse cli");
+
+        apply_cli_runtime_overrides(&mut cfg, &cli);
+        assert_eq!(cfg.model.as_deref(), Some(expected), "{flag}");
+    }
+}
+
+#[test]
 fn explore_first_defaults_do_not_shadow_configured_delegation_depth() {
     let _guard = env_test_lock();
     let keys = [
@@ -1038,7 +1127,10 @@ fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset(
     );
     assert_eq!(guard(Some("off"), Some("off")), (some("off"), some("off")));
     assert_eq!(guard(Some(" "), Some(" ")), (some(" "), some(" ")));
-    assert_eq!(guard(Some(" "), Some("strict")), (some(" "), some("strict")));
+    assert_eq!(
+        guard(Some(" "), Some("strict")),
+        (some(" "), some("strict"))
+    );
 
     // The CLI leaves unset/empty tool-policy variables untouched so the safe-by-default
     // `relaxed` preset in `enforce` mode applies, while preserving every operator override.
@@ -1060,7 +1152,10 @@ fn explore_first_defaults_do_not_shadow_an_operator_guard_mode_or_policy_preset(
         (some("dev"), some("audit"))
     );
     assert_eq!(policy(Some(" "), Some(" ")), (some(" "), some(" ")));
-    assert_eq!(policy(Some("strict"), Some(" ")), (some("strict"), some(" ")));
+    assert_eq!(
+        policy(Some("strict"), Some(" ")),
+        (some("strict"), some(" "))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1190,6 +1285,49 @@ fn runtime_cron_scheduler_bridge_excludes_recursive_cronjob_tool() {
     assert!(!names.contains(&"send_message".to_string()));
     assert!(!names.contains(&"clarify".to_string()));
     assert!(names.contains(&"terminal".to_string()));
+}
+
+#[test]
+fn cron_bridge_checks_only_planned_tools_and_holds_the_registry_weakly() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tools = ToolRegistry::new();
+    register_test_tool(&tools, "terminal");
+    register_test_tool(&tools, "cronjob");
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&checks);
+    let handler: Arc<dyn hermes_core::ToolHandler> = Arc::new(TestToolHandler {
+        name: "computer_use",
+    });
+    tools.register(
+        "computer_use",
+        "computer_use",
+        handler.schema(),
+        handler,
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+        vec![],
+        true,
+        "test tool",
+        "T",
+        None,
+    );
+    let mut config = GatewayConfig::default();
+    config.platform_toolsets.insert(
+        "cron".to_string(),
+        vec!["terminal".to_string(), "cronjob".to_string()],
+    );
+
+    let bridged =
+        bridge_tool_registry_for_cron(&config, &tools, hermes_tools::ToolOverrides::new());
+    assert_eq!(bridged.names(), ["terminal"]);
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    drop(tools);
+    let terminal = bridged.get("terminal").expect("terminal is bridged");
+    assert!((terminal.handler)(json!({})).is_err());
 }
 
 struct CronReviewMockResponder {
@@ -1865,6 +2003,32 @@ fn test_compose_quorum_messages_coalesces_systems_before_user_messages() {
 }
 
 #[test]
+fn quorum_messages_leave_out_the_last_runs_system_prompt() {
+    let prompt = hermes_agent::SystemPromptBuilder::new()
+        .with_personality(None)
+        .with_timestamp(Some("fixture"), None)
+        .build()
+        .to_string();
+    let messages = App::compose_quorum_messages(
+        Vec::new(),
+        vec![
+            hermes_core::Message::system(prompt),
+            hermes_core::Message::system("[SYSTEM] Terminal command contract: stale hint"),
+            hermes_core::Message::system("[SESSION_OBJECTIVE] map the river"),
+            hermes_core::Message::user("mission prompt"),
+        ],
+        None,
+    );
+    assert_eq!(
+        messages,
+        [
+            hermes_core::Message::system("[SESSION_OBJECTIVE] map the river"),
+            hermes_core::Message::user("mission prompt"),
+        ]
+    );
+}
+
+#[test]
 fn test_build_inference_messages_respects_reformulation_toggle_off() {
     let _lock = env_test_lock();
     std::env::set_var("HERMES_RUNTIME_PROMPT_REFORMULATION", "off");
@@ -2274,6 +2438,123 @@ async fn objective_continuation_accounts_for_mode_and_the_completed_turn() {
             reason
         );
     }
+
+    // Even when stale prompt stripping makes result.messages.len() <= baseline_len,
+    // prior-turn tool activity before the latest user/enforcer message must not suppress enforcement.
+    set_objective_contract_behavior_mode("mission").unwrap();
+    let stripped = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::assistant("Done with turn 1."),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&stripped, 8)
+        .await
+        .is_some());
+
+    let after_enforcer = AgentResult {
+        messages: vec![
+            Message::tool_result("t1", "ran tool"),
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&after_enforcer, 8)
+        .await
+        .is_some());
+
+    let user_after_enforcer = AgentResult {
+        messages: vec![
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::tool_result("t1", "ran tool"),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&user_after_enforcer, 8)
+        .await
+        .is_some());
+
+    let enforcer_after_user = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::system(App::objective_continuation_system_prompt("status-only")),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&enforcer_after_user, 8)
+        .await
+        .is_some());
+
+    let assistant_only = AgentResult {
+        messages: vec![Message::assistant(
+            "I will proceed with the next steps shortly.",
+        )],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&assistant_only, 1)
+        .await
+        .is_some());
+}
+
+#[tokio::test]
+async fn objective_continuation_anchors_on_host_turn_across_synthetic_finalizer_retries() {
+    use hermes_core::{AgentResult, Message};
+
+    const TEST: &str = "app::tests::objective_continuation_anchors_on_host_turn_across_synthetic_finalizer_retries";
+    if !crate::isolated_test_profile::enter(TEST) {
+        return;
+    }
+    let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+    upsert_objective_contract("Review the fixture notes", false).unwrap();
+    set_objective_contract_behavior_mode("mission").unwrap();
+    app.messages.push(Message::user("Run the check"));
+    let with_finalizer = AgentResult {
+        messages: vec![
+            Message::user("Run the check"),
+            Message::tool_result("t1", "ran check"),
+            Message::system("[SYSTEM] Output quality contract: rewrite."),
+            Message::user(
+                "Re-issue the response now with concrete unique items and zero placeholders.",
+            ),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        app.should_force_objective_continuation(&with_finalizer, 1)
+            .await,
+        None
+    );
+
+    // If compaction drops the host anchor, fallback still inspects the latest turn.
+    app.messages.push(Message::user("Compacted away"));
+    let fallback = AgentResult {
+        messages: vec![
+            Message::user("Turn 1"),
+            Message::tool_result("t1", "ran tool"),
+            Message::user("Turn 2"),
+            Message::assistant("I will proceed with the next steps shortly."),
+        ],
+        ..Default::default()
+    };
+    assert!(app
+        .should_force_objective_continuation(&fallback, 8)
+        .await
+        .is_some());
 }
 
 #[test]
@@ -2414,9 +2695,15 @@ fn test_is_transient_retryable_error_detects_timeout_and_rate_limit() {
 #[test]
 fn test_auth_error_requires_nous_login_detects_missing_login_shape() {
     let err = AgentError::AuthFailed(
-        "Hermes is not logged into Nous Portal. Run `hermes portal`.".to_string(),
+        "Hermes is not logged into Nous Portal. Run `reformed portal`.".to_string(),
     );
     assert!(App::auth_error_requires_nous_login(&err));
+    assert!(App::auth_error_requires_nous_login(
+        &AgentError::AuthFailed("Re-run `reformed portal`.".to_string()),
+    ));
+    assert!(App::auth_error_requires_nous_login(
+        &AgentError::AuthFailed("Please run `hermes portal` to reconnect.".to_string()),
+    ));
     let legacy = AgentError::AuthFailed(
         "Stored Nous auth state is invalid; re-run `hermes auth nous`.".to_string(),
     );

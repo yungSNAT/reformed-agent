@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Preview backend that Hermes Desktop attaches to by URL and token.
 //!
 //! Hermes Desktop's remote mode probes `GET /api/health` (or `/api/status`), then opens a WebSocket to
@@ -50,6 +53,7 @@ use tokio::sync::mpsc;
 
 pub mod approval;
 mod attach;
+mod bounded_read;
 pub mod chat;
 mod children;
 mod config_get;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Archive-before-stub pruning of old tool results.
 //!
 //! A long session carries every tool result it ever produced. Once the

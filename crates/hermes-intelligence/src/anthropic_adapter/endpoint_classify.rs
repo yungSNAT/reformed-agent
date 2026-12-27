@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Strict RFC 3986 / WHATWG URL host and path-segment endpoint classification.
 //!
 //! Replaces substring `.contains(...)` checks so spoofed paths, lookalike
@@ -134,8 +137,10 @@ pub fn is_minimax_anthropic_endpoint(base_url: Option<&str>) -> bool {
     let Some(ep) = base_url.and_then(parse_https_endpoint) else {
         return false;
     };
-    matches!(ep.host.as_str(), "api.minimax.io" | "api.minimaxi.com")
-        && path_starts_with_segment(&ep.path, "anthropic")
+    matches!(
+        ep.host.as_str(),
+        "api.minimax.io" | "api-us.minimax.io" | "api.minimaxi.com"
+    ) && path_starts_with_segment(&ep.path, "anthropic")
 }
 
 /// Return true for Azure-hosted Anthropic Messages endpoints.

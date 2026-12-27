@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn restore_creates_directories_skips_links_and_counts_external_files() {
     let sandbox = tempfile::tempdir().unwrap();
@@ -75,7 +78,8 @@ fn restore_reports_directory_creation_errors_without_overwriting_a_file() {
             &sandbox.path().join("backup.tar.gz"),
             &[(name, entry_type, b"")],
         );
-        let error = restore_backup_archive(archive, &hermes, &home).unwrap_err();
+        let error =
+            restore_backup_archive(archive, &hermes, std::slice::from_ref(&home)).unwrap_err();
         assert!(
             matches!(error, hermes_core::AgentError::Io(ref message) if message.starts_with("Create dir error: ")),
             "{error}"
@@ -192,7 +196,7 @@ async fn isolated_acp_actions() {
     assert!(
         matches!(error, hermes_core::AgentError::Config(ref message)
             if message.contains("node dependency command `node`")
-                && message.contains("hermes acp setup-browser --yes")),
+                && message.contains("reformed acp setup-browser --yes")),
         "{error}"
     );
 

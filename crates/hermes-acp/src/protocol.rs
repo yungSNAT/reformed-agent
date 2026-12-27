@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Complete ACP protocol types.
 //!
 //! Defines the full set of ACP JSON-RPC methods, request/response types,

@@ -1,12 +1,12 @@
 {
   "advisory_gaps": [
     {
-      "count": 152,
+      "count": 151,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage"
     },
     {
-      "count": 139,
+      "count": 135,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage"
     },
@@ -222,20 +222,19 @@
         "tests/tui_gateway/test_goal_command.py",
         "tests/tui_gateway/test_make_agent_provider.py",
         "tests/tui_gateway/test_protocol.py",
-        "tests/tui_gateway/test_review_summary_callback.py",
-        "tests/utils/test_ansi_strip.py"
+        "tests/tui_gateway/test_review_summary_callback.py"
       ],
       "entries": 164,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/python-test-suite-coverage.json",
-      "referenced_rust_tests": 49,
+      "referenced_rust_tests": 53,
       "status_counts": {
-        "covered_by_rust_test_suite_contracts": 12,
-        "deferred_not_covered": 152
+        "covered_by_rust_test_suite_contracts": 13,
+        "deferred_not_covered": 151
       },
-      "valid_entries_with_rust_tests": 12
+      "valid_entries_with_rust_tests": 13
     },
     {
       "deferred_entries": [
@@ -268,7 +267,6 @@
         "tests/hermes_cli/test_commands.py",
         "tests/hermes_cli/test_completion.py",
         "tests/hermes_cli/test_config.py",
-        "tests/hermes_cli/test_config_env_refs.py",
         "tests/hermes_cli/test_config_validation.py",
         "tests/hermes_cli/test_container_aware_cli.py",
         "tests/hermes_cli/test_cron.py",
@@ -318,14 +316,11 @@
         "tests/hermes_cli/test_model_switch_variant_tags.py",
         "tests/hermes_cli/test_models_dev_preferred_merge.py",
         "tests/hermes_cli/test_non_ascii_credential.py",
-        "tests/hermes_cli/test_nous_hermes_non_agentic.py",
         "tests/hermes_cli/test_nous_subscription.py",
         "tests/hermes_cli/test_ollama_cloud_auth.py",
         "tests/hermes_cli/test_ollama_cloud_provider.py",
-        "tests/hermes_cli/test_openai_codex_model_validation_fallback.py",
         "tests/hermes_cli/test_opencode_go_flat_namespace.py",
         "tests/hermes_cli/test_opencode_go_in_model_list.py",
-        "tests/hermes_cli/test_opencode_go_validation_fallback.py",
         "tests/hermes_cli/test_overlay_slug_resolution.py",
         "tests/hermes_cli/test_path_completion.py",
         "tests/hermes_cli/test_pin_kanban_board_env.py",
@@ -384,12 +379,12 @@
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [],
       "path": "docs/parity/hermes-cli-test-coverage.json",
-      "referenced_rust_tests": 11,
+      "referenced_rust_tests": 19,
       "status_counts": {
-        "covered_by_rust_contracts": 5,
-        "deferred_not_covered": 139
+        "covered_by_rust_contracts": 9,
+        "deferred_not_covered": 135
       },
-      "valid_entries_with_rust_tests": 5
+      "valid_entries_with_rust_tests": 9
     },
     {
       "deferred_entries": [
@@ -674,11 +669,11 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 452,
+    "coverage_manifest_deferred_entries": 447,
     "coverage_manifest_entries": 492,
-    "coverage_manifest_entries_with_valid_rust_tests": 40,
+    "coverage_manifest_entries_with_valid_rust_tests": 45,
     "coverage_manifest_not_rechecked_entries": 0,
-    "covered_behavior_rows": 50,
+    "covered_behavior_rows": 55,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -688,7 +683,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0996,
+    "tracked_behavior_coverage_ratio": 0.1096,
     "tracked_behavior_rows": 502
   }
 }

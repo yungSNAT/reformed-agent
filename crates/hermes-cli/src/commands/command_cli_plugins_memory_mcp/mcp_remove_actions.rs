@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JsonRemoveStatus {
     FileMissing,
@@ -141,7 +144,7 @@ async fn remove_mcp_server(
 ) -> Result<String, hermes_core::AgentError> {
     let srv = selected.ok_or_else(|| {
         hermes_core::AgentError::Config(
-            "Missing server name. Usage: hermes mcp remove <name>".into(),
+            "Missing server name. Usage: reformed mcp remove <name>".into(),
         )
     })?;
     let dir = config_dir.to_path_buf();

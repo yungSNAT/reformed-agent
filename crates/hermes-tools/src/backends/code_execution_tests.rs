@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use hermes_config::managed_gateway::test_lock;
 
@@ -236,6 +239,17 @@ fn resolve_language_spec_maps_supported_and_rejects_unsupported() {
         );
     }
     assert!(resolve_language_spec(Some("python3")).is_err());
+}
+
+#[test]
+fn the_real_home_follows_userprofile_when_home_is_empty() {
+    let _global_env = test_lock::lock();
+    let real = tempfile::tempdir().expect("real home");
+    let _real_home = EnvGuard::remove("HERMES_REAL_HOME");
+    let _mode = EnvGuard::set("TERMINAL_HOME_MODE", "real");
+    let _home = EnvGuard::set("HOME", "");
+    let _profile = EnvGuard::set("USERPROFILE", real.path().to_string_lossy().as_ref());
+    assert_eq!(code_subprocess_home().as_deref(), Some(real.path()));
 }
 
 #[test]

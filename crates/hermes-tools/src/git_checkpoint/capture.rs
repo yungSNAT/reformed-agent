@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bounded workspace checkpoint capture using isolated temporary indexes (`T3C-1`).
 
 use std::collections::{BTreeMap, BTreeSet};

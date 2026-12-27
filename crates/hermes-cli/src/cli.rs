@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! CLI argument parsing using clap (Requirement 9.7).
 //!
 //! Defines the command-line interface for the hermes binaries.
@@ -42,7 +45,7 @@ pub enum CliCommand {
     /// Configuration management.
     ///
     /// Examples:
-    ///   reformed config                   — show full configuration
+    ///   reformed config                   — show the configuration, with secret values as ***
     ///   reformed config get model         — get a specific config key
     ///   reformed config set model gpt-4o  — set a config key
     Config(ConfigArgs),
@@ -130,7 +133,7 @@ pub enum CliCommand {
     /// connection ends or the pipe closes.
     DesktopGateway(DesktopGatewayArgs),
 
-    /// Debug diagnostics and support report helpers.
+    /// Save a debug report on this computer, or share it on a public page.
     Debug(DebugArgs),
 
     /// Show recent logs.
@@ -310,7 +313,8 @@ pub struct ComputerUseArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct ConfigArgs {
-    /// Action: "get", "set", or omitted to show all.
+    /// Action: "get", "set", "show", or omitted to show all. Showing all prints secret values as
+    /// *** unless `HERMES_ALLOW_SECRET_STDOUT=1` is set.
     pub action: Option<String>,
     /// Configuration key (e.g. "model", "max_turns").
     pub key: Option<String>,
@@ -445,6 +449,8 @@ pub struct EliteCheckArgs {
 #[derive(Debug, Clone, Args)]
 pub struct SystemsArgs {
     /// Action: status/release/replay/mcp/acp/providers/handoff/provenance/agent-card.
+    /// `agent-card serve` also stores A2A messages in memory, but no agent works on them;
+    /// older tasks are dropped when the store is full.
     pub action: Option<String>,
     /// Optional action topic (e.g. mcp conformance, acp conformance, handoff template).
     pub topic: Option<String>,
@@ -622,19 +628,23 @@ pub struct DashboardArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct DebugArgs {
-    /// Action: share/delete.
+    /// Action: "share" (asks, then uploads to a public page that `reformed` does not delete),
+    /// "delete" or "list" (reports on this computer). Omit it to save a report and upload nothing.
     pub action: Option<String>,
-    /// Optional URL argument for delete action.
+    /// Report file on this computer to remove with "delete".
     pub url: Option<String>,
-    /// Number of log lines for debug share.
+    /// Number of log lines in the report.
     #[arg(long, default_value_t = 200)]
     pub lines: u32,
-    /// Expiry days for uploaded report.
+    /// Days to keep reports and share links on this computer. This does not delete a shared page.
     #[arg(long, default_value_t = 7)]
     pub expire: u32,
-    /// Print report locally instead of uploading.
+    /// Print the report and upload nothing.
     #[arg(long)]
     pub local: bool,
+    /// Upload with "share" without asking.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -726,9 +736,11 @@ pub struct SecretsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct CronArgs {
-    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick
+    /// Action: list/create/edit/pause/resume/run/remove/delete/history/status/tick/inbox.
+    /// `inbox` lists the results of jobs that deliver to `inbox`.
     pub action: Option<String>,
-    /// Job id (edit/delete/pause/resume/run/history/remove).
+    /// Job id (edit/delete/pause/resume/run/history/remove), or the id of the result to
+    /// print and mark read (inbox).
     pub job_id: Option<String>,
     /// Job id (legacy flag alias).
     #[arg(long)]
@@ -932,6 +944,37 @@ pub struct SkillsArgs {
     /// Re-seed bundled skills immediately for `skills opt-in`.
     #[arg(long)]
     pub sync: bool,
+    /// Install the updates that `skills update` finds.
+    #[arg(long)]
+    pub apply: bool,
+    /// With `skills update`: install the updates and replace skills you have edited.
+    #[arg(long)]
+    pub force: bool,
+}
+
+impl SkillsArgs {
+    /// The additional argument, with the `skills update` flags joined on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `--apply` or `--force` is given to another action, so that neither
+    /// is ignored without a word.
+    pub fn extra_with_update_flags(&self) -> Result<Option<String>, hermes_core::AgentError> {
+        let mut parts: Vec<&str> = [(self.apply, "--apply"), (self.force, "--force")]
+            .into_iter()
+            .filter_map(|(set, flag)| set.then_some(flag))
+            .collect();
+        if parts.is_empty() {
+            return Ok(self.extra.clone());
+        }
+        if self.action.as_deref() != Some("update") {
+            return Err(hermes_core::AgentError::Config(
+                "`--apply` and `--force` only work with `skills update`. To install over a skill you have edited, move or delete its folder first.".into(),
+            ));
+        }
+        parts.extend(self.extra.as_deref());
+        Ok(Some(parts.join(" ")))
+    }
 }
 
 #[derive(Debug, Clone, Args)]

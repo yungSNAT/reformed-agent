@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::collections::BTreeSet;
 
 use super::tests::xiaomi_chat;
@@ -17,6 +20,11 @@ fn reload_env_drops_a_saved_key_removed_from_a_readable_file() {
     // A file that cannot be read removes nothing.
     chat.save_key("xiaomi", "saved-key").unwrap();
     std::fs::write(&path, b"\xff\n").unwrap();
+    assert_eq!(chat.reload_env(), 0);
+    assert_eq!(chat.keys.value(var).as_deref(), Some("saved-key"));
+    // One over the size limit sets nothing either.
+    let padding = "x".repeat(1024 * 1024);
+    std::fs::write(&path, format!("{var}=large-file-key\n#{padding}\n")).unwrap();
     assert_eq!(chat.reload_env(), 0);
     assert_eq!(chat.keys.value(var).as_deref(), Some("saved-key"));
 }
@@ -181,8 +189,6 @@ fn entries_whose_names_differ_only_in_case_each_save_to_their_own_variable() {
             ),
         )
         .unwrap();
-        // `load_config` also loads a project `.env`; there is none in a test's folder.
-        assert!(!Path::new(".env").exists());
         let config = hermes_config::load_config(dir.path().to_str()).unwrap();
         // `load_config` keeps both entries, so the picker lists both. It also adds one for a
         // provider key this machine exports (`OPENAI_API_KEY` adds `openai`).

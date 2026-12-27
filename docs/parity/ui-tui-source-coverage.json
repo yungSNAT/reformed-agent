@@ -992,7 +992,7 @@
         "rust_primary_tui",
         "repin_v0_23_2"
       ],
-      "rationale": "Upstream tests OSC 52 clipboard query/write (raw and tmux passthrough), base64 payload decoding and readOsc52Clipboard. crates/hermes-cli/src/tui/ has no OSC 52 clipboard integration (reformed-desktop/src/terminal_pane.rs only strips OSC 52 from untrusted terminal output).",
+      "rationale": "Upstream tests OSC 52 clipboard query/write (raw and tmux passthrough), base64 payload decoding and readOsc52Clipboard. crates/hermes-cli/src/tui/ has no OSC 52 clipboard integration.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",

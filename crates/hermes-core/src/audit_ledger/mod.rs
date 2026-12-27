@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Append-only decision ledger with independently verifiable internal integrity
 //! and externally anchorable tamper evidence (C2C-3).
 //!

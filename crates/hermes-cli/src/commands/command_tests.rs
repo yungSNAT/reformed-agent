@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1450,7 +1453,10 @@ note the fixtures"));
                 None,
             );
         }
-        Arc::make_mut(&mut app.config).tools_config.disabled = vec!["terminal".into()];
+        let tools_config = &mut Arc::make_mut(&mut app.config).tools_config;
+        tools_config.enabled = vec!["document_preview".into()];
+        tools_config.disabled = vec!["terminal".into()];
+        app.refresh_agent_tool_snapshot();
         let result = handle_slash_command(&mut app, "/tools", &["list"])
             .await
             .unwrap();
@@ -1459,6 +1465,8 @@ note the fixtures"));
         assert!(list.contains("Registered tools (4)"));
         assert!(list.contains("`document_preview` [enabled]"));
         assert!(list.contains("`terminal` [disabled]"));
+        // Registered, but outside the default list and not turned on.
+        assert!(list.contains("`markdown_preview` [disabled]"));
 
         let result = handle_slash_command(&mut app, "/tools", &["trust"])
             .await

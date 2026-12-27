@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Telemetry bootstrap and in-process metrics registry.
 
 #![cfg_attr(
@@ -544,13 +547,10 @@ fn parse_sample_rate(raw: &str) -> Option<f64> {
 
 fn redact_key_preview(value: &str) -> String {
     if value.is_empty() {
-        return "<empty>".into();
+        "<empty>".into()
+    } else {
+        "<redacted>".into()
     }
-    if value.len() <= 12 {
-        return format!("{value:?}");
-    }
-    let prefix = value.chars().take(6).collect::<String>();
-    format!("{:?}", format!("{prefix}..."))
 }
 
 #[cfg(test)]

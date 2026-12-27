@@ -27,8 +27,8 @@ _Generated from source artifacts: `2026-12-23T11:25:19.319500+00:00`_
 | Metric | Value |
 | --- | ---: |
 | Tracked behavior rows | 502 |
-| Covered behavior rows | 50 |
-| Tracked behavior coverage ratio | 0.0996 |
+| Covered behavior rows | 55 |
+| Tracked behavior coverage ratio | 0.1096 |
 | Missing Rust test refs | 0 |
 | Critical gaps | 0 |
 

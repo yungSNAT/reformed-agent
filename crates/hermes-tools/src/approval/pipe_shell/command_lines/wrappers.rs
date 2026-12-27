@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::super::lexer::Word;
 use super::super::{is_assignment, CommandName};
 use super::env_split::format_env_carrier;

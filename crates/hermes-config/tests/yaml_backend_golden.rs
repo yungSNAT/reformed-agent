@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pins what the YAML backend reads and writes for config files: values,
 //! typed fields, parse errors and the bytes each config writer produces.
 //! A change of YAML crate must leave every expected file below unchanged.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 struct RuntimeEnvGuard {
     key: &'static str,
     previous: Option<std::ffi::OsString>,
@@ -65,6 +68,7 @@ const CURRENT_THREAD_CLI_CASES: &[&[&str]] = &[
     &["reformed", "cron", "list"],
     &["reformed", "cron", "status"],
     &["reformed", "cron", "history"],
+    &["reformed", "cron", "inbox"],
     &["reformed", "-z", "ignored", "policy"],
     &["reformed", "-z", "ignored", "storage"],
 ];

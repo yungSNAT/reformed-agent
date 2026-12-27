@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Honcho memory provider plugin.
 //!
 //! Implements `MemoryProviderPlugin` for Honcho's AI-native cross-session
@@ -254,17 +257,17 @@ impl HonchoConfig {
     }
 
     fn from_config_file(hermes_home: &str) -> Self {
-        Self::from_config_file_in(hermes_home, dirs::home_dir().as_deref())
+        Self::from_config_file_in(hermes_home, &crate::account_files::homes())
     }
 
-    fn from_config_file_in(hermes_home: &str, home: Option<&std::path::Path>) -> Self {
+    fn from_config_file_in(hermes_home: &str, homes: &[std::path::PathBuf]) -> Self {
         let mut config = Self::from_env();
         let host = active_host();
         config.host = host.clone();
         config.config_path = Self::config_path(hermes_home);
         config.workspace_id = host.clone();
         config.ai_peer = host.clone();
-        for config_path in honcho_config_load_paths(hermes_home, home) {
+        for config_path in honcho_config_load_paths(hermes_home, homes) {
             let Ok(content) = std::fs::read_to_string(&config_path) else {
                 continue;
             };
@@ -525,13 +528,13 @@ fn honcho_host_block<'a>(raw: &'a Value, host: &str) -> Option<&'a Value> {
 
 fn honcho_config_load_paths(
     hermes_home: &str,
-    home: Option<&std::path::Path>,
+    homes: &[std::path::PathBuf],
 ) -> Vec<std::path::PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(home) = home {
-        paths.push(home.join(".honcho").join("config.json"));
-        paths.push(home.join(".hermes").join("honcho.json"));
-    }
+    let files = [".honcho/config.json", ".hermes/honcho.json"];
+    let mut paths: Vec<_> = crate::account_files::home_of(homes, &files)
+        .into_iter()
+        .flat_map(|home| files.map(|file| home.join(file)))
+        .collect();
     paths.push(HonchoConfig::config_path(hermes_home));
 
     let mut deduped = Vec::new();
@@ -1086,9 +1089,7 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
     }
 
     fn backup_paths(&self) -> Vec<std::path::PathBuf> {
-        dirs::home_dir()
-            .map(|home| vec![home.join(".honcho")])
-            .unwrap_or_default()
+        crate::account_files::in_each_home(".honcho")
     }
 
     fn is_available(&self) -> bool {
@@ -1217,13 +1218,16 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
             ]
         });
         let rendered_path = Self::apply_template(&path, "user", &session_id);
-        std::thread::spawn(move || {
+        let _worker = std::thread::spawn(move || {
             if let Err(e) =
                 Self::send_json(&config, Method::POST, &rendered_path, Some(&payload), None)
             {
                 tracing::debug!("Honcho sync_turn failed: {}", e);
             }
         });
+        // The mock server records the request before the worker finishes reading the reply.
+        #[cfg(test)]
+        _worker.join().expect("Honcho sync worker panicked");
     }
 
     fn get_tool_schemas(&self) -> Vec<Value> {

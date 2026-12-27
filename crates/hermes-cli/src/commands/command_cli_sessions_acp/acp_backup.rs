@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const ACP_MULTIMODAL_PREFIX: &str = "__hermes_acp_parts_json__:";
 
 fn looks_like_openai_parts(parts: &[serde_json::Value]) -> bool {
@@ -274,9 +277,18 @@ impl CliAcpPromptExecutor {
     }
 
     fn current_tool_schemas(&self) -> Vec<hermes_core::ToolSchema> {
+        // Editors follow a saved command line list, but not its short default:
+        // the desktop default is the full list. A saved desktop list is not theirs.
+        let mut config = self.config.as_ref().clone();
+        let platform = if config.platform_toolsets.contains_key("cli") {
+            "cli"
+        } else {
+            config.platform_toolsets.remove("desktop");
+            "desktop"
+        };
         hermes_tool_planning::resolve_platform_tool_schemas(
-            self.config.as_ref(),
-            "cli",
+            &config,
+            platform,
             &self.tool_registry,
         )
     }
@@ -448,7 +460,7 @@ where
         });
         if !available {
             return Err(hermes_core::AgentError::Config(format!(
-                "ACP browser setup requires {dependency} dependency command `{command}`. Install it, then rerun `hermes acp setup-browser{}`.",
+                "ACP browser setup requires {dependency} dependency command `{command}`. Install it, then rerun `reformed acp setup-browser{}`.",
                 if assume_yes { " --yes" } else { "" }
             )));
         }
@@ -553,7 +565,7 @@ pub async fn handle_cli_acp(
         }
         "setup" => {
             println!("ACP setup is handled by the Rust model/provider setup flow.");
-            println!("Run `hermes acp --setup` or `hermes model` to configure a provider/model.");
+            println!("Run `reformed acp --setup` or `reformed model` to configure a provider/model.");
         }
         "setup-browser" | "setup_browser" => {
             let checks = acp_setup_browser_dependency_checks(assume_yes, acp_command_exists)?;
@@ -574,7 +586,7 @@ pub async fn handle_cli_acp(
         "status" => {
             println!("ACP server: not running");
             println!("ACP runs as a stdio JSON-RPC server in the foreground.");
-            println!("Start with `hermes acp start`.");
+            println!("Start with `reformed acp start`.");
         }
         "stop" => {
             println!("ACP stop is not a separate command in stdio mode.");
@@ -584,7 +596,7 @@ pub async fn handle_cli_acp(
             println!("ACP restart in stdio mode is equivalent to stop + start.");
             println!("Use:");
             println!("  1) Stop the current process (Ctrl+C)");
-            println!("  2) Run `hermes acp start`");
+            println!("  2) Run `reformed acp start`");
         }
         other => {
             println!("Unknown ACP action '{}'.", other);
@@ -639,8 +651,8 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
         let mut tar = tar::Builder::new(enc);
         append_home(&mut tar, &hermes_dir)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
-        let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
-        let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &home_dir);
+        let homes = crate::account_homes();
+        let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &homes);
         for (file, archive_path) in &external_files {
             tar.append_path_with_name(file, archive_path)
                 .map_err(|e| hermes_core::AgentError::Io(format!("Tar external error: {}", e)))?;
@@ -689,8 +701,8 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
         })?;
         let dec = flate2::read::GzDecoder::new(file);
         let archive = tar::Archive::new(dec);
-        let home_dir = crate::account_home().unwrap_or_else(|| PathBuf::from("."));
-        restore_backup_archive(archive, &restore_dir, &home_dir)
+        let homes = crate::account_homes();
+        restore_backup_archive(archive, &restore_dir, &homes)
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;

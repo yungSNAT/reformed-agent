@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local mode: the runtime `reformed gateway run` hosts for Hermes Desktop on this machine, and the
 //! discovery `reformed gateway ensure` runs (upstream v0.23.2 gateway/control_socket.py,
 //! hermes_cli/gateway_runtime.py and gateway_runtime_cli.py; the desktop's side is
@@ -993,6 +996,7 @@ const DAEMON_STRIPPED_ENV: &[&str] = &[
     "HERMES_PREFILL_MESSAGES_FILE",
     "HERMES_INFERENCE_PROVIDER",
     "HERMES_ENABLE_PROJECT_PLUGINS",
+    "HERMES_ENABLE_PROJECT_ENV",
     "HERMES_TUI_CLIENT_ENV",
     // Supervisor markers.
     "INVOCATION_ID",

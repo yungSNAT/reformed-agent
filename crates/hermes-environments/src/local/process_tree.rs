@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! A command's whole process tree: a process group on Unix, with the sessions
 //! its members start on Linux; a job object on Windows. Ending the tree ends
 //! every descendant the shell started, which ending the shell alone does not.

@@ -2,6 +2,7 @@
 title: "Baoyu Infographic — Infographics: 21 layouts x 21 styles (信息图, 可视化)"
 sidebar_label: "Baoyu Infographic"
 description: "Infographics: 21 layouts x 21 styles (信息图, 可视化)"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
@@ -12,7 +13,7 @@ Infographics: 21 layouts x 21 styles (信息图, 可视化).
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/baoyu-infographic` |
@@ -30,7 +31,7 @@ The following is the complete skill definition that Reformed Agent loads when th
 
 The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
-# Infographic Generator
+## Infographic Generator
 
 Adapted from [baoyu-infographic](https://github.com/JimLiu/baoyu-skills) for Hermes Agent's tool ecosystem.
 

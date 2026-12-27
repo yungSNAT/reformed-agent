@@ -11,7 +11,9 @@
 <span class="brand">Reformed Agent</span>
 {% if signed_in %}
 <nav aria-label="Dashboard">
-<a href="/" aria-current="page">Status</a>
+{% for path, label in pages %}
+<a href="{{ path }}"{% if label == title %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
 <form method="post" action="/logout"><button type="submit">Sign out</button></form>
 </nav>
 {% endif %}

@@ -55,7 +55,7 @@ platforms:
 
 Set `API_SERVER_KEY` in the profile's `.env` or pass an existing variable with `docker run -e API_SERVER_KEY`. The reference in `config.yaml` tells the gateway to read it. An unresolved reference prevents startup. Send the token as `Authorization: Bearer <key>` on every request, including `GET /health`.
 
-If you omit the token, [Linux checks who owns the connection](./features/api-server.md#without-an-auth-token). With host networking the client must run as the gateway's user. Other users, including root when the gateway runs as a different user, get `403 Forbidden`.
+If you omit the token, the API refuses requests addressed to a host other than `localhost` or a loopback IP address, and [Linux checks who owns the connection](./features/api-server.md#without-an-auth-token). With host networking the client must run as the gateway's user. Other users, including root when the gateway runs as a different user, get `403 Forbidden`.
 
 The example uses port 8642. The gateway defaults to port 8090 if you omit `port`. Keep the API on loopback for local use.
 

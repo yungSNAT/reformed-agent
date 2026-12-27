@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes `state.db` read as the records `hermes sessions export` writes.
 //!
 //! The database is opened read-only and `immutable`, which takes no lock and

@@ -70,7 +70,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed dashboard` | Serve the read-only web dashboard on this machine (127.0.0.1:9119 by default) |
 | `reformed serve` | Alias of `dashboard` |
 | `reformed desktop-gateway` | Serve the desktop gateway as the private child of a desktop app |
-| `reformed debug` | Debug diagnostics and support report helpers |
+| `reformed debug` | Save a debug report on this computer, or share it on a public page |
 | `reformed logs` | Show recent logs |
 | `reformed profile` | Profile management (list, switch, create) |
 | `reformed auth` | Authentication management |
@@ -121,7 +121,7 @@ platforms:
 
 Start the gateway with `reformed gateway run`. Send the token in the `Authorization: Bearer <token>` header on each request, including `GET /health`. To use an OpenAI-compatible client, set its base URL to `http://127.0.0.1:8090/v1`.
 
-The gateway reads `token` before `auth_token`. Setting an environment variable alone has no effect. The configuration must reference it. If the selected value still contains `${` after expansion, the gateway refuses to start.
+The gateway reads `token` before `auth_token`. Setting an environment variable alone has no effect. The configuration must reference it. If the selected value still contains `${` after expansion, the API server refuses to start. The gateway keeps running if another platform starts.
 
 Without a token the API requires a loopback address. On Linux it also verifies that the client runs as the gateway's user. A network bind requires a token of 32 to 512 bytes. Keep the API local unless you need remote access.
 

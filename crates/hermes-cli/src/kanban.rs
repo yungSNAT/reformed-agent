@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -553,7 +556,7 @@ fn write_contextlattice_checkpoint(
             request = request.bearer_auth(api_key);
         }
     }
-    let response = request.send().map_err(|err| err.to_string())?;
+    let response = request.send().map_err(|e| e.without_url().to_string())?;
     let status = response.status();
     if status.is_success() {
         return Ok(());

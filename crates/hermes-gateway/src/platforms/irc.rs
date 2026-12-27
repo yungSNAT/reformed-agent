@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Pure-Rust IRC platform adapter (RFC 1459/2812 over TCP or TLS).
 //!
 //! Uses `std::net::TcpStream` + workspace `rustls` with platform CA verification

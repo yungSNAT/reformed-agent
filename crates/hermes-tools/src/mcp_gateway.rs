@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! The `mcp` gateway tool (`mcp_tool_mode: gateway`).
 //!
 //! The model sees this one tool in place of every MCP server's tools: it
@@ -131,9 +134,8 @@ pub fn scoped_mcp_gateway_handler(
         return None;
     }
     let schema = registry
-        .get_definitions()
-        .into_iter()
-        .find(|schema| schema.name == MCP_GATEWAY_TOOL)?;
+        .get_definitions_for_names(&HashSet::from([MCP_GATEWAY_TOOL.to_string()]))
+        .pop()?;
     Some(Arc::new(McpGateway {
         registry: registry.downgrade(),
         scope,

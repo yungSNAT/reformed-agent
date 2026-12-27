@@ -14,6 +14,7 @@ header {
 
 nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 1rem;
 }
@@ -30,6 +31,10 @@ nav a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+nav a[aria-current] {
+  font-weight: 600;
 }
 
 nav a:hover,
@@ -79,6 +84,14 @@ dd {
   margin: 0;
 }
 
+dd p {
+  margin: 0;
+}
+
+dd p + p {
+  margin-top: 0.5rem;
+}
+
 @media (max-width: 32rem) {
   dl {
     grid-template-columns: 1fr;
@@ -94,6 +107,16 @@ dd {
   padding: 0.75rem 1rem;
   border: 2px solid #E7162F;
   border-radius: 6px;
+}
+
+/* 1 file name to a line, when there are several. */
+.line {
+  display: block;
+}
+
+/* A flag such as `--all` does not break after its hyphens. */
+.whole {
+  white-space: nowrap;
 }
 
 .note {

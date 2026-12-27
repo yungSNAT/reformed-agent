@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Stack size for the thread that runs the async runtime's main future.
 ///
 /// Windows gives the main thread 1 MiB of stack; Linux and macOS give it 8 MiB.
@@ -134,7 +137,7 @@ fn command_uses_current_thread_runtime(command: &CliCommand) -> bool {
     ) || matches!(
         command,
         CliCommand::Cron(args)
-            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history"))
+            if matches!(args.action.as_deref(), None | Some("list" | "status" | "history" | "inbox"))
     )
 }
 
@@ -691,7 +694,8 @@ async fn run_prepared_cli(
             lines,
             expire,
             local,
-        }) => run_debug(cli, action, url, lines, expire, local).await,
+            yes,
+        }) => run_debug(cli, action, url, lines, expire, local, yes).await,
         CliCommand::Logs(LogsArgs { lines, follow }) => run_logs(cli, lines, follow).await,
         CliCommand::Profile(ProfileArgs {
             action,
@@ -741,14 +745,20 @@ async fn run_prepared_cli(
             value,
             show,
         }) => run_secrets(cli, action, provider, value, show).await,
-        CliCommand::Skills(SkillsArgs {
-            action,
-            name,
-            extra,
-            remove,
-            yes,
-            sync,
-        }) => hermes_cli::commands::handle_cli_skills(action, name, extra, remove, yes, sync).await,
+        CliCommand::Skills(args) => match args.extra_with_update_flags() {
+            Ok(extra) => {
+                hermes_cli::commands::handle_cli_skills(
+                    args.action,
+                    args.name,
+                    extra,
+                    args.remove,
+                    args.yes,
+                    args.sync,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        },
         CliCommand::Plugins(PluginsArgs {
             action,
             name,

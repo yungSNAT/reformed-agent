@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Provider entry selection across case siblings and aliases, and `llm.oneshot` key updates.
 
 mod model_support;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! V1-1D uninstall and filesystem deletion safety regression tests.
 
 use std::ffi::OsString;

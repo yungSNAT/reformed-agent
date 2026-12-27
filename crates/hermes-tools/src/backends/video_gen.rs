@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Rust-native FAL video generation backend.
 //!
 //! This ports the FAL video plugin surface into the built-in Rust tool
@@ -176,6 +179,10 @@ impl FalVideoTransport {
     }
 }
 
+fn video_client(url: &str, usual: &Client) -> Result<Client, ToolError> {
+    crate::cloud_guard::client_for("Video creation", url, &[], usual, None)
+}
+
 /// FAL video generation backend using direct FAL queue API or the
 /// Nous-managed fal-queue gateway.
 #[derive(Debug)]
@@ -236,8 +243,8 @@ impl FalVideoGenBackend {
     async fn submit_managed(&self, endpoint: &str, payload: &Value) -> Result<Value, ToolError> {
         let url = self.transport.submit_url(endpoint)?;
         let (auth_name, auth_value) = self.transport.auth_header()?;
-        let resp = self
-            .http_client()
+        let client = video_client(&url, self.http_client())?;
+        let resp = client
             .post(url)
             .header(auth_name, auth_value)
             .header("Content-Type", "application/json")
@@ -255,8 +262,8 @@ impl FalVideoGenBackend {
     ) -> Result<Value, ToolError> {
         let url = self.transport.submit_url(endpoint)?;
         let (auth_name, auth_value) = self.transport.auth_header()?;
-        let submit = self
-            .http_client()
+        let client = video_client(&url, self.http_client())?;
+        let submit = client
             .post(url)
             .header(auth_name, auth_value.clone())
             .header("Content-Type", "application/json")
@@ -294,8 +301,7 @@ impl FalVideoGenBackend {
                         "Timed out waiting for FAL video generation after {timeout}s"
                     )));
                 }
-                let resp = self
-                    .http_client()
+                let resp = client
                     .get(status_url)
                     .header("Authorization", auth_value.clone())
                     .send()
@@ -327,8 +333,7 @@ impl FalVideoGenBackend {
             .ok_or_else(|| {
                 ToolError::ExecutionFailed("FAL queue response omitted request URL".into())
             })?;
-        let resp = self
-            .http_client()
+        let resp = client
             .get(response_url)
             .header("Authorization", auth_value)
             .send()
@@ -398,8 +403,8 @@ impl XaiVideoGenBackend {
         payload: &Value,
     ) -> Result<String, ToolError> {
         let url = format!("{}/videos/generations", credentials.base_url);
-        let resp = self
-            .http_client()
+        let client = video_client(&url, self.http_client())?;
+        let resp = client
             .post(url)
             .bearer_auth(&credentials.api_key)
             .header("Content-Type", "application/json")
@@ -431,6 +436,7 @@ impl XaiVideoGenBackend {
             env_u64("XAI_VIDEO_POLL_INTERVAL_SECONDS").unwrap_or(DEFAULT_XAI_POLL_INTERVAL_SECONDS);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
         let url = format!("{}/videos/{request_id}", credentials.base_url);
+        let client = video_client(&url, self.http_client())?;
         let mut last_status = String::from("queued");
 
         loop {
@@ -440,8 +446,7 @@ impl XaiVideoGenBackend {
                 )));
             }
 
-            let resp = self
-                .http_client()
+            let resp = client
                 .get(&url)
                 .bearer_auth(&credentials.api_key)
                 .header("User-Agent", xai_user_agent())
@@ -860,9 +865,12 @@ fn image_ref_to_xai_url(value: &str) -> String {
 
 fn expand_user_path(value: &str) -> PathBuf {
     if value == "~" {
-        return user_home_dir().unwrap_or_else(|| PathBuf::from(value));
+        return hermes_config::paths::account_home_dir().unwrap_or_else(|| PathBuf::from(value));
     }
-    if let (Some(stripped), Some(home)) = (value.strip_prefix("~/"), user_home_dir()) {
+    if let (Some(stripped), Some(home)) = (
+        value.strip_prefix("~/"),
+        hermes_config::paths::account_home_dir(),
+    ) {
         return home.join(stripped);
     }
     PathBuf::from(value)
@@ -1110,7 +1118,7 @@ fn auth_store_candidates() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(path));
     }
     candidates.push(hermes_config::paths::auth_json_path());
-    if let Some(home) = user_home_dir() {
+    if let Some(home) = hermes_config::paths::account_home_dir() {
         candidates.push(home.join(".reformed-agent").join("auth.json"));
         candidates.push(home.join(".hermes").join("auth.json"));
     }
@@ -1128,15 +1136,6 @@ fn auth_store_candidates() -> Vec<PathBuf> {
             }
         })
         .collect()
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 fn read_xai_credentials_from_auth_store(

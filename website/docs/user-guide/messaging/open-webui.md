@@ -384,7 +384,7 @@ The gateway returns `401 Unauthorized` when the token is missing or wrong. Make 
 
 ### The gateway refuses to start
 
-Read the error in the terminal. Common causes are a token shorter than 32 bytes with a network address, a token that contains spaces, an `API_SERVER_KEY` that is not set and a `host` that is not an IP address.
+Read the error in the terminal. Common causes are a token shorter than 32 bytes with a network address, a token that contains spaces, an `API_SERVER_KEY` that is not set and a `host` that is not an IP address. If another platform starts, the gateway keeps running without the API server and logs the same error.
 
 ## Multi-User Setup with Profiles
 

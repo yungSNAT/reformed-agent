@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 """Unit tests for _common.py — pure logic only, no network."""
 
 from __future__ import annotations

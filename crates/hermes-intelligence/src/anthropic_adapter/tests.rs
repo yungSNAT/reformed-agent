@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
 #[test]
@@ -196,6 +199,16 @@ fn test_azure_endpoint_keeps_context_1m_and_tool_streaming_betas() {
     let spoofed_betas =
         common_betas_for_base_url(Some("https://evil.azure.com.attacker.invalid/anthropic"));
     assert!(!spoofed_betas.contains(&CONTEXT_1M_BETA));
+}
+
+#[test]
+fn test_minimax_hosts_drop_the_tool_streaming_beta() {
+    for host in ["api.minimax.io", "api-us.minimax.io", "api.minimaxi.com"] {
+        let url = format!("https://{host}/anthropic");
+        let betas = common_betas_for_base_url(Some(&url));
+        assert!(!betas.contains(&TOOL_STREAMING_BETA), "{host}");
+        assert!(requires_bearer_auth(Some(&url)), "{host}");
+    }
 }
 
 #[test]

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Bind-address policy and Linux loopback peer-UID ownership verification.
 //!
 //! When the API server binds to loopback without an `auth_token`, Linux
@@ -202,7 +205,7 @@ pub(super) fn check_loopback_addresses(
     Ok(())
 }
 
-const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
+pub(super) const HTTP_FORBIDDEN: super::HttpStatus = super::HttpStatus {
     code: 403,
     reason: "Forbidden",
 };

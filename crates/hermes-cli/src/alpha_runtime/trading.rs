@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TradingProjectSpec {
     pub id: String,
@@ -224,7 +227,7 @@ fn default_trading_runtime_config() -> TradingRuntimeConfig {
 
 fn expand_home(path: &str) -> String {
     path.strip_prefix("~/")
-        .and_then(|rest| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)))
+        .and_then(|rest| hermes_config::paths::env_home_dir().map(|home| home.join(rest)))
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| path.to_string())
 }

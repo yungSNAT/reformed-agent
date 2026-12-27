@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Audit and optionally repair Hermes background job queue manifests.
 //! Port of `scripts/audit_background_queue.py`.
 

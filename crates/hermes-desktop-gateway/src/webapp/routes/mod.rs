@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! REST route groups the Webapp and native Desktop call, one file each (see [`super::api`]).
 
 #[cfg(unix)]

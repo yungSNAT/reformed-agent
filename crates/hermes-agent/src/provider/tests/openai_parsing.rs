@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn test_parse_openai_response_basic() {
     let json = serde_json::json!({
@@ -15,7 +18,7 @@ fn test_parse_openai_response_basic() {
             "total_tokens": 15
         }
     });
-    let resp = parse_openai_response(&json).unwrap();
+    let resp = parse_openai_response(&json, false).unwrap();
     assert_eq!(resp.message.content.as_deref(), Some("Hello!"));
     assert_eq!(resp.finish_reason.as_deref(), Some("stop"));
     assert_eq!(resp.usage.as_ref().unwrap().total_tokens, 15);
@@ -41,7 +44,7 @@ fn test_parse_openai_response_null_content_is_safe() {
         "model": "reasoning-tool-only"
     });
 
-    let resp = parse_openai_response(&json).expect("null content response should parse");
+    let resp = parse_openai_response(&json, false).expect("null content response should parse");
 
     assert_eq!(resp.message.content.as_deref(), Some(""));
     let calls = resp.message.tool_calls.as_ref().expect("tool calls");
@@ -55,7 +58,7 @@ fn test_parse_openai_response_no_choices_includes_provider_context() {
         "status": 400,
         "message": "This request is not valid. Check the model name and other parameters. Additional info: Provider returned error",
     });
-    let err = parse_openai_response(&json).unwrap_err().to_string();
+    let err = parse_openai_response(&json, false).unwrap_err().to_string();
     assert!(err.contains("No choices in response"));
     assert!(err.contains("status=400"));
     assert!(err.contains("Provider returned error"));
@@ -67,15 +70,50 @@ fn test_parse_openai_response_empty_choices_includes_error_context() {
         "choices": [],
         "error": {"message": "Check that you're sending a valid payload."},
     });
-    let err = parse_openai_response(&json).unwrap_err().to_string();
+    let err = parse_openai_response(&json, false).unwrap_err().to_string();
     assert!(err.contains("Empty choices array"));
     assert!(err.contains("valid payload"));
 }
 
 #[test]
+fn an_error_code_in_a_200_reply_is_kept_as_its_status() {
+    let error = |code: Value| serde_json::json!({"code": code, "message": "Provider returned error"});
+    for (code, status) in [
+        (serde_json::json!(400), "status=400; "),
+        (serde_json::json!(429), "status=429; "),
+        (serde_json::json!(" 502 "), "status=502; "),
+        (serde_json::json!(599), "status=599; "),
+        // Not an HTTP error status, or one the retry without tools handles.
+        (serde_json::json!(399), ""),
+        (serde_json::json!(600), ""),
+        (serde_json::json!(404), ""),
+        (serde_json::json!("server_error"), ""),
+        (Value::Null, ""),
+    ] {
+        for (payload, problem) in [
+            (serde_json::json!({"error": error(code.clone())}), "No choices in response"),
+            (
+                serde_json::json!({"choices": [], "error": error(code.clone())}),
+                "Empty choices array",
+            ),
+        ] {
+            let err = parse_openai_response(&payload, false).unwrap_err().to_string();
+            let expected = format!("{problem} ({status}error=Provider returned error)");
+            assert!(err.ends_with(&expected), "{code}: {err}");
+        }
+    }
+
+    let both = serde_json::json!({"status": 400, "error": error(serde_json::json!(502))});
+    let err = parse_openai_response(&both, false).unwrap_err().to_string();
+    assert!(err.contains("(status=400; error="), "{err}");
+}
+
+#[test]
 fn test_parse_openai_response_truncates_provider_messages_by_character() {
     let payload = serde_json::json!({"message": "界".repeat(241)});
-    let err = parse_openai_response(&payload).unwrap_err().to_string();
+    let err = parse_openai_response(&payload, false)
+        .unwrap_err()
+        .to_string();
     assert!(err.ends_with(&format!("(message={}…)", "界".repeat(239))));
 }
 
@@ -86,7 +124,7 @@ fn test_parse_openai_response_reports_unrecognised_shapes() {
         (serde_json::json!([null]), "keys=[null]"),
         (serde_json::json!({"error": "upstream busy"}), "error=\"upstream busy\""),
     ] {
-        let err = parse_openai_response(&payload).unwrap_err().to_string();
+        let err = parse_openai_response(&payload, false).unwrap_err().to_string();
         assert!(
             err.ends_with(&format!("No choices in response ({context})")),
             "{err}"
@@ -114,7 +152,7 @@ fn test_parse_openai_response_with_tool_calls() {
         }],
         "model": "gpt-4o"
     });
-    let resp = parse_openai_response(&json).unwrap();
+    let resp = parse_openai_response(&json, false).unwrap();
     let tc = resp.message.tool_calls.as_ref().unwrap();
     assert_eq!(tc.len(), 1);
     assert_eq!(tc[0].function.name, "read_file");
@@ -141,7 +179,7 @@ fn test_parse_openai_response_accepts_object_valued_tool_arguments() {
         "model": "local-openai-compatible"
     });
 
-    let resp = parse_openai_response(&json).expect("object arguments should parse");
+    let resp = parse_openai_response(&json, false).expect("object arguments should parse");
     let tc = resp.message.tool_calls.as_ref().unwrap();
     let args: Value = serde_json::from_str(&tc[0].function.arguments).unwrap();
     assert_eq!(args["path"], "README.md");
@@ -172,7 +210,7 @@ fn test_parse_openai_response_with_tool_call_extra_content() {
         }],
         "model": "gemini-2.5-pro"
     });
-    let resp = parse_openai_response(&json).unwrap();
+    let resp = parse_openai_response(&json, false).unwrap();
     let tc = resp.message.tool_calls.as_ref().unwrap();
     assert_eq!(tc.len(), 1);
     assert_eq!(tc[0].function.name, "read_file");
@@ -398,4 +436,66 @@ async fn loopback_provider_limits_chunked_completion_without_content_length() {
         .unwrap_err();
     assert!(matches!(error, AgentError::LlmApi(message) if message == "Completion response exceeded its size limit."));
     server.await.unwrap();
+}
+
+#[test]
+fn inline_reasoning_moves_out_of_whole_replies() {
+    for (content, native, visible, reasoning) in [
+        ("<think>plan</think>\n\nDone", None, "Done", Some("plan")),
+        ("<think>plan", None, "", Some("plan")),
+        (
+            "<think>plan</think>Done",
+            Some("server plan"),
+            "Done",
+            Some("server plan"),
+        ),
+        ("<think>plan</think>Done", Some(""), "Done", Some("plan")),
+        ("<think>\n</think>Done", None, "Done", None),
+        // An unclosed block beside other server reasoning is an answer about the tag.
+        (
+            "<thinking> opens it",
+            Some("server plan"),
+            "<thinking> opens it",
+            Some("server plan"),
+        ),
+        ("<think>plan", Some("plan one"), "", Some("plan one")),
+        (
+            "<think>plan A</think><think>plan B",
+            Some("plan A plan B"),
+            "",
+            Some("plan A plan B"),
+        ),
+        ("<think>plan", Some(" "), "", Some("plan")),
+        // Guards: a reply without inline reasoning is unchanged.
+        ("a < b", Some(""), "a < b", Some("")),
+        ("reasoning</think>Done", None, "reasoning</think>Done", None),
+    ] {
+        let mut message = serde_json::json!({ "role": "assistant", "content": content });
+        if let Some(native) = native {
+            message["reasoning_content"] = native.into();
+        }
+        let json = serde_json::json!({ "choices": [{ "message": message }] });
+        let parsed = parse_openai_response(&json, false).unwrap().message;
+        assert_eq!(parsed.content.as_deref(), Some(visible), "{content:?}");
+        assert_eq!(
+            parsed.reasoning_content.as_deref(),
+            reasoning,
+            "{content:?}"
+        );
+    }
+
+    for field in ["reasoning", "thinking"] {
+        for content in ["<thinking> opens it", ""] {
+            let mut message = serde_json::json!({ "role": "assistant", "content": content });
+            message[field] = "server plan".into();
+            let json = serde_json::json!({ "choices": [{ "message": message }] });
+            let parsed = parse_openai_response(&json, false).unwrap().message;
+            assert_eq!(parsed.content.as_deref(), Some(content), "{field}");
+            assert_eq!(
+                parsed.reasoning_content.as_deref(),
+                Some("server plan"),
+                "{field}"
+            );
+        }
+    }
 }

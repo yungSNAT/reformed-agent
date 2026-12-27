@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 
+use crate::platforms::send_limit::platform_wait;
 use crate::relay::http_guard::{
     read_bounded_json, read_bounded_text, PLATFORM_JSON_MAX_BYTES, SMALL_HTTP_BODY_MAX_BYTES,
 };
@@ -104,7 +108,7 @@ impl TelegramAdapter {
                 }
 
                 warn!(retry_after, retries, "Telegram API rate limited");
-                tokio::time::sleep(Duration::from_secs(retry_after)).await;
+                platform_wait(tokio::time::sleep(Duration::from_secs(retry_after))).await;
                 continue;
             }
 

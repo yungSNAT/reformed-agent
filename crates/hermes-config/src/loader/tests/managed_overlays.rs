@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn managed_scope_dir_ignores_missing_override() {
     use tempfile::tempdir;
@@ -592,7 +595,7 @@ platforms:
     let cfg = load_config(Some(dir.path().to_string_lossy().as_ref())).unwrap();
     let discord = cfg.platforms.get("discord").expect("discord config");
     assert_eq!(discord.allowed_users, vec!["100", "200"]);
-    assert!(discord.extra.contains_key("allow_from"));
+    assert!(!discord.extra.contains_key("allow_from"));
 }
 
 #[test]

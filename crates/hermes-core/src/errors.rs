@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// Primary error type for agent operations.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AgentError {
@@ -162,9 +165,9 @@ pub fn classify_send_error_text(error_text: &str) -> SendErrorKind {
         return SendErrorKind::RateLimited;
     }
 
-    // Adapters add this once part of a message has arrived. Sending it all again would repeat
-    // that part, so the failure is no longer safe to retry.
-    if blob.contains("already delivered") {
+    // Adapters add one of these once a message, or part of it, may have arrived. Sending it all
+    // again would repeat it, so the failure is no longer safe to retry.
+    if blob.contains("already delivered") || blob.contains("may have been delivered") {
         return SendErrorKind::Unknown;
     }
 
@@ -407,6 +410,16 @@ mod tests {
             let error = GatewayError::SendFailed(partial);
             assert_eq!(error.send_error_kind(), SendErrorKind::Unknown, "{cause}");
         }
+    }
+
+    #[test]
+    fn a_message_that_may_have_been_delivered_is_not_safe_to_retry() {
+        assert_eq!(
+            classify_send_error_text("timed out"),
+            SendErrorKind::Transient
+        );
+        let lost = "timed out; the message may have been delivered";
+        assert_eq!(classify_send_error_text(lost), SendErrorKind::Unknown);
     }
 
     #[test]

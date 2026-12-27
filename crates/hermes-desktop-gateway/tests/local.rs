@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Local mode, as upstream Hermes Desktop v0.23.2 uses it (apps/desktop/electron/local-gateway.ts):
 //! `hermes gateway ensure --json` finds the runtime through `<home>/gateway.sock`'s `identify`,
 //! the desktop mints a one-use ticket there with `session-ticket`, then dials
@@ -822,13 +825,19 @@ fn ensure_starts_the_runtime_without_the_callers_session_and_policy() {
     command
         .args(["-c", &format!("env > '{}'; exit 3", seen.display())])
         .env("HERMES_YOLO_MODE", "1")
+        .env("HERMES_ENABLE_PROJECT_ENV", "1")
         .env("HERMES_SESSION_ID", "s1")
         .env("INVOCATION_ID", "unit")
         .env("HERMES_KEEP_ME", "1");
     let (_, text, code) = ensure(&home, Duration::from_secs(10), command);
     assert_eq!(code, 7, "{text}");
     let env = std::fs::read_to_string(&seen).unwrap();
-    for key in ["HERMES_YOLO_MODE=", "HERMES_SESSION_ID=", "INVOCATION_ID="] {
+    for key in [
+        "HERMES_YOLO_MODE=",
+        "HERMES_ENABLE_PROJECT_ENV=",
+        "HERMES_SESSION_ID=",
+        "INVOCATION_ID=",
+    ] {
         assert!(
             !env.lines().any(|line| line.starts_with(key)),
             "{key} reached the runtime"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Shared OS/platform TLS verification helpers for direct `rustls` and
 //! WebSocket (`tokio-tungstenite`) clients, matching `reqwest`'s
 //! `rustls-platform-verifier` trust store.

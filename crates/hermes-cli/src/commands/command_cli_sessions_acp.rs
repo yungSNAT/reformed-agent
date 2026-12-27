@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 const CLI_SESSIONS_ACTIONS: &str =
     "list, export, delete, prune, optimize, repair, stats, rename, browse";
 
@@ -1299,16 +1302,21 @@ pub async fn handle_cli_sessions(
         "delete" => {
             let session_id = session_subject(session.clone(), id.clone()).ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing session ID. Usage: hermes sessions delete --id <id>".into(),
+                    "Missing session ID. Usage: reformed sessions delete --id <id>".into(),
                 )
             })?;
-            let Some(resolved) = resolve_unique_session_snapshot(&sessions_dir, &session_id)?
-            else {
-                println!("Session '{}' not found.", session_id);
-                return Ok(());
+            let store = SessionPersistence::new(&home);
+            let resolved_id = match resolve_unique_session_snapshot(&sessions_dir, &session_id)? {
+                Some(snapshot) => snapshot.id,
+                // Conversations held through the gateway have no snapshot, only rows in sessions.db.
+                None if store.has_session(&session_id)? => session_id,
+                None => {
+                    println!("Session '{}' not found.", session_id);
+                    return Ok(());
+                }
             };
             if !prompt_session_confirmation(
-                &format!("Delete session '{}'? This cannot be undone.", resolved.id),
+                &format!("Delete session '{}'? This cannot be undone.", resolved_id),
                 yes,
             ) {
                 println!("Cancelled.");
@@ -1318,12 +1326,11 @@ pub async fn handle_cli_sessions(
             // find it. The store goes first, so a failure leaves the snapshot
             // that lets the user run the command again. The desktop's prompts recorded for the
             // session go with it.
-            let home = hermes_config::hermes_home();
-            hermes_desktop_gateway::chat::forget_admissions(&home, &resolved.id)
+            hermes_desktop_gateway::chat::forget_admissions(&home, &resolved_id)
                 .map_err(hermes_core::AgentError::Io)?;
-            SessionPersistence::new(home).delete_session(&resolved.id)?;
-            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved.id)?
-                .unwrap_or_else(|| resolved.id.clone());
+            store.delete_session(&resolved_id)?;
+            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?
+                .unwrap_or(resolved_id);
             println!("Deleted session '{}'.", deleted);
         }
         "stats" => {
@@ -1438,13 +1445,14 @@ pub async fn handle_cli_sessions(
         "rename" => {
             let session_id = id.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing session ID. Usage: hermes sessions rename --id <id> --name <new>"
+                    "Missing session ID. Usage: reformed sessions rename --id <id> --name <new>"
                         .into(),
                 )
             })?;
             let new_name = name.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing new name. Usage: hermes sessions rename --id <id> --name <new>".into(),
+                    "Missing new name. Usage: reformed sessions rename --id <id> --name <new>"
+                        .into(),
                 )
             })?;
             let old_path = sessions_dir.join(format!("{}.json", session_id));
@@ -1524,7 +1532,7 @@ pub async fn handle_cli_sessions(
                         age_str,
                     );
                 }
-                println!("\nUse `hermes sessions export --id <id>` to view a session.");
+                println!("\nUse `reformed sessions export --id <id>` to view a session.");
             }
         }
         other => {
@@ -1786,8 +1794,9 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         serde_yaml::Value::String("business_account_id".into()),
         serde_yaml::Value::String(business_account_id),
     );
+    wa_map.remove(serde_yaml::Value::String("access_token".into()));
     wa_map.insert(
-        serde_yaml::Value::String("access_token".into()),
+        serde_yaml::Value::String("token".into()),
         serde_yaml::Value::String(access_token),
     );
     wa_map.insert(
@@ -1809,8 +1818,18 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
         config_path.display()
     );
     println!("Phone Number ID: {}", phone_number_id);
-    println!("\nRun `hermes whatsapp status` to verify.");
+    println!("\nRun `reformed whatsapp status` to verify.");
     Ok(())
+}
+
+fn whatsapp_status_token(wa_cfg: &serde_yaml::Value) -> Option<&str> {
+    ["token", "access_token"].into_iter().find_map(|key| {
+        wa_cfg
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    })
 }
 
 /// Check whether WhatsApp is configured and verify connectivity.
@@ -1818,7 +1837,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
     if !config_path.exists() {
         println!("WhatsApp: not configured");
-        println!("Run `hermes whatsapp setup` to configure.");
+        println!("Run `reformed whatsapp setup` to configure.");
         return Ok(());
     }
 
@@ -1833,7 +1852,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
     match wa {
         None => {
             println!("WhatsApp: not configured");
-            println!("Run `hermes whatsapp setup` to configure.");
+            println!("Run `reformed whatsapp setup` to configure.");
         }
         Some(wa_cfg) => {
             let phone_id = wa_cfg
@@ -1844,11 +1863,8 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 .get("enabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let has_token = wa_cfg
-                .get("access_token")
-                .and_then(|v| v.as_str())
-                .map(|t| !t.is_empty())
-                .unwrap_or(false);
+            let token = whatsapp_status_token(wa_cfg);
+            let has_token = token.is_some();
 
             println!("WhatsApp Status");
             println!("---------------");
@@ -1860,8 +1876,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 if has_token { "present" } else { "missing" }
             );
 
-            if has_token {
-                let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
+            if let Some(token) = token {
                 let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
                 print!("  API Connectivity: ");
                 let connectivity = reqwest::Client::new()
@@ -1916,39 +1931,25 @@ async fn whatsapp_qr() -> Result<(), hermes_core::AgentError> {
             println!("  WhatsApp → Settings → Linked Devices → Link a Device");
         }
         Ok(resp) => {
-            println!(
-                "Bridge returned HTTP {}. Is the bridge server running?",
-                resp.status()
-            );
-            println!("Start it with: {}", whatsapp_bridge_start_command());
+            println!("Bridge returned HTTP {}.", resp.status());
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
         Err(e) => {
             println!("Could not connect to bridge at {}: {}", bridge_url, e);
-            println!("\nMake sure the WhatsApp Web bridge is running:");
-            println!("  {}", whatsapp_bridge_start_command());
-            println!("  # or: docker run -p 3000:3000 hermes/whatsapp-bridge");
+            println!("\n{}", whatsapp_bridge_help(&qr_url, &config_path));
         }
     }
     Ok(())
 }
 
-fn whatsapp_bridge_start_command() -> String {
-    find_node_executable("npx")
-        .map(|path| format!("{} hermes-whatsapp-bridge", quote_shell_arg(&path)))
-        .unwrap_or_else(|| "npx hermes-whatsapp-bridge".to_string())
-}
-
-fn quote_shell_arg(path: &Path) -> String {
-    let value = path.display().to_string();
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@%_+=:,./-\\".contains(c))
-    {
-        value
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
+fn whatsapp_bridge_help(qr_url: &str, config_path: &Path) -> String {
+    format!(
+        "This command needs a WhatsApp Web bridge that you run yourself.\n\
+         Reformed Agent does not include one.\n\
+         The command looks for the QR code at {qr_url}.\n\
+         To use another address, set 'platforms.whatsapp.bridge_url' in {}.",
+        config_path.display()
+    )
 }
 
 /// Print `data` as a scannable QR code in Unicode half-blocks.
@@ -2049,7 +2050,7 @@ pub async fn handle_cli_pairing(
         "approve" => {
             let did = device_id.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing --device-id. Usage: hermes pairing approve --device-id <id>".into(),
+                    "Missing --device-id. Usage: reformed pairing approve --device-id <id>".into(),
                 )
             })?;
             match store.approve(&did) {
@@ -2066,7 +2067,7 @@ pub async fn handle_cli_pairing(
         "revoke" => {
             let did = device_id.ok_or_else(|| {
                 hermes_core::AgentError::Config(
-                    "Missing --device-id. Usage: hermes pairing revoke --device-id <id>".into(),
+                    "Missing --device-id. Usage: reformed pairing revoke --device-id <id>".into(),
                 )
             })?;
             match store.revoke(&did) {
@@ -2122,16 +2123,16 @@ fn claw_status_cmd() {
     println!("OpenClaw Legacy Status");
     println!("======================\n");
 
-    let home = dirs::home_dir();
+    let homes = crate::account_homes();
 
-    report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
+    report_openclaw_dir_status(find_openclaw_dir(None), &homes);
 
     // Also check for PATH entries in shell configs
-    let found_refs = find_openclaw_shell_refs(home.as_deref());
+    let found_refs = find_openclaw_shell_refs(&homes);
     if !found_refs.is_empty() {
         println!("\n  Shell config references found:");
         for f in &found_refs {
-            println!("    ~/{}", f);
+            println!("    {}", f.display());
         }
     }
 }
@@ -2183,10 +2184,12 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     println!("  Contains:  ~{} file(s)\n", file_count);
 
     // Check shell configs
-    let home = dirs::home_dir();
-    let affected_shells = find_openclaw_shell_refs(home.as_deref());
+    let affected_shells = find_openclaw_shell_refs(&crate::account_homes());
     for f in &affected_shells {
-        println!("  Shell config: ~/{} (contains openclaw references)", f);
+        println!(
+            "  Shell config: {} (contains openclaw references)",
+            f.display()
+        );
     }
 
     print!("\nProceed with cleanup? [y/N]: ");
@@ -2207,7 +2210,7 @@ fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
     remove_openclaw_dir(&source_dir);
 
     // Clean shell configs
-    clean_openclaw_shell_refs(home.as_deref(), &affected_shells);
+    clean_openclaw_shell_refs(&affected_shells);
 
     println!("\nCleanup complete.");
     Ok(())
@@ -2305,7 +2308,7 @@ fn print_approved_device_secret(shared_secret: Option<&str>, allow_plaintext: bo
     }
 }
 
-fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Option<&Path>) {
+fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, homes: &[PathBuf]) {
     match found {
         Err(err) => println!("  OpenClaw directory: {err}"),
         Ok(Some(dir)) => {
@@ -2350,12 +2353,12 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
                 println!("  sessions/:         not found");
             }
 
-            println!("\n  Run `hermes claw migrate` to import into Hermes.");
-            println!("  Run `hermes claw cleanup` to remove legacy files.");
+            println!("\n  Run `reformed claw migrate` to import into Hermes.");
+            println!("  Run `reformed claw cleanup` to remove legacy files.");
         }
         Ok(None) => {
             println!("  No OpenClaw directory found.");
-            if let Some(h) = home {
+            for h in homes {
                 println!(
                     "  Checked: ~/.openclaw, ~/.clawdbot, ~/.moldbot under {}",
                     h.display()
@@ -2366,17 +2369,17 @@ fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Opti
     }
 }
 
-fn find_openclaw_shell_refs(home: Option<&Path>) -> Vec<String> {
-    let Some(h) = home else {
-        return Vec::new();
-    };
+/// The shell configs in `homes` that name OpenClaw.
+fn find_openclaw_shell_refs(homes: &[PathBuf]) -> Vec<PathBuf> {
     let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
     let mut found_refs = Vec::new();
-    for f in &shell_files {
-        let path = h.join(f);
+    for path in homes
+        .iter()
+        .flat_map(|home| shell_files.map(|f| home.join(f)))
+    {
         if let Ok(content) = std::fs::read_to_string(&path) {
             if content.contains("openclaw") || content.contains("clawdbot") {
-                found_refs.push(f.to_string());
+                found_refs.push(path);
             }
         }
     }
@@ -2433,13 +2436,9 @@ fn remove_openclaw_dir(source_dir: &Path) {
     }
 }
 
-fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
-    let Some(h) = home else {
-        return;
-    };
-    for f in affected_shells {
-        let path = h.join(f);
-        if let Ok(content) = std::fs::read_to_string(&path) {
+fn clean_openclaw_shell_refs(affected_shells: &[PathBuf]) {
+    for path in affected_shells {
+        if let Ok(content) = std::fs::read_to_string(path) {
             let cleaned: Vec<&str> = content
                 .lines()
                 .filter(|line| {
@@ -2448,9 +2447,9 @@ fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
                 })
                 .collect();
             let new_content = cleaned.join("\n") + "\n";
-            match std::fs::write(&path, new_content) {
-                Ok(_) => println!("  ✓ Cleaned ~/{}", f),
-                Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
+            match std::fs::write(path, new_content) {
+                Ok(_) => println!("  ✓ Cleaned {}", path.display()),
+                Err(e) => println!("  ✗ Failed to clean {}: {}", path.display(), e),
             }
         }
     }

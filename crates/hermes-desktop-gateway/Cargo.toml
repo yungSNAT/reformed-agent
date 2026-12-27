@@ -22,12 +22,14 @@ hermes-agent = { workspace = true }
 hermes-app-runtime = { workspace = true }
 hermes-config = { workspace = true }
 hermes-core = { workspace = true }
+hermes-cron = { workspace = true }
 hermes-environments = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-provider-runtime = { workspace = true }
 hermes-skills = { workspace = true }
 hermes-tool-planning = { workspace = true }
 hermes-tools = { workspace = true }
+jiff = { workspace = true }
 minijinja = { workspace = true }
 percent-encoding = "2"
 reqwest = { workspace = true }

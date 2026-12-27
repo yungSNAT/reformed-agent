@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! `skills config <name> [key[=value]]`: a skill's `config.json`, kept below the skills folder.
 
 use std::path::{Path, PathBuf};
@@ -29,7 +32,7 @@ pub(super) fn run_skill_config(
 ) -> Result<(), AgentError> {
     let skill_name = name.ok_or_else(|| {
         AgentError::Config(
-            "Missing skill name. Usage: hermes skills config <name> [key] [value]".into(),
+            "Missing skill name. Usage: reformed skills config <name> [key] [value]".into(),
         )
     })?;
     let config_file = match confined_child(skills_dir, &skill_name, || {

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 /// A generic LLM provider that can be configured for any OpenAI-compatible API.
 ///
 /// This is the primary provider used by the agent loop. It supports
@@ -19,6 +22,8 @@ pub struct GenericProvider {
     completion_response_limit: Option<usize>,
     /// Last time we rebuilt the client transport.
     client_refreshed_at: Arc<Mutex<Instant>>,
+    /// Cooldown preventing immediate reconnect-retry amplification across outer retries.
+    last_reconnect_retry_at: Arc<Mutex<Option<Instant>>>,
     /// Optional custom headers to send with every request.
     pub extra_headers: Vec<(String, String)>,
     /// Optional rate limit tracker.
@@ -46,6 +51,7 @@ impl GenericProvider {
             direct_endpoint: false,
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
+            last_reconnect_retry_at: Arc::new(Mutex::new(None)),
             extra_headers: Vec::new(),
             rate_limiter: None,
             credential_pool: None,
@@ -159,14 +165,8 @@ impl GenericProvider {
         }
     }
 
-    /// Inject optional runtime hints: reasoning effort, vision preprocessing,
-    /// and service tier.
-    fn apply_runtime_hints(
-        &self,
-        body: &mut Value,
-        messages: &[Message],
-        extra_body: Option<&Value>,
-    ) {
+    /// Inject optional runtime hints: reasoning effort and service tier.
+    fn apply_runtime_hints(&self, body: &mut Value, extra_body: Option<&Value>) {
         // Reasoning effort passthrough (`low|medium|high`) using extra_body.reasoning_effort.
         if let Some(eb) = extra_body
             .and_then(|v| v.get("reasoning_effort"))
@@ -182,25 +182,10 @@ impl GenericProvider {
         {
             body["service_tier"] = serde_json::json!(st);
         }
-
-        // Vision preprocessing: if user content contains local file-like paths,
-        // add a hint field used by downstream adapters.
-        let needs_vision_preprocess = messages.iter().any(|m| {
-            m.content.as_ref().is_some_and(|c| {
-                c.contains(".png") || c.contains(".jpg") || c.contains("data:image/")
-            })
-        });
-        if needs_vision_preprocess {
-            body["vision_preprocessed"] = serde_json::json!(true);
-        }
     }
 
     fn apply_opencode_go_reasoning_controls(&self, body: &mut Value, effective_model: &str) {
-        if !self
-            .base_url
-            .to_ascii_lowercase()
-            .contains("opencode.ai/zen/go")
-        {
+        if !provider_profiles::is_opencode_go_base_url(&self.base_url) {
             return;
         }
 
@@ -219,7 +204,8 @@ impl GenericProvider {
             enabled = reasoning_obj
                 .get("enabled")
                 .and_then(|value| value.as_bool())
-                .unwrap_or(true);
+                .unwrap_or(true)
+                || (is_kimi_k2 && !provider_profiles::kimi_can_stop_thinking(&model));
             if effort.is_none() {
                 effort = reasoning_obj
                     .get("effort")
@@ -267,12 +253,10 @@ impl GenericProvider {
     }
 
     fn effective_transport_policy(&self) -> HttpTransportPolicy {
-        if self.transport_policy == HttpTransportPolicy::LocalOnly {
-            HttpTransportPolicy::LocalOnly
-        } else if self.direct_endpoint {
-            HttpTransportPolicy::NoRedirectNoProxy
-        } else {
-            self.transport_policy
+        match self.transport_policy {
+            HttpTransportPolicy::LocalOnly | HttpTransportPolicy::Loopback => self.transport_policy,
+            _ if self.direct_endpoint => HttpTransportPolicy::NoRedirectNoProxy,
+            policy => policy,
         }
     }
 
@@ -327,10 +311,10 @@ impl GenericProvider {
     }
 
     fn is_connection_recoverable(err: &reqwest::Error) -> bool {
-        if err.is_redirect() {
+        if err.is_redirect() || err.is_timeout() {
             return false;
         }
-        if err.is_connect() || err.is_timeout() || err.is_request() {
+        if err.is_connect() || err.is_request() {
             return true;
         }
         let msg = err.to_string().to_lowercase();
@@ -384,7 +368,7 @@ impl GenericProvider {
         profile: Option<&str>,
         extra_body: Option<&Value>,
         request_extra_body: Option<&Value>,
-    ) -> Value {
+    ) -> Vec<Value> {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
         // The model on the wire once `chat_request_body` merges `request_extra_body`.
@@ -396,9 +380,21 @@ impl GenericProvider {
         let mut out = Vec::with_capacity(messages.len());
         let keep_empty_reasoning =
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
+        let needs_reasoning = effective_model
+            .rsplit('/')
+            .next()
+            .is_some_and(provider_profiles::is_deepseek_thinking_model);
         for msg in messages {
             let mut api_msg = serde_json::to_value(msg).unwrap_or_else(|_| serde_json::json!({}));
-            if !keep_empty_reasoning && msg.reasoning_content.as_deref() == Some("") {
+            let reasoning = msg.reasoning_content.as_deref();
+            if needs_reasoning
+                && msg.role == MessageRole::Assistant
+                && reasoning.is_none_or(|text| text.trim().is_empty())
+            {
+                // DeepSeek refuses a request with tools when an earlier reply has no reasoning,
+                // as replies from another model do. Upstream sends a space: `""` is refused too.
+                api_msg["reasoning_content"] = serde_json::json!(" ");
+            } else if !keep_empty_reasoning && reasoning == Some("") {
                 if let Some(obj) = api_msg.as_object_mut() {
                     obj.remove("reasoning_content");
                 }
@@ -409,7 +405,7 @@ impl GenericProvider {
             }
             out.push(api_msg);
         }
-        Value::Array(out)
+        out
     }
 
     fn decode_multimodal_content(
@@ -505,6 +501,8 @@ impl GenericProvider {
             extra_body,
             request_extra_body.as_ref(),
         );
+        think_scrubber::drop_refused_reasoning(&self.base_url, &mut api_messages);
+        let mut api_messages = Value::Array(api_messages);
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
         let mut body = serde_json::json!({
             "model": effective_model,
@@ -519,7 +517,7 @@ impl GenericProvider {
                 format_tools_for_openai_api_with_model(tools, effective_model, &self.base_url);
         }
         Self::merge_extra_body_fields(&mut body, request_extra_body.as_ref());
-        self.apply_runtime_hints(&mut body, messages, request_extra_body.as_ref());
+        self.apply_runtime_hints(&mut body, request_extra_body.as_ref());
         if !native_gemini {
             provider_profiles::apply_profile_to_body(
                 profile,
@@ -633,12 +631,20 @@ impl GenericProvider {
         api_key: &str,
         body: &Value,
     ) -> Result<reqwest::Response, AgentError> {
+        refuse_ollama_cloud_model(self.transport_policy, body)?;
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
         match self.build_request(&client, url, api_key, body).send().await {
-            Ok(resp) => Ok(resp),
+            Ok(resp) => {
+                if resp.status().is_success() {
+                    clear_reconnect_retry_cooldown(&self.last_reconnect_retry_at);
+                }
+                Ok(resp)
+            }
             Err(e) => {
-                if !Self::is_connection_recoverable(&e) {
+                if !Self::is_connection_recoverable(&e)
+                    || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
+                {
                     return Err(AgentError::LlmApi(format!(
                         "HTTP request failed: {}",
                         format_reqwest_error(&e)
@@ -660,7 +666,7 @@ impl GenericProvider {
     }
 }
 
-fn flat_model_name(model: &str) -> String {
+pub(crate) fn flat_model_name(model: &str) -> String {
     let normalized = model.trim().to_ascii_lowercase();
     let parts = normalized
         .split(['/', ':'])
@@ -927,11 +933,7 @@ impl LlmProvider for GenericProvider {
         self.check_rate_limit().await;
 
         let api_key = self.effective_api_key();
-        let effective_model = resolve_openai_compatible_dynamic_wire_model(
-            model.unwrap_or(&self.model),
-            &api_key,
-            &self.base_url,
-        );
+        let effective_model = self.wire_model(model, &api_key);
         let body = self.chat_request_body(ChatRequestParams {
             messages,
             tools,
@@ -957,23 +959,25 @@ impl LlmProvider for GenericProvider {
         );
         self.capture_nous_credits_headers(resp.headers());
 
+        let joins = asks_for_rest(messages);
         if let Some(limit) = self.completion_response_limit {
-            return parse_openai_response(&bounded_completion_response(resp, limit).await?);
+            return bounded_completion_response(resp, limit)
+                .await
+                .and_then(|json| parse_openai_response(&json, joins))
+                .map_err(|error| mask_key_in_error(error, &api_key));
         }
         if !resp.status().is_success() {
             let status = resp.status();
             let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            let body_text = mask_with(&body_text, &api_key);
             return Err(AgentError::LlmApi(format!(
                 "API error {status}: {body_text}"
             )));
         }
 
-        let resp_json: Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("Failed to parse response: {e}")))?;
+        let resp_json = read_json_reply(resp).await?;
 
-        parse_openai_response(&resp_json)
+        parse_openai_response(&resp_json, joins).map_err(|error| mask_key_in_error(error, &api_key))
     }
 
     fn chat_completion_stream(

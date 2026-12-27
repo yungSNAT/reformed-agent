@@ -54,7 +54,6 @@ WECOM_CALLBACK_ENCODING_AES_KEY=your-43-char-aes-key
 # Optional
 WECOM_CALLBACK_HOST=0.0.0.0
 WECOM_CALLBACK_PORT=8645
-WECOM_CALLBACK_ALLOWED_USERS=user1,user2
 ```
 
 ### 3. Start the Gateway
@@ -112,15 +111,23 @@ Users are scoped by `corp_id:user_id` to prevent cross-corp collisions. When a u
 
 ## Access Control
 
-Restrict which users can interact with the app:
+Restrict which users can interact with the app in `config.yaml`, then restart the gateway:
 
-```bash
-# Allowlist specific users
-WECOM_CALLBACK_ALLOWED_USERS=zhangsan,lisi,wangwu
+```yaml
+platforms:
+  wecom_callback:
+    # Allow specific users, in groups and direct messages
+    allow_from:
+      - zhangsan
+      - lisi
 
-# Or allow all users
-WECOM_CALLBACK_ALLOW_ALL_USERS=true
+    # Or let every group member use the agent
+    # group_policy: open
 ```
+
+Put these keys directly under `platforms.wecom_callback`, not under `extra`. With no allowed users or chats, group messages are ignored and the gateway logs a warning once. A chat ID in `group_allowed_chats` needs the Corp ID in front, as in `ww_corp_a:chat-id`.
+
+The gateway does not read `WECOM_CALLBACK_ALLOWED_USERS` or `WECOM_CALLBACK_ALLOW_ALL_USERS`.
 
 ## Endpoints
 

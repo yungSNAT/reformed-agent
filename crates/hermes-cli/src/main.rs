@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Hermes Agent — binary entry point.
 //!
 //! Initializes logging, parses CLI arguments, and dispatches to the
@@ -10,6 +13,7 @@ use base64::Engine as _;
 use clap::CommandFactory;
 use clap::Parser;
 use clap_complete::{generate, Shell as CompletionShell};
+use hermes_agent::local_policy::config_for_home;
 use hermes_agent::provider_profiles;
 use hermes_agent::session_persistence::{persist_gateway_result, SessionPersistence};
 use hermes_agent::{leading_system_prompt_for_persist, AgentCallbacks, AgentLoop};
@@ -48,8 +52,8 @@ use hermes_cli::cli::{
     KanbanArgs, LoginArgs, LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs,
     ModelArgs, PairingArgs, PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs,
     RotateProvenanceKeyArgs, RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs,
-    SessionsArgs, SetupArgs, SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs,
-    UpArgs, UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
+    SessionsArgs, SetupArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs,
+    UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
 use hermes_cli::commands::render_qr_to_terminal;
 use hermes_cli::config_env::hydrate_env_from_config;
@@ -73,8 +77,8 @@ use hermes_config::{
     state_dir, user_config_field_display, validate_config, GatewayConfig, PlatformConfig,
     UnauthorizedDmBehavior,
 };
-use hermes_core::AgentError;
 use hermes_core::ParseMode;
+use hermes_core::{redact_url_origin, AgentError};
 use hermes_core::{MessageRole, StreamChunk};
 use hermes_cron::{
     cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
@@ -193,8 +197,12 @@ include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
 #[path = "main/config_cmd.rs"]
 mod config_cmd;
+#[path = "main/cron_inbox.rs"]
+mod cron_inbox;
 #[cfg(test)]
 mod isolated_test_profile;
+#[cfg(test)]
+mod test_home_guard;
 
 #[cfg(test)]
 mod test_subprocess_helpers {

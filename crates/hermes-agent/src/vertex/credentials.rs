@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Google OAuth2 credential loading and access-token minting for Vertex AI.
 //!
 //! Performs the documented Google OAuth2 protocols for service-account JWT
@@ -369,6 +372,9 @@ pub(super) fn cloud_sdk_adc_path_for(env: &EnvLookup, is_windows: bool) -> Optio
                 PathBuf::from(format!("{drive}\\")).join("gcloud")
             }
         },
+        // Non-Windows matches Google Cloud SDK / google-auth POSIX ADC lookup:
+        // $HOME, else the OS account home (never USERPROFILE; Windows uses
+        // APPDATA/SystemDrive above).
         None => env("HOME")
             .map(PathBuf::from)
             .or_else(dirs::home_dir)?

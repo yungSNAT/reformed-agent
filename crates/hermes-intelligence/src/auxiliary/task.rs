@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Catalogue of auxiliary tasks.
 //!
 //! Each variant identifies a side task that the main agent loop offloads to a

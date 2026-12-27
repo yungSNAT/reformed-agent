@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 // ---------------------------------------------------------------------------
 // TurnMetrics
 // ---------------------------------------------------------------------------
@@ -37,6 +40,8 @@ pub type TextCallback = Box<dyn Fn(&str) + Send + Sync>;
 pub type TextValueCallback = Box<dyn Fn(&str, &Value) + Send + Sync>;
 /// Boxed callback that receives 2 strings.
 pub type TextPairCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
+/// Boxed callback that receives a finished tool call's name, its result and whether it failed.
+pub type ToolOutcomeCallback = Box<dyn Fn(&str, &str, bool) + Send + Sync>;
 /// Boxed callback that receives a step number.
 pub type StepCallback = Box<dyn Fn(u32) + Send + Sync>;
 /// Shared callback that receives one string.
@@ -53,6 +58,9 @@ pub struct AgentCallbacks {
     pub on_tool_start: Option<TextValueCallback>,
     /// Called when a tool call finishes.
     pub on_tool_complete: Option<TextPairCallback>,
+    /// Called straight after `on_tool_complete`, for a caller that also needs to know whether
+    /// the call failed.
+    pub on_tool_outcome: Option<ToolOutcomeCallback>,
     /// Called for each stream delta.
     pub on_stream_delta: Option<TextCallback>,
     /// Called after each completed LLM step (full response assembled).
@@ -120,11 +128,7 @@ fn maybe_nous_401_diagnostic(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".reformed-agent")
-        })
+        .unwrap_or_else(hermes_config::hermes_home)
         .join("auth.json");
 
     Some(format!(
@@ -132,7 +136,7 @@ fn maybe_nous_401_diagnostic(
          Response: {response_snippet}\n\
          Most likely: Portal OAuth expired, account out of credits, or agent key revoked.\n\
          Troubleshooting:\n\
-          - Re-authenticate: hermes auth add nous\n\
+          - Re-authenticate: reformed auth add nous\n\
            - Check credits / billing: https://portal.nousresearch.com\n\
            - Verify stored credentials: {}\n\
            - Switch providers temporarily: /model <model> --provider openrouter",
@@ -169,6 +173,30 @@ const CONTEXT_OVERFLOW_PHRASES: &[&str] = &[
     "reduce the length",
 ];
 
+fn has_status_5xx(lower: &str) -> bool {
+    lower.match_indices("status=5").any(|(idx, _)| {
+        let tail = &lower.as_bytes()[idx + 8..];
+        tail.len() >= 2
+            && tail[0].is_ascii_digit()
+            && tail[1].is_ascii_digit()
+            && !tail.get(2).is_some_and(u8::is_ascii_digit)
+    })
+}
+
+fn is_retryable_error(lower: &str, status: &impl Fn(&str) -> bool) -> bool {
+    has_ssl_transient_phrase(lower)
+        || status("408")
+        || status("500")
+        || status("502")
+        || status("503")
+        || status("529")
+        || has_status_5xx(lower)
+        || lower.contains("timeout")
+        || lower.contains("connection")
+        || lower.contains("disconnected")
+        || lower.contains("overloaded")
+}
+
 pub(crate) fn classify_error(err: &str) -> ErrorClass {
     use hermes_intelligence::error_classifier::{
         classify_llm_api_message, has_http_status, names_missing_model, ErrorCategory,
@@ -178,7 +206,7 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
     if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
         return ErrorClass::Fatal;
     }
-    let status = |code| has_http_status(&lower, code);
+    let status = |code: &str| has_http_status(&lower, code);
     let model_not_found = MODEL_NOT_FOUND_PHRASES.iter().any(|p| lower.contains(p));
     let openrouter_privacy_guardrail =
         lower.contains("privacy guardrail") || lower.contains("openrouter privacy");
@@ -206,15 +234,7 @@ pub(crate) fn classify_error(err: &str) -> ErrorClass {
         || lower.contains("authentication")
     {
         ErrorClass::Auth
-    } else if has_ssl_transient_phrase(&lower)
-        || status("500")
-        || status("502")
-        || status("503")
-        || lower.contains("timeout")
-        || lower.contains("connection")
-        || lower.contains("disconnected")
-        || lower.contains("overloaded")
-    {
+    } else if is_retryable_error(&lower, &status) {
         ErrorClass::Retryable
     } else {
         ErrorClass::Fatal
@@ -282,7 +302,10 @@ fn preferred_tool_payload_fallback_model(provider_hint: &str, model_name: &str) 
 pub(crate) fn is_transient_stream_error(err: &AgentError) -> bool {
     fn has_transient_phrase(msg: &str) -> bool {
         let lower = msg.to_lowercase();
-        if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
+        if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER)
+            || lower.contains(crate::provider::NO_REPLY_IN_TIME)
+            || lower.contains(crate::provider::NO_CONNECTION)
+        {
             return false;
         }
         lower.contains("timeout")
@@ -366,6 +389,8 @@ enum StreamCollectOutcome {
     Complete(LlmResponse),
     Interrupted(LlmResponse),
     LifetimeExceeded(Duration),
+    /// It failed before any of the reply arrived, in a way a wait or another model may fix.
+    Refused(AgentError),
 }
 
 #[derive(Debug, Clone, Copy)]

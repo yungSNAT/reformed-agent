@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use clap::Parser;
 use std::fs;
@@ -226,15 +229,13 @@ async fn check_boot_probe() {
         assert_eq!(probe.detail, format!("{url}/health"));
     } else {
         assert_eq!(probe.state, ReadinessState::Warn);
-        let diagnostic = if result == "503" {
-            "status=503"
+        let expected = if result == "503" {
+            format!("{url}/health status=503")
         } else {
             assert_eq!(result, "error");
-            "error="
+            "<invalid-url>/health error=".to_owned()
         };
-        assert!(probe
-            .detail
-            .starts_with(&format!("{url}/health {diagnostic}")));
+        assert!(probe.detail.starts_with(&expected), "{}", probe.detail);
     }
 }
 

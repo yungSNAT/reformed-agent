@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 #[test]
 fn qqbot_extract_i64_accepts_number_or_string() {
     let numeric = serde_json::json!({ "status": 2 });
@@ -252,7 +255,7 @@ fn sweep_expired_pending_pastes_is_best_effort_and_keeps_fresh_entries() {
     .expect("write pending store");
 
     let removed = sweep_expired_pending_pastes(reports_dir, 1_000).expect("sweep");
-    assert_eq!(removed, 1);
+    assert_eq!(removed, ["https://paste.rs/expired"]);
 
     let kept: Vec<PendingPasteDelete> =
         serde_json::from_str(&std::fs::read_to_string(&store).expect("read pending store"))
@@ -269,7 +272,12 @@ fn best_effort_sweep_handles_invalid_store_without_failing() {
     std::fs::write(&store, "{invalid json").expect("write invalid json");
 
     let removed = best_effort_sweep_expired_pending_pastes(reports_dir, 1_000);
-    assert_eq!(removed, 0);
+    assert_eq!(removed, Vec::<String>::new());
+
+    // The invalid file is gone by now. A folder in its place cannot be read.
+    std::fs::create_dir(&store).expect("create folder");
+    let removed = best_effort_sweep_expired_pending_pastes(reports_dir, 1_000);
+    assert_eq!(removed, Vec::<String>::new());
 }
 
 #[test]

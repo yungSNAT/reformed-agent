@@ -52,4 +52,10 @@ Reformed Agent is distributed under the MIT licence. Its `reformed` CLI is a sin
 - [AGENTS.md](https://github.com/yungSNAT/reformed-agent/blob/main/AGENTS.md): repository map and checks.
 - [CONTRIBUTING.md](https://github.com/yungSNAT/reformed-agent/blob/main/CONTRIBUTING.md): development setup and pull request rules.
 - [SECURITY.md](https://github.com/yungSNAT/reformed-agent/blob/main/SECURITY.md): private vulnerability reporting and supported versions.
+- [LICENSE](https://github.com/yungSNAT/reformed-agent/blob/main/LICENSE): MIT licence and copyright notices.
+- [NOTICE](https://github.com/yungSNAT/reformed-agent/blob/main/NOTICE): upstream and downstream attribution notices.
 - [UPSTREAM_ATTRIBUTION.md](https://github.com/yungSNAT/reformed-agent/blob/main/UPSTREAM_ATTRIBUTION.md): upstream credits and licences.
+
+## Licence and Attribution
+
+The MIT License requires copies or substantial portions of the software to include the copyright and permission notices in `LICENSE`. Check any separate licences for the files you reuse. Please keep the source headers and the upstream credits in `NOTICE`.

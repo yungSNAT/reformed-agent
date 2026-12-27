@@ -440,13 +440,18 @@ To choose the tools that API clients get, set `platform_toolsets.api_server` to 
 
 ### Without an auth token
 
-Without a token, the server accepts only a loopback bind. On macOS and Windows, any user on the computer can then connect. On Linux the server also checks which user owns each connecting socket, and returns `403 Forbidden` in these cases.
+Without a token, the server accepts only a loopback bind. On every operating system it returns `403 Forbidden` in these cases.
+
+- The request is addressed to a name other than `localhost` or a loopback IP address, such as `host.docker.internal` or the public name of a reverse proxy.
+- The request comes from a web page that is not served from this computer, or from a browser extension or desktop app that sends its own origin.
+
+On macOS and Windows, any user on the computer can connect. On Linux the server also checks which user owns each connecting socket, and returns `403 Forbidden` in these cases.
 
 - The client runs as another user, including a monitoring service, a container health check or root when the gateway runs as a different user.
 - The gateway cannot read the kernel socket table, for example with systemd's `ProcSubset=pid`.
 - The gateway runs as the kernel overflow user (`nobody`, typically UID 65534).
 
-The same check applies to `/health`. To allow clients running as other users, configure a token and send it in the `Authorization` header. Without a token, a process with the same user ID in the same network namespace can connect, including a sidecar container.
+The same checks apply to `/health`. To allow these clients, configure a token and send it in the `Authorization` header. Without a token, a process with the same user ID in the same network namespace can connect, including a sidecar container.
 
 ## Errors
 

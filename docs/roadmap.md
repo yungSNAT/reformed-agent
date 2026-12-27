@@ -132,13 +132,13 @@ subfolder rules as a system message; put them in the tool result, or 3.2 fails.
 | 4.1 | Build every production agent in one function. | `hermes-app-runtime`, all hosts, `hermes-cron` | A source test finds 1 constructor call across the front ends; cron follows the configured turn limit, spending cap and retries | Extend `runtime_source_guards.rs` |
 | 4.2 | Route every tool call through `ToolRegistry`. Delete the second dispatcher, its receipt journal and the unused plugin hook runner. | `hermes-tools`, `hermes-agent`, `hermes-mcp` | One code path runs tools, and a rule added there affects every host | `all_tool_calls_pass_registry` |
 | 4.3 | Serve `approval.pending` and `approval.respond`, with 'once' and 'deny' only, and continue the turn after an answer. Then offer `patch` and `write_file`. | `hermes-desktop-gateway`, `hermes-tools` (`gateway_approval.rs`) | A desktop client approves one command, sees it run once and cannot reuse the approval for another | `approval_answer_runs_command_once` |
-| 4.4 | Add a provider key form to the Tauri app, using the existing `model.save_key` and `provider.verify_key`. Then ship it and remove the egui app. Ask before keeping a gateway running after the window closes. | `desktop/`, `hermes-desktop-gateway`, `release.yml` | A new user saves a key and gets a reply without a terminal; each package opens a window in its smoke test | Package smoke tests on 3 systems |
+| 4.4 | Let a new user finish setup in the Tauri app, including the default model. The app already replaces the egui app, checks and saves a provider key and asks before keeping a gateway running after the window closes. | `desktop/`, `hermes-desktop-gateway`, `release.yml` | A new user saves a key and gets a reply without a terminal; each package opens a window in its smoke test | Package smoke tests on 3 systems |
 | 4.5 | Decide for each unused part whether to connect or delete it: `hermes-http`, credential pools, the agent cache and `future_kernel.rs`. | Named crates | No config key is accepted and ignored | A check that new modules have a production caller |
 | 4.6 | Document a systemd user unit first. Then add service installers for Linux and Windows. | `hermes-cli` (`gateway_service.rs`), docs | The gateway returns after a reboot on each system | Reboot test in a virtual machine |
 
-Existing work: [#1452](https://github.com/yungSNAT/reformed-agent/pull/1452) replaces the egui app and
-needs the key form. [#1495](https://github.com/yungSNAT/reformed-agent/pull/1495) asks for consent to keep
-a gateway running.
+Existing work: [#1452](https://github.com/yungSNAT/reformed-agent/pull/1452) replaces the egui app,
+[#1495](https://github.com/yungSNAT/reformed-agent/pull/1495) asks for consent to keep a gateway running
+and [#1617](https://github.com/yungSNAT/reformed-agent/pull/1617) adds the provider key form.
 
 ## Milestone 5: independent proof
 

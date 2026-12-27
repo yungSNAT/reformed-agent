@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Outbound markup, threading, pacing and partial-delivery tests on recorded responses.
 
 use std::sync::Arc;
@@ -119,6 +122,30 @@ async fn parts_of_a_long_message_wait_their_turn_in_one_thread() {
     assert_eq!(keys[3], keys[4]);
     assert_ne!(keys[0], keys[3]);
     assert_eq!(keys[5], None);
+}
+
+#[tokio::test]
+async fn a_thread_name_is_a_destination_by_itself() {
+    let server = accepting_server().await;
+    let adapter = quick_adapter(&server);
+    let other = "spaces/AAA/threads/T2";
+    for thread_id in [None, Some(other)] {
+        adapter
+            .send_message_threaded(THREAD, "report", None, thread_id)
+            .await
+            .expect("send to a thread");
+    }
+    assert!(adapter
+        .send_message("spaces/AAA/threads/", "report", None)
+        .await
+        .is_err());
+
+    let requests = requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    for (request, thread) in requests.iter().zip([THREAD, other]) {
+        assert_eq!(request.url.path(), "/v1/spaces/AAA/messages");
+        assert_eq!(body(request)["thread"], json!({"name": thread}));
+    }
 }
 
 #[tokio::test]

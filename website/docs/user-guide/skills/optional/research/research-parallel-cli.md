@@ -1,18 +1,19 @@
 ---
-title: "Parallel Cli"
-sidebar_label: "Parallel Cli"
+title: "Parallel CLI"
+sidebar_label: "Parallel CLI"
 description: "Optional vendor skill for Parallel CLI — agent-native web search, extraction, deep research, enrichment, FindAll, and monitoring"
+toc_max_heading_level: 2
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by `cargo run -p hermes-parity-tools -- generate-skill-docs`. Edit the source SKILL.md, not this page. */}
 
-# Parallel Cli
+# Parallel CLI
 
 Optional vendor skill for Parallel CLI — agent-native web search, extraction, deep research, enrichment, FindAll, and monitoring. Prefer JSON output and non-interactive flows.
 
 ## Skill metadata
 
-| | |
+| Field | Value |
 |---|---|
 | Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/research/parallel-cli` |
 | Path | `optional-skills/research/parallel-cli` |

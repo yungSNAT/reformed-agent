@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Delegation backends: in-process signal vs HTTP RPC.
 //!
 //! [`SignalDelegationBackend`] returns a JSON envelope for the agent loop to
@@ -120,7 +123,7 @@ pub(super) fn build_backend_http_client(
     build_backend_http_client_from_builder(builder, label)
 }
 
-pub(super) async fn read_bounded_response_bytes(
+pub(crate) async fn read_bounded_response_bytes(
     mut resp: Response,
     max_bytes: usize,
     err_prefix: &str,
@@ -244,6 +247,8 @@ impl DelegationBackend for SignalDelegationBackend {
 }
 
 /// Delegation backend that forwards requests to an RPC endpoint.
+/// Nothing in the program builds this yet. Whoever connects it must send through
+/// `crate::cloud_guard::client_for`, so that a profile that forbids the cloud holds here too.
 pub struct RpcDelegationBackend {
     transport: Result<(Client, Url), String>,
     max_response_bytes: usize,

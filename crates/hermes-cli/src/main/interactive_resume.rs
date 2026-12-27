@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use hermes_cli::commands::INTERACTIVE_SESSION_LOCK_FILE;
 const INTERACTIVE_SESSION_LOCK_BYPASS_ENV: &str = "HERMES_ALLOW_PARALLEL_INTERACTIVE";
 
@@ -554,10 +557,10 @@ fn resolve_with_legacy_fallback(
         Ok(found) => return Ok(found),
         Err(err) => err,
     };
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = hermes_config::paths::env_home_dir() else {
         return Err(primary_err);
     };
-    let root = PathBuf::from(home).join(".hermes");
+    let root = home.join(".hermes");
     let legacy_dir = root.join("sessions");
     if legacy_dir == sessions_dir || !legacy_dir.try_exists()? {
         return Err(primary_err);

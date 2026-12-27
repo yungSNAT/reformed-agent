@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 //! Report the local evidence and remaining rows for workstreams WS2–WS8.
 
 use std::collections::{BTreeMap, BTreeSet};

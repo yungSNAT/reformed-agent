@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
 use super::*;
 use crate::api_bridge::CodexProvider;
 use crate::provider::{AnthropicProvider, GenericProvider, OpenRouterProvider};
@@ -174,7 +177,7 @@ async fn stalled_error_status_is_reported_at_the_default_deadline() {
     )
     .await;
     let started = tokio::time::Instant::now();
-    let error = tokio::time::timeout(Duration::from_secs(60), SseEvents::open(response))
+    let error = tokio::time::timeout(Duration::from_secs(60), SseEvents::open(response, ""))
         .await
         .expect("the default deadline must end a stalled error body")
         .err()
