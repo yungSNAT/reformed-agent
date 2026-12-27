@@ -210,6 +210,10 @@ pub struct GatewayConfig {
     #[serde(default, skip_serializing_if = "GatewayHostingConfig::is_default")]
     pub gateway: GatewayHostingConfig,
 
+    /// Start each command-line conversation in a git worktree of its own, as `--worktree` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worktree: bool,
+
     /// Override for the hermes home directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_dir: Option<String>,
@@ -260,6 +264,7 @@ impl Default for GatewayConfig {
             prompt: PromptConfig::default(),
             prompt_caching: PromptCachingConfig::default(),
             gateway: GatewayHostingConfig::default(),
+            worktree: false,
             home_dir: None,
         }
     }

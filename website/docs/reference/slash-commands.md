@@ -47,7 +47,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. |
 | `/experiment [text\|clear]` | Works like `/steer`, but labels the instruction as an experiment. |
 | `/stop` | Sets the interrupt flag. You cannot submit it whilst a turn is running. |
-| `/copy` | Copies the latest reply to the clipboard. |
+| `/copy` | Copies the latest reply to the clipboard. Over SSH it goes to the clipboard of the computer you are sitting at, if your terminal allows programs to set it (OSC 52). |
 | `/paste [show]` | Saves the clipboard text to a file and prints a preview. It does not attach images. |
 | `/image [<path>\|clear]` | Adds an image path to your next prompt, or clears it. |
 | `/prompt [text]` (alias: `/compose`) | Opens your editor and sends the saved text as the next turn. |
@@ -104,6 +104,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/disk-cleanup [status\|dry-run\|quick\|deep]` | Manages temporary files. `dry-run` shows which files would go. `quick` and `deep` delete at once without asking, and `deep` then lists items to review by hand. `track <path> <category>` marks a path for clean-up, and the next `quick` or `deep` deletes a path tracked as `test` whatever its age. `forget <path>` removes the mark. |
 | `/init [notes]` | Asks the agent to write or update `AGENTS.md` from a scan of the project. |
 | `/diff [staged\|all] [--stat] [path...]` | Prints the git changes in the working directory. |
+| `/worktree [new [name]\|list\|prune [--dry-run]]` | Shows whether the session is in a [git worktree](../user-guide/git-worktrees.md#using-worktree-in-a-session) that the program made. `new` creates one and prints the command that continues the conversation there. `prune` removes those that are clean and merged. |
 | `/lsp [status\|refresh]` | Only prints the code index status. |
 | `/graph [status\|embeddings\|repo [path] [--max-files N]]` | Prints the memory graph, embedding or repository graph status. |
 | `/heatmap [repo-path]` | Prints which files in a repository the recorded evidence covers. |
@@ -216,7 +217,7 @@ Then type `/disk`, `/deploy` or `/recent`.
 
 - Write each name in lower case with underscores. `/my-task` and `/my_task` both find `my_task`.
 - `exec` runs the command with `sh` and prints its output. It ignores extra words and stops after 30 seconds unless you set `timeout_secs`.
-- `alias` runs the target in the command line, with any extra words added to the end. In chats it replies with text about the target and does not run it, so use `exec` there.
+- `alias` runs the target, with any extra words added to the end.
 - Avoid the names of built-in commands. A quick command replaces most built-in commands of the same name, but the interactive screen handles `/quit`, `/exit`, `/ask`, `/question`, `/timestamps`, `/ts`, `/toolcards export` and commands that open a picker first.
 - In chats, leave out the bot name. `/disk@MyBot` does not find the quick command `disk`.
 
@@ -224,7 +225,7 @@ A plain string is not a valid quick command. Put a long prompt that you reuse in
 
 ### Custom model aliases
 
-There is no separate setting for model aliases. In the command line, use a quick command that points at `/model`:
+There is no separate setting for model aliases. Use a quick command that points at `/model`:
 
 ```yaml
 quick_commands:

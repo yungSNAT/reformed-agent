@@ -33,6 +33,21 @@ fn harness_presentation_profile_resolves_conservatively_and_trims_nothing_by_def
             .resolve_prompt_profile("openai/gpt-6", PromptProfile::Standard),
         PromptProfile::Minimal
     );
+    // The setup defaults for AI Studio and Vertex AI, bare and as setup saves them.
+    for frontier in [
+        "gemini-4-neon",
+        "google/gemini-helium",
+        "gemini:gemini-4-neon",
+        "vertex:google/gemini-helium",
+        "openrouter:openai/gpt-5",
+    ] {
+        assert_eq!(
+            HarnessPresentationProfile::Auto
+                .resolve_prompt_profile(frontier, PromptProfile::Standard),
+            PromptProfile::Minimal,
+            "frontier model must select Thin: {frontier}"
+        );
+    }
     // Conservative Auto negative tests: prefix collisions, unknown suffixes and local/unrecognised providers stay Full/explicit.
     for non_frontier in [
         "",
@@ -45,9 +60,12 @@ fn harness_presentation_profile_resolves_conservatively_and_trims_nothing_by_def
         "anthropic/claude-opus-4@unrecognised",
         "ollama/gpt-5-custom",
         "ollama/gpt-5",
+        "ollama:gpt-5",
+        "gpt-5:latest",
         "ollama/qwen2.5-coder:7b",
         "local/claude-opus-4",
         "custom/gemini-3",
+        "gemini-3.5-flash-lite",
         "lmstudio/o3",
     ] {
         assert_eq!(

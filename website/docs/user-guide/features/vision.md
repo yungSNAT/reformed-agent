@@ -1,200 +1,74 @@
 ---
-title: Vision & Image Paste
-description: Paste images from your clipboard into the Hermes CLI for multimodal vision analysis.
-sidebar_label: Vision & Image Paste
+title: Vision and pictures
+description: Ask Hermes to look at a picture from the terminal, Telegram or Weixin.
+sidebar_label: Vision and pictures
 sidebar_position: 7
 ---
 
-# Vision & Image Paste
+# Vision and pictures
 
-Hermes Agent supports **multimodal vision** — you can paste images from your clipboard directly into the CLI and ask the agent to analyze, describe, or work with them. Images are sent to the model as base64-encoded content blocks, so any vision-capable model can process them.
+Hermes can look at a picture, such as a screenshot or a diagram, and answer questions about it. Give it the picture as a file or as a web address.
 
-## How It Works
+## In the `hermes` chat
 
-1. Attach an image with `/image <path>`
-2. Type your question and press Enter
-3. Hermes adds the image's path to that message
-
-In the CLI, Hermes holds 1 image path for your next message (it does not copy or convert the file into `~/.reformed-agent/images/`). Another `/image <path>` replaces it. Run `/image clear` to remove it. `Ctrl+C` does not clear the image: it closes the CLI.
-
-## Paste Methods
-
-How you attach an image depends on your terminal environment. Not all methods work everywhere — here's the full breakdown:
-
-### `/paste` Command
-
-**The most reliable explicit image-attach fallback.**
-
-```
-/paste
-```
-
-Type `/paste` and press Enter. Hermes checks your clipboard for an image and attaches it. This is the safest option when your terminal rewrites `Cmd+V`/`Ctrl+V`, or when you copied only an image and there is no bracketed-paste text payload to inspect.
-
-### Ctrl+V / Cmd+V
-
-Hermes now treats paste as a layered flow:
-- normal text paste first
-- native clipboard / OSC52 text fallback if the terminal did not deliver text cleanly
-- image attach when the clipboard or pasted payload resolves to an image or image path
-
-This means pasted macOS screenshot temp paths and `file://...` image URIs can attach immediately instead of sitting in the composer as raw text.
-
-:::warning
-If your clipboard has **only an image** (no text), terminals still cannot send binary image bytes directly. Use `/paste` as the explicit image-attach fallback.
-:::
-
-### `/terminal-setup` for VS Code / Cursor / Windsurf
-
-If you run the TUI inside a local VS Code-family integrated terminal on macOS, Hermes can install the recommended `workbench.action.terminal.sendSequence` bindings for better multiline and undo/redo parity:
+Type `/image` and the full path of the file, without quotation marks, and press Enter:
 
 ```text
-/terminal-setup
+/image /home/you/Pictures/error.png
 ```
 
-This is especially useful when `Cmd+Enter`, `Cmd+Z`, or `Shift+Cmd+Z` are being intercepted by the IDE. Run it on the local machine only — not inside an SSH session.
+Then type your question as a new message and press Enter. Hermes puts the path in front of your question, and the agent can open the file with its [`vision_analyze` tool](#the-vision_analyze-tool).
 
-## Platform Compatibility
+Hermes holds 1 path at a time. Another `/image <path>` replaces it, `/image` on its own shows it and `/image clear` removes it. The [slash commands reference](/reference/slash-commands) lists the other commands.
 
-| Environment | `/paste` | Cmd/Ctrl+V | `/terminal-setup` | Notes |
-|---|:---:|:---:|:---:|---|
-| **macOS Terminal / iTerm2** | ✅ | ✅ | n/a | Best experience — native clipboard + screenshot-path recovery |
-| **Apple Terminal** | ✅ | ✅ | n/a | If Cmd+←/→/⌫ gets rewritten, use Ctrl+A / Ctrl+E / Ctrl+U fallbacks |
-| **Linux X11 desktop** | ✅ | ✅ | n/a | Requires `xclip` (`apt install xclip`) |
-| **Linux Wayland desktop** | ✅ | ✅ | n/a | Requires `wl-paste` (`apt install wl-clipboard`) |
-| **WSL2 (Windows Terminal)** | ✅ | ✅ | n/a | Uses `powershell.exe` — no extra install needed |
-| **VS Code / Cursor / Windsurf (local)** | ✅ | ✅ | ✅ | Recommended for better Cmd+Enter / undo / redo parity |
-| **VS Code / Cursor / Windsurf (SSH)** | ❌² | ❌² | ❌³ | Run `/terminal-setup` on the local machine instead |
-| **SSH terminal (any)** | ❌² | ❌² | n/a | Remote clipboard not accessible |
+You can also write a question that includes the file's path or a web address, such as `What does /home/you/error.png show?`. Do not start the message with `/`, because the chat reads that as a command.
 
-² See [SSH & Remote Sessions](#ssh--remote-sessions) below
-³ The command writes local IDE keybindings and should not be run from the remote host
+The desktop app cannot attach pictures yet.
 
-## Platform-Specific Setup
+## In the TUI
 
-### macOS
+The TUI is a newer interface that you [run from a checkout of the repository](https://github.com/yungSNAT/reformed-agent/blob/main/ui-tui/README.md). To attach a picture, paste the full path of the file into the message box, or type `/image` and the full path. You can also drop the file on the window if your terminal turns a dropped file into its path. All of this needs the gateway that the TUI starts itself.
 
-**No setup required.** Hermes uses `osascript` (built into macOS) to read the clipboard. For faster performance, optionally install `pngpaste`:
+The TUI takes PNG, JPEG, GIF, WebP and BMP files of up to 25 MB each.
+
+Whether your chat model sees the picture depends on the provider:
+
+- On `anthropic`, `openrouter`, `nous`, `qwen-oauth` and `xiaomi`, a model that can read pictures sees it, with that 1 message only. So do the models on a short built-in list, such as `gpt-4o`, `gpt-4.1`, `o3` and `gemini-2.5-pro`.
+- For another model that can read pictures, set `image_input_mode: native` under `agent:` in `~/.reformed-agent/config.yaml`.
+- On `openai-codex`, and on GitHub Copilot with GPT-5 or later except `gpt-5-mini`, use `/image` in the `hermes` chat instead.
+
+`/terminal-setup` is a TUI command that sets up key bindings in VS Code, Cursor and Windsurf, and it does not affect pictures.
+
+## In messaging apps
+
+Send the picture to your bot on Telegram or Weixin. Hermes saves it on the computer that runs the gateway and adds the path of the file to your message. The agent can then open it with `vision_analyze`. A Telegram bot can download files of up to 20 MB.
+
+Hermes does not save pictures that you send on other platforms yet.
+
+## If the picture is on your clipboard
+
+You cannot paste a picture from the clipboard into the terminal yet. `/paste` in the `hermes` chat reads only text. Save the picture to a file, then use `/image <path>`.
+
+Over SSH, Hermes looks for the file on the remote computer, so copy it there first. Run this on your own computer:
 
 ```bash
-brew install pngpaste
+scp error.png you@server:/home/you/error.png
 ```
 
-### Linux (X11)
+Then type this in the chat:
 
-Install `xclip`:
-
-```bash
-# Ubuntu/Debian
-sudo apt install xclip
-
-# Fedora
-sudo dnf install xclip
-
-# Arch
-sudo pacman -S xclip
+```text
+/image /home/you/error.png
 ```
 
-### Linux (Wayland)
+## The `vision_analyze` tool
 
-Modern Linux desktops (Ubuntu 22.04+, Fedora 34+) often use Wayland by default. Install `wl-clipboard`:
+`vision_analyze` sends the picture to a vision model of its own, not to your chat model. By default it uses OpenAI, with the key in `OPENAI_API_KEY`.
 
-```bash
-# Ubuntu/Debian
-sudo apt install wl-clipboard
+To use another provider, set `AUXILIARY_VISION_PROVIDER` in `~/.reformed-agent/.env` to `openrouter`, `nous`, `gemini`, `xai`, `zai`, `gmi`, `huggingface` or `ollama`, and set that provider's API key there too. `ollama` needs no key. To use another model, set `AUXILIARY_VISION_MODEL`, which `huggingface` always needs.
 
-# Fedora
-sudo dnf install wl-clipboard
+The `hermes` chat leaves this tool out if your chat model is one that Hermes lists as text only, such as `deepseek-chat` or `o3-mini`. To add it, run `reformed tools enable vision_analyze` and start a new chat.
 
-# Arch
-sudo pacman -S wl-clipboard
-```
+It opens PNG, JPEG, GIF and WebP files of up to 20 MB. It also takes an `http` or `https` address. The vision provider fetches that address, so it must be public.
 
-:::tip How to check if you're on Wayland
-```bash
-echo $XDG_SESSION_TYPE
-# "wayland" = Wayland, "x11" = X11, "tty" = no display server
-```
-:::
-
-### WSL2
-
-**No extra setup required.** Hermes detects WSL2 automatically (via `/proc/version`) and uses `powershell.exe` to access the Windows clipboard through .NET's `System.Windows.Forms.Clipboard`. This is built into WSL2's Windows interop — `powershell.exe` is available by default.
-
-The clipboard data is transferred as base64-encoded PNG over stdout, so no file path conversion or temp files are needed.
-
-:::info WSLg Note
-If you're running WSLg (WSL2 with GUI support), Hermes tries the PowerShell path first, then falls back to `wl-paste`. WSLg's clipboard bridge only supports BMP format for images — Hermes auto-converts BMP to PNG using Pillow (if installed) or the `convert` command.
-:::
-
-#### Verify WSL2 clipboard access
-
-```bash
-# 1. Check WSL detection
-grep -i microsoft /proc/version
-
-# 2. Check PowerShell is accessible
-which powershell.exe
-
-# 3. Copy an image, then check
-powershell.exe -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::ContainsImage()"
-# Should print "True"
-```
-
-## SSH & Remote Sessions
-
-**Clipboard image paste does not fully work over SSH.** When you SSH into a remote machine, the Hermes CLI runs on the remote host. Clipboard tools (`xclip`, `wl-paste`, `powershell.exe`, `osascript`) read the clipboard of the machine they run on — which is the remote server, not your local machine. Your local clipboard image is therefore inaccessible from the remote side.
-
-Text can sometimes still bridge through terminal paste or OSC52, but image clipboard access and local screenshot temp paths remain tied to the machine running Hermes.
-
-### Workarounds for SSH
-
-1. **Upload the image file** — Save the image locally, upload it to the remote server via `scp`, VSCode's file explorer (drag-and-drop), or any file transfer method. Then reference it by path. *(A `/attach <filepath>` command is planned for a future release.)*
-
-2. **Use a URL** — If the image is accessible online, just paste the URL in your message. The agent can use `vision_analyze` to look at any image URL directly.
-
-3. **X11 forwarding** — Connect with `ssh -X` to forward X11. This lets `xclip` on the remote machine access your local X11 clipboard. Requires an X server running locally (XQuartz on macOS, built-in on Linux X11 desktops). Slow for large images.
-
-4. **Use a messaging platform** — Send images to Hermes via Telegram, Discord, Slack, or WhatsApp. These platforms handle image upload natively and are not affected by clipboard/terminal limitations.
-
-## Why Terminals Can't Paste Images
-
-This is a common source of confusion, so here's the technical explanation:
-
-Terminals are **text-based** interfaces. When you press Ctrl+V (or Cmd+V), the terminal emulator:
-
-1. Reads the clipboard for **text content**
-2. Wraps it in [bracketed paste](https://en.wikipedia.org/wiki/Bracketed-paste) escape sequences
-3. Sends it to the application through the terminal's text stream
-
-If the clipboard contains only an image (no text), the terminal has nothing to send. There is no standard terminal escape sequence for binary image data. The terminal simply does nothing.
-
-This is why Hermes uses a separate clipboard check — instead of receiving image data through the terminal paste event, it calls OS-level tools (`osascript`, `powershell.exe`, `xclip`, `wl-paste`) directly via subprocess to read the clipboard independently.
-
-## Supported Models
-
-Image paste works with any vision-capable model. The image is sent as a base64-encoded data URL in the OpenAI vision content format:
-
-```json
-{
-  "type": "image_url",
-  "image_url": {
-    "url": "data:image/png;base64,..."
-  }
-}
-```
-
-Most modern models support this format, including GPT-4 Vision, Claude (with vision), Gemini, and open-source multimodal models served through OpenRouter.
-
-## Image Routing (Vision-Capable vs Text-Only Models)
-
-When a user attaches an image — from the CLI clipboard, the gateway (Telegram/Discord photo), or any other entry point — Hermes routes it based on whether your current model actually supports vision:
-
-| Your model | What happens to the image |
-|---|---|
-| **Vision-capable** (GPT-4V, Claude with vision, Gemini, Qwen-VL, MiMo-VL, etc.) | Sent as **real pixels** using the provider's native image content format above. No text summary layer. |
-| **Text-only** (DeepSeek V3, smaller open-source models, older chat-only endpoints) | Routed through the `vision_analyze` auxiliary tool — an auxiliary vision model describes the image, and the text description is injected into the conversation. |
-
-You don't configure this — Hermes looks up your current model's capability in the provider metadata and picks the right path automatically. The practical effect: you can switch between vision and non-vision models mid-session and image handling "just works" without changing your workflow. Text-only models get coherent context about the image rather than a broken multimodal payload they'd have to reject.
-
-`AUXILIARY_VISION_PROVIDER` and `AUXILIARY_VISION_MODEL` set which auxiliary model handles the text-description path — see [Auxiliary Tasks](/user-guide/features/fallback-providers#auxiliary-tasks).
+If your terminal backend is not `local`, for example `docker` or `ssh`, the tool does not open files by path. Give it a web address instead.

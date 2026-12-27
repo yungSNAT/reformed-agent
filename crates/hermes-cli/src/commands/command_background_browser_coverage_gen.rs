@@ -145,14 +145,13 @@ fn load_messages_from_snapshot_parses_roles_and_errors() {
         ]}"#,
     );
     let msgs = load_messages_from_snapshot(&good).expect("load ok");
-    assert_eq!(msgs.len(), 5);
+    // The tool row answers no call.
+    assert_eq!(msgs.len(), 4);
     assert!(msgs[0].role == hermes_core::MessageRole::User);
     assert!(msgs[1].role == hermes_core::MessageRole::Assistant);
     assert!(msgs[2].role == hermes_core::MessageRole::System);
-    assert!(msgs[3].role == hermes_core::MessageRole::Assistant);
-    assert!(msgs[4].role == hermes_core::MessageRole::User);
-    assert_eq!(msgs[3].content.as_deref(), Some("t"));
-    assert_eq!(msgs[4].content.as_deref(), Some("default"));
+    assert!(msgs[3].role == hermes_core::MessageRole::User);
+    assert_eq!(msgs[3].content.as_deref(), Some("default"));
 
     let err = load_messages_from_snapshot(&dir.path().join("missing.json")).unwrap_err();
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Failed to read session")));

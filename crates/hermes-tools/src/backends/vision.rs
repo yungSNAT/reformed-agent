@@ -104,17 +104,20 @@ fn build_vision_http_client_for(
     builder.build().map_err(client_setup_err)
 }
 
+/// The variables that name a proxy.
+pub(crate) const PROXY_ENV: [&str; 6] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
 fn has_proxy_env() -> bool {
-    [
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]
-    .iter()
-    .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+    PROXY_ENV
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
 }
 
 fn init_vision_client(base_url: &str) -> Result<VisionClientState, ToolError> {

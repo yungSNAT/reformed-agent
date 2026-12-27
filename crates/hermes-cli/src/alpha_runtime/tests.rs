@@ -3,42 +3,16 @@
 
 use super::*;
 use crate::test_env_lock;
-use std::ffi::OsString;
+#[cfg(unix)]
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 use tempfile::tempdir;
-use tokio::sync::MutexGuard;
-
-struct ScopedHermesHome {
-    previous: Option<OsString>,
-}
-
-impl ScopedHermesHome {
-    fn set(path: &Path) -> Self {
-        let previous = std::env::var_os("HERMES_HOME");
-        std::env::set_var("HERMES_HOME", path);
-        Self { previous }
-    }
-}
-
-impl Drop for ScopedHermesHome {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => std::env::set_var("HERMES_HOME", value),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-    }
-}
-
-fn hermes_home_lock() -> MutexGuard<'static, ()> {
-    test_env_lock::lock()
-}
-
 fn with_test_hermes_home<T>(f: impl FnOnce() -> T) -> T {
-    let _lock = hermes_home_lock();
+    let _lock = test_env_lock::lock();
     let tmp = tempdir().expect("tempdir");
-    let _home = ScopedHermesHome::set(tmp.path());
+    let _home = test_env_lock::EnvGuard::capture(&["HERMES_HOME"]);
+    std::env::set_var("HERMES_HOME", tmp.path());
     f()
 }
 

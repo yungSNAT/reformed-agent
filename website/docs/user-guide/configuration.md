@@ -602,16 +602,9 @@ worktree: true    # Always create a worktree (same as hermes -w)
 # worktree: false # Default — only when -w flag is passed
 ```
 
-When enabled, each CLI session creates a fresh worktree under `.worktrees/` with its own branch. Agents can edit files, commit, push, and create PRs without interfering with each other. Clean worktrees are removed on exit; dirty ones are kept for manual recovery.
+When enabled, each interactive session, `chat`, `resume` and `-z` run starts in a new worktree under `.worktrees/` with its own branch, unless you name an earlier one with `-w=<name>`. Agents can edit files, commit, push and create PRs without interfering with each other. Outside a git repository, or with a terminal backend other than `local`, Hermes stops with an error.
 
-You can also list gitignored files to copy into worktrees via `.worktreeinclude` in your repo root:
-
-```
-# .worktreeinclude
-.env
-.venv/
-node_modules/
-```
+Worktrees stay in place on exit. `/worktree prune` removes those that are clean and merged. See [Git Worktrees](./git-worktrees.md#using-reformed--w-automatic-worktree-mode).
 
 ## Context Compression
 
@@ -1291,7 +1284,7 @@ To reword messages or add a language, put a partial catalogue at `<HERMES_HOME>/
 | `all` | Every tool call with a short preview (default) |
 | `verbose` | Full args, results, and debug logs |
 
-In the CLI, cycle through these modes with `/verbose`. To use `/verbose` in messaging platforms (Telegram, Discord, Slack, etc.), set `tool_progress_command: true` in the `display` section above. The command will then cycle the mode and save to config.
+To use `/verbose` in messaging platforms (Telegram, Discord, Slack, etc.), set `tool_progress_command: true` in the `display` section above. The command will then cycle the mode and save to config.
 
 ### Runtime-metadata footer (gateway only)
 
@@ -1395,7 +1388,7 @@ display:
 
 When enabled, responses appear token-by-token inside a streaming box. Tool calls are still captured silently. If the provider doesn't support streaming, it falls back to the normal display automatically.
 
-### Gateway Streaming (Telegram, Discord, Slack)
+### Gateway Streaming (private Telegram chats)
 
 ```yaml
 streaming:
@@ -1407,7 +1400,7 @@ streaming:
   fresh_final_after_seconds: 60   # Send fresh final (Telegram) when preview is this old; 0 = always edit in place
 ```
 
-When enabled, the bot sends a message on the first token, then progressively edits it as more tokens arrive. Platforms that don't support message editing (Signal, Email, Home Assistant) are auto-detected on the first attempt — streaming is gracefully disabled for that session with no flood of messages.
+When enabled, a private Telegram chat shows the reply as a draft while it is written, then gets the finished reply as one message. Groups and other platforms get only the finished reply.
 
 For separate natural mid-turn assistant updates without progressive token editing, set `display.interim_assistant_messages: true`.
 
@@ -1679,13 +1672,7 @@ Setting `approvals.mode: off` disables all safety checks for terminal commands. 
 
 ## Checkpoints
 
-Automatic filesystem snapshots before destructive file operations. See the [Checkpoints & Rollback](/user-guide/checkpoints-and-rollback) for details.
-
-```yaml
-checkpoints:
-  enabled: false                 # Enable automatic checkpoints (also: hermes chat --checkpoints). Default: false (opt-in).
-  max_snapshots: 20              # Max checkpoints to keep per directory (default: 20)
-```
+There are no checkpoint settings: your files are not saved before the agent changes them, and a `checkpoints` section has no effect. See [Undo and rollback](/user-guide/checkpoints-and-rollback).
 
 
 ## Delegation

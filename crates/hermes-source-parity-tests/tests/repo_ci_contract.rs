@@ -88,7 +88,11 @@ fn rust_ci_classifies_test_inputs_before_documentation() {
     for file in ["ci.yml", "ci-ready.yml", "ci-arm64.yml"] {
         let workflow = read(&format!(".github/workflows/{file}"));
         // A missing classifier output must run the tests, too.
-        let output = "needs.changes.outputs.rust_changed";
+        let output = if file == "ci-arm64.yml" {
+            "steps.classify.outputs.rust_changed"
+        } else {
+            "needs.changes.outputs.rust_changed"
+        };
         assert!(workflow.contains(output), "{file}");
         assert!(
             workflow
@@ -224,8 +228,50 @@ fn ci_ready_routes_desktop_ui_separately_from_docs() {
                 &["docs/guide.md", "website/sidebars.ts"],
                 "false false false false",
             ),
+            (
+                &[
+                    "optional-skills/productivity/here-now/scripts/drive.sh",
+                    "optional-skills/mcp/foo/diagnose.py",
+                ],
+                "false false false false",
+            ),
+            (&["optional-skills/foo/helper.rs"], "true true false false"),
+            (&["optional-skills/foo/Cargo.toml"], "true true false false"),
+            (&["optional-skills/foo/Cargo.lock"], "true true false false"),
+            (
+                &["optional-skills/foo/rust-toolchain.toml"],
+                "true true false false",
+            ),
+            (
+                &["optional-skills/foo/.cargo/config.toml"],
+                "true true false false",
+            ),
         ],
     );
+}
+
+#[test]
+fn ci_arm64_routes_on_the_test_runner_before_setup() {
+    let workflow = read(".github/workflows/ci-arm64.yml");
+    let (job, steps) = workflow
+        .split_once("      - name: Classify changed paths")
+        .unwrap();
+    assert!(!workflow.contains("\n  changes:"));
+    assert!(job.contains("  test-linux-arm64:"));
+    assert!(
+        job.contains("if: github.event_name != 'pull_request' || !github.event.pull_request.draft")
+    );
+    assert_eq!(workflow.matches("uses: actions/checkout@").count(), 1);
+    assert!(job.contains("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}"));
+    assert!(steps.contains("if: github.event_name == 'pull_request'"));
+    assert!(steps.contains("      - name: Tests\n"));
+
+    let mut gated = steps.split("      - name: ").skip(1);
+    let setup = gated.next().expect("first setup step after classification");
+    assert!(setup.contains("if: &full_tests steps.classify.outputs.rust_changed != 'false'"));
+    for step in gated {
+        assert!(step.contains("if: *full_tests\n"), "unguarded step: {step}");
+    }
 }
 
 #[cfg(unix)]
@@ -246,8 +292,19 @@ fn ci_arm64_skips_desktop_ui_and_keeps_google_workspace_skill() {
                 &["desktop/ui/app.js", "tests/desktop-ui/shell.test.mjs"],
                 "false",
             ),
+            (
+                &["optional-skills/productivity/here-now/scripts/drive.sh"],
+                "false",
+            ),
+            (&["optional-skills/foo/helper.rs"], "true"),
+            (&["optional-skills/foo/Cargo.toml"], "true"),
+            (&["optional-skills/foo/Cargo.lock"], "true"),
+            (&["optional-skills/foo/rust-toolchain.toml"], "true"),
+            (&["optional-skills/foo/.cargo/config.toml"], "true"),
             (&["skills/productivity/google-workspace/SKILL.md"], "true"),
             (&["crates/hermes-cli/src/main.rs"], "true"),
+            (&["docs/guide.md", "crates/app/src/lib.rs"], "true"),
+            (&["unknown", "docs/guide.md"], "true"),
         ],
     );
 }
@@ -276,11 +333,17 @@ fn ci_ready_reuses_coverage_only_on_non_rust_base_drift() {
                 &[
                     "website/sidebars.ts",
                     "docs/guide.md",
+                    "optional-skills/productivity/here-now/scripts/drive.sh",
                     ".coderabbit.yaml",
                     "CHANGELOG.md",
                 ],
                 "false",
             ),
+            (&["optional-skills/foo/helper.rs"], "true"),
+            (&["optional-skills/foo/Cargo.toml"], "true"),
+            (&["optional-skills/foo/Cargo.lock"], "true"),
+            (&["optional-skills/foo/rust-toolchain.toml"], "true"),
+            (&["optional-skills/foo/.cargo/config.toml"], "true"),
             (&["docs/guide.md", "crates/hermes-cli/src/main.rs"], "true"),
             (&["docs/foo.rs"], "true"),
             (&["website/Cargo.toml"], "true"),
@@ -324,5 +387,83 @@ fn cross_images_are_pinned_by_digest_for_every_built_target() {
             .captures(body)
             .unwrap_or_else(|| panic!("{section} has no image pinned by digest"));
         assert_eq!(&image[1], target, "{section} pulls another target's image");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn joined_coverage_halves_keep_every_line_and_refuse_a_cut_off_report() {
+    let join = |second: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        // cargo-llvm-cov leaves out the last newline.
+        let first =
+            "SF:a.rs\nFN:1,f\nFNDA:3,f\nDA:1,3\nDA:2,0\nDA:10,0\nLF:3\nLH:1\nend_of_record\n\
+                     SF:b.rs\nDA:4,0\nend_of_record";
+        fs::write(dir.path().join("1.lcov"), first).unwrap();
+        fs::write(dir.path().join("2.lcov"), second).unwrap();
+        std::process::Command::new("bash")
+            .args(["-c", &read("scripts/ci-merge-coverage.sh")])
+            .args(["merge", "1.lcov", "2.lcov"])
+            .current_dir(dir.path())
+            .output()
+            .expect("join coverage reports")
+    };
+    let joined = join(
+        "SF:b.rs\nDA:4,3000000000\nend_of_record\nSF:a.rs\nDA:1,2\nDA:2,0\nDA:10,1\nend_of_record",
+    );
+    assert!(joined.status.success(), "{joined:?}");
+    assert_eq!(
+        String::from_utf8(joined.stdout).unwrap(),
+        "SF:a.rs\nDA:1,5\nDA:2,0\nDA:10,1\nend_of_record\nSF:b.rs\nDA:4,3000000000\nend_of_record\n"
+    );
+    for bad in ["", "SF:a.rs\nDA:1,2\n"] {
+        let refused = join(bad);
+        assert!(!refused.status.success(), "{bad:?}");
+        assert!(refused.stdout.is_empty(), "{bad:?}");
+    }
+}
+
+/// CI measures a pull request with each half, and SonarCloud's draft job with the whole suite.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_coverage_runs_the_given_slice_or_every_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        ("rustc", "echo host: test"),
+        // Stands in for the test run: records the command, then stops the script.
+        ("xvfb-run", "echo \"$*\" > \"$RUNNER_TEMP/command\"; exit 1"),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    for (slice, end) in [
+        (None, "--output-path coverage-rust.lcov\n"),
+        (
+            Some("2/2"),
+            "--output-path coverage-rust.lcov --partition slice:2/2\n",
+        ),
+    ] {
+        let output = std::process::Command::new("bash")
+            .args(["-c", &read("scripts/ci-linux-coverage.sh"), "coverage"])
+            .args(slice)
+            .current_dir(dir.path())
+            .env("PATH", &path)
+            .env("RUNNER_TEMP", dir.path())
+            .output()
+            .expect("run the coverage script");
+        assert!(!output.status.success(), "a failed test run must fail");
+        let command = fs::read_to_string(dir.path().join("command")).unwrap();
+        assert!(
+            command.contains(" nextest --locked --workspace "),
+            "{command}"
+        );
+        assert!(command.ends_with(end), "{command}");
     }
 }

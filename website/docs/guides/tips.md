@@ -36,7 +36,7 @@ Before writing a long prompt explaining how to do something, check if there's al
 
 ### Multi-Line Input
 
-Press **Alt+Enter**, **Ctrl+J**, or **Shift+Enter** to insert a newline without sending. `Shift+Enter` only works when the terminal sends it as a distinct keystroke (Kitty / foot / WezTerm / Ghostty by default; iTerm2 / Alacritty / VS Code terminal once the Kitty keyboard protocol is enabled). The other two work in every terminal.
+Press **Ctrl+J** to insert a newline without sending. **Shift+Enter** works too when the terminal reports it apart from Enter (see [Shift+Enter compatibility](/user-guide/cli#shiftenter-compatibility)). Ctrl+J works in every terminal.
 
 ### Paste Detection
 
@@ -46,20 +46,20 @@ The CLI auto-detects multi-line pastes. Just paste a code block or error traceba
 
 Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. Wait 1 second after a stop, then press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
 
-### Resume Sessions with `-c`
+### Resume Sessions
 
-Forgot something from your last session? Run `hermes -c` to resume exactly where you left off, with full conversation history restored. You can also resume by title: `hermes -r "my research project"`.
+Forgot something from your last session? Run `hermes resume` to resume exactly where you left off, with full conversation history restored. You can also save a copy under a name with `/save my-research` and resume it by name: `hermes resume my-research`.
 
-### Clipboard Image Paste
+### Show the Agent a Picture
 
-Press **Ctrl+V** to paste an image from your clipboard directly into the chat. The agent uses vision to analyze screenshots, diagrams, error popups, or UI mockups — no need to save to a file first.
+Save the picture to a file, type `/image` and its full path, press Enter, then ask your question. This works for screenshots, diagrams, error messages and UI mockups. You cannot paste a picture from the clipboard yet. See [Vision and pictures](/user-guide/features/vision).
 
 ### Slash Command Autocomplete
 
-Type `/` and press **Tab** to see all available commands. This includes built-in commands (`/compress`, `/model`, `/title`) and every installed skill. You don't need to memorize anything — Tab completion has you covered.
+Type `/` to see all built-in commands (`/compress`, `/model`, `/save`), then press **Tab** to complete the one you want. You don't need to memorize anything — Tab completion has you covered.
 
 :::tip
-Use `/verbose` to cycle through tool output display modes: **off → new → all → verbose**. The "all" mode is great for watching what the agent does; "off" is cleanest for simple Q&A.
+Press **Ctrl+E** to expand or collapse the tool cards. Expanded cards are great for watching what the agent does; collapsed cards are cleanest for simple Q&A.
 :::
 
 ## Context Files
@@ -78,7 +78,7 @@ Create an `AGENTS.md` in your project root with architecture decisions, coding c
 
 ### SOUL.md: Customize Personality
 
-Want Hermes to have a stable default voice? Edit `~/.hermes/SOUL.md` (or `$HERMES_HOME/SOUL.md` if you use a custom Hermes home). Hermes now seeds a starter SOUL automatically and uses that global file as the instance-wide personality source.
+Want Hermes to have a stable default voice? Edit `~/.reformed-agent/SOUL.md` (or `$HERMES_HOME/SOUL.md` if you use a custom Hermes home). Hermes now seeds a starter SOUL automatically and uses that global file as the instance-wide personality source.
 
 For a full walkthrough, see [Use SOUL.md with Hermes](/guides/use-soul-with-hermes).
 
@@ -93,11 +93,11 @@ Use `SOUL.md` for durable personality. Use `AGENTS.md` for project-specific inst
 
 ### .cursorrules Compatibility
 
-Already have a `.cursorrules` or `.cursor/rules/*.mdc` file? Hermes reads those too. No need to duplicate your coding conventions — they're loaded automatically from the working directory.
+Already have a `.cursorrules` or `.cursor/rules/*.mdc` file? Hermes loads those automatically from the working directory when the project has no `.hermes.md`, `HERMES.md`, `AGENTS.md`, `DESIGN.md` or `CLAUDE.md` file. No need to duplicate your coding conventions.
 
 ### Discovery
 
-Hermes loads the top-level `AGENTS.md` from the current working directory at session start. Subdirectory `AGENTS.md` files are discovered lazily during tool calls (via `subdirectory_hints.py`) and injected into tool results — they are not loaded upfront into the system prompt.
+At session start Hermes loads every `AGENTS.md` from the root of the Git repository down to the current working directory. Outside a Git repository it loads the one in the working directory.
 
 :::tip
 Keep context files focused and concise. Every character counts against your token budget since they're injected into every single message.
@@ -148,7 +148,7 @@ Instead of running terminal commands one at a time, ask the agent to write a scr
 Use `/model` to switch models mid-session. Use a frontier model (Claude Sonnet/Opus, GPT-4o) for complex reasoning and architecture decisions. Switch to a faster model for simple tasks like formatting, renaming, or boilerplate generation.
 
 :::tip
-Run `/usage` periodically to see your token consumption. Run `/insights` for a broader view of usage patterns over the last 30 days.
+Run `/usage` periodically to see your token consumption. Run `hermes insights` in a shell to see how many sessions and messages you had over the last 30 days.
 :::
 
 ## Messaging Tips
@@ -159,18 +159,18 @@ Use `/sethome` in your preferred Telegram or Discord chat to designate it as the
 
 ### Use /title to Organize Sessions
 
-Name your sessions with `/title auth-refactor` or `/title research-llm-quantization`. Named sessions are easy to find with `hermes sessions list` and resume with `hermes -r "auth-refactor"`. Unnamed sessions pile up and become impossible to distinguish.
+Name your sessions with `/title auth-refactor` or `/title research-llm-quantization`. Named sessions are easy to find with `/sessions` in the chat, which shows their titles, or with `/sessions search auth-refactor`. Unnamed sessions pile up and become impossible to distinguish.
 
 ### DM Pairing for Team Access
 
-Instead of manually collecting user IDs for allowlists, enable DM pairing. When a teammate DMs the bot, they get a one-time pairing code. You approve it with `hermes pairing approve telegram XKGH5N7P` — simple and secure.
+Instead of manually collecting user IDs for allowlists, enable DM pairing. When a teammate DMs the bot, they get a pairing code to send to an admin. The admin approves them by sending `/approve <user-id>` to the bot.
 
 ### Tool Progress Display Modes
 
-Use `/verbose` to control how much tool activity you see. In messaging platforms, less is usually more — keep it on "new" to see just new tool calls. In the CLI, "all" gives you a satisfying live view of everything the agent does.
+In messaging platforms, use `/verbose` to control how much tool activity you see: **off → new → all → verbose**. Less is usually more — keep it on "new" to see just new tool calls. The command works only when `display.tool_progress_command` is `true`.
 
 :::tip
-On messaging platforms, sessions auto-reset after idle time (default: 24 hours) or daily at 4 AM. Adjust per-platform in `~/.hermes/config.yaml` if you need longer sessions.
+On messaging platforms, sessions auto-reset after 30 minutes without activity by default. Adjust per-platform in `~/.reformed-agent/config.yaml` if you need longer sessions.
 :::
 
 ## Security
@@ -204,9 +204,9 @@ $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 This keeps PowerShell and child processes on UTF-8 and helps avoid Windows-only failures.
 
-### Review Before Choosing "Always"
+### Review Before You Approve
 
-When the agent triggers a dangerous command approval (`rm -rf`, `DROP TABLE`, etc.), you get four options: **once**, **session**, **always**, **deny**. Think carefully before choosing "always" — it permanently allowlists that pattern. Start with "session" until you're comfortable.
+When the agent wants to run a dangerous command (`rm -rf`, `DROP TABLE`, etc.) from a Telegram chat, it waits for your answer. Reply `/approve` to run it once or `/deny` to refuse it. Read the command carefully before you approve it. In the CLI, a command that needs approval is refused.
 
 ### Command Approval Is Your Safety Net
 

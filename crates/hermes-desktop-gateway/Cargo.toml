@@ -6,6 +6,7 @@ license = { workspace = true }
 repository = { workspace = true }
 description = "Preview backend that Hermes Desktop attaches to by URL and token to chat"
 publish = false
+autotests = false
 
 [[bin]]
 name = "hermes-desktop-gateway"
@@ -65,3 +66,100 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "canonical"
+
+[[test]]
+name = "chat"
+
+[[test]]
+name = "cloud_policy"
+
+[[test]]
+name = "config_get"
+
+[[test]]
+name = "images"
+
+[[test]]
+name = "images_admission"
+
+[[test]]
+name = "images_no_home"
+
+[[test]]
+name = "images_security"
+
+[[test]]
+name = "model_alias_routes"
+
+[[test]]
+name = "model_config"
+
+[[test]]
+name = "model_config_entries"
+
+[[test]]
+name = "model_managed"
+
+[[test]]
+name = "model_managed_keys"
+
+[[test]]
+name = "model_managed_reload"
+
+[[test]]
+name = "model_managed_unreadable"
+
+[[test]]
+name = "model_oneshot_shell"
+
+[[test]]
+name = "model_start_up_key"
+
+[[test]]
+name = "oneshot"
+
+[[test]]
+name = "oneshot_limits"
+
+[[test]]
+name = "profile_children"
+
+[[test]]
+name = "profiles"
+
+[[test]]
+name = "project_instructions"
+
+[[test]]
+name = "session_list"
+
+[[test]]
+name = "setup_status"
+
+[[test]]
+name = "slash"
+
+[[test]]
+name = "webapp"
+
+[[test]]
+name = "webapp_control_client"
+
+[[test]]
+name = "webapp_port_taken"
+
+[[test]]
+name = "webapp_routes_connections"
+
+[[test]]
+name = "webapp_routes_files"
+
+[[test]]
+name = "webapp_routes_startup"

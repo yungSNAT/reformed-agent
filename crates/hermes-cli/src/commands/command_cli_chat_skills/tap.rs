@@ -20,7 +20,7 @@
                 "add" => {
                     let url = extra.ok_or_else(|| {
                         hermes_core::AgentError::Config(
-                            "Missing tap URL. Usage: hermes skills tap add <url>".into(),
+                            "Missing tap URL. Usage: reformed skills tap add <url>".into(),
                         )
                     })?;
                     skill_sources::check_source(&url)?;
@@ -36,7 +36,7 @@
                 "remove" => {
                     let url = extra.ok_or_else(|| {
                         hermes_core::AgentError::Config(
-                            "Missing tap URL. Usage: hermes skills tap remove <url>".into(),
+                            "Missing tap URL. Usage: reformed skills tap remove <url>".into(),
                         )
                     })?;
                     if DEFAULT_SKILL_TAPS
@@ -45,7 +45,7 @@
                     {
                         println!("Tap '{}' is a built-in default and cannot be removed.", url);
                         println!(
-                            "Add custom taps with `hermes skills tap add <url>`; defaults remain active."
+                            "Add custom taps with `reformed skills tap add <url>`; defaults remain active."
                         );
                         return Ok(());
                     }
@@ -61,7 +61,7 @@
                     }
                 }
                 _ => {
-                    println!("Usage: hermes skills tap list|add|remove [url]");
+                    println!("Usage: reformed skills tap list|add|remove [url]");
                 }
             }
         }

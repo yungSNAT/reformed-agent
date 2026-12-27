@@ -44,6 +44,23 @@ fn cli_parse_default() {
 }
 
 #[test]
+fn a_worktree_name_needs_an_equals_sign_so_commands_follow_the_bare_option() {
+    for (line, worktree, conversation) in [
+        ("reformed", None, true),
+        ("reformed -w", Some(""), true),
+        ("reformed -w resume s-1", Some(""), true),
+        ("reformed --worktree=fix chat -q hi", Some("fix"), true),
+        ("reformed resume s-1 -w=fix", Some("fix"), true),
+        ("reformed -w storage", Some(""), false),
+        ("reformed -z hi storage", None, true),
+    ] {
+        let cli = Cli::try_parse_from(line.split(' ')).expect(line);
+        assert_eq!(cli.worktree.as_deref(), worktree, "{line}");
+        assert_eq!(cli.holds_conversation(), conversation, "{line}");
+    }
+}
+
+#[test]
 fn cli_parse_model() {
     let cli = Cli::try_parse_from(vec!["hermes", "model", "openai:gpt-4o"]).unwrap();
     match cli.command {

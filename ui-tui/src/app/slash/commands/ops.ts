@@ -122,21 +122,21 @@ function reloadSkills(ctx: SlashRunCtx) {
       // `skills.reload` still lists skills added since it started.
       return ctx.gateway
         .rpc<CommandsCatalogResponse>('commands.catalog', { local_names: ctx.localSlashNames })
-        .then(
-          ctx.guarded<CommandsCatalogResponse>(catalog => {
-            if (!catalog?.pairs) {
-              return
-            }
+        .then(catalog => {
+          if (!catalog?.pairs) {
+            return
+          }
 
-            ctx.local.setCatalog({
-              canon: (catalog.canon ?? {}) as Record<string, string>,
-              categories: catalog.categories ?? [],
-              pairs: catalog.pairs as [string, string][],
-              skillCount: (catalog.skill_count ?? 0) as number,
-              sub: (catalog.sub ?? {}) as Record<string, string[]>
-            })
+          // Not guarded: the catalogue is the gateway's, so it still applies
+          // after another command or a session change.
+          ctx.local.setCatalog({
+            canon: (catalog.canon ?? {}) as Record<string, string>,
+            categories: catalog.categories ?? [],
+            pairs: catalog.pairs as [string, string][],
+            skillCount: (catalog.skill_count ?? 0) as number,
+            sub: (catalog.sub ?? {}) as Record<string, string[]>
           })
-        )
+        })
     })
     .catch(ctx.guardedErr)
 }
