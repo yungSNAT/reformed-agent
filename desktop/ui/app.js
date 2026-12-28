@@ -1303,6 +1303,10 @@ function applyMessageStreamEvent(event, options = {}) {
         });
         announce(persistenceWarning);
       }
+      // It may say to wait for this reply.
+      const errorEl = document.getElementById("chat-error");
+      errorEl.hidden = true;
+      errorEl.textContent = "";
       updateStreamingControls(false);
       renderTranscript();
       if (!options.skipRefresh) {

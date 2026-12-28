@@ -361,6 +361,7 @@ test("the message box gets the focus when Stop turns off", async (t) => {
 test("requesting a stop names the active chat and surfaces cancellation errors", async (t) => {
   let stopped = false;
   const { emit, get, calls } = await openDesktop(t, {
+    list_sessions: () => ({ sessions: [], next_offset: null }),
     cancel_turn() {
       if (stopped) throw new Error("already stopping");
       stopped = true;
@@ -377,6 +378,10 @@ test("requesting a stop names the active chat and surfaces cancellation errors",
   await settle();
   assert.equal(get("chat-error").hidden, false);
   assert.match(get("chat-error").textContent, /already stopping/);
+  // The problem is over once the reply is.
+  emit(stream, event("message_complete"));
+  assert.deepEqual([get("chat-error").hidden, get("chat-error").textContent], [true, ""]);
+  emit(stream, event("message_start"));
   emit(stream, { kind: "gateway_disconnected" });
   assert.equal(get("chat-stop-btn").disabled, true);
   assert.equal(get("chat-stream-badge").textContent, "Not connected");
