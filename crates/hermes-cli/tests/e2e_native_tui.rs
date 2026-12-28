@@ -609,7 +609,9 @@ llm_providers:
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
     terminal.write_all(b"q").unwrap();
-    read_until(&mut terminal, b"Model switch cancelled.").await;
+    let cancelled = read_until(&mut terminal, b"Model switch cancelled.").await;
+    // Every cell is painted again, so none of the picker's text stays.
+    assert!(cancelled.windows(4).any(|bytes| bytes == b"\x1b[2J"));
     assert_eq!(std::fs::read(&config).unwrap(), original);
 
     terminal.write_all(open_picker).unwrap();

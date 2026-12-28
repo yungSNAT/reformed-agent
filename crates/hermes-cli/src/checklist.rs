@@ -31,10 +31,17 @@ type StatusFn<'a> = Option<&'a dyn Fn(&HashSet<usize>) -> String>;
 /// concurrent consumers on the same crossterm input stream.
 static EMBEDDED_PICKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TERMINAL_INPUT: Mutex<()> = Mutex::new(());
+/// Set once an embedded picker has drawn over the TUI, which must then repaint every cell.
+static DRAWN_OVER: AtomicBool = AtomicBool::new(false);
 
 /// Return whether an embedded picker is currently active.
 pub fn embedded_picker_active() -> bool {
     EMBEDDED_PICKER_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Whether a picker has drawn over the TUI since the last call.
+pub(crate) fn take_drawn_over() -> bool {
+    DRAWN_OVER.swap(false, Ordering::SeqCst)
 }
 
 fn lock_terminal_input() -> MutexGuard<'static, ()> {
@@ -71,6 +78,7 @@ impl EmbeddedPickerGuard {
 
 impl Drop for EmbeddedPickerGuard {
     fn drop(&mut self) {
+        DRAWN_OVER.store(true, Ordering::SeqCst);
         EMBEDDED_PICKER_ACTIVE.store(false, Ordering::SeqCst);
     }
 }
@@ -313,12 +321,9 @@ fn step_checklist_key(
     None
 }
 
-/// Drops an Enter from before `usable_from`. It was meant for the command that opened the list,
-/// and must not choose an item nobody has read yet.
-fn without_early_enter(key: Option<KeyCode>, usable_from: Option<Instant>) -> Option<KeyCode> {
-    let early =
-        usable_from.is_some_and(|from| from.checked_duration_since(Instant::now()).is_some());
-    key.filter(|key| !(early && *key == KeyCode::Enter))
+/// Drops an Enter that came too early to be meant for this list.
+fn without_early_enter(key: Option<KeyCode>, usable_from: &mut Option<Instant>) -> Option<KeyCode> {
+    key.filter(|key| *key != KeyCode::Enter || !crate::tui::enter_is_early(usable_from))
 }
 
 fn step_select_key(
@@ -518,7 +523,7 @@ fn curses_select_inner(
     let mut scroll_offset: usize = 0;
     let colors = skin_colors();
     let mut stdout = io::stdout();
-    let usable_from = (!manage_terminal).then(|| Instant::now() + crate::tui::REST);
+    let mut usable_from = (!manage_terminal).then(crate::tui::list_usable_from);
 
     if manage_terminal {
         enable_raw_mode()?;
@@ -561,7 +566,7 @@ fn curses_select_inner(
         stdout.flush()?;
 
         if let Some(done) = step_select_key(
-            without_early_enter(event::read().ok().and_then(pressed_key), usable_from),
+            without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from),
             items.len(),
             &mut cursor_pos,
             initial_index,

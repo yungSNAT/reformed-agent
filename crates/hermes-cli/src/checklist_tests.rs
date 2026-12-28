@@ -92,13 +92,21 @@ fn a_key_release_is_not_a_key_press() {
 #[test]
 fn an_enter_from_before_the_list_was_there_chooses_nothing() {
     let now = Instant::now();
-    let read = |key, from| without_early_enter(Some(key), from);
-    let soon = Some(now + std::time::Duration::from_secs(3600));
-    assert_eq!(read(KeyCode::Enter, soon), None);
-    assert_eq!(read(KeyCode::Down, soon), Some(KeyCode::Down));
+    let hour = std::time::Duration::from_secs(3600);
+    let read = |key, mut from: Option<Instant>| (without_early_enter(Some(key), &mut from), from);
+    let later = Some(now + hour);
+    assert_eq!(read(KeyCode::Down, later), (Some(KeyCode::Down), later));
+    // A held Enter keeps coming, so each early one starts the half second again.
+    let (key, from) = read(KeyCode::Enter, later);
+    let rest = from.unwrap() - now;
+    assert_eq!(key, None);
+    assert!(
+        rest >= std::time::Duration::from_millis(500) && rest < hour,
+        "{rest:?}"
+    );
     for usable in [None, Some(now - std::time::Duration::from_millis(1))] {
-        assert_eq!(read(KeyCode::Enter, usable), Some(KeyCode::Enter));
-        assert_eq!(read(KeyCode::Down, usable), Some(KeyCode::Down));
+        assert_eq!(read(KeyCode::Enter, usable), (Some(KeyCode::Enter), usable));
+        assert_eq!(read(KeyCode::Down, usable), (Some(KeyCode::Down), usable));
     }
 }
 
