@@ -23,6 +23,8 @@ fn provider_picker_takes_keys_whilst_the_model_lists_load() {
         assert_eq!(provider(&state), "openai");
         let modal = state.modal.as_mut().unwrap();
         assert_eq!(modal.title, "Select Provider (loading model lists)");
+        let detail = &modal.selected_item().unwrap().detail;
+        assert!(detail.starts_with("OpenAI API (api.openai.com, API key) • auth:"), "{detail}");
 
         // A model name can rank another provider first. The selection stays where it was.
         modal.query = "anpc".to_owned();
@@ -57,48 +59,52 @@ fn provider_picker_takes_keys_whilst_the_model_lists_load() {
     });
 }
 
+async fn loaded_model_picker(state: &mut TuiState, app: &App) -> PickerModal {
+    while !show_provider_models(state, app).await {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    state.modal.clone().unwrap()
+}
+
 #[test]
-fn chosen_provider_loads_its_models_once_and_closing_the_picker_drops_them() {
+fn model_picker_takes_keys_whilst_its_models_load() {
     if !crate::isolated_test_profile::enter(
-        "tui::tests::chosen_provider_loads_its_models_once_and_closing_the_picker_drops_them",
+        "tui::tests::model_picker_takes_keys_whilst_its_models_load",
     ) {
         return;
     }
     let mut app = build_test_app(&hermes_config::hermes_home());
+    app.current_model = "moa:second".to_owned();
     let mut state = TuiState::default();
-    let picker = |provider: &str| {
-        let item = PickerItem {
-            label: provider.to_owned(),
-            detail: String::new(),
-            value: provider.to_owned(),
-        };
-        PickerModal::new(PickerKind::ModelProvider, "Select Provider", vec![item])
-    };
     tokio::runtime::Runtime::new().unwrap().block_on(async {
-        // Enter again does not start again, and nothing opens until the models are here.
-        state.open_modal(picker("moa"));
+        open_provider_model_modal(&mut state, "moa");
         let (send_models, models) = tokio::sync::oneshot::channel();
         let models = tokio::spawn(async { models.await.unwrap() });
         state.provider_models = Some(("moa".to_owned(), models));
-        process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert!(!show_provider_models(&mut state, &app).await);
-        assert_eq!(state.modal.as_ref().unwrap().title, "Select Provider");
-        send_models.send(vec!["sent".to_owned()]).unwrap();
-        while !show_provider_models(&mut state, &app).await {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let modal = state.modal.as_ref().unwrap();
-        assert_eq!(modal.title, "Select moa model");
-        assert_eq!(modal.selected_item().unwrap().value, "sent");
+        let modal = state.modal.as_mut().unwrap();
+        assert_eq!(modal.title, "Select moa model (loading)");
+        modal.query = "e".to_owned();
 
-        // Another provider takes the place of the first one.
-        state.open_modal(picker("moa"));
-        let slow = tokio::spawn(std::future::pending());
-        state.provider_models = Some(("openai".to_owned(), slow));
+        // Enter chooses nothing until the models are here.
         process_modal_confirm(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.provider_models.as_ref().unwrap().0, "moa");
-        assert_eq!(state.status_message, "Loading moa models");
+        assert_eq!(state.status_message, "Nothing selected");
+        assert_eq!(app.current_model, "moa:second");
+        let sent = ["first", "other", "second"].map(str::to_owned);
+        send_models.send(sent.to_vec()).unwrap();
+        let modal = loaded_model_picker(&mut state, &app).await;
+        assert_eq!(modal.title, "Select moa model");
+        assert_eq!(modal.filtered_indices.len(), 2);
+        let selected = modal.selected_item().unwrap();
+        assert_eq!(selected.value, "second");
+        assert_eq!(selected.detail, "moa:second");
 
+        // Another picker, or closing this one, drops the lookup.
+        open_provider_model_modal(&mut state, "moa");
+        assert!(state.provider_models.is_some());
+        state.open_modal(modal);
+        assert!(state.provider_models.is_none());
+        open_provider_model_modal(&mut state, "moa");
         state.close_modal();
         assert!(state.provider_models.is_none());
     });

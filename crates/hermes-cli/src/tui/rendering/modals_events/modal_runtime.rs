@@ -338,11 +338,11 @@ async fn provider_items(entries: Option<&[ProviderCatalogEntry]>) -> Vec<PickerI
         .collect()
 }
 
-fn select_provider(modal: &mut PickerModal, provider: &str) {
+fn select_value(modal: &mut PickerModal, value: &str) {
     if let Some(idx) = modal
         .filtered_indices
         .iter()
-        .position(|item_idx| modal.items[*item_idx].value.eq_ignore_ascii_case(provider))
+        .position(|item_idx| modal.items[*item_idx].value.eq_ignore_ascii_case(value))
     {
         modal.selected_filtered = idx;
     }
@@ -365,7 +365,7 @@ pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app:
         .current_model
         .split_once(':')
         .unwrap_or(("openai", app.current_model.as_str()));
-    select_provider(&mut modal, current_provider);
+    select_value(&mut modal, current_provider);
     state.open_modal(modal);
 }
 
@@ -386,74 +386,54 @@ pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
     let selected = modal.selected_item().map(|item| item.value.clone());
     modal.items = provider_items(Some(&entries)).await;
     modal.refresh_filter();
-    select_provider(modal, &selected.unwrap_or_default());
+    select_value(modal, &selected.unwrap_or_default());
     true
 }
 
-/// Looks up the models of `provider`, which `show_provider_models` offers later. Opening or
-/// closing a picker drops the lookup.
-fn load_provider_models(state: &mut TuiState, provider: String) {
-    if matches!(&state.provider_models, Some((loading, _)) if *loading == provider) {
-        return;
-    }
-    state.status_message = format!("Loading {provider} models");
-    let name = provider.clone();
-    let models = tokio::spawn(async move { crate::model_switch::provider_model_ids(&name).await });
-    state.provider_models = Some((provider, models));
+/// Opens the model picker of `provider` at once. `show_provider_models` adds the models later.
+/// Opening or closing a picker drops the lookup.
+pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, provider: &str) {
+    let name = provider.to_string();
+    let kind = PickerKind::ModelForProvider {
+        provider: name.clone(),
+    };
+    let title = format!("Select {provider} model (loading)");
+    state.open_modal(PickerModal::new(kind, title, Vec::new()));
+    state.provider_models = Some((
+        provider.to_string(),
+        tokio::spawn(async move { crate::model_switch::provider_model_ids(&name).await }),
+    ));
 }
 
-/// Opens the model picker of the chosen provider once its models are here, and says whether the
-/// screen changed.
+/// Adds the models to an open model picker once they are here, and says whether it did.
 pub(in crate::tui) async fn show_provider_models(state: &mut TuiState, app: &App) -> bool {
-    let Some((provider, models)) = state
+    let lookup = state
         .provider_models
-        .take_if(|(_, models)| models.is_finished())
-    else {
+        .take_if(|(_, models)| models.is_finished());
+    let Some(((provider, models), modal)) = lookup.zip(state.modal.as_mut()) else {
         return false;
     };
     let models = models.await.unwrap_or_default();
-    open_provider_model_modal(state, app, &provider, models);
-    true
-}
-
-pub(in crate::tui) fn open_provider_model_modal(
-    state: &mut TuiState,
-    app: &App,
-    provider: &str,
-    models: Vec<String>,
-) {
-    if models.is_empty() {
-        state.status_message = format!("No models available for provider `{provider}`");
-        return;
-    }
-    let mut items = Vec::with_capacity(models.len());
-    for model in models {
-        items.push(PickerItem {
+    modal.title = if models.is_empty() {
+        format!("No models available for {provider}")
+    } else {
+        format!("Select {provider} model")
+    };
+    modal.items = models
+        .into_iter()
+        .map(|model| PickerItem {
             label: model.clone(),
             detail: format!("{provider}:{model}"),
             value: model,
-        });
-    }
-    let mut modal = PickerModal::new(
-        PickerKind::ModelForProvider {
-            provider: provider.to_string(),
-        },
-        format!("Select {provider} model"),
-        items,
-    );
+        })
+        .collect();
+    modal.refresh_filter();
     let (_, current_model_id) = app
         .current_model
         .split_once(':')
         .unwrap_or(("openai", app.current_model.as_str()));
-    if let Some(idx) = modal.filtered_indices.iter().position(|item_idx| {
-        modal.items[*item_idx]
-            .value
-            .eq_ignore_ascii_case(current_model_id)
-    }) {
-        modal.selected_filtered = idx;
-    }
-    state.open_modal(modal);
-    state.status_message = format!("Choose {provider} model");
+    select_value(modal, current_model_id);
+    true
 }
 
 pub(in crate::tui) fn open_personality_modal(state: &mut TuiState, app: &App) {
@@ -564,7 +544,8 @@ pub(in crate::tui) async fn process_modal_confirm(
     };
     match modal.kind {
         PickerKind::ModelProvider => {
-            load_provider_models(state, item.value);
+            open_provider_model_modal(state, &item.value);
+            state.status_message = format!("Provider selected: {}", item.value);
         }
         PickerKind::ModelForProvider { provider } => {
             let provider_model = format!("{provider}:{}", item.value.trim());

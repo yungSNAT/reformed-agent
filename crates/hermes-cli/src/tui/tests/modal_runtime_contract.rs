@@ -216,12 +216,10 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         value: id.to_owned(),
     };
     runtime.block_on(async {
-        open_provider_model_modal(&mut state, &app, "fixture-unknown", Vec::new());
-        assert_eq!(
-            state.status_message,
-            "No models available for provider `fixture-unknown`"
-        );
-        assert!(!state.modal_active());
+        open_provider_model_modal(&mut state, "fixture-unknown");
+        let modal = loaded_model_picker(&mut state, &app).await;
+        assert_eq!(modal.title, "No models available for fixture-unknown");
+        assert!(modal.items.is_empty());
 
         state.open_modal(PickerModal::new(
             PickerKind::ModelProvider,
@@ -229,12 +227,8 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
             vec![preset("moa")],
         ));
         process_modal_confirm(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.status_message, "Loading moa models");
-        while !show_provider_models(&mut state, &app).await {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(state.status_message, "Choose moa model");
-        let modal = state.modal.as_ref().unwrap();
+        assert_eq!(state.status_message, "Provider selected: moa");
+        let modal = loaded_model_picker(&mut state, &app).await;
         assert!(
             matches!(&modal.kind, PickerKind::ModelForProvider { provider } if provider == "moa")
         );
@@ -267,7 +261,8 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         // A context warning belongs in the UI, never in the next model prompt.
         app.messages = vec![Message::user("abcd".repeat(140_000))];
         let history = app.messages.clone();
-        open_provider_model_modal(&mut state, &app, "moa", vec!["default".to_owned()]);
+        open_provider_model_modal(&mut state, "moa");
+        loaded_model_picker(&mut state, &app).await;
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert!(state.status_message.contains("Context warning"));
         let notice = format!("Model switched to: moa:default\n{}", state.status_message);

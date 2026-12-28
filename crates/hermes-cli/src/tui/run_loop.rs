@@ -733,8 +733,8 @@ pub(super) async fn try_handle_tui_slash_command(
         }
         if let [arg] = args.as_slice() {
             if let Some(provider) = model_command_provider(arg) {
-                let models = crate::model_switch::provider_model_ids(&provider).await;
-                open_provider_model_modal(state, app, &provider, models);
+                open_provider_model_modal(state, &provider);
+                state.status_message = format!("Choose {provider} model");
                 return true;
             }
         }

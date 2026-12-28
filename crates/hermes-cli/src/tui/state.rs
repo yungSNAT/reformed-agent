@@ -116,7 +116,7 @@ pub struct TuiState {
     pub(super) draft_saver: draft_saver::DraftSaver,
     /// The lookup of every provider's models, whilst the provider picker waits for it.
     pub(super) provider_lists: Option<JoinHandle<Vec<ProviderCatalogEntry>>>,
-    /// The provider chosen in the picker, and the lookup of its models.
+    /// The lookup of the models that the open model picker waits for, and their provider.
     pub(super) provider_models: Option<(String, JoinHandle<Vec<String>>)>,
     /// Messages typed whilst a reply ran, which wait to be sent.
     pub(super) queued: queued_messages::QueuedMessages,
