@@ -403,7 +403,7 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
     assert!(file(&app.session_id).exists());
     assert_eq!(
         command_output(&mut app, "/title", &["Tax", "notes"]).await,
-        "Session title saved: Tax notes"
+        "Session title marker set to: Tax notes"
     );
 
     // A chat with messages stays, and a finished one-shot run gets its own copy.
@@ -420,11 +420,12 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
     assert!(file("elsewhere").exists());
 
     // A copy that cannot be saved still opens.
-    let lock = home.join(".snapshot-writer.lock");
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::create_dir(&lock).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let sessions = home.join("sessions");
+    std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o555)).unwrap();
     app.messages.clear();
     let loaded = command_output(&mut app, "/load", &["checkpoint"]).await;
+    std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(loaded.contains("Loaded session 'checkpoint'"), "{loaded}");
     assert_eq!(app.messages, [hermes_core::Message::user("saved question")]);
     assert!(!file(&app.session_id).exists());
