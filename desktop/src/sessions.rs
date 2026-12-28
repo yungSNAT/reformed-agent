@@ -142,6 +142,7 @@ pub enum ToolCallState {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEvent {
     ApprovalRequest {
+        replay_epoch: String,
         session_id: String,
         request_id: String,
         command: String,
@@ -348,17 +349,27 @@ pub fn parse_setup_status(value: &Value) -> Option<(bool, String, bool)> {
 /// Accumulates streaming assistant deltas and produces Rust-sanitised Markdown AST events.
 #[derive(Debug, Default)]
 pub struct StreamAccumulator {
+    replay_epoch: String,
     in_flight: HashMap<String, String>,
     active_turns: HashMap<String, String>,
 }
 
 impl StreamAccumulator {
+    /// Use the same epoch as the connection outcome, even if a card arrives first.
+    pub(crate) fn for_connection(replay_epoch: String) -> Self {
+        Self {
+            replay_epoch,
+            ..Self::default()
+        }
+    }
+
     /// Translates one gateway notification into a WebView-safe `StreamEvent`.
     pub fn translate(&mut self, note: &GatewayNotification) -> Option<StreamEvent> {
         match note.kind.as_str() {
             "approval.request" => {
                 let payload = &note.payload;
                 Some(StreamEvent::ApprovalRequest {
+                    replay_epoch: self.replay_epoch.clone(),
                     session_id: note.session_id.clone()?,
                     request_id: payload["request_id"].as_str()?.to_owned(),
                     command: payload["command"].as_str()?.to_owned(),

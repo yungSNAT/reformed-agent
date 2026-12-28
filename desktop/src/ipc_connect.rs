@@ -63,7 +63,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     else {
         return Ok(None);
     };
-    spawn_stream_forwarder(app, generation, events);
+    spawn_stream_forwarder(app, generation, events, replay_epoch.clone());
     Ok(Some((
         generation,
         ConnectOutcome {

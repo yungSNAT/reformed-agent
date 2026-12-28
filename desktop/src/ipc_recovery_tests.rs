@@ -193,6 +193,42 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
 }
 
 #[test]
+fn a_silent_gateway_cannot_hold_the_next_card() {
+    let home = TempDir::new().expect("profile");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let app = attached_app(home.path(), &server);
+    tauri::async_runtime::block_on(async {
+        let target = resolve_loopback_target(&server.url).expect("loopback");
+        let config = RpcConfig {
+            request_timeout: Duration::from_millis(200),
+            ..RpcConfig::default()
+        };
+        let (client, _events, _) = RpcClient::connect(&target, None, config)
+            .await
+            .expect("connect");
+        app.state::<AppState>()
+            .install_client(client, server.url.clone())
+            .await;
+        let answer = |id: &str| {
+            super::answer_approval(
+                app.app_handle().clone(),
+                super::ApprovalArgs {
+                    session_id: SEEDED_SESSION.to_owned(),
+                    request_id: id.to_owned(),
+                    allow: false,
+                },
+            )
+        };
+        let result = tokio::time::timeout(Duration::from_secs(3), answer("silent")).await;
+        assert!(result.expect("approval deadline").is_err());
+        assert_eq!(
+            answer("live").await.expect("next answer"),
+            json!({"status":"refused"})
+        );
+    });
+}
+
+#[test]
 fn approval_replies_confirm_only_the_answered_request() {
     let home = TempDir::new().expect("profile directory");
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);

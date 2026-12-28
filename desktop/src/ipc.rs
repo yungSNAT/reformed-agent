@@ -411,9 +411,10 @@ fn spawn_stream_forwarder<R: Runtime>(
     app: AppHandle<R>,
     generation: u64,
     mut events: mpsc::Receiver<RpcEvent>,
+    replay_epoch: String,
 ) {
     tokio::spawn(async move {
-        let mut accumulator = StreamAccumulator::default();
+        let mut accumulator = StreamAccumulator::for_connection(replay_epoch);
         while let Some(event) = events.recv().await {
             forward_rpc_event(&app, generation, &mut accumulator, event).await;
         }

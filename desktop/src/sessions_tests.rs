@@ -225,7 +225,7 @@ fn make_note(
 
 #[test]
 fn approval_events_retain_the_exact_call_and_close_only_the_matching_card() {
-    let mut stream = StreamAccumulator::default();
+    let mut stream = StreamAccumulator::for_connection("connected".to_owned());
     let payload = json!({"command":"echo  hello ", "folder":"folder", "request_id":"id",
         "reasons":["confirmation"], "settings":r#"{"timeout":10}"#});
     let mut note = make_note("approval.request", 1, None, payload.clone());
@@ -236,6 +236,7 @@ fn approval_events_retain_the_exact_call_and_close_only_the_matching_card() {
         assert_eq!(event[field], payload[field]);
     }
     assert_eq!(event["kind"], "approval_request");
+    assert_eq!(event["replay_epoch"], "connected");
     assert_eq!(event["session_id"], "s1");
     note.payload = json!({"request_id":"id"});
     assert!(stream.translate(&note).is_none());
