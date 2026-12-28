@@ -56,6 +56,12 @@ enum ClientCommand {
     Close,
 }
 
+// Only a recovered connection needs this shared choice across IPC client clones.
+struct RecoveredSession {
+    id: Box<str>,
+    superseded: AtomicBool,
+}
+
 /// Cloneable handle to an active loopback gateway WebSocket session.
 #[derive(Clone)]
 pub struct RpcClient {
@@ -64,10 +70,7 @@ pub struct RpcClient {
     request_timeout: Duration,
     session_authority: bool,
     replay_epoch: Arc<str>,
-    /// The interrupted chat verified when this connection was established.
-    pub(crate) recovered_session_id: Option<Arc<str>>,
-    // IPC commands use clones of this client. A later choice applies to all of them.
-    selection_changed: Arc<AtomicBool>,
+    recovered: Option<Arc<RecoveredSession>>,
 }
 
 impl RpcClient {
@@ -91,20 +94,27 @@ impl RpcClient {
             request_timeout: config.request_timeout,
             session_authority: ready.session_authority,
             replay_epoch: Arc::from(ready.replay_epoch.as_str()),
-            recovered_session_id: None,
-            selection_changed: Arc::new(AtomicBool::new(false)),
+            recovered: None,
         };
         Ok((client, evt_rx, ready.replay_epoch))
     }
 
+    pub(crate) fn set_recovery(&mut self, id: &str) {
+        self.recovered = Some(Arc::new(RecoveredSession {
+            id: id.into(),
+            superseded: AtomicBool::new(false),
+        }));
+    }
+
     pub(crate) fn initial_recovery(&self) -> Option<&str> {
-        self.recovered_session_id
-            .as_deref()
-            .filter(|_| !self.selection_changed.load(Ordering::Acquire))
+        let recovered = self.recovered.as_ref()?;
+        (!recovered.superseded.load(Ordering::Acquire)).then_some(&recovered.id)
     }
 
     pub(crate) fn note_selection(&self) {
-        self.selection_changed.store(true, Ordering::Release);
+        if let Some(recovered) = &self.recovered {
+            recovered.superseded.store(true, Ordering::Release);
+        }
     }
 
     /// Returns whether this connection negotiated canonical `session_authority` semantics.

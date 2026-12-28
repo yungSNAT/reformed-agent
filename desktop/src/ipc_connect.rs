@@ -106,7 +106,7 @@ async fn hydrate_candidate<R: Runtime>(
     let state = app.state::<AppState>();
     let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
         Some(history) => {
-            client.recovered_session_id = Some(history.session_id.as_str().into());
+            client.set_recovery(&history.session_id);
             Some(history)
         }
         None => load_latest_session(&state, client, &page.sessions).await?,
