@@ -18,7 +18,7 @@ fn picker_confirmation_updates_personality_and_keeps_question_answers_as_drafts(
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         let descriptions = hermes_agent::builtin_personality_descriptions();
         let (previous, _) = descriptions[1];
-        app.switch_personality(previous);
+        app.switch_personality(previous).unwrap();
         open_personality_modal(&mut state, &app);
         let modal = state.modal.as_ref().unwrap();
         assert!(matches!(modal.kind, PickerKind::Personality));
@@ -46,6 +46,22 @@ fn picker_confirmation_updates_personality_and_keeps_question_answers_as_drafts(
         assert_eq!(
             app.ui_messages.last().unwrap().message.content.as_deref(),
             Some(format!("Switched personality to `{selected}`.").as_str())
+        );
+
+        app.force_model_rebuild_failure_for_test(&app.current_model.clone());
+        open_personality_modal(&mut state, &app);
+        state.handle_modal_key(key(KeyCode::End));
+        process_modal_confirm(&mut state, &mut app).await.unwrap();
+        assert!(!state.modal_active());
+        assert_eq!(app.current_personality.as_deref(), Some(selected));
+        assert!(
+            state.status_message.starts_with("Personality not changed: "),
+            "{}",
+            state.status_message
+        );
+        assert_eq!(
+            app.ui_messages.last().unwrap().message.content.as_deref(),
+            Some(state.status_message.as_str())
         );
 
         let transcript = app.transcript_messages();

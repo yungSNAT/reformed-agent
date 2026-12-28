@@ -235,7 +235,6 @@ fn format_personality_catalog(
 }
 
 fn handle_personality_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let builtin = hermes_agent::builtin_personality_names();
     let builtin_descriptions = hermes_agent::builtin_personality_descriptions();
     if args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("list")) {
         emit_command_output(
@@ -244,18 +243,25 @@ fn handle_personality_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         );
     } else {
         let name = args.join(" ");
-        app.switch_personality(&name);
-        let mut response = format!("Switched personality to `{}`.", name);
-        if !name.contains(char::is_whitespace)
-            && !name.eq_ignore_ascii_case("default")
-            && !builtin.iter().any(|n| n.eq_ignore_ascii_case(&name))
-        {
-            response.push_str(&format!(
-                "\n\nNote: `{}` is not built-in. Hermes will look for `personalities/{}.md` or treat inline text as compatibility mode.",
-                name, name,
-            ));
+        // The agent takes several words as the instructions themselves.
+        let known = name.contains(char::is_whitespace)
+            || ["default", "none"].iter().any(|word| name.eq_ignore_ascii_case(word))
+            || hermes_agent::context::resolve_personality(
+                &name,
+                app.agent.config.hermes_home.as_deref(),
+            )
+            .is_some();
+        if known {
+            app.switch_personality(&name)?;
+            emit_command_output(app, format!("Switched personality to `{name}`."));
+        } else {
+            emit_command_output(
+                app,
+                format!(
+                    "There is no personality called `{name}`, so nothing changed. Use `/personality list` to see the built-in ones, or write your own in `personalities/{name}.md` in the home folder."
+                ),
+            );
         }
-        emit_command_output(app, response);
     }
     Ok(CommandResult::Handled)
 }

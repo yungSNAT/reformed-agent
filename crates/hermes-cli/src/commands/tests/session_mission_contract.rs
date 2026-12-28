@@ -244,6 +244,7 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
         Some(app.session_id.as_str())
     );
     assert_eq!(app.current_personality.as_deref(), Some("Fixture persona"));
+    assert_eq!(app.agent.config.personality.as_deref(), Some("Fixture persona"));
     assert_eq!(app.messages[0].content.as_deref(), Some("saved question"));
 
     app.current_personality = None;
@@ -385,12 +386,17 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
     app.set_stream_handle(Some(tx.into()));
     let file = |name: &str| home.join("sessions").join(format!("{name}.json"));
 
-    // Resuming the empty chat on screen keeps its file as it is.
-    let started = app.session_id.clone();
-    let empty = std::fs::read(file(&started)).unwrap();
-    command_output(&mut app, "/resume", &[&started]).await;
+    // The empty chat on screen has the only saved file. Resuming it keeps that file as it is.
+    let saved = std::fs::read_dir(home.join("sessions")).unwrap();
+    let own = saved
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "json"))
+        .unwrap();
+    let started = own.file_stem().unwrap().to_str().unwrap();
+    let empty = std::fs::read(&own).unwrap();
+    command_output(&mut app, "/resume", &[started]).await;
     assert_eq!(app.session_id, started);
-    assert_eq!(std::fs::read(file(&started)).unwrap(), empty);
+    assert_eq!(std::fs::read(&own).unwrap(), empty);
 
     let oneshot = "oneshot-00000000-0000-4000-8000-000000000001";
     for (name, id) in [("checkpoint", "source"), (oneshot, oneshot)] {
@@ -402,7 +408,7 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
     }
     let loaded = command_output(&mut app, "/load", &["checkpoint"]).await;
     assert!(!loaded.contains("Model restored"), "{loaded}");
-    assert!(!file(&started).exists());
+    assert!(!file(started).exists());
     assert!(file(&app.session_id).exists());
     assert_eq!(
         command_output(&mut app, "/title", &["Tax", "notes"]).await,

@@ -65,12 +65,13 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/recap",
         "Summarize recent session activity (`/recap [count]`)",
     ),
+    ("/summary", "Alias for /recap"),
     (
         "/context",
         "Context breakdown (`status|breakdown|compress`)",
     ),
-    ("/title", "Set or show the session title"),
-    ("/topic", "Session topic metadata controls"),
+    ("/title", "Show or save the title of this session (`/title [name]`)"),
+    ("/topic", "Alias for /title"),
     (
         "/branch",
         "Create a branch/fork marker for the current session",
@@ -112,13 +113,13 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/provider", "List configured providers and availability"),
     (
         "/personality",
-        "Show current personality, list built-ins, or switch mode",
+        "Choose how the agent talks (`/personality [name]`)",
     ),
     ("/profile", "Show active profile and Hermes home path"),
     ("/whoami", "Alias for /profile"),
     ("/version", "Show Reformed Agent version and build label"),
     ("/v", "Alias for /version"),
-    ("/fast", "Toggle fast-mode hints"),
+    ("/fast", "Show whether requests ask for priority processing"),
     (
         "/timestamps",
         "Toggle transcript timestamps (`/timestamps [on|off|status]`)",
@@ -126,7 +127,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/ts", "Alias for /timestamps"),
     ("/skin", "Show available skin/theme options"),
     ("/skins", "Alias for /skin"),
-    ("/voice", "Show voice mode status"),
+    ("/voice", "Show a note about voice mode"),
     (
         "/pet",
         "Animated companion controls (`status|on|off|toggle|list|set|mood|dock|speed`)",
@@ -146,10 +147,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/bundles",
         "List skill bundles (aliases that load multiple skills)",
     ),
-    (
-        "/curator",
-        "Skill curator/control-plane compatibility surface",
-    ),
+    ("/curator", "Alias for /skills"),
     ("/tools", "List registered tools"),
     (
         "/toolcards",
@@ -167,7 +165,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ),
     ("/mcp", "List configured MCP servers"),
     ("/reload", RELOAD_HELP),
-    ("/cron", "Show cron scheduler status"),
+    ("/cron", "List scheduled jobs"),
     (
         "/blueprint",
         "Automation Blueprint catalog and creation (`<name> slot=value`, alias `/bp`)",
@@ -184,12 +182,8 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Show active/background task state (`status|pause|resume|doctor`)",
     ),
     ("/tasks", "Alias for /kanban"),
-    ("/queue", "Queue a follow-up prompt"),
+    ("/queue", "Start a background job with a prompt, as /background does"),
     ("/q", "Alias for /queue"),
-    (
-        "/handoff",
-        "Queue a session handoff request to a configured gateway platform (`/handoff <platform>`)",
-    ),
     (
         "/evolve",
         "Run or inspect the self-evolution intelligence loop",
@@ -259,7 +253,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/plan",
         "Queue planning work or inspect planner queue status (`/plan caps ...`, `/plan depth ...`)",
     ),
-    ("/lsp", "Show code-index/LSP context status and controls"),
+    ("/lsp", "Show the code index and LSP context settings"),
     (
         "/graph",
         "Show graph-memory, ContextLattice status, and embedding diagnostics",
@@ -275,7 +269,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Provider QoS router controls (`status|health|autotune [plan|apply]`)",
     ),
     ("/image", "Attach/clear an image hint consumed by next prompt"),
-    ("/config", "Show or modify configuration"),
+    ("/config", "Show the configuration, or change a value until you quit (`get|set`)"),
     (
         "/autocompact",
         "Show auto-compaction status (`/autocompact status|now|governance`)",
@@ -285,17 +279,14 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/compact", "Alias for /compress"),
     ("/clear-queue", "Clear queued background jobs"),
     ("/usage", "Show token usage statistics"),
-    (
-        "/credits",
-        "Show Nous credit balance and local usage statistics",
-    ),
+    ("/credits", "Alias for /usage"),
     (
         "/billing",
         "Show Nous billing/credits summary and local usage statistics",
     ),
     ("/insights", "Show local usage/session insights"),
     ("/stop", "Stop current agent execution"),
-    ("/busy", "Busy/processing status compatibility surface"),
+    ("/busy", "Alias for /status"),
     (
         "/kanban",
         "Task board controls (`status|boards|init|use|add|specify|move|claim|block|done|archive-done|dispatch|sync`)",
@@ -315,6 +306,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/runbook",
         "Failure-first remediation runbooks (`list|show <name>`)",
     ),
+    ("/rb", "Alias for /runbook"),
     (
         "/eval",
         "Run/show live session evaluation harness (`status|run|latest`)",
@@ -323,6 +315,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/autopilot",
         "Adaptive intelligence-performance autopilot (`status|run|recommend|apply|profile|mode|clear`)",
     ),
+    ("/pilot", "Alias for /autopilot"),
     (
         "/mission",
         "Mission control board (`status|init|recover|replay|enqueue|trading ...`)",
@@ -334,7 +327,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "/platform",
-        "Pause, resume, or list a failing gateway platform (`list|pause|resume`)",
+        "List the gateway platforms and whether each is set up (`list`)",
     ),
     ("/gateway", "Alias for /platforms"),
     (
@@ -358,24 +351,24 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/subconscious",
         "Background subconscious queue (`status|add|approve|reject|run|profile|clear`)",
     ),
-    ("/log", "Show recent runtime log files"),
+    ("/log", "List the newest log files"),
     ("/debug", "Generate local debug-report guidance"),
     ("/debug-dump", "Write local session diagnostics snapshot"),
     ("/dump-format", "Show concrete transcript snapshot schema"),
     ("/experiment", "Set/clear experiment steering context"),
     ("/feedback", "Record feedback note into local logs"),
     ("/copy", "Copy latest assistant message (if supported)"),
-    ("/paste", "Attach clipboard payload (if supported)"),
-    ("/gquota", "Show Google quota hint (if configured)"),
+    ("/paste", "Save the clipboard text to a file and show a preview"),
+    ("/gquota", "Check whether Gemini sign-in details are set up (does not show your quota)"),
     (
         "/mute",
         "Silence a messaging chat until /mute again (`/mute [duration]`, gateway only)",
     ),
-    ("/sethome", "Set home channel/session marker"),
+    ("/sethome", "Save, show or clear a home marker, which nothing uses yet (`status|clear`)"),
     ("/set-home", "Alias for /sethome"),
     ("/restart", "Restart current interactive session"),
-    ("/approve", "Approve pending action (gateway mode)"),
-    ("/deny", "Deny pending action (gateway mode)"),
+    ("/approve", "List or approve devices waiting to pair (`list|all`)"),
+    ("/deny", "List devices, revoke one, or delete the waiting requests (`list|pending`)"),
     ("/update", "Run update checker and report status"),
     ("/save", "Save current session to disk"),
     ("/load", "Load a saved session"),
@@ -393,12 +386,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/bg", "Alias for /background"),
     ("/mouse", "Toggle mouse interactions in the TUI"),
     ("/verbose", "Show whether detailed logging is on"),
-    ("/statusbar", "Toggle status bar visibility"),
     ("/battery", "Show the battery level in the status bar (`on|off|status`)"),
-    ("/footer", "Footer visibility compatibility surface"),
-    ("/indicator", "Status indicator compatibility surface"),
-    ("/sb", "Alias for /statusbar"),
-    ("/yolo", "Toggle auto-approve mode"),
     (
         "/approvals",
         "Show or set the persistent dangerous-command approval mode (`manual|off`)",
@@ -408,7 +396,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/browser",
         "Manage local Chrome CDP bridge (`status|connect [ws/http-url]|disconnect`)",
     ),
-    ("/redraw", "Force a local repaint pulse in the TUI"),
+    ("/redraw", "Draw the whole screen again"),
     (
         "/reasoning",
         "Reasoning controls (display + effort: status/on/off/full/clamp/set <level>)",
@@ -426,6 +414,18 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/exit", "Alias for /quit"),
     ("/onboard", "Alias for /walkthrough"),
 ];
+
+/// What to say for a command that other versions have and this one does not.
+/// These names stay out of `SLASH_COMMANDS`, so help and completion do not
+/// offer them.
+fn unavailable_command_note(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "/handoff" => "This version cannot hand a session to a chat platform. Carry on here, or start a new chat on that platform.",
+        "/statusbar" | "/sb" | "/footer" | "/indicator" => "The status bar is always shown. Use `/battery` to show or hide the battery level in it.",
+        "/yolo" => "Your approval setting still applies, and this command does not change it. Use `/approvals` to see or change it.",
+        _ => return None,
+    })
+}
 
 const DEFAULT_SKILL_TAPS: &[&str] = &[
     "https://github.com/NousResearch/hermes-agent::skills",

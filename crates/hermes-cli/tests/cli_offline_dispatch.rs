@@ -272,7 +272,7 @@ fn write_query_provider_config(sandbox: &std::path::Path, base_url: &str, tools:
 }
 
 #[tokio::test]
-async fn offline_subconscious_preview_limits_review_and_leaves_queue_unchanged() {
+async fn offline_subconscious_run_needs_the_terminal_app_and_leaves_queue_unchanged() {
     let sandbox = tempfile::tempdir().unwrap();
     write_query_provider_config(sandbox.path(), "http://127.0.0.1:0", &[]);
     let hermes_home = sandbox.path().join("hermes");
@@ -310,18 +310,13 @@ async fn offline_subconscious_preview_limits_review_and_leaves_queue_unchanged()
     .await
     .expect("subconscious preview timed out")
     .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    for line in [
-        "Dry-run subconscious run profile=strict",
-        "reviewed=2 dispatched=0 blocked=1",
-        "garden-notes would dispatch (strict profile allows low-risk task)",
-        "draft-review blocked (strict profile allows only low-risk non-approval tasks)",
-    ] {
-        assert!(stdout.lines().any(|actual| actual == line), "{stdout}");
-    }
-    assert!(!stdout.contains("rejected-note"), "{stdout}");
-    assert!(!stdout.contains("later-note"), "{stdout}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("/subconscious works only in the terminal app."),
+        "{stderr}"
+    );
     assert_eq!(std::fs::read_to_string(queue_path).unwrap(), saved_queue);
     match std::fs::read_dir(hermes_home.join("background_jobs")) {
         Ok(mut entries) => assert!(entries.next().is_none()),

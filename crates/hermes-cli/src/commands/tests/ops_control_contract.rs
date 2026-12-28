@@ -578,3 +578,30 @@ esac
         .is_file());
     context.verify().await;
 }
+
+#[tokio::test]
+async fn ops_status_shows_the_approval_setting_that_applies() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::ops_control_contract::ops_status_shows_the_approval_setting_that_applies",
+    ) {
+        return;
+    }
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    std::env::remove_var("HERMES_YOLO_MODE");
+    let status = command_output(&mut app, "/ops", &["status"]).await;
+    let on = "approvals:    on, so dangerous commands need approval (change with `/approvals`)";
+    assert!(status.lines().any(|line| line.trim() == on), "{status}");
+    assert!(!status.contains("yolo"), "{status}");
+    assert_eq!(
+        command_output(&mut app, "/ops", &["yolo"]).await,
+        "Unknown /ops target 'yolo'. Try `/ops help` for available controls."
+    );
+
+    std::env::set_var("HERMES_YOLO_MODE", "1");
+    std::env::set_var("HERMES_INTERACTIVE", "1");
+    let bypass = hermes_tools::approval::approval_state_from_env().bypass_active;
+    let status = command_output(&mut app, "/ops", &["status"]).await;
+    let off = "approvals:    off, so dangerous commands run without approval (change with `/approvals`)";
+    assert!(bypass);
+    assert!(status.lines().any(|line| line.trim() == off), "{status}");
+}

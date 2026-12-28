@@ -126,7 +126,7 @@ async fn learned_baseline(home: &Path) -> Value {
 }
 
 /// Ranks the routes by health, saves the report and returns it.
-async fn assert_route_health_report(files: &RouteFiles<'_>) -> Value {
+async fn assert_route_health_report(files: &RouteFiles<'_>) {
     let report = run(files.home, &["route-health", "show", "--json"]).await;
     let report: Value = serde_json::from_str(stdout(&report)).unwrap();
     assert_eq!(report["summary"]["overall"], "critical");
@@ -166,26 +166,23 @@ async fn assert_route_health_report(files: &RouteFiles<'_>) -> Value {
     assert_eq!(saved, report);
     let text = run(files.home, &["route-health", "show"]).await;
     assert!(stdout(&text).contains("Overall=critical entries=5"));
-    report
 }
 
-/// The `/qos` slash commands report the same health and only plan autotuning.
-async fn assert_qos_reports(files: &RouteFiles<'_>, report: &Value) {
-    let slash = run(files.home, &["--oneshot", "/qos health"]).await;
-    let slash_health: Value = serde_json::from_str(stdout(&slash)).unwrap();
-    assert_eq!(slash_health["summary"], report["summary"]);
-    assert_eq!(slash_health["entries"], report["entries"]);
-
-    let slash = run(files.home, &["--oneshot", "/qos autotune"]).await;
-    let slash_plan: Value = serde_json::from_str(stdout(&slash)).unwrap();
-    assert_eq!(slash_plan["action"], "plan");
-    assert_eq!(slash_plan["applied"], false);
-    assert_eq!(slash_plan["plan"]["confidence"], "medium");
+/// `/qos autotune apply` saves settings, so it needs the terminal app.
+async fn assert_qos_is_refused(files: &RouteFiles<'_>) {
+    let slash = run(files.home, &["--oneshot", "/qos autotune apply"]).await;
+    assert_eq!(slash.status.code(), Some(1));
+    assert!(slash.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&slash.stderr);
+    assert!(
+        stderr.contains("/qos works only in the terminal app."),
+        "{stderr}"
+    );
     assert!(!files.overrides.exists());
 }
 
 /// Plans, then applies, an autotune whose overrides the learned settings load; returns it.
-async fn assert_autotune_applies(files: &RouteFiles<'_>, baseline: &Value) -> Value {
+async fn assert_autotune_applies(files: &RouteFiles<'_>, baseline: &Value) {
     let home = files.home;
     let plan = run(home, &["route-autotune", "plan"]).await;
     assert!(stdout(&plan).contains("confidence=medium applied=no"));
@@ -212,15 +209,10 @@ async fn assert_autotune_applies(files: &RouteFiles<'_>, baseline: &Value) -> Va
         assert_eq!(loaded[field], value, "{field}");
         assert_ne!(loaded[field], baseline[field], "{field}");
     }
-    apply
 }
 
-/// Clearing the autotune restores the baseline, and `/qos autotune apply` reapplies it.
-async fn assert_autotune_clears_and_reapplies(
-    files: &RouteFiles<'_>,
-    baseline: &Value,
-    apply: &Value,
-) {
+/// Clearing the autotune restores the baseline.
+async fn assert_autotune_clears(files: &RouteFiles<'_>, baseline: &Value) {
     let home = files.home;
     let removed = run(home, &["route-autotune", "clear", "--json"]).await;
     let removed: Value = serde_json::from_str(stdout(&removed)).unwrap();
@@ -232,16 +224,6 @@ async fn assert_autotune_clears_and_reapplies(
     for field in ["ttl_secs", "half_life_secs"] {
         assert_eq!(restored[field], baseline[field], "{field}");
     }
-
-    let slash = run(home, &["--oneshot", "/qos autotune wrong"]).await;
-    assert!(stdout(&slash).contains("Usage: /qos autotune [plan|apply]"));
-    assert!(!files.autotune.exists());
-    let slash = run(home, &["--oneshot", "/qos autotune apply"]).await;
-    let slash_apply: Value = serde_json::from_str(stdout(&slash)).unwrap();
-    assert_eq!(slash_apply["action"], "apply");
-    assert_eq!(slash_apply["applied"], true);
-    assert_eq!(slash_apply["plan"]["overrides"], apply["plan"]["overrides"]);
-    assert!(files.overrides.is_file());
 }
 
 #[tokio::test]
@@ -258,10 +240,10 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
     };
     assert_autotune_needs_five_routes(&files).await;
     let baseline = learned_baseline(home).await;
-    let report = assert_route_health_report(&files).await;
-    assert_qos_reports(&files, &report).await;
-    let apply = assert_autotune_applies(&files, &baseline).await;
-    assert_autotune_clears_and_reapplies(&files, &baseline, &apply).await;
+    assert_route_health_report(&files).await;
+    assert_qos_is_refused(&files).await;
+    assert_autotune_applies(&files, &baseline).await;
+    assert_autotune_clears(&files, &baseline).await;
 
     assert!(stdout(&run(home, &["route-health", "reset"]).await).contains("report cleared"));
     assert!(!files.health.exists());

@@ -43,14 +43,20 @@ fn handle_autocompact_command(app: &mut App, args: &[&str]) -> Result<CommandRes
     match action.as_str() {
         "status" | "show" => {
             let mode = compaction_governance_mode();
+            let paused = app.agent.refill_watch().tripped();
             emit_command_output(
                 app,
                 format!(
-                    "Auto-compaction: enabled.\n\
-                 Trigger policy: when context exceeds 80% of budget.\n\
-                 Runs: once before first LLM call and after each turn.\n\
+                    "Automatic compression: {}.\n\
+                 It compresses the conversation when it passes 80% of the context limit.\n\
+                 It checks before the first model call of a turn and after tool calls.\n\
                  ContextLattice governance: {}.\n\
-                 Manual override: `/autocompact now` or `/compress`.",
+                 To compress now, use `/autocompact now` or `/compress`.",
+                    if paused {
+                        "paused, because the last few runs freed little space. Use `/compress <topic>` or `/new`"
+                    } else {
+                        "on"
+                    },
                     mode.as_str()
                 ),
             );

@@ -710,7 +710,6 @@ async fn runtime_skin_commands_list_and_validate_changes_before_queuing_them() {
             &["broken-fixture"],
             "Skin `broken-fixture` cannot be used. Parse error",
         ),
-        ("/fast", &[], "Fast mode compatibility command received"),
         (
             "/timestamps",
             &[],
@@ -773,5 +772,25 @@ async fn runtime_skin_commands_list_and_validate_changes_before_queuing_them() {
     assert!(
         active_custom.contains("Current skin: catppuccin"),
         "{active_custom}"
+    );
+}
+
+#[tokio::test]
+async fn fast_shows_the_configured_service_tier_and_changes_nothing() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::policy_context_contract::fast_shows_the_configured_service_tier_and_changes_nothing",
+    ) {
+        return;
+    }
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    let agent = app.agent.clone();
+    let unset = "`agent.service_tier` is not set in config.yaml. To ask for priority processing, set it to `priority`, then use `/reload`. Some providers refuse it, and it can cost more.";
+    assert_eq!(command_output(&mut app, "/fast", &["on"]).await, unset);
+    assert!(Arc::ptr_eq(&agent, &app.agent));
+
+    Arc::make_mut(&mut app.config).agent.service_tier = Some("fast".into());
+    assert_eq!(
+        command_output(&mut app, "/fast", &[]).await,
+        "Requests ask for the `priority` service tier, from `agent.service_tier` in config.yaml."
     );
 }
