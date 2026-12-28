@@ -17,6 +17,9 @@ test("scrollbars and lists follow the theme, and a wide window keeps Send in vie
   // jsdom has no layout, so read the rules that let the messages give way to the message box.
   const wide = css.slice(css.indexOf("@media (min-width: 721px)"));
   assert.match(wide, /\.chat-transcript,\s*\.session-list \{\s*flex: 1 1 0;\s*min-height: 6rem;\s*max-height: none;/);
+  // The focus ring is 2px wide and 2px out, and the chat list would cut it off at its own edge.
+  assert.match(css, /--space-1: 4px;/);
+  assert.match(rule(".session-list {"), /padding: var\(--space-1\);\s*scroll-padding: var\(--space-1\);/);
   assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
 });
 
