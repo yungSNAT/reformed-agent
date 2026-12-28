@@ -48,9 +48,9 @@ fn read_interactive_lock_pid_supports_plain_and_json_records() {
 }
 
 #[tokio::test]
-async fn a_one_shot_query_runs_commands_and_leaves_paths_to_the_agent() {
+async fn query_is_local_slash_command_detects_prefixed_queries() {
     if !crate::isolated_test_profile::enter(
-        "tests::env_profile_diagnostics::a_one_shot_query_runs_commands_and_leaves_paths_to_the_agent",
+        "tests::env_profile_diagnostics::query_is_local_slash_command_detects_prefixed_queries",
     ) {
         return;
     }

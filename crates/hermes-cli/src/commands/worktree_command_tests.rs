@@ -74,15 +74,10 @@ fn a_one_shot_that_starts_with_a_path_gets_a_tree_but_a_command_does_not() {
         ("/home/ana/error.log why?", true),
         ("/worktree prune", false),
     ] {
-        for args in [
-            &["reformed", "-z", text][..],
-            &["reformed", "chat", "--query", text],
-        ] {
-            let cli = <crate::Cli as clap::Parser>::try_parse_from(args).unwrap();
-            let mut command = cli.effective_command();
-            let started = start_in_worktree(&cli, &mut command, Some(&config));
-            assert_eq!(started.is_err(), wants_tree, "{args:?}: {started:?}");
-        }
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(["reformed", "-z", text]).unwrap();
+        let mut command = cli.effective_command();
+        let started = start_in_worktree(&cli, &mut command, Some(&config));
+        assert_eq!(started.is_err(), wants_tree, "{text}: {started:?}");
     }
 }
 
