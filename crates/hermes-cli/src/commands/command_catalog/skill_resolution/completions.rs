@@ -9,7 +9,7 @@ pub fn autocomplete(partial: &str) -> Vec<&'static str> {
 /// Return contextual auto-completion suggestions for slash commands.
 ///
 /// Unlike [`autocomplete`], this understands command argument position and can
-/// suggest nested values like `/swarm run <passes> <mode>`.
+/// suggest nested values like `/swarm run <passes>`.
 pub fn autocomplete_contextual(partial: &str) -> Vec<String> {
     autocomplete_contextual_with_runtime(partial, None)
 }
@@ -113,7 +113,6 @@ fn command_argument_candidates(
 ) -> Vec<String> {
     match (cmd, arg_position) {
         ("/personality", 0) => personality_completion_candidates(),
-        ("/handoff", 0) => handoff_completion_candidates(runtime),
         ("/tools", 0) => ["list", "trust", "enable", "disable"]
             .iter()
             .map(|v| (*v).to_string())
@@ -134,22 +133,6 @@ fn personality_completion_candidates() -> Vec<String> {
             .iter()
             .map(|v| (*v).to_string()),
     );
-    out.sort();
-    out.dedup();
-    out
-}
-
-fn handoff_completion_candidates(runtime: Option<&CompletionRuntime<'_>>) -> Vec<String> {
-    let Some(runtime) = runtime else {
-        return Vec::new();
-    };
-    let mut out: Vec<String> = runtime
-        .config
-        .platforms
-        .iter()
-        .filter(|(_, platform)| platform.enabled)
-        .map(|(name, _)| name.clone())
-        .collect();
     out.sort();
     out.dedup();
     out
@@ -232,10 +215,6 @@ fn command_nested_candidates(cmd: &str, subcommand: &str, arg_position: usize) -
             .map(|v| (*v).to_string())
             .collect(),
         ("/swarm", "run", 1) => ["1", "2", "4", "8", "16", "32", "64"]
-            .iter()
-            .map(|v| (*v).to_string())
-            .collect(),
-        ("/swarm", "run", 2) => ["concurrent", "sequential", "graph"]
             .iter()
             .map(|v| (*v).to_string())
             .collect(),

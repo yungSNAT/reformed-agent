@@ -209,8 +209,6 @@ fn test_upstream_compat_aliases_are_mapped() {
     assert_eq!(canonical_command("/billing"), "/billing");
     assert_eq!(canonical_command("/credits"), "/usage");
     assert_eq!(canonical_command("/suggest"), "/suggestions");
-    assert_eq!(canonical_command("/footer"), "/statusbar");
-    assert_eq!(canonical_command("/indicator"), "/statusbar");
     assert_eq!(canonical_command("/tasks"), "/kanban");
     assert_eq!(canonical_command("/kanban"), "/kanban");
     assert_eq!(canonical_command("/busy"), "/status");
@@ -234,6 +232,71 @@ fn terminal_menus_offer_reload_with_its_subcommands_and_no_retired_name() {
         autocomplete_contextual("/reload "),
         ["/reload mcp ", "/reload skills "]
     );
+}
+
+#[test]
+fn help_describes_commands_as_they_work() {
+    let description = |command: &str| {
+        SLASH_COMMANDS
+            .iter()
+            .find(|(name, _)| *name == command)
+            .map(|(_, text)| *text)
+    };
+    for (command, expected) in [
+        ("/summary", "Alias for /recap"),
+        ("/pilot", "Alias for /autopilot"),
+        ("/rb", "Alias for /runbook"),
+        ("/credits", "Alias for /usage"),
+        ("/curator", "Alias for /skills"),
+        ("/busy", "Alias for /status"),
+        ("/topic", "Alias for /title"),
+        (
+            "/config",
+            "Show the configuration, or change a value until you quit (`get|set`)",
+        ),
+        ("/voice", "Show a note about voice mode"),
+        ("/paste", "Save the clipboard text to a file and show a preview"),
+        ("/approve", "List or approve devices waiting to pair (`list|all`)"),
+        (
+            "/deny",
+            "List devices, revoke one, or delete the waiting requests (`list|pending`)",
+        ),
+        ("/queue", "Start a background job with a prompt, as /background does"),
+        ("/cron", "List scheduled jobs"),
+        ("/lsp", "Show the code index and LSP context settings"),
+        ("/log", "List the newest log files"),
+        ("/redraw", "Draw the whole screen again"),
+        (
+            "/fast",
+            "Show whether requests ask for priority processing",
+        ),
+        (
+            "/sethome",
+            "Save, show or clear a home marker, which nothing uses yet (`status|clear`)",
+        ),
+        (
+            "/gquota",
+            "Check whether Gemini sign-in details are set up (does not show your quota)",
+        ),
+        (
+            "/platform",
+            "List the gateway platforms and whether each is set up (`list`)",
+        ),
+        (
+            "/title",
+            "Show or save the title of this session (`/title [name]`)",
+        ),
+        (
+            "/personality",
+            "Choose how the agent talks (`/personality [name]`)",
+        ),
+    ] {
+        assert_eq!(description(command), Some(expected), "{command}");
+        if let Some(target) = expected.strip_prefix("Alias for ") {
+            assert_eq!(canonical_command(command), target);
+        }
+        assert!(autocomplete(command).contains(&command), "{command}");
+    }
 }
 
 #[test]
@@ -262,17 +325,23 @@ async fn p3_swarm_status_plan_run_cancel_surface_is_handled() {
     let plan = latest_ui_assistant_text(&app);
     assert!(plan.contains("Swarm execution plan"));
     assert!(plan.contains("\"mode\": \"graph\""));
+    assert!(plan.ends_with(
+        "Usage: /swarm run [passes]\nThe mode describes this plan only. A run asks the models one after another."
+    ));
 
     handle_slash_command(&mut app, "/swarm", &["on"])
         .await
         .expect("swarm on");
-    handle_slash_command(&mut app, "/swarm", &["run", "4", "sequential"])
-        .await
-        .expect("swarm run");
+    for args in [&["run", "4", "graph"][..], &["run", "graph"]] {
+        assert_eq!(
+            command_output(&mut app, "/swarm", args).await,
+            "Usage: /swarm run [passes]\nNothing was started. A run always asks the models one after another, so it takes no mode."
+        );
+        assert!(!app.quorum_armed_once, "a refused run must not start");
+    }
+    let run_msg = command_output(&mut app, "/swarm", &["run", "4"]).await;
     assert!(app.quorum_armed_once, "swarm run should arm quorum fanout");
-    let run_msg = latest_ui_assistant_text(&app);
-    assert!(run_msg.contains("Swarm run armed."));
-    assert!(run_msg.contains("mode=sequential"));
+    assert!(run_msg.contains("Swarm run armed.\npass_cap="), "{run_msg}");
 
     handle_slash_command(&mut app, "/swarm", &["cancel"])
         .await

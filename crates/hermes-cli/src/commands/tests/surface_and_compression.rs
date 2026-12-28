@@ -76,11 +76,8 @@
     }
 
     #[test]
-    fn test_handoff_and_subgoal_commands_are_registered_and_completable() {
-        assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/handoff"));
+    fn test_subgoal_command_is_registered_and_completable() {
         assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/subgoal"));
-        let handoff_results = autocomplete("/han");
-        assert!(handoff_results.contains(&"/handoff"));
         let subgoal_results = autocomplete("/sub");
         assert!(subgoal_results.contains(&"/subgoal"));
     }
@@ -234,6 +231,9 @@
             .expect("accept suggestion");
         let accepted = latest_ui_assistant_text(&app);
         assert!(accepted.contains("Scheduled 'Morning briefing'"));
+        assert!(accepted.ends_with(
+            "\nTo see it, use `/cron`. To change or remove it, use `reformed cron` in a shell."
+        ));
         let jobs = app.cron_scheduler.list_jobs().await;
         let scheduled = jobs.iter().find(|job| job.name.as_deref() == Some("Morning briefing")).unwrap();
         assert_eq!(scheduled.schedule, "0 8 * * *");
@@ -411,22 +411,6 @@
         handle_subgoal_command(&mut app, &["clear"]).expect("subgoal clear");
         let output = latest_ui_assistant_text(&app);
         assert!(output.contains("Subgoal checklist cleared."));
-    }
-
-    #[tokio::test]
-    async fn promoted_handoff_command_surfaces_usage_and_unknown_platform() {
-        let _guard = test_env_lock::lock_async().await;
-        let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
-        let mut app = build_test_app_with_stream(tmp.path()).await;
-
-        handle_handoff_command(&mut app, &[]).expect("handoff usage");
-        let usage = latest_ui_assistant_text(&app);
-        assert!(usage.contains("Usage: /handoff <platform>"));
-
-        handle_handoff_command(&mut app, &["pagerduty"]).expect("handoff unknown platform");
-        let unknown = latest_ui_assistant_text(&app);
-        assert!(unknown.contains("Unknown platform 'pagerduty'"));
     }
 
     #[test]
@@ -788,7 +772,8 @@
         handle_slash_command(&mut app, "/platform", &["pause", "telegram"])
             .await
             .expect("platform pause");
-        assert!(latest_ui_assistant_text(&app).contains("running gateway process"));
+        assert!(latest_ui_assistant_text(&app)
+            .starts_with("Platforms cannot be paused or resumed."));
     }
 
     #[tokio::test]

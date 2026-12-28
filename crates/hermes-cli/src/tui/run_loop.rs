@@ -251,6 +251,11 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         if let Some(theme_name) = app.take_pending_theme_change() {
             let applied = crate::skin_engine::resolve_theme(&theme_name);
             tui.set_theme(applied);
+            // Clears the screen, so that the next frame draws every cell.
+            let area = tui.terminal.get_frame().area();
+            tui.terminal
+                .resize(area)
+                .map_err(|e| AgentError::Config(e.to_string()))?;
             state.transcript_cache = TranscriptCache::default();
             needs_redraw = true;
         }

@@ -17,7 +17,7 @@ In the tables, square brackets mark an optional argument, angle brackets mark a 
 
 ## Interactive CLI slash commands
 
-Type `/` to open the completion menu. Type command names in lower case. You can also run a single command without opening the screen, for example `reformed chat --query "/status"`.
+Type `/` to open the completion menu. Type command names in lower case. You can also run a single command without opening the screen, for example `reformed chat --query "/status"`. There, only commands that show information run: `/about`, `/approvals`, `/bundles`, `/commands`, `/config`, `/context`, `/cron`, `/diff`, `/help`, `/log`, `/mcp`, `/memory`, `/platforms`, `/plugins`, `/policy`, `/profile`, `/provider`, `/skills`, `/status`, `/tools`, `/toolsets`, `/usage`, `/version` and `/worktree`. Only `/diff` and `/worktree prune` take options. `/init` and installed skills work too. The other built-in commands, and quick commands that run a program, stop with an error. An alias works if its target does.
 
 ### Session
 
@@ -33,7 +33,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/recap [count]` (alias: `/summary`) | Prints message counts and the latest messages from the last 24, or from the number you give, up to 200. |
 | `/context [status\|breakdown\|compress]` | Prints context use. `breakdown` covers the last 20 messages and `compress` runs `/compress`. |
 | `/compress [topic]` (alias: `/compact`) | Compresses earlier turns, with an optional topic to favour. `/compress rules [status\|recommend\|autotune\|apply\|set <user\|project> <key> <value>\|clear <user\|project>]` manages how much of long replies and tool output the screen shows. |
-| `/autocompact [status\|now\|governance [off\|advisory\|enforce]]` (alias: `/autocompress`) | Prints the automatic compression policy, compresses now or sets the governance mode. |
+| `/autocompact [status\|now\|governance [off\|advisory\|enforce]]` (alias: `/autocompress`) | Shows whether automatic compression is on or paused, compresses now or sets the governance mode. |
 | `/title [name]` (alias: `/topic`) | Shows or saves the title of this session. The session needs at least 1 saved message. |
 | `/branch [label]` (alias: `/fork`) | Saves a branch checkpoint of the session. `/branch list` and `/branch diff <left> [right]` show saved branches. `/branch merge <source> [target]` replaces the current conversation with the merged messages. |
 | `/timetravel [list\|latest\|goto <snapshot>\|undo [n]\|branch [label]]` (alias: `/tt`) | Lists session snapshots, undoes turns or saves a branch. `latest` and `goto` replace the current conversation with a snapshot. |
@@ -59,26 +59,24 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 
 | Command | Description |
 |---------|-------------|
-| `/config [get <key>\|set <key> <value>]` | Prints the configuration or one value. Keys and header values show as `***`. `set` accepts `model`, `personality` and `max_turns`, and lasts for this session only. |
+| `/config [get <key>\|set <key> <value>]` | Prints the configuration or one value. Keys and header values show as `***`. `set` accepts `model`, `personality` and `max_turns`, and lasts until you quit or use `/reload`. |
 | `/model [name\|provider:model]` | Opens the model picker, or switches model and saves it as the default. Other forms are `failover`, `backend`, `harness`, `refresh`, `explain` and `why-not`. |
 | `/provider` | Prints the current model and the providers that have models. |
 | `/auth [status\|verify\|refresh]` | Prints, checks or refreshes the sign-in for the current provider. |
 | `/codex-runtime [auto\|codex_app_server]` (alias: `/codex_runtime`) | Shows or saves the runtime for OpenAI and Codex models. A change applies from the next session. |
-| `/personality [list\|<name>]` | Opens a picker, or sets the personality name recorded for this session. |
+| `/personality [list\|<name>]` | Opens a picker, or sets how the agent talks. Use a name from the list, a file in `personalities`, your own words or `none`. |
 | `/profile` (alias: `/whoami`) | Prints the profile name, home directory and session ID. |
-| `/fast` | Only prints a note and the current model. |
+| `/fast` | Shows the service tier that requests ask for. To ask for priority processing, set `agent.service_tier` to `priority` in `config.yaml`, then use `/reload`. Some providers refuse it, and it can cost more. |
 | `/voice` | Only prints a note about voice mode. |
 | `/verbose` | Shows whether detailed logging is on. `reformed -v` turns it on. |
 | `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. `none` turns reasoning off where the model allows it. With no argument it toggles the display. |
 | `/timestamps [on\|off\|toggle\|status]` (alias: `/ts`) | Turns transcript times on or off and saves the choice. |
 | `/skin [<name>\|set <name>]` (alias: `/skins`) | Opens a picker, or switches the theme for this session. |
-| `/statusbar` (aliases: `/sb`, `/footer`, `/indicator`) | Only prints that the status bar is always on. `/statusbar battery` is the same as `/battery`. |
 | `/battery [on\|off\|status]` | Shows or hides the battery level in the status bar and saves the choice. With no argument it toggles. |
 | `/mouse [on\|off\|toggle\|status]` | Turns mouse scrolling on or off for this session. |
-| `/redraw` | Only prints a note about redrawing the screen. |
+| `/redraw` | Clears the screen and draws it again. |
 | `/pet [status\|on\|off\|toggle\|list\|set <species>]` | Controls the animated companion. It also accepts `wake`, `sleep`, `tuck`, `mood <mood>`, `dock <left\|right>` and `speed <ms>`. |
 | `/hatch <description>` (alias: `/generate-pet`) | Turns the companion on, picks its species and mood from your words and adds a design note to the next turn. |
-| `/yolo` | Toggles this session's approval preference, which `/ops status` prints. Use `/approvals` to change when dangerous commands need approval. |
 | `/approvals [manual\|off]` | Shows or saves the approval mode for dangerous commands. `off` applies only to attended command line sessions, and hardline blocks still apply. |
 | `/policy [status\|list\|strict\|standard\|dev]` | Shows the tool policy and its counters, or switches the policy profile. |
 | `/autoprune [on\|off\|status]` | Shows or saves automatic deletion of old sessions at start-up. Sessions go after `sessions.retention_days` (default 90) without activity. |
@@ -105,7 +103,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/init [notes]` | Asks the agent to write or update `AGENTS.md` from a scan of the project. |
 | `/diff [staged\|all] [--stat] [path...]` | Prints the git changes in the working directory. |
 | `/worktree [new [name]\|list\|prune [--dry-run]]` | Shows whether the session is in a [git worktree](../user-guide/git-worktrees.md#using-worktree-in-a-session) that the program made. `new` creates one and prints the command that continues the conversation there. `prune` removes those that are clean and merged. |
-| `/lsp [status\|refresh]` | Only prints the code index status. |
+| `/lsp [status]` | Prints the code index and LSP context settings. |
 | `/graph [status\|embeddings\|repo [path] [--max-files N]]` | Prints the memory graph, embedding or repository graph status. |
 | `/heatmap [repo-path]` | Prints which files in a repository the recorded evidence covers. |
 | `/specpatch <verify> \| <candidate> \| <candidate>` | Runs each candidate command and then the verify command. It stops at the first candidate that passes. Changes from failed candidates stay in place, so commit your work first. Commands run with `bash`. Put quotes around a command that contains a vertical bar. The outer quotes are removed, so a program path with spaces needs a second pair. |
@@ -128,14 +126,13 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/quorum [status\|on\|off\|voters <2..8>\|models <a,b>\|run]` | Sets up answers from several models. `run` applies it to your next prompt and needs `on` first. |
 | `/moa <prompt>` | Runs one prompt through the default Mixture of Agents preset, then restores your model. |
 | `/swarm [status\|on\|off\|plan [mode]\|run [passes]\|cancel\|artifact]` (alias: `/swarms`) | `plan` only prints a plan. `run` applies several models to your next prompt, as `/quorum run` does, and needs `/swarm on` first. |
-| `/handoff <platform>` | Writes a handoff request for this session to `handoff_requests` in the home directory. The platform needs a home channel. |
-| `/sethome [status\|<text>\|clear]` (alias: `/set-home`) | Shows, saves or clears the home marker that `/handoff` uses. |
+| `/sethome [status\|<text>\|clear]` (alias: `/set-home`) | Shows, saves or clears a home marker. Nothing uses the marker yet. |
 
 ### Automation and operations
 
 | Command | Description |
 |---------|-------------|
-| `/cron` | Only prints the schedule directory and the number of jobs. |
+| `/cron` | Lists the scheduled jobs. To change them, use `reformed cron` in your shell. |
 | `/blueprint [name] [slot=value...]` (alias: `/bp`) | Lists automation blueprints, prints one or schedules it with the values you give. |
 | `/suggestions [accept <n>\|dismiss <n>\|catalog\|clear]` (alias: `/suggest`) | Lists suggested automations, accepts or dismisses one, or clears the records of accepted ones. |
 | `/triage [status\|list\|eval <source> <payload>\|queue <source> <payload>]` | Scores an outside event. `eval` only prints the score. `queue` holds a medium or high score in `/subconscious` until you approve it. Read the text before you approve it. A low score starts nothing. `feedback <source> <outcome> <payload>` records how it went. |
@@ -148,7 +145,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/qos [status\|health\|autotune [plan\|apply]]` | Prints provider routing health. `autotune plan` prints tuning values and `autotune apply` saves them. |
 | `/dashboard [status\|on\|off\|url] [host] [port]` | Prints the API server's address, or saves whether the API server is on and where it listens. It does not start or stop a running process, and it does not open the web dashboard. For that, run `reformed dashboard` in a shell. |
 | `/platforms` (alias: `/gateway`) | Lists the configured messaging platforms. |
-| `/platform [list\|pause <name>\|resume <name>]` | Lists platforms. `pause` and `resume` only print advice. |
+| `/platform [list]` | Lists the gateway platforms and whether each is set up. |
 | `/integrations [status\|all\|auth\|providers\|gateway\|memory\|repair\|snapshot]` | Prints the state of each integration. `repair` only prints steps and `snapshot` writes a file. |
 | `/approve [list\|<device-id>\|all]` | Lists devices waiting to pair, or approves them. |
 | `/deny [list\|<device-id>\|pending]` | Lists all devices with their pairing status. `<device-id>` revokes that device, even if it is already approved. `pending` deletes every waiting request. |
@@ -175,7 +172,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/studio replay [status\|verify [path]\|diff <a.json> <b.json>]` | Prints the replay log status, checks a log or compares 2 exports. |
 | `/walkthrough [status\|start [quick\|full]\|next\|done <step-id>\|reset\|insights]` (alias: `/onboard`) | Guides you through setup and records your progress. |
 | `/runbook [list\|show <name>]` (alias: `/rb`) | Prints troubleshooting guides. |
-| `/log` | Lists up to 12 log files, in reverse name order. |
+| `/log` | Lists the 12 newest log files. |
 | `/debug-dump` (alias: `/debug`) | Saves a session snapshot on this computer and prints its location. It does not upload anything. |
 | `/dump-format` | Prints the format of a session snapshot. |
 | `/feedback <note>` | Adds a note to `logs/feedback.ndjson` in the home directory. It does not send it. |
@@ -297,5 +294,6 @@ The messaging gateway supports the following built-in commands in chats on the p
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.
 - A platform can limit commands to the people on its allowlist with `slash_requires_allowlist`.
-- Commands that do different things in the command line and in chats include `/agents`, `/approve`, `/background`, `/branch`, `/btw`, `/deny`, `/fast`, `/learn`, `/mute`, `/profile`, `/provider`, `/queue`, `/reasoning`, `/resume`, `/rollback`, `/steer`, `/tasks`, `/title`, `/tools`, `/topic`, `/update`, `/verbose` and `/yolo`.
+- Commands that do different things in the command line and in chats include `/agents`, `/approve`, `/background`, `/branch`, `/btw`, `/deny`, `/fast`, `/learn`, `/mute`, `/profile`, `/provider`, `/queue`, `/reasoning`, `/resume`, `/rollback`, `/steer`, `/tasks`, `/title`, `/tools`, `/topic`, `/update` and `/verbose`.
+- The command line has no `/handoff`, `/statusbar` or `/yolo`. If you type one of them, it tells you what to use instead. `/statusbar battery` still works and is the same as `/battery`.
 - To see the commands you can run from your shell instead, read the [CLI Commands Reference](/reference/cli-commands).
