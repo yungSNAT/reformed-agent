@@ -85,6 +85,10 @@ body {
   font-family: var(--font-sans);
   font-size: 16px;
   line-height: 1.5;
+}
+
+/* Not on the body as well: that would stop a waiting command from staying in view. */
+html {
   overflow-x: hidden;
 }
 
@@ -961,6 +965,57 @@ select:disabled {
 
 .link-dialog .field-error {
   margin-bottom: var(--space-4);
+}
+
+/* Stays in view however far the page is scrolled. One request shows at a time, oldest first. */
+#approval-requests {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+#approval-requests:empty,
+.approval-request + .approval-request {
+  display: none;
+}
+
+.approval-details {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+/* Labels sit beside short values, so that most commands fit without scrolling. */
+.approval-details dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.approval-details dt {
+  font-weight: 600;
+}
+
+/* Long runs of spaces wrap as well, so nothing can hide past the edge. */
+.approval-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+}
+
+@media (max-width: 720px) {
+  .approval-details dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.approval-details code {
+  font-family: var(--font-mono);
+}
+
+.approval-request .field-hint,
+.approval-request .field-error {
+  margin: var(--space-2) 0 var(--space-3);
 }
 
 .app-footer {

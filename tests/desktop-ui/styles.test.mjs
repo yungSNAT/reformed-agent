@@ -20,6 +20,30 @@ test("scrollbars and lists follow the theme, and a wide window keeps Send in vie
   assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
 });
 
+test("a waiting command stays in view, one at a time, and hides nothing past its edge", async (t) => {
+  const { document, window } = await openDesktop(t);
+  const sheet = document.createElement("style");
+  sheet.textContent = css;
+  document.head.append(sheet);
+  const style = (el) => window.getComputedStyle(el);
+  const waiting = document.getElementById("approval-requests");
+  const { firstElementChild } = document.getElementById("approval-template").content;
+  const [first, second] = [firstElementChild.cloneNode(true), firstElementChild.cloneNode(true)];
+  waiting.append(first, second);
+  assert.equal(style(waiting).position, "sticky");
+  // Any other scrolling box around it would hold it instead of the window.
+  for (let el = waiting; el !== document.documentElement; el = el.parentElement) {
+    assert.match(style(el).overflowX, /^(visible)?$/);
+    assert.match(style(el).overflowY, /^(visible)?$/);
+  }
+  assert.equal(style(first).display, "block");
+  assert.equal(style(second).display, "none");
+  const value = document.createElement("dd");
+  first.querySelector("dl").append(value);
+  assert.equal(style(value).whiteSpace, "break-spaces");
+  assert.equal(style(value).overflowWrap, "anywhere");
+});
+
 test("the message box starts low, and its placeholder is easy to read in both themes", async (t) => {
   // jsdom does not know these properties, so read the rule itself.
   const [box] = css.match(/#chat-input \{[^}]*\}/);

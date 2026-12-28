@@ -29,6 +29,8 @@ const CHOOSE_CONNECT = "To try again, choose Connect in Gateway.";
 const COPY_FAILED = "Could not copy. Select the text and copy it instead.";
 // How long, in milliseconds, a copy button says that it copied.
 const COPIED_TIME = 2000;
+// How long, in milliseconds, a command has been on screen before a click can allow it.
+const APPROVAL_REST = 500;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
@@ -181,6 +183,8 @@ const appState = {
   nextChoice: null,
   chatSettingsGen: 0,
   linkDialogGen: 0,
+  // The commands on screen that wait for the person's answer, oldest first.
+  approvals: [],
 };
 let pendingSendSeq = 0;
 
@@ -1309,6 +1313,135 @@ function setGatewayConnected(connected) {
   appState.gatewayConnected = connected;
 }
 
+// Writes characters that show nothing, or that move the text around them, as codes.
+function visibleText(text) {
+  return text.replace(
+    /[^\P{C}\n]|[^\P{Z} ]/gu,
+    (character) => `\\u{${character.codePointAt(0).toString(16)}}`
+  );
+}
+
+function removeApproval(approval) {
+  const hadFocus = approval.card.contains(document.activeElement);
+  approval.card.remove();
+  appState.approvals = appState.approvals.filter((other) => other !== approval);
+  if (!hadFocus) return;
+  // Never a button of the next request, so a held Enter key cannot answer it.
+  const next =
+    appState.approvals[0]?.card.querySelector(".approval-details") ??
+    (appState.view === "workspace"
+      ? document.getElementById("chat-input")
+      : document.querySelector('.nav-btn[aria-current="page"]'));
+  next.focus();
+}
+
+// Removes requests that can no longer be answered. One whose answer was sent says how that ended.
+function endApprovals(ended = () => true) {
+  const over = appState.approvals.filter((approval) => !approval.answered && ended(approval));
+  if (over.length === 0) return;
+  over.forEach(removeApproval);
+  announce("A command is no longer waiting for your answer.");
+}
+
+// Asks about a command that the gateway holds. The request never takes the focus, so typing cannot
+// answer it, and Allow once stays off until the whole command has been on the screen.
+function showApproval(event) {
+  const { session_id: sessionId, request_id: requestId } = event;
+  const shown = appState.approvals.some(
+    (other) => other.sessionId === sessionId && other.requestId === requestId
+  );
+  if (shown) return;
+  const template = document.getElementById("approval-template");
+  const card = template.content.firstElementChild.cloneNode(true);
+  const [list, details, hintEl, errorEl] = ["dl", ".approval-details", ".field-hint", ".field-error"].map(
+    (part) => card.querySelector(part)
+  );
+  const [refuseBtn, allowBtn] = card.querySelectorAll("button");
+  const approval = { sessionId, requestId, card, answered: false };
+
+  const chat = appState.sessions.find(({ id }) => id === sessionId);
+  for (const [name, text, tag] of [
+    ["Chat", chat ? sessionName(chat) : "A chat that is not in the list", "span"],
+    ["Reason", event.reasons.join("\n"), "span"],
+    ["Folder", event.folder, "code"],
+    ["Command", event.command, "code"],
+    ["Also sent with the call", event.settings, "code"],
+  ]) {
+    if (!text) continue;
+    const term = document.createElement("dt");
+    term.textContent = name;
+    const value = document.createElement(tag);
+    value.textContent = visibleText(text);
+    const description = document.createElement("dd");
+    description.append(value);
+    list.append(term, description);
+  }
+
+  let drawn = false;
+  let rested = false;
+  let read = false;
+  const update = () => {
+    // It has no height until the requests before it are gone.
+    if (approval.answered || details.clientHeight === 0) return;
+    if (!drawn) {
+      drawn = true;
+      setTimeout(() => {
+        rested = true;
+        update();
+      }, APPROVAL_REST);
+    }
+    // Zoomed screens round these to within a pixel.
+    read ||= details.scrollTop + details.clientHeight >= details.scrollHeight - 1;
+    if (read) {
+      hintEl.textContent =
+        "Allow once runs this command one time. With no answer in 5 minutes, it is refused.";
+    }
+    allowBtn.disabled = !(read && rested);
+  };
+
+  const answer = async (allow) => {
+    approval.answered = true;
+    // A button that is turned off loses focus.
+    details.focus();
+    refuseBtn.disabled = true;
+    allowBtn.disabled = true;
+    hintEl.textContent = "Sending your answer.";
+    try {
+      const { status } = await invokeCommand("answer_approval", { sessionId, requestId, allow });
+      if (status !== "ended" || !allow) {
+        removeApproval(approval);
+        announce(
+          { allowed: "Command allowed once.", refused: "Command refused." }[status] ??
+            "This request had already ended."
+        );
+        return;
+      }
+      errorEl.textContent = "This request had already ended, so your answer was not used.";
+    } catch (err) {
+      const outcome = allow
+        ? "so the command may have run."
+        : "so the command may still wait. It is then refused after 5 minutes.";
+      errorEl.textContent = `The app could not confirm your answer, ${outcome} ${sentence(String(err))}`;
+    }
+    errorEl.hidden = false;
+    hintEl.hidden = true;
+    allowBtn.remove();
+    refuseBtn.textContent = "Dismiss";
+    refuseBtn.disabled = false;
+  };
+
+  refuseBtn.addEventListener("click", () => {
+    if (approval.answered) removeApproval(approval);
+    else void answer(false);
+  });
+  allowBtn.addEventListener("click", () => void answer(true));
+  details.addEventListener("scroll", update);
+  new ResizeObserver(update).observe(details);
+  appState.approvals.push(approval);
+  document.getElementById("approval-requests").append(card);
+  announce("A command is waiting for your answer.");
+}
+
 function handleStreamEvent(event) {
   if (!event || typeof event !== "object") {
     return;
@@ -1324,6 +1457,7 @@ function handleStreamEvent(event) {
       }
       if (event.kind === "message_complete" && event.session_id) {
         appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
+        endApprovals(({ sessionId }) => sessionId === event.session_id);
       }
       if (!canApplyStreamEvent(event)) {
         // The gateway lists a new chat once its reply ends. A send under way reads the list itself.
@@ -1339,9 +1473,19 @@ function handleStreamEvent(event) {
       applyMessageStreamEvent(event);
       break;
     }
+    case "approval_request":
+      showApproval(event);
+      break;
+    case "approval_closed":
+      endApprovals(
+        ({ sessionId, requestId }) =>
+          sessionId === event.session_id && requestId === event.request_id
+      );
+      break;
     case "gateway_disconnected": {
       appState.gatewayEventEpoch += 1;
       setGatewayConnected(false);
+      endApprovals();
       // The gateway may have received the message, so do not offer it for sending again.
       if (appState.pendingSend) appState.pendingSend.message.status = "failed";
       appState.pendingSend = null;
@@ -1804,6 +1948,8 @@ function applyConnectOutcome(outcome) {
   }
   appState.gatewayEventEpoch += 1;
   appState.gatewayConnected = true;
+  // Another gateway knows nothing of the requests on screen.
+  endApprovals();
   appState.selectionGen += 1;
   invalidateSessionRequests();
   if (outcome.status && typeof outcome.status === "object") {

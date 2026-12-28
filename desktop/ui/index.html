@@ -52,6 +52,22 @@
           <p id="gateway-next-step" class="onboarding-text"></p>
         </div>
       </section>
+      <!-- Above every page, so that a command that waits is never on a page that is not open. -->
+      <div id="approval-requests"></div>
+      <template id="approval-template">
+        <section class="card approval-request" aria-label="Command that waits for your answer">
+          <h2>Allow this command to run once?</h2>
+          <div class="approval-details" role="group" aria-label="What the command does" tabindex="0">
+            <dl></dl>
+          </div>
+          <p class="field-hint">Scroll to the end before you choose Allow once.</p>
+          <p class="field-error" role="alert" hidden></p>
+          <div class="action-row">
+            <button type="button" class="btn-primary">Refuse</button>
+            <button type="button" class="btn-secondary" disabled>Allow once</button>
+          </div>
+        </section>
+      </template>
       <div id="background-error" class="banner" role="status" hidden></div>
       <section id="background-choice" class="onboarding-banner" aria-labelledby="background-title" hidden>
         <div class="onboarding-copy">
