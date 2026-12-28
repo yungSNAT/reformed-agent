@@ -52,7 +52,7 @@ async function open(t, answer = ({ allow }) => ({ status: allow ? "allowed" : "r
   };
   const rest = () => {
     for (const [callback, delay] of timers.splice(0)) {
-      assert.equal(delay, 500);
+      assert.equal(delay, 1000);
       now += delay;
       callback();
     }
@@ -181,9 +181,9 @@ for (const kind of ["pointerdown", "keydown", null]) {
       const click = new MouseEvent("click", { detail: kind === "pointerdown" ? 1 : 0 });
       allow.dispatchEvent(Object.assign(click, kind ? {} : made));
     };
-    press(499);
+    press(999);
     assert.deepEqual(calls("answer_approval"), []);
-    press(500);
+    press(1000);
     await settle();
     assert.deepEqual(calls("answer_approval"), [{ sessionId: "a", requestId: "1", allow: true }]);
   });
@@ -197,6 +197,32 @@ test("a mouse button that went down before Allow once was on does not allow", as
   // A button that is off reports no press, only the click when the mouse button comes up.
   allow.dispatchEvent(new (allow.ownerDocument.defaultView.MouseEvent)("click", { detail: 1 }));
   assert.deepEqual(calls("answer_approval"), []);
+});
+
+test("a run of clicks on one request does not allow the next, which looks different", async (t) => {
+  const { ask, calls, card, cards, rest } = await open(t);
+  ask();
+  ask({ request_id: "2" });
+  rest();
+  const heading = () => cards()[0].querySelector("h2").textContent;
+  assert.equal(heading(), "Allow this command to run once?");
+  const press = (detail) => {
+    const { allow } = card();
+    const { Event, MouseEvent } = allow.ownerDocument.defaultView;
+    allow.dispatchEvent(new Event("pointerdown"));
+    allow.dispatchEvent(new MouseEvent("click", { detail }));
+  };
+  press(1);
+  await settle();
+  assert.equal(heading(), "Another command is waiting. Allow it to run once?");
+  // The second one is on by now, but these still belong to the first.
+  assert.equal(card().allow.disabled, false);
+  press(2);
+  press(3);
+  assert.deepEqual(calls("answer_approval").map(({ requestId }) => requestId), ["1"]);
+  press(1);
+  await settle();
+  assert.deepEqual(calls("answer_approval").map(({ requestId }) => requestId), ["1", "2"]);
 });
 
 test("an early press does not spoil a later click that has none", async (t) => {
@@ -246,6 +272,7 @@ test("the oldest request goes first, and one that ends leaves the keyboard where
   close("2");
   assert.equal(document.activeElement, get("sessions-search"));
   assert.deepEqual(commands(), ["rm 1", "rm 3", "rm 4"]);
+  assert.equal(cards()[0].querySelector("h2").textContent, "Allow this command to run once?");
   // It ends the request it names and no other, and says nothing about one it does not know.
   get("sr-live").textContent = "";
   close("9");
