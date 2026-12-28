@@ -7,14 +7,6 @@ fn report_path_with_stamp(repo_root: &Path, prefix: &str) -> PathBuf {
         .join(format!("{prefix}-{}.json", utc_compact_stamp()))
 }
 
-fn gate_section_from_report(
-    command: &str,
-    report: &serde_json::Value,
-    path: &Path,
-) -> serde_json::Value {
-    autopilot_native_section_from_report(command, report, path)
-}
-
 fn parity_release_gate_section(repo_root: &Path) -> serde_json::Value {
     let path = repo_root.join("docs/parity/global-parity-proof.json");
     let report = read_json_file(&path).unwrap_or_else(|| serde_json::json!({}));
@@ -121,10 +113,11 @@ pub async fn run_elite_sync_gate_native(
     };
     let (eval_report, eval_path) =
         run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
-    let eval_trend = gate_section_from_report("native eval trend gate", &eval_report, &eval_path);
+    let eval_trend =
+        autopilot_native_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let (autopilot_report, autopilot_json, _autopilot_md) =
         run_performance_autopilot_native(repo_root, None).await?;
-    let performance_autopilot = gate_section_from_report(
+    let performance_autopilot = autopilot_native_section_from_report(
         "native performance autopilot",
         &autopilot_report,
         &autopilot_json,

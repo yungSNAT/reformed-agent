@@ -28,7 +28,7 @@ pub fn start_in_worktree(
     let slash = cli
         .oneshot
         .as_deref()
-        .is_some_and(|text| text.trim_start().starts_with('/'));
+        .is_some_and(|text| crate::commands::is_slash_command(text, config));
     // Children inherit the variable, and work in the tree of their parent.
     let by_config = cli.holds_conversation()
         && !slash

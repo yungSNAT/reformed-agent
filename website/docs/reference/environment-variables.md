@@ -348,7 +348,7 @@ Settings for how the gateway handles input whilst the agent is busy, and for cro
 
 | Variable | Description |
 |----------|-------------|
-| `HERMES_GATEWAY_BUSY_INPUT_MODE` | What the gateway does with a message that arrives whilst the agent is busy: `queue`, `steer` or `interrupt` (default: `interrupt`). Overrides `display.busy_input_mode` in `config.yaml`. |
+| `HERMES_GATEWAY_BUSY_INPUT_MODE` | What happens to a message that arrives whilst the agent is busy: `queue`, `steer` or `interrupt`. Overrides `display.busy_input_mode` in `config.yaml`, in the chat as well as the gateway. The default is `interrupt` in the gateway and `queue` in the chat, where `interrupt` also works as `queue`. |
 | `HERMES_GATEWAY_BUSY_ACK_ENABLED` | Whether the gateway sends an acknowledgment message when a user sends input whilst the agent is busy (default: `true`). Set to `false` to turn off these messages. The input is still queued, steered or used to interrupt as normal. Overrides `display.busy_ack_enabled` in `config.yaml`. |
 | `HERMES_CRON_SCRIPT_TIMEOUT` | Timeout in seconds for scripts attached to cron jobs (default: `120`). Overrides the `--script-timeout-seconds` value saved with a job. |
 

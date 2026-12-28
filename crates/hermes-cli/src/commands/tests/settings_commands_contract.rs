@@ -44,6 +44,36 @@ impl SettingsApp {
     }
 }
 
+#[tokio::test]
+async fn config_hides_saved_keys_and_keeps_ordinary_settings() {
+    const TOKEN_ENV: &str = "FIXTURE_SERVICE_TOKEN";
+    let mut test = SettingsApp::new(&[TOKEN_ENV]).await;
+    for (settings, note) in [
+        (serde_json::json!({"model": "fixture-model"}), false),
+        (
+            serde_json::json!({
+                "model": "fixture-model",
+                "llm_providers": {"local": {"api_key": "madeup-provider-value-1"}},
+            }),
+            true,
+        ),
+    ] {
+        test.app.config = std::sync::Arc::new(serde_json::from_value(settings).unwrap());
+        let shown = test.said("/config", &[]).await;
+        assert!(shown.contains("\"model\": \"fixture-model\""), "{shown}");
+        assert!(!shown.contains("madeup"), "{shown}");
+        assert_eq!(shown.contains("show as ***."), note, "{shown}");
+    }
+
+    std::env::set_var(TOKEN_ENV, "madeup-env-value-31");
+    let settings = serde_json::json!({"system_prompt": "Use madeup-env-value-31 here."});
+    test.app.config = std::sync::Arc::new(serde_json::from_value(settings).unwrap());
+    assert_eq!(
+        test.said("/config", &["get", "system_prompt"]).await,
+        "system_prompt = Use *** here."
+    );
+}
+
 /// Replaces the profile's config.yaml with a directory, so saving fails; returns its path.
 fn break_config() -> std::path::PathBuf {
     let config = hermes_config::paths::config_path();

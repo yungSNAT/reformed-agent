@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn render_messages(
+use super::*;
+
+pub(in crate::tui) fn render_messages(
     frame: &mut Frame,
     app: &App,
     state: &mut TuiState,
@@ -207,7 +209,7 @@ fn render_messages(
     }
 }
 
-fn approximate_visual_rows(lines: &[Line<'static>], wrap_width: u16) -> usize {
+pub(in crate::tui) fn approximate_visual_rows(lines: &[Line<'static>], wrap_width: u16) -> usize {
     let width = usize::from(wrap_width.max(1));
     lines
         .iter()
@@ -216,12 +218,12 @@ fn approximate_visual_rows(lines: &[Line<'static>], wrap_width: u16) -> usize {
         .max(1)
 }
 
-fn line_visual_rows(line: &Line<'static>, width: usize) -> usize {
+pub(in crate::tui) fn line_visual_rows(line: &Line<'static>, width: usize) -> usize {
     let display_width = UnicodeWidthStr::width(line.to_string().as_str()).max(1);
     ((display_width - 1) / width.max(1)) + 1
 }
 
-fn project_transcript_window(
+pub(in crate::tui) fn project_transcript_window(
     lines: &[Line<'static>],
     wrap_width: u16,
     top_visual_row: usize,
@@ -272,7 +274,3 @@ fn project_transcript_window(
 
     (window, intra_line_offset)
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "message_window_coverage_gen.rs"]
-mod coverage_gen_tui_rendering_message_window;

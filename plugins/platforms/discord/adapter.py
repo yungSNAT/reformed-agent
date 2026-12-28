@@ -5724,14 +5724,6 @@ if DISCORD_AVAILABLE:
 _DISCORD_CHANNEL_TYPE_PROBE_CACHE: Dict[str, bool] = {}
 
 
-def _remember_channel_is_forum(chat_id: str, is_forum: bool) -> None:
-    _DISCORD_CHANNEL_TYPE_PROBE_CACHE[str(chat_id)] = bool(is_forum)
-
-
-def _probe_is_forum_cached(chat_id: str) -> Optional[bool]:
-    return _DISCORD_CHANNEL_TYPE_PROBE_CACHE.get(str(chat_id))
-
-
 def _derive_forum_thread_name(message: str) -> str:
     """Derive a thread name from the first line of the message, capped at 100 chars."""
     first_line = message.strip().split("\n", 1)[0].strip()
@@ -5823,7 +5815,7 @@ async def _standalone_send(
             elif _channel_type is not None:
                 is_forum = False
             else:
-                cached = _probe_is_forum_cached(chat_id)
+                cached = _DISCORD_CHANNEL_TYPE_PROBE_CACHE.get(str(chat_id))
                 if cached is not None:
                     is_forum = cached
                 else:
@@ -5835,7 +5827,7 @@ async def _standalone_send(
                                 if info_resp.status == 200:
                                     info = await info_resp.json()
                                     is_forum = info.get("type") == 15
-                                    _remember_channel_is_forum(chat_id, is_forum)
+                                    _DISCORD_CHANNEL_TYPE_PROBE_CACHE[str(chat_id)] = bool(is_forum)
                     except Exception:
                         logger.debug("Failed to probe channel type for %s", chat_id, exc_info=True)
 

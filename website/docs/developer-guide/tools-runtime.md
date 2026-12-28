@@ -195,13 +195,11 @@ The terminal tool integrates a dangerous-command approval system defined in `too
 2. **Detection** — before executing any terminal command, `detect_dangerous_command(command)` checks against all patterns.
 
 3. **Approval prompt** — if a match is found:
-   - **CLI mode** — an interactive prompt asks the user to approve, deny, or allow permanently
+   - **CLI mode** — a prompt offers to refuse the command, the default, or allow it once
    - **Gateway mode** — an async approval callback sends the request to the messaging platform
    - **Smart approval** — optionally, an auxiliary LLM can auto-approve low-risk commands that match patterns (e.g., `rm -rf node_modules/` is safe but matches "recursive delete")
 
-4. **Session state** — approvals are tracked per-session. Once you approve "recursive delete" for a session, subsequent `rm -rf` commands don't re-prompt.
-
-5. **Permanent allowlist** — the "allow permanently" option writes the pattern to `config.yaml`'s `command_allowlist`, persisting across sessions.
+4. **One use** — an approval covers one run of exactly the same call. Nothing is approved for a session or for good.
 
 ## Terminal/runtime environments
 

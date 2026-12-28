@@ -900,6 +900,12 @@ fn discard_current_session_if_empty_removes_current_stub_snapshot() {
         .persist_session_snapshot(None)
         .expect("persist current empty snapshot");
 
+    // Its unsent draft would be lost with it.
+    assert!(app.composer_draft("unsent".to_string()).save());
+    assert!(!app.discard_current_session_if_empty());
+    assert!(snapshot_path.exists());
+
+    assert!(app.composer_draft(String::new()).save());
     assert!(app.discard_current_session_if_empty());
 
     assert!(!snapshot_path.exists());

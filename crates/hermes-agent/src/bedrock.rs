@@ -16,14 +16,26 @@ use reqwest::Client;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use hermes_core::secret_values::mask;
 use hermes_core::{
-    secret_values::mask, AgentError, FunctionCall, FunctionCallDelta, LlmProvider, LlmResponse,
-    Message, MessageRole, StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema,
-    UsageStats,
+    AgentError, LlmProvider, LlmResponse, Message, MessageRole, StreamChunk, ToolSchema,
 };
+#[cfg(test)]
+use hermes_core::{FunctionCall, FunctionCallDelta, StreamDelta, ToolCall, ToolCallDelta};
 
 use crate::sse_buffer::{read_bounded_error_body, MAX_ERROR_BODY_BYTES};
 
+mod response_parsing;
+#[cfg(test)]
+use response_parsing::crc32_ieee;
+use response_parsing::{
+    bedrock_stream_event_to_chunks, decode_bedrock_event_stream_message,
+    take_aws_event_stream_message,
+};
+pub use response_parsing::{
+    map_bedrock_finish_reason, parse_bedrock_response, parse_bedrock_stream_events,
+    validate_bedrock_response,
+};
 mod tool_id_repair;
 use tool_id_repair::BedrockStreamState;
 pub use tool_id_repair::{
@@ -909,8 +921,6 @@ fn default_bedrock_tool_schema() -> Value {
         "properties": {},
     })
 }
-
-include!("bedrock/response_parsing.rs");
 
 fn bedrock_additional_model_request_fields(model: &str) -> Option<Value> {
     let betas = bedrock_anthropic_betas(model)?;

@@ -51,11 +51,7 @@ fn read_mcp_login_token(
     use std::io::{self, Write};
     print!("Token for '{}': ", crate::mcp_config::redact_display(srv));
     let _ = io::stdout().flush();
-    let mut buf = String::new();
-    io::stdin()
-        .read_line(&mut buf)
-        .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-    Ok(buf.trim().to_string())
+    crate::secret_input::read_secret_line().map_err(|e| hermes_core::AgentError::Io(e.to_string()))
 }
 
 fn ensure_mcp_config_exists(mcp_config_path: &Path) -> Result<(), hermes_core::AgentError> {

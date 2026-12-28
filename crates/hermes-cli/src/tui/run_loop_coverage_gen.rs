@@ -6,14 +6,15 @@ use crossterm::event::{
     Event as CrosstermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent,
     MouseEventKind,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The press and release of each key, as Windows reports typed and pasted text.
 fn windows_keys(text: &str) -> Vec<CrosstermEvent> {
     text.chars()
         .flat_map(|c| {
             let (code, modifiers) = match c {
-                '\n' => (KeyCode::Enter, KeyModifiers::NONE),
+                '\r' => (KeyCode::Enter, KeyModifiers::NONE),
+                '\n' => (KeyCode::Enter, KeyModifiers::CONTROL),
                 '\t' => (KeyCode::Tab, KeyModifiers::NONE),
                 '@' => (KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT),
                 c if c.is_uppercase() => (KeyCode::Char(c), KeyModifiers::SHIFT),
@@ -37,7 +38,14 @@ fn lines_pasted_as_keys_become_one_paste() {
     let gap = Some(PASTED_KEY_GAP);
     let paste = |text: &str| CrosstermEvent::Paste(text.to_string());
     for text in ["one\ntwo", "\n\tif A@b:\n\n", "a\nb"] {
-        assert_eq!(read_from(&windows_keys(text), gap), (vec![paste(text)], 0));
+        for line_break in ["\r", "\n", "\r\n"] {
+            let keys = windows_keys(&text.replace('\n', line_break));
+            assert_eq!(
+                read_from(&keys, gap),
+                (vec![paste(text)], 0),
+                "{line_break:?}"
+            );
+        }
     }
     // Raw CR, LF and CRLF characters from a PTY normalise to LF without doubling.
     let key = |c| CrosstermEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
@@ -52,13 +60,17 @@ fn lines_pasted_as_keys_become_one_paste() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut seq = vec![key('x'), key('y')].into_iter();
     let mut next_event = |_| seq.next();
+    let started = Instant::now();
     assert!(forward_terminal_events(
         &shutdown,
         &mut next_event,
         None,
         &tx
     ));
-    assert!(matches!(rx.try_recv(), Ok(TerminalEvent::Key(_))));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok((TerminalEvent::Key(_), read_at)) if (started..=Instant::now()).contains(&read_at)
+    ));
     shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(forward_terminal_events(
         &shutdown,
@@ -88,14 +100,21 @@ fn lines_pasted_as_keys_become_one_paste() {
 #[test]
 fn typed_keys_stay_keys() {
     let gap = Some(PASTED_KEY_GAP);
-    for text in ["", "a", "\n", "ab\n", "ab\n\n", "one line"] {
+    for text in ["", "a", "\r", "\n", "ab\r", "ab\r\r", "ab\n\r", "one line"] {
         let keys = windows_keys(text);
         assert_eq!(read_from(&keys, gap), (keys.clone(), 0), "{text:?}");
     }
+    // Only the press of the line feed after a carriage return goes.
+    let mut line = windows_keys("ab\r\n");
+    assert_eq!(line.len(), 8);
+    let read = read_from(&line, gap);
+    line.remove(6);
+    assert_eq!(read, (line, 0));
     // A line break or tab with a modifier, or raw Ctrl+C, is not pasted text.
     for stopper in [
         KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
         KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+        KeyEvent::new(KeyCode::Char('\n'), KeyModifiers::ALT),
         KeyEvent::new(KeyCode::Char('\u{3}'), KeyModifiers::NONE),
     ] {
         let mut keys = windows_keys("a");
@@ -138,7 +157,23 @@ fn keys_are_awaited_for_the_gap_only() {
         Some(PASTED_KEY_GAP),
     );
     assert_eq!(waits[0], Duration::from_millis(16));
-    assert_eq!(waits[1..], [PASTED_KEY_GAP, PASTED_KEY_GAP]);
+    assert_eq!(waits[1..3], [PASTED_KEY_GAP, PASTED_KEY_GAP]);
+    assert_eq!(waits[3..], [Duration::ZERO; 3]);
+}
+
+#[test]
+fn keys_that_are_ready_after_the_gap_belong_to_the_paste() {
+    // The Ctrl of each line feed uses up the gap.
+    let mut ready = windows_keys("a\nb").into_iter().peekable();
+    let line_feed = windows_keys("\n").remove(0);
+    let events = next_events(
+        |wait| {
+            let used_up = !wait.is_zero() && ready.peek() == Some(&line_feed);
+            (!used_up).then(|| ready.next()).flatten()
+        },
+        Some(PASTED_KEY_GAP),
+    );
+    assert_eq!(events, [CrosstermEvent::Paste("a\nb".to_string())]);
 }
 
 #[test]

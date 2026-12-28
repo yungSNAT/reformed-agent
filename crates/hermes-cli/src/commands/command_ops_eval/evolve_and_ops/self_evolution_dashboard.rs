@@ -26,9 +26,11 @@ async fn run_self_evolution_loop_native(
     };
     let (eval_report, eval_path) =
         run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
-    let eval_trend = gate_section_from_report("native eval trend gate", &eval_report, &eval_path);
+    let eval_trend =
+        autopilot_native_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let (elite_report, elite_path) = run_elite_sync_gate_native(repo_root).await?;
-    let elite_sync = gate_section_from_report("native elite sync gate", &elite_report, &elite_path);
+    let elite_sync =
+        autopilot_native_section_from_report("native elite sync gate", &elite_report, &elite_path);
     let sections = serde_json::json!({
         "golden_parity": golden_parity,
         "eval_trend": eval_trend,

@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn render_header(frame: &mut Frame, app: &App, area: Rect, colors: &crate::theme::RatatuiColors) {
+use super::*;
+
+pub(super) fn render_header(
+    frame: &mut Frame,
+    app: &App,
+    area: Rect,
+    colors: &crate::theme::RatatuiColors,
+) {
     let session_short = &app.session_id[..app.session_id.floor_char_boundary(8)];
     let chrome = format!(
         "  ·  Printing press 2.0  ·  session {}  ·  Enter send  ·  Shift+Enter/Ctrl+J newline  ·  / commands  ·  Ctrl+L lane  ·  Ctrl+O cockpit  ·  Ctrl+G refresh-tail",
@@ -37,7 +44,7 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect, colors: &crate::theme
     frame.render_widget(title, area);
 }
 
-fn render_live_details(
+pub(in crate::tui) fn render_live_details(
     frame: &mut Frame,
     current_model: &str,
     state: &TuiState,
@@ -338,4 +345,3 @@ fn render_live_details(
     frame.render_widget(Clear, area);
     frame.render_widget(paragraph, area);
 }
-

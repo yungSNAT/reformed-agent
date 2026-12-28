@@ -26,15 +26,22 @@ pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> Age
 }
 
 /// [`bridge_offered_tools`] for a session its user can stop: an interrupt of `stop` ends the
-/// running calls and what they started, such as a terminal command.
+/// running calls and what they started, such as a terminal command. A `terminal` command that
+/// needs approval goes to the user `approval` asks, if there is one.
 fn bridge_stoppable_tools(
     tools: &ToolRegistry,
     offered: &[ToolSchema],
     stop: &InterruptController,
+    approval: &CommandApproval,
 ) -> AgentToolRegistry {
     let (registry, stop) = (tools.clone(), stop.clone());
+    let (approval, asking) = (approval.clone(), Arc::new(approval.overrides(&stop)));
     bridge_offered_schemas(tools, offered, move |name, params| {
-        Ok(registry.dispatch_until(name, params, stop.interrupted()))
+        Ok(if name == "terminal" && approval.asks() {
+            registry.dispatch_with(name, params, &asking)
+        } else {
+            registry.dispatch_until(name, params, stop.interrupted())
+        })
     })
 }
 

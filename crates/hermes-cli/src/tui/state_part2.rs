@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 impl TuiState {
-    fn open_modal(&mut self, modal: PickerModal) {
+    pub(super) fn open_modal(&mut self, modal: PickerModal) {
+        self.close_modal();
         self.modal = Some(modal);
         self.mode = InputMode::Insert;
     }
 
-    fn close_modal(&mut self) {
+    pub(super) fn close_modal(&mut self) {
         self.modal = None;
+        self.provider_models = None;
+        self.models_usable_from = None;
     }
 
-    fn modal_active(&self) -> bool {
+    pub(super) fn modal_active(&self) -> bool {
         self.modal.is_some()
     }
 
-    fn handle_modal_key(&mut self, key: KeyEvent) -> ModalAction {
+    pub(super) fn handle_modal_key(&mut self, key: KeyEvent) -> ModalAction {
         use crossterm::event::{KeyCode, KeyModifiers};
         let Some(modal) = self.modal.as_mut() else {
             return ModalAction::None;
@@ -145,10 +150,10 @@ impl TuiState {
     fn handle_insert_key(&mut self, key: KeyEvent, app: &mut App) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         let mods = key.modifiers;
-        if self.handle_insert_control_chord(key) {
+        if self.handle_insert_control_chord(key) || queued_messages::handle_key(key, app, self) {
             return false;
         }
-        let completion_nav_active = self.input.starts_with('/')
+        let completion_nav_active = commands::is_slash_command(&self.input, None)
             && !self.completions.is_empty()
             && !self.history_search_active;
 
@@ -267,19 +272,12 @@ impl TuiState {
             }
             KeyCode::Char(c) if self.history_search_active => {
                 self.history_search_query.push(c);
-                if let Some(found) = app
-                    .input_history
-                    .iter()
-                    .rev()
-                    .find(|h| h.contains(&self.history_search_query))
-                {
-                    self.input = found.clone();
-                    self.cursor_position = self.input.len();
-                }
+                self.show_history_match(app);
                 false
             }
             KeyCode::Backspace if self.history_search_active => {
                 self.history_search_query.pop();
+                self.show_history_match(app);
                 false
             }
             // On single-line inputs without completion menus, Up/Down browse previous prompts.
@@ -338,7 +336,19 @@ impl TuiState {
         }
     }
 
-    fn handle_insert_control_chord(&mut self, key: KeyEvent) -> bool {
+    /// Puts the newest input that matches the history search in the composer.
+    fn show_history_match(&mut self, app: &App) {
+        let query = &self.history_search_query;
+        let found = app.input_history.iter().rev().find(|h| h.contains(query));
+        if let Some(found) = found.filter(|_| !query.is_empty()) {
+            self.input = found.clone();
+            self.cursor_position = self.input.len();
+            self.selection_anchor = None;
+            self.refresh_completions_for_app(Some(app));
+        }
+    }
+
+    pub(super) fn handle_insert_control_chord(&mut self, key: KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         if !key.modifiers.contains(KeyModifiers::CONTROL) {
             return false;

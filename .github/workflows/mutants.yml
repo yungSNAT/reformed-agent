@@ -1,16 +1,15 @@
 name: Mutants
-# A manual run is named after its inputs, so a pull request run can find a
-# passing pre-check of its own diff (see the reuse step). Other runs keep the
-# default name.
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('Mutants {0}...{1}', inputs.base, inputs.head) || '' }}
+# Include the PR number when a manual pre-check is intended for an opted-in draft.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' &&
+      format('Mutants {0}...{1}{2}', inputs.base, inputs.head, inputs.pr && format(' PR {0}', inputs.pr) || '') || '' }}
 
 # Mutation testing of changed Rust lines, as a merge gate. A missed mutant means
 # no test failed when the code was altered there, and it fails the run, as does a
 # timeout, a failing baseline, a tool error or a shard that ran out of time before
 # testing every mutant. Unviable mutants (ones that do not build) pass.
 #
-# Runs on every pull request once it is ready for review (drafts skip, as in
-# ci-ready.yml, to spare the shared runner pool), nightly on main and on manual
+# Runs on ready PRs and opted-in same-repository drafts, nightly on main and on manual
 # workflow_dispatch. A pull request with no Rust change under crates/ or desktop/
 # passes in the diff job, so the `mutants` check reports on every pull request.
 
@@ -29,6 +28,10 @@ on:
       head:
         description: Full SHA of the head commit (the tree that is mutated)
         required: true
+      pr:
+        description: Pull request number for a parallel draft pre-check
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -41,10 +44,13 @@ concurrency:
 
 jobs:
   diff:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: >-
+      github.event_name != 'pull_request' || !github.event.pull_request.draft ||
+      (github.event.pull_request.head.repo.id == github.event.repository.id &&
+       contains(github.event.pull_request.body, '<!-- ci:parallel -->'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # actions: read to look up dispatched runs of this workflow.
+    # Look up completed draft and manual runs of this workflow.
     permissions:
       actions: read
       contents: read
@@ -54,7 +60,9 @@ jobs:
       shards: ${{ steps.plan.outputs.shards || '[]' }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       desktop: ${{ steps.diff.outputs.desktop }}
+      empty: ${{ steps.diff.outputs.empty }}
       reused_run: ${{ steps.reuse.outputs.url }}
+      draft_key: ${{ steps.reuse.outputs.draft_key }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +94,7 @@ jobs:
             BASE_SHA=$(git rev-parse HEAD~1 2>/dev/null || true)
             if [ -z "$BASE_SHA" ]; then
               echo "empty=true" >> "$GITHUB_OUTPUT"
+              echo "desktop=false" >> "$GITHUB_OUTPUT"
               echo "Single-commit history; skipping scheduled mutation run." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -111,11 +120,20 @@ jobs:
       # and build installer. It succeeds only when every shard and desktop job
       # exited 0, so none stopped at the soft limit. Any doubt, or a failure to
       # look, runs the jobs as before.
-      - name: Reuse a passing manual run of this diff
+      - name: Reuse a verified draft or manual run of this diff
         id: reuse
         if: github.event_name == 'pull_request' && (steps.diff.outputs.empty == 'false' || steps.diff.outputs.desktop == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
+          PARALLEL: >-
+            ${{ github.event.pull_request.head.repo.id == github.event.repository.id &&
+                (github.event.pull_request.draft || github.event.action == 'ready_for_review') &&
+                contains(github.event.pull_request.body, '<!-- ci:parallel -->') }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+          EMPTY: ${{ steps.diff.outputs.empty }}
+          DESKTOP: ${{ steps.diff.outputs.desktop }}
           BASE_SHA: ${{ steps.diff.outputs.base_sha }}
           HEAD_SHA: ${{ steps.diff.outputs.head_sha }}
         run: |
@@ -132,6 +150,11 @@ jobs:
           workflow="repos/$GITHUB_REPOSITORY/contents/.github/workflows/mutants.yml"
           blob=$(gh api "$workflow?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || exit 0
           [[ $blob =~ ^[0-9a-f]{40}$ ]] || exit 0
+          if [[ $PARALLEL == true ]]; then
+            [[ $EVENT_BASE == "$BASE_SHA" ]] || exit 0
+            bash scripts/ci-mutants-draft.sh "$blob" "$installer_blob" || exit 0
+            if grep -q '^url=' "$GITHUB_OUTPUT"; then exit 0; fi
+          fi
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?event=workflow_dispatch&status=success&per_page=100") || exit 0
           while read -r base run_sha url; do
             [[ $(git merge-base --all "$base" "$HEAD_SHA" 2>/dev/null) == "$merge_base" ]] || continue
@@ -144,8 +167,11 @@ jobs:
             exit 0
           done < <(jq -r --arg head "$HEAD_SHA" '.workflow_runs[]
             | select(.status == "completed" and .conclusion == "success")
-            | (.display_title | capture("^Mutants (?<base>[0-9a-f]{40})\\.\\.\\.(?<head>[0-9a-f]{40})$")) as $in
+            | (.display_title | capture("^Mutants (?<base>[0-9a-f]{40})\\.\\.\\.(?<head>[0-9a-f]{40})(?: PR (?<pr>[1-9][0-9]*))?$")) as $in
             | select($in.head == $head)
+            | select(if $in.pr then
+                $in.pr == env.PR_NUMBER and $in.base == env.BASE_SHA and .run_attempt == 1
+              else env.PARALLEL == "false" end)
             | "\($in.base) \(.head_sha) \(.html_url)"' <<< "$runs")
       - name: Install the pinned Rust toolchain
         if: steps.diff.outputs.empty == 'false' && !steps.reuse.outputs.url
@@ -433,13 +459,31 @@ jobs:
     steps:
       - name: Check the shards
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          DIFF: ${{ needs.diff.result }}
+          SHARD: ${{ needs.shard.result }}
+          DESKTOP: ${{ needs.desktop.result }}
+          EMPTY: ${{ needs.diff.outputs.empty }}
+          COUNT: ${{ needs.diff.outputs.shard_count }}
+          NEEDS_DESKTOP: ${{ needs.diff.outputs.desktop }}
           REUSED_RUN: ${{ needs.diff.outputs.reused_run }}
         run: |
-          echo "Job results: ${RESULTS}"
-          if [ -n "$REUSED_RUN" ]; then
-            echo "No shards ran: this diff already passed in ${REUSED_RUN}." >> "$GITHUB_STEP_SUMMARY"
+          [[ $DIFF == success && $EMPTY =~ ^(true|false)$ && $NEEDS_DESKTOP =~ ^(true|false)$ ]] || exit 1
+          if [[ -n "$REUSED_RUN" ]]; then
+            [[ $SHARD == skipped && $DESKTOP == skipped ]] || exit 1
+            echo "This diff already passed in $REUSED_RUN." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-          case " ${RESULTS} " in
-            *" failure "*|*" cancelled "*) exit 1 ;;
-          esac
+          if [[ $EMPTY == false ]]; then
+            [[ $COUNT =~ ^(0|[1-9]|[12][0-9]|3[0-2])$ ]] || exit 1
+          elif [[ -n $COUNT ]]; then
+            exit 1
+          fi
+          expected_shard=skipped
+          expected_desktop=skipped
+          if [[ ${COUNT:-0} -gt 0 ]]; then expected_shard=success; fi
+          if [[ $NEEDS_DESKTOP == true ]]; then expected_desktop=success; fi
+          [[ $SHARD == "$expected_shard" && $DESKTOP == "$expected_desktop" ]]
+      # Put the tested inputs and shard count in this run's step record.
+      - name: Verified draft ${{ needs.diff.outputs.draft_key }} ${{ needs.diff.outputs.shard_count || '0' }}
+        if: github.event.pull_request.draft && needs.diff.outputs.draft_key && !needs.diff.outputs.reused_run
+        run: echo "Draft mutation tests passed."
