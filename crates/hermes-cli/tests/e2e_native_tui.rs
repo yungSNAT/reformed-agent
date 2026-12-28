@@ -397,6 +397,17 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
 
     // Leave the answer in the composer instead of submitting a provider turn.
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
+
+    // The next start reads the saved choice.
+    std::fs::remove_file(&draft).unwrap();
+    let (child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/timestamps status\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Timestamps visible").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
 #[tokio::test]

@@ -652,6 +652,7 @@
         assert!(out.contains("malformed=1"));
         assert!(out.contains("duplicate_ids=1"));
         assert!(!out.contains("audit_background_queue.py"));
+        assert!(out.ends_with("- delegation state: `/agents status`"), "{out}");
     }
 
     #[tokio::test]

@@ -969,7 +969,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         emit_command_output(
             app,
             format!(
-                "Agents doctor\n{}\n- delegation state: `/agents status`\n- spawn tree UI: `/agents` (TUI overlay)",
+                "Agents doctor\n{}\n- delegation state: `/agents status`",
                 audit
             ),
         );
