@@ -13,7 +13,4 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
-    # Added 2026-12-28. zbus 5.19.1 has this fix, but the advisory lists only 6.9.0 and later.
-    # Remove it here and in deny.toml once https://github.com/RustSec/advisory-db/pull/3841 merges.
-    "RUSTSEC-2026-0724",
 ]

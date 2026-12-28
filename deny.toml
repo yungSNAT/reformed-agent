@@ -9,9 +9,7 @@ all-features = true
 [advisories]
 # Only workspace crates are checked for maintenance here. Keep both tools'
 # policies aligned and document the reason and removal condition for any exception.
-ignore = [
-    { id = "RUSTSEC-2026-0724", reason = "fixed in the locked zbus 5.19.1; remove once RustSec/advisory-db#3841 merges" },
-]
+ignore = []
 unmaintained = "workspace"
 yanked = "deny"
 
