@@ -373,7 +373,7 @@ fn remote_backends_report_errors_without_sending_requests() {
 #[tokio::test]
 #[ignore = "run with isolated credentials by the parent test"]
 async fn missing_remote_credentials() {
-    let backend = MultiTtsBackend::default();
+    let mut backend = MultiTtsBackend::default();
     assert_eq!(backend.tts_config, json!({"provider": "coverage-fixture"}));
     assert_eq!(
         execution_failure(
@@ -393,6 +393,23 @@ async fn missing_remote_credentials() {
     );
     for hint in ["tts-1", "tts.provider", "elevenlabs", "minimax", "piper"] {
         assert!(message.contains(hint), "{message}");
+    }
+
+    for host in ["api.openai.com.example.invalid", "proxyapi.openai.com"] {
+        backend.openai_base_url = format!("https://{host}/v1");
+        let error = backend
+            .openai_tts("hello", "alloy", None, None)
+            .await
+            .unwrap_err();
+        assert!(execution_failure(error).starts_with("HERMES_OPENAI_API_KEY"));
+    }
+    for host in ["eu.api.openai.com", "AU.API.OPENAI.COM.", "api.openai.com."] {
+        backend.openai_base_url = format!("https://{host}/v1");
+        let error = backend
+            .openai_tts("hello", "alloy", None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(execution_failure(error), message, "{host}");
     }
 }
 

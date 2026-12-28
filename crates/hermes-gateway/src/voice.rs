@@ -38,6 +38,7 @@ impl Default for VoiceConfig {
         Self {
             state: VoiceState::Disabled,
             stt_provider: SttProvider::Whisper,
+            // Report the retirement until the user chooses where to send speech.
             tts_provider: TtsProvider::OpenAi,
             auto_detect_voice: false,
             language: None,
@@ -1330,6 +1331,13 @@ mod tests {
             }
             assert_eq!(
                 vm.synthesize("hello").await.unwrap_err().to_string(),
+                err.to_string()
+            );
+            assert_eq!(
+                vm.handle_voice_output("hello", None)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
                 err.to_string()
             );
 
