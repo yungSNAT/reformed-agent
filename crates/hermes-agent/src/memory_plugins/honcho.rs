@@ -828,6 +828,8 @@ pub struct HonchoMemoryPlugin {
     prefetch_result: Arc<Mutex<String>>,
     turn_count: Mutex<u32>,
     recall_mode: Mutex<String>,
+    #[cfg(test)]
+    mirror_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Default for HonchoMemoryPlugin {
@@ -844,6 +846,8 @@ impl HonchoMemoryPlugin {
             prefetch_result: Arc::new(Mutex::new(String::new())),
             turn_count: Mutex::new(0),
             recall_mode: Mutex::new("hybrid".to_string()),
+            #[cfg(test)]
+            mirror_worker: Mutex::new(None),
         }
     }
 
@@ -1460,9 +1464,11 @@ impl MemoryProviderPlugin for HonchoMemoryPlugin {
                 tracing::debug!("Honcho memory mirror failed: {}", e);
             }
         });
-        // The mock can record a request before the worker handles the response.
+        // Tests can wait for the client to handle the reply after this callback returns.
         #[cfg(test)]
-        _worker.join().expect("Honcho memory mirror panicked");
+        {
+            *self.mirror_worker.lock_or_recover() = Some(_worker);
+        }
     }
 
     fn shutdown(&self) {

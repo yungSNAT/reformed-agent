@@ -179,6 +179,23 @@ fn sync_turn_skips_and_posts_messages() {
     assert!(req.body.contains("\"workspace_id\":\"ws\""));
 }
 
+fn take_mirror_worker(plugin: &HonchoMemoryPlugin) -> std::thread::JoinHandle<()> {
+    plugin.mirror_worker.lock().unwrap().take().expect("worker")
+}
+
+#[test]
+fn on_memory_write_returns_before_the_mirror_replies() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let plugin = plugin_with(test_config(&url));
+
+    plugin.on_memory_write("add", "user", "pending");
+    let worker = take_mirror_worker(&plugin);
+    assert!(!worker.is_finished(), "the listener has not replied");
+    drop(listener);
+    worker.join().unwrap();
+}
+
 #[test]
 fn on_memory_write_mirrors_user_additions() {
     let plugin = HonchoMemoryPlugin::new();
@@ -194,10 +211,12 @@ fn on_memory_write_mirrors_user_additions() {
 
     plugin.on_memory_write("add", "user", "first fact");
     let first = rx.recv_timeout(WAIT).expect("first request");
+    take_mirror_worker(&plugin).join().unwrap();
     assert!(first.body.contains("\"conclusion\":\"first fact\""));
 
     plugin.on_memory_write("add", "user", "  likes tea  ");
     let req = rx.recv_timeout(WAIT).expect("request");
+    take_mirror_worker(&plugin).join().unwrap();
     assert!(req.request_line.starts_with("POST /v1/conclusions"));
     assert!(req.body.contains("\"conclusion\":\"likes tea\""));
     assert!(req.body.contains("memory_write_hook"));
