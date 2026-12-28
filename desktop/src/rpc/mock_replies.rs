@@ -35,6 +35,17 @@ pub(super) async fn handle_rpc_call(
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
+        "approval.respond" => {
+            let status = match (params["request_id"].as_str(), params["choice"].as_str()) {
+                (Some("live"), Some("once")) => "allowed",
+                (Some("live"), Some("deny")) => "refused",
+                (Some("old"), _) => "ended",
+                _ => "invalid",
+            };
+            let result = json!({"status":status, "private":"omit"});
+            let reply = json!({"jsonrpc":"2.0", "id":id, "result":result});
+            let _ = ws.send(Message::text(reply.to_string())).await;
+        }
         "session.interrupt" => reply_interrupt(ws, state, id, params).await,
         "model.options" => reply_model_options(ws, id).await,
         "session.defaults.get" | "session.defaults.update" => {

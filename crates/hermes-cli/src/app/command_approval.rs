@@ -23,8 +23,6 @@ use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{approval_state_from_env, resolve_authority_from_env};
 use hermes_tools::gateway_approval::{notify_with, SessionGeneration, PENDING_TTL};
 use hermes_tools::waiting_command::execute_waiting;
-#[cfg(test)]
-use hermes_tools::waiting_command::REFUSED;
 use hermes_tools::{TerminalHandler, ToolOverrides};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};

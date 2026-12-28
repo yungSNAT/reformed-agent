@@ -193,6 +193,28 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
 }
 
 #[test]
+fn approval_replies_confirm_only_the_answered_request() {
+    let home = TempDir::new().expect("profile directory");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connected");
+    for (request, allow, status) in [
+        ("live", true, "allowed"),
+        ("live", false, "refused"),
+        ("old", true, "ended"),
+    ] {
+        let reply: serde_json::Value = invoke_ok(
+            &webview,
+            "answer_approval",
+            json!({"sessionId":SEEDED_SESSION, "requestId":request, "allow":allow}),
+        );
+        assert_eq!(reply, json!({"status":status}));
+    }
+    let unknown = json!({"sessionId":SEEDED_SESSION, "requestId":"bad", "allow":true});
+    assert!(invoke_raw(&webview, "answer_approval", unknown).is_err());
+}
+
+#[test]
 fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
     let home = TempDir::new().expect("profile directory");
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
