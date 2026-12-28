@@ -193,20 +193,22 @@ async fn handle_mission_command(app: &mut App, args: &[&str]) -> Result<CommandR
         .to_ascii_lowercase();
     match action.as_str() {
         "init" => {
-            let written = ensure_alpha_runtime_bootstrap(true)?;
-            let trading_written = ensure_trading_runtime_bootstrap(true)?;
+            let force = args.contains(&"--force");
+            let mut written = ensure_alpha_runtime_bootstrap(force)?;
+            written.extend(ensure_trading_runtime_bootstrap(force)?);
             let mut details = String::new();
             for path in written {
                 let _ = writeln!(details, "- {}", path.display());
             }
-            for path in trading_written {
-                let _ = writeln!(details, "- {}", path.display());
+            if !force {
+                details.push_str(
+                    "Files that already existed were kept. To empty the event queue and reset the mission files, trading settings, objective and quorum settings and lessons to their defaults, use `/mission init --force`.\n",
+                );
             }
             emit_command_output(
                 app,
                 format!(
-                    "Mission runtime initialized.\n{}\nUse `/mission status` to inspect active loops.",
-                    details.trim_end()
+                    "Mission runtime initialized.\n{details}Use `/mission status` to inspect active loops."
                 ),
             );
             Ok(CommandResult::Handled)
@@ -488,7 +490,7 @@ async fn handle_mission_command(app: &mut App, args: &[&str]) -> Result<CommandR
                 public
             );
             out.push_str("\nActions:\n");
-            out.push_str("- /mission init\n");
+            out.push_str("- /mission init [--force]\n");
             out.push_str("- /mission recover\n");
             out.push_str("- /mission replay [limit]\n");
             out.push_str("- /mission enqueue <loop-id> <event-type> <payload>\n");
@@ -501,7 +503,7 @@ async fn handle_mission_command(app: &mut App, args: &[&str]) -> Result<CommandR
         _ => {
             emit_command_output(
                 app,
-                "Usage: /mission [status|init|recover|replay [limit]|enqueue <loop-id> <event-type> <payload>|trading ...]",
+                "Usage: /mission [status|init [--force]|recover|replay [limit]|enqueue <loop-id> <event-type> <payload>|trading ...]",
             );
             Ok(CommandResult::Handled)
         }
@@ -517,8 +519,30 @@ fn csv_or_none(items: &[String]) -> String {
 }
 
 fn handle_save_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let path = app.persist_session_snapshot(args.first().copied())?;
-    emit_command_output(app, format!("Session saved to {}", path.display()));
+    save_session_as(app, "/save", args, "Session saved to")
+}
+
+/// Saves the chat under the name in `args`, or its session ID. A name already
+/// taken is refused unless `--force` is given.
+fn save_session_as(
+    app: &mut App,
+    command: &str,
+    args: &[&str],
+    saved: &str,
+) -> Result<CommandResult, AgentError> {
+    let force = args.contains(&"--force");
+    let name = args.iter().copied().find(|arg| *arg != "--force");
+    let taken = name.filter(|name| {
+        let file = format!("{name}.json");
+        !force && app.state_root.join("sessions").join(file).exists()
+    });
+    let reply = match taken {
+        Some(name) => format!(
+            "A saved chat named '{name}' already exists, so nothing was saved. Use another name, or replace it with `{command} {name} --force`."
+        ),
+        None => format!("{saved} {}", app.persist_session_snapshot(name)?.display()),
+    };
+    emit_command_output(app, reply);
     Ok(CommandResult::Handled)
 }
 
@@ -750,16 +774,19 @@ fn load_session_from_path(
     app.ui_messages.clear();
 
     let session_info = data.get("session_info");
-    if resume_mode {
-        if let Some(restored_id) = session_info
-            .and_then(|s| s.get("session_id"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            app.resume_session_id(crate::app::resumed_session_id(restored_id));
-        }
-    }
+    // Saves go to the session ID. Only a file named after the ID it holds is
+    // that chat's own copy, so any other gets a new ID: under the current one
+    // it would replace the chat on screen, and under the one it holds, the
+    // chat it was copied from.
+    let own_id = session_info
+        .and_then(|s| s.get("session_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| resume_mode && id.eq_ignore_ascii_case(session_name));
+    app.resume_session_id(own_id.map_or_else(
+        || uuid::Uuid::new_v4().to_string(),
+        crate::app::resumed_session_id,
+    ));
 
     let mut model_note = String::new();
     if let Some(restored_model) = session_info

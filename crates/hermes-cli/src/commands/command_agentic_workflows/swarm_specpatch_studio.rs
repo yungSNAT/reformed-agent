@@ -198,6 +198,49 @@ async fn run_shell_capture(command: &str) -> Result<(i32, String, String), Agent
     Ok((code, stdout, stderr))
 }
 
+/// Splits a `/specpatch` line into commands at each `|` outside quotes. A
+/// quoted or escaped bar and `||` stay in their command, and quotes around a
+/// whole command are taken off. `None` when a quote is not closed.
+fn split_specpatch_commands(payload: &str) -> Option<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut command = String::new();
+    let mut quote = None;
+    let mut chars = payload.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '|') if chars.next_if_eq(&'|').is_none() => {
+                commands.push(std::mem::take(&mut command));
+                continue;
+            }
+            (None, '|') => command.push('|'),
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), _) if c == open => quote = None,
+            (None | Some('"'), '\\') => {
+                command.push(c);
+                command.extend(chars.next());
+                continue;
+            }
+            _ => {}
+        }
+        command.push(c);
+    }
+    commands.push(command);
+    let unquoted = |command: &String| {
+        let command = command.trim();
+        match shlex::split(command).as_deref() {
+            Some([only]) if command.starts_with(['"', '\'']) => only.clone(),
+            _ => command.to_string(),
+        }
+    };
+    quote.is_none().then(|| {
+        commands
+            .iter()
+            .map(unquoted)
+            .filter(|command| !command.is_empty())
+            .collect()
+    })
+}
+
 async fn handle_specpatch_command(
     app: &mut App,
     args: &[&str],
@@ -206,15 +249,17 @@ async fn handle_specpatch_command(
     if payload.is_empty() {
         emit_command_output(
             app,
-            "Usage: /specpatch <verify_cmd> | <candidate_cmd_1> | <candidate_cmd_2> ...",
+            "Usage: /specpatch <verify_cmd> | <candidate_cmd_1> | <candidate_cmd_2> ...\nPut quotes around a command that has a | in it: \"cargo test | tee test.log\" | \"git apply fix.patch\"",
         );
         return Ok(CommandResult::Handled);
     }
-    let segments: Vec<String> = payload
-        .split('|')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let Some(segments) = split_specpatch_commands(&payload) else {
+        emit_command_output(
+            app,
+            "A quote is not closed, so nothing was run. Close it, then run /specpatch again.",
+        );
+        return Ok(CommandResult::Handled);
+    };
     if segments.len() < 2 {
         emit_command_output(
             app,
@@ -284,6 +329,9 @@ async fn handle_specpatch_command(
             winner = Some(candidate.clone());
             break;
         }
+        out.push_str(
+            "    Anything this candidate changed is still in place, and later candidates run on top of it.\n",
+        );
     }
 
     if let Some(chosen) = winner {

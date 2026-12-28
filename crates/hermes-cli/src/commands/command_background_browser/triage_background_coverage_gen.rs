@@ -105,7 +105,7 @@ fn triage_thresholds_and_assessment_output() {
         ("  CRON  ", " ok ", 1, TriggerTriageDecision::Drop, false),
         ("cron", "timeout", 2, TriggerTriageDecision::Notify, false),
         ("worker", "123456", 0, TriggerTriageDecision::Notify, false),
-        ("worker", "panic", 4, TriggerTriageDecision::AgentRun, false),
+        ("worker", "panic", 4, TriggerTriageDecision::AgentRun, true),
         (
             "cron",
             "panic error",
@@ -241,7 +241,7 @@ async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
         |_| Err(std::io::Error::other("denied")),
     )
     .unwrap();
-    assert!(msg.contains("Failed to terminate pid 99999"));
+    assert!(msg.contains("It is still running as process 99999."));
 
     // finish_background_job_output success + io error branches
     let status_path = jobs_dir.join("fin-job.json");
@@ -252,6 +252,7 @@ async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
         .arg("--help")
         .output()
         .unwrap();
+    fs::write(&status_path, r#"{"status":"running"}"#).unwrap();
     finish_background_job_output(&status_path, &log_path, &queued, "now", Ok(ok_out)).await;
     assert_eq!(
         read_json_map(&status_path)
@@ -259,6 +260,7 @@ async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
             .and_then(|v| v.as_str()),
         Some("completed")
     );
+    fs::write(&status_path, r#"{"status":"running"}"#).unwrap();
     finish_background_job_output(
         &status_path,
         &log_path,

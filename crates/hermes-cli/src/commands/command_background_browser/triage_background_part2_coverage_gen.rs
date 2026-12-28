@@ -244,10 +244,6 @@ fn background_queue_cancellation_and_recovery_use_persisted_status() {
     #[cfg(windows)]
     {
         assert!(!process_running(0));
-        assert_eq!(
-            terminate_pid(0).unwrap_err().kind(),
-            std::io::ErrorKind::Unsupported
-        );
     }
 
     #[cfg(target_os = "linux")]
@@ -359,7 +355,7 @@ async fn background_child_receives_stdin_and_only_the_fixture_is_terminated() {
     running.insert("pid".to_owned(), serde_json::json!(pid));
     write_json_map(&job.status_path, &running).unwrap();
     let message = terminate_background_job(&job.id).unwrap();
-    assert!(message.ends_with(&format!("Sent SIGTERM to pid {pid}.")));
+    assert!(message.ends_with(&format!("Told process {pid} to stop.")));
 
     let status = tokio::time::timeout(Duration::from_secs(5), waiting_child.wait())
         .await

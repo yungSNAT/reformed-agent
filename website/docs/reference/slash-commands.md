@@ -37,11 +37,11 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/title [name]` (alias: `/topic`) | Shows or saves the title of this session. The session needs at least 1 saved message. |
 | `/branch [label]` (alias: `/fork`) | Saves a branch checkpoint of the session. `/branch list` and `/branch diff <left> [right]` show saved branches. `/branch merge <source> [target]` replaces the current conversation with the merged messages. |
 | `/timetravel [list\|latest\|goto <snapshot>\|undo [n]\|branch [label]]` (alias: `/tt`) | Lists session snapshots, undoes turns or saves a branch. `latest` and `goto` replace the current conversation with a snapshot. |
-| `/snapshot [list\|save [name]]` (alias: `/snap`) | Lists up to 20 session snapshots or saves one. Any other word is taken as a name to save under. An existing session with that name is overwritten. |
+| `/snapshot [list\|save [name] [--force]]` (alias: `/snap`) | Lists up to 20 session snapshots or saves one. Any other word is taken as a name to save under. If the name is in use, nothing is saved. Add `--force` to replace it. |
 | `/rollback [list\|undo [n]\|latest\|load <name>]` | Lists session snapshots or undoes turns. `latest` and `load` replace the current conversation with a snapshot. It does not change your files. |
-| `/save [name]` | Saves the session to disk. An existing session with that name is overwritten. |
-| `/load [name]` | Replaces the current conversation with the messages, model and personality from a saved session, but keeps the current session ID. Without a name it lists saved sessions. |
-| `/resume [name]` | Resumes the latest saved session, or the named one, under its own ID. |
+| `/save [name] [--force]` | Saves the session to disk. If the name is in use, nothing is saved. Add `--force` to replace it. |
+| `/load [name]` | Replaces the current conversation with the messages, model and personality from a saved session, and gives it a new session ID, so your earlier conversation is not overwritten. Without a name it lists saved sessions. |
+| `/resume [name]` | Resumes the latest saved session, or the named one, under its own ID. A copy that you saved under a name gets a new ID, so the original is not overwritten. |
 | `/sessions [name\|doctor]` (aliases: `/session`, `/switch`) | Lists saved sessions, resumes one by name or checks the saved files for faults. |
 | `/backup <snapshot\|storage\|export\|import>` | Manages state snapshots, prints storage use and moves profiles to and from files. `/backup snapshot restore <id>` replaces the current state, so run `/backup snapshot create` first. Stop the gateway before you restore and restart Reformed Agent afterwards. `create` keeps only the newest 20 snapshots. |
 | `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. Whilst a reply runs, `/steer <text>` redirects that reply instead. |
@@ -53,13 +53,13 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/prompt [text]` (alias: `/compose`) | Opens your editor and sends the saved text as the next turn. |
 | `/ask <question> \| <option> \| <option>` (alias: `/question`) | Opens a picker with the options you give. Write `label::detail` to add detail to an option. |
 
-`/load`, `/rollback latest`, `/rollback load`, `/timetravel latest` and `/timetravel goto` keep the current session ID, so the next save overwrites the conversation you were in. The same happens after `/reset` and `/branch merge`. To keep that conversation, run `/save <name>` first. `/resume` switches to the other session's ID, so it does not have this effect.
+`/reset` and `/branch merge` keep the current session ID, so the next save overwrites the conversation you were in. To keep that conversation, run `/save <name>` first.
 
 ### Configuration
 
 | Command | Description |
 |---------|-------------|
-| `/config [get <key>\|set <key> <value>]` | Prints the configuration or one value. `set` accepts `model`, `personality` and `max_turns`, and lasts for this session only. |
+| `/config [get <key>\|set <key> <value>]` | Prints the configuration or one value. Keys and header values show as `***`. `set` accepts `model`, `personality` and `max_turns`, and lasts for this session only. |
 | `/model [name\|provider:model]` | Opens the model picker, or switches model and saves it as the default. Other forms are `failover`, `backend`, `harness`, `refresh`, `explain` and `why-not`. |
 | `/provider` | Prints the current model and the providers that have models. |
 | `/auth [status\|verify\|refresh]` | Prints, checks or refreshes the sign-in for the current provider. |
@@ -108,15 +108,15 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/lsp [status\|refresh]` | Only prints the code index status. |
 | `/graph [status\|embeddings\|repo [path] [--max-files N]]` | Prints the memory graph, embedding or repository graph status. |
 | `/heatmap [repo-path]` | Prints which files in a repository the recorded evidence covers. |
-| `/specpatch <verify> \| <candidate> \| <candidate>` | Runs each candidate command and then the verify command. It stops at the first candidate that passes. Changes from failed candidates stay in place, so commit your work first. Commands run with `bash` and cannot contain a vertical bar. |
+| `/specpatch <verify> \| <candidate> \| <candidate>` | Runs each candidate command and then the verify command. It stops at the first candidate that passes. Changes from failed candidates stay in place, so commit your work first. Commands run with `bash`. Put quotes around a command that contains a vertical bar. The outer quotes are removed, so a program path with spaces needs a second pair. |
 
 ### Planning and background work
 
 | Command | Description |
 |---------|-------------|
-| `/background <prompt>` (aliases: `/bg`, `/scheduler`) | Runs a prompt as a separate background job. Use `status`, `list`, `tail [job-id] [N]` or `stop [job-id]` to manage jobs. `event <source> <payload>` does the same as `/triage queue`. Jobs stop when you close the program. On Windows `stop` only marks a job as cancelled, and the job carries on. |
+| `/background <prompt>` (aliases: `/bg`, `/scheduler`) | Runs a prompt as a separate background job. Use `status`, `list`, `tail [job-id] [N]` or `stop [job-id]` to manage jobs. `event <source> <payload>` does the same as `/triage queue`. Jobs stop when you close the program. `stop` ends the job and, on Windows, the programs it started. |
 | `/queue <prompt>` (alias: `/q`) | Starts a background job, as `/background` does. `/queue status` lists the jobs. |
-| `/clear-queue` | Removes all background job records except cancelled ones, and stops running jobs on Linux and macOS. On Windows running jobs carry on. |
+| `/clear-queue` | Stops running jobs and removes all background job records except cancelled ones. A job that cannot be stopped is kept. |
 | `/btw <question>` | Asks a side question in a background job. The job does not see this conversation. |
 | `/review [instructions]` | Starts a background review of the recent work in this conversation. |
 | `/plan <task>` | Starts a planning job in the background. `status` and `list` print job counts and settings. `clear` does the same as `/clear-queue`, so it affects every background job. `caps` and `depth` show or set planning options. |
@@ -138,9 +138,9 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/cron` | Only prints the schedule directory and the number of jobs. |
 | `/blueprint [name] [slot=value...]` (alias: `/bp`) | Lists automation blueprints, prints one or schedules it with the values you give. |
 | `/suggestions [accept <n>\|dismiss <n>\|catalog\|clear]` (alias: `/suggest`) | Lists suggested automations, accepts or dismisses one, or clears the records of accepted ones. |
-| `/triage [status\|list\|eval <source> <payload>\|queue <source> <payload>]` | Scores an outside event. `eval` only prints the score. `queue` acts on it: a medium score starts a background job at once with the payload as its prompt (so do not queue text you do not trust), a high score waits for approval in `/subconscious` and a low score starts nothing. `feedback <source> <outcome> <payload>` records how it went. |
-| `/subconscious [status\|add <prompt>\|approve <id>\|reject <id>\|run [n]\|clear]` | Manages a queue of background prompts. Prompts that match a short list of risky words wait for `approve`. `run [n]` starts up to n of the others without asking (default 1, at most 8). `run --dry-run` shows what would run. `profile` shows or sets which risk levels can run, and the default profile blocks high-risk prompts even after approval. |
-| `/mission [status\|init\|recover\|replay [limit]\|enqueue ...\|trading ...]` | Shows and manages the mission board and its event log. `init` resets the mission files to their defaults without asking. That clears the event queue, the trading settings, the objective and quorum settings and the lessons that `/learn` recorded. |
+| `/triage [status\|list\|eval <source> <payload>\|queue <source> <payload>]` | Scores an outside event. `eval` only prints the score. `queue` holds a medium or high score in `/subconscious` until you approve it. Read the text before you approve it. A low score starts nothing. `feedback <source> <outcome> <payload>` records how it went. |
+| `/subconscious [status\|add <prompt>\|approve <id>\|reject <id>\|run [n]\|clear]` | Manages a queue of background prompts. Prompts that match a short list of risky words wait for `approve`. `run [n]` starts up to n of the others without asking (default 1, at most 8). `run --dry-run` shows what would run. `profile` shows or sets which risk levels can run, and the default profile blocks high-risk prompts even after approval. To run one of those, add `profile=dev` to `run`. |
+| `/mission [status\|init\|recover\|replay [limit]\|enqueue ...\|trading ...]` | Shows and manages the mission board and its event log. `init` writes any missing mission files and keeps the rest. `init --force` resets them all, which clears the event queue, the trading settings, the objective and quorum settings and the lessons that `/learn` recorded. |
 | `/ops [status\|help\|<control>]` | Prints the operator status. Controls such as `model`, `mouse`, `budget`, `tool-profile`, `skills-tier` and `gate` change or check one area. |
 | `/evolve [status\|run\|recommend]` | Runs or prints the self-evolution checks. It needs a source checkout. |
 | `/autopilot [status\|run\|recommend\|apply\|profile\|mode\|clear]` (alias: `/pilot`) | Runs performance checks and prints or applies the result. It needs a source checkout. |

@@ -121,6 +121,215 @@
         assert_eq!(recover_queued_background_jobs(1).unwrap(), 0);
     }
 
+    /// A job that was stopped or cleared stays that way when its process ends.
+    #[tokio::test]
+    async fn a_finished_child_leaves_a_stopped_or_cleared_job_alone() {
+        let tmp = tempdir().expect("tempdir");
+        let status = tmp.path().join("job.json");
+        let log = tmp.path().join("job.log");
+        let mut queued = serde_json::Map::new();
+        queued.insert("task".into(), "fixture task".into());
+        let finish = |ended: bool| {
+            let out = if ended {
+                Ok(std::process::Output {
+                    status: Default::default(),
+                    stdout: b"fixture output".to_vec(),
+                    stderr: Vec::new(),
+                })
+            } else {
+                Err(std::io::Error::other("wait failed"))
+            };
+            finish_background_job_output(&status, &log, &queued, "now", out)
+        };
+
+        for ended in [true, false] {
+            finish(ended).await;
+            assert!(!status.exists(), "a cleared job came back");
+            assert!(!log.exists(), "a cleared job left a log");
+        }
+
+        let canceled = r#"{"status":"canceled"}"#;
+        std::fs::write(&status, canceled).unwrap();
+        for ended in [true, false] {
+            finish(ended).await;
+            assert_eq!(std::fs::read_to_string(&status).unwrap(), canceled);
+        }
+        let saved_log = std::fs::read_to_string(&log).unwrap();
+        assert!(saved_log.contains("fixture output"), "{saved_log}");
+
+        for (ended, expected) in [(true, "completed"), (false, "failed")] {
+            std::fs::write(&status, r#"{"status":"running"}"#).unwrap();
+            finish(ended).await;
+            assert_eq!(read_json_map(&status)["status"], expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_started_child_is_recorded_or_ended_when_its_job_was_stopped() {
+        let tmp = tempdir().expect("tempdir");
+        let status = tmp.path().join("job.json");
+        let log = tmp.path().join("job.log");
+        let go = tmp.path().join("go");
+        let start = || {
+            tokio::process::Command::new("sh")
+                .args(["-c", "until [ -e \"$1\" ]; do sleep 0.05; done", "sh"])
+                .arg(&go)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let wait_until = |done: Box<dyn Fn() -> bool>| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                while !done() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the fixture job should settle")
+        };
+        let mut queued = serde_json::Map::new();
+        queued.insert("status".into(), "running".into());
+
+        let canceled = r#"{"status":"canceled"}"#;
+        std::fs::write(&status, canceled).unwrap();
+        let child = start();
+        let pid = child.id().unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            run_background_child(child, &status, &log, &queued, "now"),
+        )
+        .await
+        .expect("a job that was stopped should not wait for its child");
+        wait_until(Box::new(move || !process_running(pid))).await;
+        assert_eq!(std::fs::read_to_string(&status).unwrap(), canceled);
+        assert!(!log.exists());
+
+        write_json_map(&status, &queued).unwrap();
+        let child = start();
+        let pid = child.id().unwrap();
+        let recorded = status.clone();
+        tokio::join!(
+            run_background_child(child, &status, &log, &queued, "now"),
+            async {
+                wait_until(Box::new(move || {
+                    read_json_map(&recorded).get("pid") == Some(&pid.into())
+                }))
+                .await;
+                std::fs::write(&go, "").unwrap();
+            }
+        );
+        let saved = read_json_map(&status);
+        assert_eq!(saved["status"], "completed");
+        assert!(saved["pid"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_job_that_cannot_be_stopped_keeps_its_record() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let jobs = background_jobs_dir().unwrap();
+        let running = r#"{"id":"stuck","status":"running","pid":4242}"#;
+        let stuck = jobs.join("stuck.json");
+        std::fs::write(&stuck, running).unwrap();
+        std::fs::write(jobs.join("done.json"), r#"{"status":"completed"}"#).unwrap();
+        let denied = |pid: u32| {
+            assert_eq!(pid, 4242);
+            Err(std::io::Error::other("denied"))
+        };
+
+        assert_eq!(
+            terminate_background_job_with("stuck", |_| true, denied).unwrap(),
+            "Could not stop background job stuck: denied\nIt is still running as process 4242. Try again, or end that process yourself."
+        );
+        assert_eq!(std::fs::read_to_string(&stuck).unwrap(), running);
+        assert_eq!(
+            clear_background_jobs(|_| true, denied),
+            "Cleared 1 queued/background status file(s).\nKept 1 running job(s) that could not be stopped. Use `/background list` to find them and `/background stop <job-id>` to try again."
+        );
+        assert_eq!(std::fs::read_to_string(&stuck).unwrap(), running);
+
+        assert!(terminate_background_job_with("stuck", |_| true, |_| Ok(()))
+            .unwrap()
+            .ends_with("Told process 4242 to stop."));
+        assert_eq!(read_json_map(&stuck)["status"], "canceled");
+
+        // It ended by itself just before it was told to stop.
+        let looks = std::cell::Cell::new(0);
+        let running_once = |_: u32| {
+            looks.set(looks.get() + 1);
+            looks.get() == 1
+        };
+        std::fs::write(&stuck, running).unwrap();
+        assert!(terminate_background_job_with("stuck", running_once, denied)
+            .unwrap()
+            .ends_with("Pid 4242 was not running."));
+        assert_eq!(read_json_map(&stuck)["status"], "canceled");
+        looks.set(0);
+        std::fs::write(&stuck, running).unwrap();
+        assert_eq!(
+            clear_background_jobs(running_once, denied),
+            "Cleared 1 queued/background status file(s)."
+        );
+        assert!(!stuck.exists());
+        std::fs::write(&stuck, running).unwrap();
+        // A process that has ended is not signalled.
+        assert_eq!(
+            clear_background_jobs(|_| false, denied),
+            "Cleared 1 queued/background status file(s)."
+        );
+        assert!(!stuck.exists());
+        std::fs::write(&stuck, running).unwrap();
+        assert_eq!(
+            clear_background_jobs(|_| true, |_| Ok(())),
+            "Cleared 1 queued/background status file(s)."
+        );
+        assert!(!stuck.exists());
+    }
+
+    /// An old record's process ID may now belong to another user's process.
+    #[cfg(unix)]
+    #[test]
+    fn another_users_process_is_not_a_running_job() {
+        assert!(process_running(std::process::id()));
+        // Root may signal every process, so there is no such process to test.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!process_running(1));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ending_a_job_on_windows_ends_what_it_started_and_spares_other_programs() {
+        use std::io::Read;
+
+        assert!(process_running(std::process::id()));
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "ping -n 60 127.0.0.1 & exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It runs, but it is not a copy of this program.
+        assert!(!process_running(child.id()));
+
+        let mut stdout = child.stdout.take().unwrap();
+        stdout.read_exact(&mut [0u8; 1]).unwrap();
+        terminate_pid(child.id()).unwrap();
+        // The pipe closes only once `ping`, which holds it too, has ended.
+        let started = std::time::Instant::now();
+        stdout.read_to_end(&mut Vec::new()).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert!(!child.wait().unwrap().success());
+        // `child` is still open, so Windows cannot give its ID to another program.
+        assert_eq!(
+            terminate_pid(child.id()).unwrap_err().kind(),
+            std::io::ErrorKind::Other
+        );
+    }
+
     /// The CLI does not start with a jobs folder it cannot make owner-only:
     /// its job files would stay readable by other users while it runs.
     #[cfg(unix)]

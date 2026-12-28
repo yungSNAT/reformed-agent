@@ -1222,7 +1222,7 @@ async fn native_tui_reports_a_failed_save_and_accepts_the_next_command() {
     );
     read_until(&mut terminal, b"\x1b[?1049h").await;
     terminal
-        .write_all(b"\x1b[200~/save fixture-blocked\x1b[201~\r")
+        .write_all(b"\x1b[200~/save fixture-blocked --force\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Failed to write session snapshot").await;
     assert_eq!(

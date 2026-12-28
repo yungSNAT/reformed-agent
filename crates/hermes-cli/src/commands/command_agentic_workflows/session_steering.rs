@@ -235,14 +235,12 @@ fn handle_snapshot_command(app: &mut App, args: &[&str]) -> Result<CommandResult
         return Ok(CommandResult::Handled);
     }
 
-    let save_name = if args[0].eq_ignore_ascii_case("save") {
-        args.get(1).copied()
+    let args = if args[0].eq_ignore_ascii_case("save") {
+        &args[1..]
     } else {
-        args.first().copied()
+        args
     };
-    let path = app.persist_session_snapshot(save_name)?;
-    emit_command_output(app, format!("Snapshot saved: {}", path.display()));
-    Ok(CommandResult::Handled)
+    save_session_as(app, "/snapshot save", args, "Snapshot saved:")
 }
 
 fn handle_rollback_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {

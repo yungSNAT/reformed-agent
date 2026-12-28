@@ -171,7 +171,7 @@ fn evaluate_trigger_triage(source: &str, payload: &str) -> TriggerTriageAssessme
     let (decision, requires_approval) = if severity >= 7 {
         (TriggerTriageDecision::Escalate, true)
     } else if severity >= 4 {
-        (TriggerTriageDecision::AgentRun, false)
+        (TriggerTriageDecision::AgentRun, true)
     } else if severity >= 2 {
         (TriggerTriageDecision::Notify, false)
     } else if payload_l.len() < 6 {
@@ -695,7 +695,7 @@ fn handle_trigger_triage_command(
                 app,
                 "Trigger triage heuristics\n\
                  - high severity: panic/outage/secret leak/drawdown/halt -> escalate\n\
-                 - medium severity: repeated errors/blocked/timeout -> agent-run\n\
+                 - medium severity: repeated errors/blocked/timeout -> agent-run, once you approve it\n\
                  - low severity: notify\n\
                  - empty/noise payload -> drop\n\
                  Mode override: HERMES_TRIGGER_TRIAGE_MODE={strict|balanced|relaxed}\n\
@@ -759,7 +759,11 @@ fn handle_trigger_triage_command(
                     TriggerTriageDecision::Notify => {
                         out.push_str("\n\nqueue_action: notify-only (no agent run queued)");
                     }
-                    TriggerTriageDecision::Escalate => {
+                    TriggerTriageDecision::Escalate | TriggerTriageDecision::AgentRun => {
+                        // The text comes from outside, so nothing runs until
+                        // the person approves it.
+                        let high_risk = assessment.decision == TriggerTriageDecision::Escalate
+                            || risk_for_prompt(&payload).0 == "high";
                         let mut state = load_subconscious_state();
                         let id = format!(
                             "sc-{}",
@@ -775,7 +779,7 @@ fn handle_trigger_triage_command(
                             source: source.to_string(),
                             prompt: payload.trim().to_string(),
                             score: score_subconscious_task(&payload),
-                            risk: "high".to_string(),
+                            risk: if high_risk { "high" } else { "medium" }.to_string(),
                             requires_approval: true,
                             status: "pending-approval".to_string(),
                             job_id: None,
@@ -785,17 +789,8 @@ fn handle_trigger_triage_command(
                         save_subconscious_state(&state)?;
                         let _ = write!(
                             out,
-                            "\n\nqueue_action: escalated to subconscious queue as {} (requires approval)",
-                            id
-                        );
-                    }
-                    TriggerTriageDecision::AgentRun => {
-                        let job = queue_background_job(payload.trim())?;
-                        let _ = write!(
-                            out,
-                            "\n\nqueue_action: background job queued id={} status_file={}",
-                            job.id,
-                            job.status_path.display()
+                            "\n\nqueue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run{}`. To discard it, use `/subconscious reject {id}`.",
+                            if high_risk { " profile=dev" } else { "" }
                         );
                     }
                 }
@@ -1115,23 +1110,34 @@ fn handle_background_command(app: &mut App, args: &[&str]) -> Result<CommandResu
     Ok(CommandResult::Handled)
 }
 
+/// Whether `pid` runs as this user. A job always does, so a process this user
+/// may not signal took over the ID of a job that has ended.
 #[cfg(unix)]
 fn process_running(pid: u32) -> bool {
     // SAFETY: libc::kill with signal 0 only performs existence/permission check.
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    if rc == 0 {
-        true
-    } else {
-        matches!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::EPERM)
-        )
-    }
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
-#[cfg(not(unix))]
-fn process_running(_pid: u32) -> bool {
-    false
+/// Whether `pid` is a live copy of this program. Windows soon reuses process
+/// IDs, so the one in an old job record may now belong to another program.
+#[cfg(windows)]
+fn process_running(pid: u32) -> bool {
+    use winsafe::{co, prelude::*, HPROCESS};
+
+    let access = co::PROCESS::SYNCHRONIZE | co::PROCESS::QUERY_LIMITED_INFORMATION;
+    let Ok(process) = HPROCESS::OpenProcess(access, false, pid) else {
+        return false;
+    };
+    let program = |path: PathBuf| Some(path.file_name()?.to_ascii_lowercase());
+    let image = process
+        .QueryFullProcessImageName(co::PROCESS_NAME::WIN32)
+        .map(PathBuf::from);
+    process
+        .WaitForSingleObject(Some(0))
+        .is_ok_and(|status| status == co::WAIT::TIMEOUT)
+        && image.is_ok_and(|image| {
+            std::env::current_exe().is_ok_and(|exe| program(image) == program(exe))
+        })
 }
 
 #[cfg(unix)]
@@ -1145,12 +1151,19 @@ fn terminate_pid(pid: u32) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
-fn terminate_pid(_pid: u32) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Process termination is unsupported on this platform.",
-    ))
+/// Ends `pid` and every program it started.
+#[cfg(windows)]
+fn terminate_pid(pid: u32) -> std::io::Result<()> {
+    let output = std::process::Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .suppress_windows_console()
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        Err(std::io::Error::other(reason.trim().to_string()))
+    }
 }
 
 fn terminate_background_job(id_or_prefix: &str) -> Result<String, AgentError> {
@@ -1159,7 +1172,7 @@ fn terminate_background_job(id_or_prefix: &str) -> Result<String, AgentError> {
 
 fn terminate_background_job_with(
     id_or_prefix: &str,
-    is_running: impl FnOnce(u32) -> bool,
+    is_running: impl Fn(u32) -> bool,
     terminate: impl FnOnce(u32) -> std::io::Result<()>,
 ) -> Result<String, AgentError> {
     let Some(job) = resolve_background_job(id_or_prefix) else {
@@ -1173,7 +1186,7 @@ fn terminate_background_job_with(
 
 fn terminate_resolved_background_job(
     job: BackgroundJobRecord,
-    is_running: impl FnOnce(u32) -> bool,
+    is_running: impl Fn(u32) -> bool,
     terminate: impl FnOnce(u32) -> std::io::Result<()>,
 ) -> Result<String, AgentError> {
     let mut map = read_json_map(&job.status_path);
@@ -1203,14 +1216,18 @@ fn terminate_resolved_background_job(
         .and_then(|v| v.as_u64())
         .and_then(|raw| u32::try_from(raw).ok())
     {
-        if is_running(pid) {
-            match terminate(pid) {
-                Ok(()) => termination_note = format!("Sent SIGTERM to pid {}.", pid),
-                Err(err) => termination_note = format!("Failed to terminate pid {}: {}.", pid, err),
+        let stopped = is_running(pid).then(|| terminate(pid));
+        termination_note = match stopped {
+            Some(Ok(())) => format!("Told process {pid} to stop."),
+            // It may have ended by itself just before it was told to.
+            Some(Err(err)) if is_running(pid) => {
+                return Ok(format!(
+                    "Could not stop background job {}: {err}\nIt is still running as process {pid}. Try again, or end that process yourself.",
+                    job.id
+                ));
             }
-        } else {
-            termination_note = format!("Pid {} was not running.", pid);
-        }
+            _ => format!("Pid {pid} was not running."),
+        };
     }
 
     map.insert(
@@ -1273,11 +1290,20 @@ fn claim_queued_background_job(
     Ok(Some(queued))
 }
 
+/// Whether a job's record still says it is running. A job that was stopped or
+/// cleared keeps the record it was left with, or none, when its process ends.
+fn background_job_still_running(status_path: &Path) -> bool {
+    read_json_map(status_path).get("status").and_then(|v| v.as_str()) == Some("running")
+}
+
 fn mark_background_job_failed(
     status_path: &Path,
     queued: &serde_json::Map<String, serde_json::Value>,
     error: String,
 ) {
+    if !background_job_still_running(status_path) {
+        return;
+    }
     let mut failed = queued.clone();
     failed.insert("status".into(), serde_json::Value::String("failed".into()));
     failed.insert(
@@ -1297,6 +1323,8 @@ async fn finish_background_job_output(
     out: std::io::Result<std::process::Output>,
 ) {
     match out {
+        // Cleared, so its log is not wanted either.
+        Ok(_) if !status_path.exists() => {}
         Ok(output) => {
             let exit = output.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1314,6 +1342,9 @@ async fn finish_background_job_output(
                 stderr
             );
             let _ = tokio::fs::write(log_path, log).await;
+            if !background_job_still_running(status_path) {
+                return;
+            }
 
             let mut done = queued.clone();
             done.insert(
@@ -1361,15 +1392,31 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
                 return;
             }
         };
-        if let Some(pid) = child.id() {
-            let mut running = queued.clone();
-            running.insert("pid".into(), serde_json::json!(pid));
-            let _ = write_json_map(&status_path, &running);
-        }
-
-        let out = child.wait_with_output().await;
-        finish_background_job_output(&status_path, &log_path, &queued, &started, out).await;
+        run_background_child(child, &status_path, &log_path, &queued, &started).await;
     });
+}
+
+/// Records the child's process ID, waits for the child and saves its result.
+/// A job stopped or cleared whilst its child was starting had no process ID to
+/// stop, so the child is dropped here, which ends it.
+async fn run_background_child(
+    child: tokio::process::Child,
+    status_path: &Path,
+    log_path: &Path,
+    queued: &serde_json::Map<String, serde_json::Value>,
+    started: &str,
+) {
+    if !background_job_still_running(status_path) {
+        return;
+    }
+    if let Some(pid) = child.id() {
+        let mut running = queued.clone();
+        running.insert("pid".into(), serde_json::json!(pid));
+        let _ = write_json_map(status_path, &running);
+    }
+
+    let out = child.wait_with_output().await;
+    finish_background_job_output(status_path, log_path, queued, started, out).await;
 }
 
 /// Runs the jobs left queued by an earlier session. Fails when an existing
