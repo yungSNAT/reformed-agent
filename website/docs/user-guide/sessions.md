@@ -12,17 +12,17 @@ Hermes Agent automatically saves every conversation as a session. Sessions enabl
 
 Every conversation — whether from the CLI, Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Teams, or any other messaging platform — is stored as a session with full message history. Sessions are tracked in two complementary systems:
 
-1. **SQLite database** (`~/.hermes/state.db`) — structured session metadata with FTS5 full-text search
-2. **JSONL transcripts** (`~/.hermes/sessions/`) — raw conversation transcripts including tool calls (gateway)
+1. **SQLite database** (`~/.reformed-agent/sessions.db`) — structured session metadata with FTS5 full-text search
+2. **JSON session files** (`~/.reformed-agent/sessions/`) — a snapshot of each CLI session, used by `hermes resume` and `hermes sessions`
 
 The SQLite database stores:
-- Session ID, source platform, user ID
-- **Session title** (unique, human-readable name)
+- Session ID and source platform
+- **Session title** (human-readable name)
 - Model name and configuration
 - System prompt snapshot
 - Full message history (role, content, tool calls, tool results)
 - Token counts (input/output)
-- Timestamps (started_at, ended_at)
+- Timestamps (created_at, updated_at, ended_at)
 - Parent session ID (for compression-triggered session splitting)
 
 ### Session Sources
@@ -31,7 +31,7 @@ Each session is tagged with its source platform:
 
 | Source | Description |
 |--------|-------------|
-| `cli` | Interactive CLI (`hermes` or `hermes chat`) |
+| `cli` | Interactive CLI (`hermes`) |
 | `telegram` | Telegram messenger |
 | `discord` | Discord server/DM |
 | `slack` | Slack workspace |
@@ -49,126 +49,80 @@ Each session is tagged with its source platform:
 | `qqbot` | QQ Bot (Tencent QQ) via Official API v2 |
 | `homeassistant` | Home Assistant conversation |
 | `webhook` | Incoming webhooks |
-| `api-server` | API server requests |
-| `acp` | ACP editor integration |
-| `cron` | Scheduled cron jobs |
-| `batch` | Batch processing runs |
+| `api_server` | API server requests |
 
 ## CLI Session Resume
 
-Resume previous conversations from the CLI using `--continue` or `--resume`:
+Resume previous conversations from the CLI using `hermes resume`:
 
 ### Continue Last Session
 
 ```bash
-# Resume the most recent CLI session
-hermes --continue
-hermes -c
+# Resume the most recent session
+hermes resume
 
-# Or with the chat subcommand
-hermes chat --continue
-hermes chat -c
+# The same, spelled out
+hermes resume latest
 ```
 
-This looks up the most recent `cli` session from the SQLite database and loads its full conversation history.
+This finds the most recently saved session and loads its full conversation history. It skips single queries, such as `hermes chat -q`.
 
 ### Resume by Name
 
-If you've given a session a title (see [Session Naming](#session-naming) below), you can resume it by name:
+If you've saved a session under a name (see [Session Naming](#session-naming) below), you can resume it by name:
 
 ```bash
 # Resume a named session
-hermes -c "my project"
-
-# If there are lineage variants (my project, my project #2, my project #3),
-# this automatically resumes the most recent one
-hermes -c "my project"   # → resumes "my project #3"
+hermes resume my-project
 ```
+
+The copy gets a new session ID, so neither the original session nor the named copy is overwritten. Later turns are saved under the new ID and not under the name. To go on from them, use `hermes resume latest` or the new ID. A session that you renamed with `hermes sessions rename` works the same way.
 
 ### Resume Specific Session
 
 ```bash
 # Resume a specific session by ID
-hermes --resume 20250305_091523_a1b2c3d4
-hermes -r 20250305_091523_a1b2c3d4
+hermes resume 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3
 
-# Resume by title
-hermes --resume "refactoring auth"
-
-# Or with the chat subcommand
-hermes chat --resume 20250305_091523_a1b2c3d4
+# Or by the start of its ID
+hermes resume 3f2a9c1e
 ```
 
-Session IDs are shown when you exit a CLI session, and can be found with `hermes sessions list`.
+The status bar shows the first 8 characters of the current session's ID. Full IDs can be found with `hermes sessions list`.
 
 ### Conversation Recap on Resume
 
-When you resume a session, Hermes displays a compact recap of the previous conversation in a styled panel before the input prompt:
+When you resume a session, the chat shows its full conversation history, followed by a line that names the session, its file and its message count:
 
-<img className="docs-terminal-figure" src={require("@site/static/img/docs/session-recap.svg").default} alt="Stylized preview of the Previous Conversation recap panel shown when resuming a Hermes session." />
-<p className="docs-figure-caption">Resume mode shows a compact recap panel with recent user and assistant turns before returning you to the live prompt.</p>
-
-The recap:
-- Marks **your messages** with `●` and **assistant responses** with `◆`
-- **Truncates** long messages (300 chars for user, 200 chars / 3 lines for assistant)
-- **Collapses tool calls** to a count with tool names (e.g., `[3 tool calls: terminal, web_search]`)
-- **Hides** system messages, tool results, and internal reasoning
-- **Caps** at the last 10 exchanges with a "... N earlier messages ..." indicator
-- Uses **dim styling** to distinguish from the active conversation
-
-To disable the recap and keep the minimal one-liner behavior, set in `~/.hermes/config.yaml`:
-
-```yaml
-display:
-  resume_display: minimal   # default: full
+```
+Resumed session `3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3` from /home/you/.reformed-agent/sessions/3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3.json (28 messages).
 ```
 
 :::tip
-Session IDs follow the format `YYYYMMDD_HHMMSS_<hex>` — CLI/TUI sessions use a 6-char hex suffix (e.g. `20250305_091523_a1b2c3`), gateway sessions use an 8-char suffix (e.g. `20250305_091523_a1b2c3d4`). You can resume by ID (full or unique prefix) or by title — both work with `-c` and `-r`.
+CLI session IDs are UUIDs (e.g. `3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3`). You can resume by ID (full or the start of it) or by name.
 :::
 
 ## Session Naming
 
-Give sessions human-readable titles so you can find and resume them easily.
+Give sessions human-readable names so you can find and resume them easily.
 
-### Auto-Generated Titles
+### Naming a CLI Session
 
-Hermes automatically generates a short descriptive title (3–7 words) for each session after the first exchange. This runs in a background thread using a fast auxiliary model, so it adds no latency. You'll see auto-generated titles when browsing sessions with `hermes sessions list` or `hermes sessions browse`.
-
-Auto-titling only fires once per session and is skipped if you've already set a title manually.
-
-### Setting a Title Manually
-
-Use the `/title` slash command inside any chat session (CLI or gateway):
+Use the `/save` slash command inside a CLI chat to save a copy of the session under a name:
 
 ```
-/title my research project
+/save my-research
 ```
 
-The title is applied immediately. If the session hasn't been created in the database yet (e.g., you run `/title` before sending your first message), it's queued and applied once the session starts.
+Use a name without spaces, as only the first word is read. If the name is in use, nothing is saved. Add `--force` to replace it.
 
 You can also rename existing sessions from the command line:
 
 ```bash
-hermes sessions rename 20250305_091523_a1b2c3d4 "refactoring auth module"
+hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name auth-refactor
 ```
 
-### Title Rules
-
-- **Unique** — no two sessions can share the same title
-- **Max 100 characters** — keeps listing output clean
-- **Sanitized** — control characters, zero-width chars, and RTL overrides are stripped automatically
-- **Normal Unicode is fine** — emoji, CJK, accented characters all work
-
-### Auto-Lineage on Compression
-
-When a session's context is compressed (manually via `/compress` or automatically), Hermes creates a new continuation session. If the original had a title, the new session automatically gets a numbered title:
-
-```
-"my project" → "my project #2" → "my project #3"
-```
-
-When you resume by name (`hermes -c "my project"`), it automatically picks the most recent session in the lineage.
+`/title My Research` gives the current session a title of up to 100 characters without changing its name. The desktop app and the TUI show it. `/title` alone prints it. The session needs at least 1 saved message.
 
 ### /title in Messaging Platforms
 
@@ -184,58 +138,57 @@ Hermes provides a full set of session management commands via `hermes sessions`:
 ### List Sessions
 
 ```bash
-# List recent sessions (default: last 20)
+# List all saved sessions
 hermes sessions list
 
-# Filter by platform
-hermes sessions list --source telegram
-
-# Show more sessions
-hermes sessions list --limit 50
+# List them with the most recent first
+hermes sessions browse
 ```
 
-When sessions have titles, the output shows titles, previews, and relative timestamps:
+`hermes sessions list` shows the name, size and message count of each session:
 
 ```
-Title                  Preview                                  Last Active   ID
-────────────────────────────────────────────────────────────────────────────────────────────────
-refactoring auth       Help me refactor the auth module please   2h ago        20250305_091523_a
-my project #3          Can you check the test failures?          yesterday     20250304_143022_e
-—                      What's the weather in Las Vegas?          3d ago        20250303_101500_f
+Saved sessions (3 total; 2 canonical; 1 artifacts):
+  • 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 (48213 bytes, 64 msgs, session)
+  • b81d04f7-52c6-4f19-8a3e-6c0f9d27e415 (9120 bytes, 12 msgs, session)
+  • my-project (30718 bytes, 40 msgs, artifact)
 ```
 
-When no sessions have titles, a simpler format is used:
+`session` marks a session saved under its own ID, `artifact` a session saved under another name and `invalid` a file that Hermes cannot read.
+
+`hermes sessions browse` also shows when each session was last saved:
 
 ```
-Preview                                            Last Active   Src    ID
-──────────────────────────────────────────────────────────────────────────────────────
-Help me refactor the auth module please             2h ago        cli    20250305_091523_a
-What's the weather in Las Vegas?                    3d ago        tele   20250303_101500_f
+#   Session ID                         Size   Msgs  Modified
+---------------------------------------------------------------------------
+  1 3f2a9c1e-7b4d-4e0a-9c55-2d8e61     47KB     64  2h ago
+  2 my-project                         29KB     40  1d ago
+  3 b81d04f7-52c6-4f19-8a3e-6c0f9d      8KB     12  3d ago
 ```
 
 ### Export Sessions
 
 ```bash
 # Export all sessions to a JSONL file
-hermes sessions export backup.jsonl
+hermes sessions export backup.jsonl --format jsonl
 
-# Export sessions from a specific platform
-hermes sessions export telegram-history.jsonl --source telegram
+# Export only single queries, such as `hermes chat -q`
+hermes sessions export queries.jsonl --format jsonl --source oneshot
 
 # Export a single session
-hermes sessions export session.jsonl --session-id 20250305_091523_a1b2c3d4
+hermes sessions export --session-id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --format jsonl --output session.jsonl
 ```
 
-Exported files contain one JSON object per line with full session metadata and all messages.
+JSONL files contain one JSON object per line with full session metadata and all messages. The default format is `json`, and `md` and `html` also work.
 
 ### Delete a Session
 
 ```bash
 # Delete a specific session (with confirmation)
-hermes sessions delete 20250305_091523_a1b2c3d4
+hermes sessions delete 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3
 
 # Delete without confirmation
-hermes sessions delete 20250305_091523_a1b2c3d4 --yes
+hermes sessions delete 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --yes
 ```
 
 This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows. A running gateway still holds a chat's current conversation and saves it again with the next message, so send `/new` in the chat or stop the gateway before you delete it.
@@ -245,14 +198,11 @@ If a conversation was compressed, its older turns are deleted with it, unless an
 ### Rename a Session
 
 ```bash
-# Set or change a session's title
-hermes sessions rename 20250305_091523_a1b2c3d4 "debugging auth flow"
-
-# Multi-word titles don't need quotes in the CLI
-hermes sessions rename 20250305_091523_a1b2c3d4 debugging auth flow
+# Change the name a session is saved under
+hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name debugging-auth-flow
 ```
 
-If the title is already in use by another session, an error is shown.
+Give the full current name or ID. An existing session with the new name is overwritten.
 
 ### Prune Old Sessions
 
@@ -263,15 +213,12 @@ hermes sessions prune
 # Custom age threshold
 hermes sessions prune --older-than 30
 
-# Only prune sessions from a specific platform
-hermes sessions prune --source telegram --older-than 60
-
 # Skip confirmation
 hermes sessions prune --older-than 30 --yes
 ```
 
 :::info
-Pruning only deletes **ended** sessions (sessions that have been explicitly ended or auto-reset). Active sessions are never pruned.
+This command only deletes **ended** sessions. Active sessions are never pruned.
 :::
 
 ### Session Statistics
@@ -283,15 +230,13 @@ hermes sessions stats
 Output:
 
 ```
-Total sessions: 142
-Total messages: 3847
-  cli: 89 sessions
-  telegram: 38 sessions
-  discord: 15 sessions
-Database size: 12.4 MB
+Session statistics:
+  Total sessions: 142
+  Total size:     12697 KB
+  Directory:      /home/you/.reformed-agent/sessions
 ```
 
-For deeper analytics — token usage, cost estimates, tool breakdown, and activity patterns — use [`hermes insights`](/reference/cli-commands#hermes-insights).
+For session and message counts over a period, use [`hermes insights`](/reference/cli-commands#commands).
 
 ## Session Search Tool
 
@@ -302,23 +247,18 @@ The agent has a built-in `session_search` tool that performs full-text search ac
 1. FTS5 searches matching messages ranked by relevance
 2. Groups results by session, takes the top N unique sessions (default 3)
 3. Loads each session's conversation, truncates to ~100K chars centered on matches
-4. Sends to a fast summarization model for focused summaries
+4. Summarises each conversation with a model when an API key for it is set, such as `OPENAI_API_KEY`, or returns a plain extract
 5. Returns per-session summaries with metadata and surrounding context
 
-### FTS5 Query Syntax
+### Search Queries
 
-The search supports standard FTS5 query syntax:
-
-- Simple keywords: `docker deployment`
-- Phrases: `"exact phrase"`
-- Boolean: `docker OR kubernetes`, `python NOT java`
-- Prefix: `deploy*`
+The search looks for messages that contain every word of the query, such as `docker deployment`.
 
 ### When It's Used
 
 The agent is prompted to use session search automatically:
 
-> *"When the user references something from a past conversation or you suspect relevant prior context exists, use session_search to recall it before asking them to repeat themselves."*
+> *"When the user references something from a past conversation or you suspect relevant cross-session context exists, use session_search to recall it before asking them to repeat themselves."*
 
 ## Per-Platform Session Tracking
 
@@ -326,32 +266,17 @@ The agent is prompted to use session search automatically:
 
 On messaging platforms, sessions are keyed by a deterministic session key built from the message source:
 
-| Chat Type | Default Key Format | Behavior |
-|-----------|--------------------|----------|
-| Telegram DM | `agent:main:telegram:dm:<chat_id>` | One session per DM chat |
-| Discord DM | `agent:main:discord:dm:<chat_id>` | One session per DM chat |
-| WhatsApp DM | `agent:main:whatsapp:dm:<canonical_identifier>` | One session per DM user (LID/phone aliases collapse to one identity when mapping exists) |
-| Group chat | `agent:main:<platform>:group:<chat_id>:<user_id>` | Per-user inside the group when the platform exposes a user ID |
-| Group thread/topic | `agent:main:<platform>:group:<chat_id>:<thread_id>` | Shared session for all thread participants (default). Per-user with `thread_sessions_per_user: true`. |
-| Channel | `agent:main:<platform>:channel:<chat_id>:<user_id>` | Per-user inside the channel when the platform exposes a user ID |
+| Chat Type | Key Format | Behavior |
+|-----------|------------|----------|
+| Direct message, group or channel | `<platform>:<chat_id>` | One session per chat |
+| Telegram topic | `telegram:<chat_id>:<thread_id>` | One session per topic |
+| Slack channel | `slack:<chat_id>:<user_id>` | One session per person in the channel |
 
-When Hermes cannot get a participant identifier for a shared chat, it falls back to one shared session for that room.
+When Hermes cannot get a participant identifier in a Slack channel, it falls back to one shared session for that channel.
 
 ### Shared vs Isolated Group Sessions
 
-By default, Hermes uses `group_sessions_per_user: true` in `config.yaml`. That means:
-
-- Alice and Bob can both talk to Hermes in the same Discord channel without sharing transcript history
-- one user's long tool-heavy task does not pollute another user's context window
-- interrupt handling also stays per-user because the running-agent key matches the isolated session key
-
-If you want one shared "room brain" instead, set:
-
-```yaml
-group_sessions_per_user: false
-```
-
-That reverts groups/channels to a single shared session per room, which preserves shared conversational context but also shares token costs, interrupt state, and context growth.
+Everyone in a group chat shares one session, along with its context and token costs. In Slack channels each person has their own.
 
 ### Session Reset Policies
 
@@ -362,26 +287,19 @@ Gateway sessions are automatically reset based on configurable policies:
 - **both** — reset on whichever comes first (idle or daily)
 - **none** — never auto-reset
 
-Before a session is auto-reset, the agent is given a turn to save any important memories or skills from the conversation.
-
-Sessions with **active background processes** are never auto-reset, regardless of policy.
-
 ## Storage Locations
 
 | What | Path | Description |
 |------|------|-------------|
-| SQLite database | `~/.hermes/state.db` | All session metadata + messages with FTS5 |
-| Gateway transcripts | `~/.hermes/sessions/` | JSONL transcripts per session + sessions.json index |
-| Gateway index | `~/.hermes/sessions/sessions.json` | Maps session keys to active session IDs |
-
-The SQLite database uses WAL mode for concurrent readers and a single writer, which suits the gateway's multi-platform architecture well.
+| SQLite database | `~/.reformed-agent/sessions.db` | All session metadata + messages with FTS5 |
+| CLI session files | `~/.reformed-agent/sessions/` | One JSON file per session |
 
 ### Database Schema
 
-Key tables in `state.db`:
+Key tables in `sessions.db`:
 
-- **sessions** — session metadata (id, source, user_id, model, title, timestamps, token counts). Titles have a unique index (NULL titles allowed, only non-NULL must be unique).
-- **messages** — full message history (role, content, tool_calls, tool_name, token_count)
+- **sessions** — session metadata (id, platform, model, title, timestamps, message count, system prompt)
+- **messages** — full message history (role, content, tool_calls, name, reasoning_content)
 - **messages_fts** — FTS5 virtual table for full-text search across message content
 
 ## Session Expiry and Cleanup
@@ -389,22 +307,21 @@ Key tables in `state.db`:
 ### Automatic Cleanup
 
 - Gateway sessions auto-reset based on the configured reset policy
-- Before reset, the agent saves memories and skills from the expiring session
-- Opt-in auto-pruning: when `sessions.auto_prune` is `true`, ended sessions older than `sessions.retention_days` (default 90) are pruned at CLI/gateway startup
-- After a prune that actually removed rows, `state.db` is `VACUUM`ed to reclaim disk space (SQLite does not shrink the file on plain DELETE)
-- Pruning runs at most once per `sessions.min_interval_hours` (default 24); the last-run timestamp is tracked inside `state.db` itself so it's shared across every Hermes process in the same `HERMES_HOME`
+- Opt-in auto-pruning: when `sessions.auto_prune` is `true`, sessions without activity for `sessions.retention_days` (default 90) are pruned at CLI/gateway startup
+- After a prune that actually removed rows, `sessions.db` is `VACUUM`ed to reclaim disk space (SQLite does not shrink the file on plain DELETE)
+- Pruning runs at most once per `sessions.min_interval_hours` (default 24); the last-run timestamp is tracked inside `sessions.db` itself so it's shared across every Hermes process in the same `HERMES_HOME`
 
-Default is **off** — session history is valuable for `session_search` recall, and silently deleting it could surprise users. Enable in `~/.hermes/config.yaml`:
+Default is **off** — session history is valuable for `session_search` recall, and silently deleting it could surprise users. Enable in `~/.reformed-agent/config.yaml`:
 
 ```yaml
 sessions:
   auto_prune: true          # opt in — default is false
-  retention_days: 90        # keep ended sessions this many days
+  retention_days: 90        # keep sessions this many days after their last activity
   vacuum_after_prune: true  # reclaim disk space after a pruning sweep
   min_interval_hours: 24    # don't re-run the sweep more often than this
 ```
 
-Active sessions are never auto-pruned, regardless of age.
+Sessions with activity in that time are never auto-pruned, regardless of age.
 
 ### Manual Cleanup
 
@@ -416,10 +333,10 @@ hermes sessions prune
 hermes sessions delete <session_id>
 
 # Export before pruning (backup)
-hermes sessions export backup.jsonl
+hermes sessions export backup.jsonl --format jsonl
 hermes sessions prune --older-than 30 --yes
 ```
 
 :::tip
-The database grows slowly (typical: 10-15 MB for hundreds of sessions) and session history powers `session_search` recall across past conversations, so auto-prune ships disabled. Enable it if you're running a heavy gateway/cron workload where `state.db` is meaningfully affecting performance (observed failure mode: 384 MB state.db with ~1000 sessions slowing down FTS5 inserts and `/resume` listing). Use `hermes sessions prune` for one-off cleanup without turning on the automatic sweep.
+The database grows slowly (typical: 10-15 MB for hundreds of sessions) and session history powers `session_search` recall across past conversations, so auto-prune ships disabled. Enable it if you're running a heavy gateway workload where `sessions.db` is meaningfully affecting performance (observed failure mode: a 384 MB database with ~1000 sessions slowing down FTS5 inserts).
 :::

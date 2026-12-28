@@ -596,3 +596,4 @@ async fn assert_quorum_requests(server: &MockServer) {
 }
 
 include!("quorum_auth_refresh.rs");
+include!("quorum_cut_reply.rs");

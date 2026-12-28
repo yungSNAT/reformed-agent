@@ -468,7 +468,7 @@ async fn execute_bootstrap_command(
     .await
 }
 
-fn format_bootstrap_text(text: &str) -> String {
+pub(crate) fn format_bootstrap_text(text: &str) -> String {
     text.chars()
         .map(|c| {
             let hidden = matches!(

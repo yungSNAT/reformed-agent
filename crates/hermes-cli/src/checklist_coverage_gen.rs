@@ -18,6 +18,9 @@ fn embedded_picker_guard_toggles_active_flag() {
     }
     assert!(!embedded_picker_active());
     assert!(tui_event_reader().is_some());
+    // The TUI repaints every cell once, and only once.
+    assert!(take_drawn_over());
+    assert!(!take_drawn_over());
 }
 
 #[test]

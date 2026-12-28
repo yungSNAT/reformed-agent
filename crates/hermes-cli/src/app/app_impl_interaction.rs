@@ -19,8 +19,8 @@ impl App {
 
     /// Handle a line of user input.
     ///
-    /// If the input starts with `/` it is treated as a slash command.
-    /// Otherwise it is sent as a user message to the agent.
+    /// A slash command, as `commands::is_slash_command` defines it, is run.
+    /// Any other text is sent as a user message to the agent.
     pub async fn handle_input(&mut self, input: &str) -> Result<(), AgentError> {
         self.handle_input_with_charge_key(input, None).await
     }
@@ -39,12 +39,12 @@ impl App {
         self.input_history.push(trimmed.to_string());
         self.history_index = self.input_history.len();
 
-        if trimmed.starts_with('/') {
+        if crate::commands::is_slash_command(trimmed, Some(&self.config)) {
             if self.stream_handle.is_some() {
                 self.push_ui_user(trimmed);
             }
             // Parse the slash command and its arguments
-            let parts: Vec<&str> = trimmed.splitn(2, ' ').collect();
+            let parts: Vec<&str> = trimmed.splitn(2, char::is_whitespace).collect();
             let cmd = parts[0];
             let mut args: Vec<&str> = parts
                 .get(1)
@@ -513,6 +513,7 @@ impl App {
                 &self.tool_registry,
                 tool_schemas,
                 &self.interrupt_controller,
+                &self.command_approval,
             ));
 
             let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::with_interrupt(
@@ -751,6 +752,7 @@ impl App {
     /// An interrupt sent before the run is dropped; one sent at any point during it stops it.
     async fn run_agent(&mut self) -> Result<(), AgentError> {
         self.last_run_interrupted = false;
+        self.last_run_finished = false;
         if !std::mem::take(&mut self.preserve_interrupt_on_next_run) {
             self.interrupt_controller.clear_interrupt();
         }
@@ -898,6 +900,8 @@ impl App {
                         {
                             self.emit_ui_or_stdout(format!("[{note}]"));
                         }
+                    } else {
+                        self.last_run_finished = true;
                     }
                     break;
                 }

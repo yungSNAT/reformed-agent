@@ -323,6 +323,7 @@ impl App {
             }
             return Err(AgentError::Interrupted { message: None });
         }
+        self.last_run_finished = result.finished_naturally;
         let total_turns = result.total_turns;
         let synthesis_text = Self::extract_last_assistant_output(&result.messages);
         if let Err(err) =

@@ -1,10 +1,7 @@
 name: CI (Linux arm64)
 
-# Runs the whole workspace test suite natively on a 64-bit Arm Linux runner, as
-# ci.yml does on x86_64 Ubuntu and Windows. The parity, lint and coverage gates
-# stay in ci.yml: they do not depend on the CPU. Draft pull requests skip it, as
-# ci-ready.yml's jobs do: it is not a required check, and arm64 jobs share the
-# account's concurrent-job limit with the required ones.
+# Test the workspace natively on Arm Linux. Like CI (ready), this skips
+# drafts unless a same-repository pull request opts in to parallel checks.
 on:
   push:
     branches: ["main", "master"]
@@ -14,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-arm64-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -21,7 +19,10 @@ concurrency:
 
 jobs:
   test-linux-arm64:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: >-
+      github.event_name != 'pull_request' || !github.event.pull_request.draft ||
+      (github.event.pull_request.head.repo.id == github.event.repository.id &&
+       contains(github.event.pull_request.body, '<!-- ci:parallel -->'))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     env:
@@ -64,9 +65,26 @@ jobs:
           done < "$tmp"
 
           echo "rust_changed=$rust_changed" >> "$GITHUB_OUTPUT"
+      - name: Check for a matching Arm test
+        id: platform
+        continue-on-error: true
+        timeout-minutes: 1
+        if: >-
+          github.event_name == 'pull_request' &&
+          (github.event.pull_request.draft || github.event.action == 'ready_for_review') &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          contains(github.event.pull_request.body, '<!-- ci:parallel -->') &&
+          steps.classify.outputs.rust_changed != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: bash scripts/ci-ready-platforms.sh ci-arm64
       # Some parity tests read the pinned upstream revision, as in ci.yml.
       - name: Fetch upstream parity reference
-        if: &full_tests steps.classify.outputs.rust_changed != 'false'
+        if: &full_tests steps.classify.outputs.rust_changed != 'false' && (steps.platform.outcome != 'success' || !steps.platform.outputs.run)
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
@@ -103,7 +121,7 @@ jobs:
           retry_apt install -y -qq --no-install-recommends mold clang
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
-      - name: Tests
+      - name: Tests${{ steps.platform.outputs.early }}
         if: *full_tests
         run: |
           cargo nextest run --locked --workspace --no-fail-fast

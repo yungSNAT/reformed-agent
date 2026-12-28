@@ -52,7 +52,9 @@ impl App {
         has_session_objective: bool,
     ) -> bool {
         let session_id = session_id.trim();
-        if session_id.is_empty() {
+        // An unsent draft returns only whilst its conversation can be resumed.
+        let draft = ComposerDraft::new(self.state_root.clone(), session_id, String::new());
+        if session_id.is_empty() || !matches!(draft.saved(), Ok(None)) {
             return false;
         }
 

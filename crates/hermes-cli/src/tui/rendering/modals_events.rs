@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-include!("modals_events/render_helpers.rs");
-include!("modals_events/modal_runtime.rs");
+mod modal_runtime;
+mod render_helpers;
+
+pub(in crate::tui) use modal_runtime::*;
+pub(in crate::tui) use render_helpers::*;
+
+use super::*;

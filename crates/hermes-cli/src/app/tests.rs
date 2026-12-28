@@ -149,9 +149,13 @@ mod tests {
             history_index: 0,
             interrupt_controller: InterruptController::new(),
             last_run_interrupted: false,
+            last_run_finished: false,
             preserve_interrupt_on_next_run: false,
             stream_handle: None,
             stream_handle_shared: Arc::new(StdMutex::new(None)),
+            command_approval: CommandApproval::new(build_terminal_backend(
+                &GatewayConfig::default(),
+            )),
             mouse_enabled: true,
             pending_theme: None,
             pending_image_hint: None,
@@ -1512,7 +1516,7 @@ mod tests {
     fn composer_drafts_write_through_a_symlink_and_keep_it() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = build_minimal_test_app_with_state_root(tmp.path().join("state"));
-        let link = app.composer_drafts_path();
+        let link = app.composer_draft(String::new()).path();
         let real = tmp.path().join("dotfiles").join("drafts.json");
         std::fs::create_dir_all(real.parent().unwrap()).unwrap();
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
@@ -1538,7 +1542,7 @@ mod tests {
                 .unwrap();
         }
 
-        let raw = std::fs::read_to_string(app.composer_drafts_path()).unwrap();
+        let raw = std::fs::read_to_string(app.composer_draft(String::new()).path()).unwrap();
         let store: ComposerDraftStore = serde_json::from_str(&raw).unwrap();
         assert_eq!(store.drafts.len(), MAX_COMPOSER_DRAFTS);
         assert_eq!(store.drafts.first().unwrap().session_id, "session-3");

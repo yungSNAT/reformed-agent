@@ -111,12 +111,6 @@ const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
   }
 }
 
-const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceRecordKey => {
-  const raw = cfg?.config?.voice?.record_key
-
-  return raw ? parseVoiceRecordKey(raw) : DEFAULT_VOICE_RECORD_KEY
-}
-
 /** Fetch ``config.get full`` and fan the result through ``applyDisplay``.
  *
  * Extracted so the mtime-reload path can be exercised by the test
@@ -152,7 +146,9 @@ export const applyDisplay = (
 
   // An explicit default display has no voice binding to apply.
   if (setVoiceRecordKey && cfg) {
-    setVoiceRecordKey(_voiceRecordKeyFromConfig(cfg))
+    const raw = cfg.config?.voice?.record_key
+
+    setVoiceRecordKey(raw ? parseVoiceRecordKey(raw) : DEFAULT_VOICE_RECORD_KEY)
   }
 
   patchUiState({

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 // ---------------------------------------------------------------------------
 // Main TUI run loop
 // ---------------------------------------------------------------------------
 
 /// The TUI event for a terminal event, if it needs one. Windows also reports
 /// each key's release, which must not act as a second press.
-fn tui_event(event: CrosstermEvent) -> Option<TerminalEvent> {
+pub(super) fn tui_event(event: CrosstermEvent) -> Option<TerminalEvent> {
     match event {
         CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
             Some(TerminalEvent::Key(key))
@@ -20,13 +22,13 @@ fn tui_event(event: CrosstermEvent) -> Option<TerminalEvent> {
 }
 
 /// The longest pause between the keys of a paste. Nobody types 2 keys this fast.
-const PASTED_KEY_GAP: Duration = Duration::from_millis(8);
+pub(super) const PASTED_KEY_GAP: Duration = Duration::from_millis(8);
 /// Upper bound on events coalesced in one burst so a runaway stream cannot grow unboundedly.
-const MAX_PASTED_KEY_EVENTS: usize = 65_536;
+pub(super) const MAX_PASTED_KEY_EVENTS: usize = 65_536;
 
 /// The next terminal events, if there are any. With a `gap`, keys that follow each other within it
 /// are read together, to find a paste that arrived as keys.
-fn next_events(
+pub(super) fn next_events(
     mut read_within: impl FnMut(Duration) -> Option<CrosstermEvent>,
     gap: Option<Duration>,
 ) -> Vec<CrosstermEvent> {
@@ -37,7 +39,10 @@ fn next_events(
                 .last()
                 .is_some_and(|event| pasted_char(event).is_some() || is_key_release(event))
         {
-            let Some(event) = read_within(gap) else {
+            // A key without an event of its own, such as the Ctrl of a line feed, can use up the
+            // gap whilst more keys are ready. Those need no wait.
+            let waits = [gap, Duration::ZERO, Duration::ZERO, Duration::ZERO];
+            let Some(event) = waits.into_iter().find_map(&mut read_within) else {
                 break;
             };
             events.push(event);
@@ -54,6 +59,12 @@ fn join_pasted_lines(mut events: Vec<CrosstermEvent>) -> Vec<CrosstermEvent> {
     if text.trim_end_matches('\n').contains('\n') {
         events.retain(|event| pasted_char(event).is_none() && !is_key_release(event));
         events.insert(0, CrosstermEvent::Paste(text));
+    } else {
+        // 1 pasted line that ends in CRLF is 1 Enter.
+        let mut last = None;
+        events.retain(|event| {
+            pasted_char(event).is_none_or(|c| last.replace(c) != Some('\r') || c != '\n')
+        });
     }
     events
 }
@@ -64,18 +75,20 @@ fn pasted_char(event: &CrosstermEvent) -> Option<char> {
     };
     match key.code {
         _ if key.kind == KeyEventKind::Release => None,
-        KeyCode::Enter | KeyCode::Char('\n') if key.modifiers.is_empty() => Some('\n'),
-        KeyCode::Char('\r') if key.modifiers.is_empty() => Some('\r'),
+        // Windows reports a pasted CR as Enter and a pasted LF as Ctrl+Enter.
+        KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => Some('\n'),
+        KeyCode::Enter | KeyCode::Char('\r') if key.modifiers.is_empty() => Some('\r'),
+        KeyCode::Char('\n') if key.modifiers.is_empty() => Some('\n'),
         KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
         _ => typed_char(key),
     }
 }
 
-fn forward_terminal_events(
+pub(super) fn forward_terminal_events(
     shutdown: &std::sync::atomic::AtomicBool,
     mut poll_and_read: impl FnMut(Duration) -> Option<CrosstermEvent>,
     gap: Option<Duration>,
-    event_sender: &mpsc::UnboundedSender<TerminalEvent>,
+    event_sender: &mpsc::UnboundedSender<TimedEvent>,
 ) -> bool {
     let read_within = |wait| {
         (!shutdown.load(std::sync::atomic::Ordering::Relaxed))
@@ -85,14 +98,14 @@ fn forward_terminal_events(
     !next_events(read_within, gap)
         .into_iter()
         .filter_map(tui_event)
-        .any(|event| event_sender.send(event).is_err())
+        .any(|event| event_sender.send((event, Instant::now())).is_err())
 }
 
 fn is_key_release(event: &CrosstermEvent) -> bool {
     matches!(event, CrosstermEvent::Key(key) if key.kind == KeyEventKind::Release)
 }
 
-enum TerminalEvent {
+pub(super) enum TerminalEvent {
     Key(KeyEvent),
     Resize,
     Mouse(MouseEvent),
@@ -100,10 +113,16 @@ enum TerminalEvent {
     Shutdown,
 }
 
+/// An event and when it was read. The interface can handle it much later.
+type TimedEvent = (TerminalEvent, Instant);
+
 pub(crate) fn can_submit_input(app: &mut App, state: &mut TuiState) -> bool {
     if state.processing {
-        state.status_message =
-            "Still processing previous request… wait for completion.".to_string();
+        queued_messages::submit_during_reply(app, state);
+        return false;
+    }
+    let nothing_typed = state.backtrack_edit.is_none() && state.input.trim().is_empty();
+    if nothing_typed && state.queued.send_oldest() {
         return false;
     }
     state.backtrack_settle_submit(app)
@@ -125,7 +144,7 @@ pub(crate) fn draw_slash_command_frame(
 }
 
 #[cfg(unix)]
-async fn wait_for_unix_signal(
+pub(super) async fn wait_for_unix_signal(
     sigint: std::io::Result<tokio::signal::unix::Signal>,
     sigterm: std::io::Result<tokio::signal::unix::Signal>,
     sighup: std::io::Result<tokio::signal::unix::Signal>,
@@ -139,7 +158,7 @@ async fn wait_for_unix_signal(
     }
 }
 
-async fn shutdown_event() -> TerminalEvent {
+pub(super) async fn shutdown_event() -> TerminalEvent {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -170,6 +189,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         .unwrap_or_else(Instant::now);
     let mut last_pet_tick = Instant::now();
     app.set_stream_handle(Some(StreamHandle::from(tui.stream_sender())));
+    let (approval_sender, mut approval_requests) = mpsc::unbounded_channel();
     if let Some(reason) = crate::skin_engine::active_skin_refusal() {
         app.push_ui_assistant(reason);
     }
@@ -209,7 +229,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // Spawn OS signal bridge so terminal close / signal-driven shutdowns
     // unwind the TUI and return control cleanly.
     let signal_task = tokio::spawn(async move {
-        let _ = signal_sender.send(shutdown_event().await);
+        let _ = signal_sender.send((shutdown_event().await, Instant::now()));
     });
 
     let mut frame_tick = tokio::time::interval(Duration::from_millis(60));
@@ -219,6 +239,12 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
     // Main event loop
     'main_loop: while app.running {
+        // Here, as the frame tick can wait for as long as other events keep coming.
+        state.draft_saver.tick(Instant::now());
+        needs_redraw |= show_provider_lists(&mut state).await;
+        needs_redraw |= show_provider_models(&mut state, &app).await;
+        app.command_approval
+            .ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
             .map_err(|e| AgentError::Config(e.to_string()))?;
 
@@ -229,6 +255,10 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
             needs_redraw = true;
         }
 
+        if let Some(task) = queued_messages::send_next(&mut app, &mut state, tui.stream_sender()) {
+            active_agent_task = Some(task);
+        }
+
         if needs_redraw {
             draw_frame_now(&mut tui, &mut tab, &app, &mut state)?;
             needs_redraw = false;
@@ -236,7 +266,11 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
         tokio::select! {
             biased;
-            Some(event) = next_terminal_event(&mut pending_events, &mut terminal_events) => {
+            Some((event, read_at)) = next_terminal_event(&mut pending_events, &mut terminal_events) => {
+                let Some(event) = approval_prompt::intercept(event, &mut state, read_at) else {
+                    needs_redraw = true;
+                    continue;
+                };
                 match event {
                     TerminalEvent::Paste(text) => {
                         if state.modal_active() {
@@ -244,7 +278,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         } else {
                             let line_count = text.lines().count().max(1);
                             state.insert_paste_at_cursor(&text);
-                            persist_tui_composer_draft(&app, &state);
+                            persist_typed_composer_draft(&app, &mut state);
                             state.status_message = format!("Pasted {} line(s)", line_count);
                         }
                         needs_redraw = true;
@@ -257,6 +291,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                 &mut state,
                                 &mut active_agent_task,
                                 &mut tui.stream_events,
+                                read_at,
                             )
                             .await;
                             needs_redraw = true;
@@ -288,7 +323,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             state.completions.clear();
                             state.completion_index = None;
                             state.jump_to_latest();
-                            clear_tui_composer_draft(&app);
+                            let draft_saved = persist_tui_composer_draft(&app, &mut state);
 
                             if !input.is_empty() {
                                 let handled_by_tui =
@@ -296,7 +331,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
                                 if !handled_by_tui {
                                     let trimmed = input.trim().to_string();
-                                    if trimmed.starts_with('/') {
+                                    if commands::is_slash_command(&trimmed, Some(&app.config)) {
                                         let command_name =
                                             trimmed.split_whitespace().next().unwrap_or("/");
                                         if command_name.eq_ignore_ascii_case("/quit")
@@ -320,93 +355,26 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                             draw_frame_now(&mut tui, &mut tab, a, s)
                                         };
                                         let prepared_charge_key = draw_slash_command_frame(&mut app, &mut state, &input, draw_fn)?;
-                                        let session_before_command = app.session_id.clone();
+                                        let conversation = queued_messages::Conversation::of(&app);
                                         let stop = app.interrupt_controller.clone();
+                                        // No prompt can be drawn or answered until the command ends.
+                                        app.command_approval.ask_through(None);
                                         let command = app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref());
-                                        match run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await {
-                                            Ok(_) => {
-                                                state.finish_processing_cycle("✔ completed in");
-                                                if let Some(prefill) =
-                                                    app.take_pending_input_prefill()
-                                                {
-                                                    state.input = prefill;
-                                                    state.cursor_position = state.input.len();
-                                                    persist_tui_composer_draft(&app, &state);
-                                                    state.status_message =
-                                                        "Prompt restored for editing. Press Enter to send.".to_string();
-                                                } else {
-                                                    let restored_after_session_switch =
-                                                        app.session_id != session_before_command
-                                                            && restore_tui_composer_draft(
-                                                                &app, &mut state,
-                                                            );
-                                                    if !restored_after_session_switch {
-                                                        state.status_message.clear();
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                state.finish_processing_cycle("✖ failed after");
-                                                state.status_message = format!("Error: {}", e);
-                                                state.push_activity(format!("✖ {}", e));
-                                                app.push_ui_assistant(format!("Error: {}", e));
-                                            }
-                                        }
+                                        let result = run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await;
+                                        finish_slash_command(&mut app, &mut state, result, &conversation, draft_saved, Instant::now());
                                     } else if !trimmed.is_empty() {
-                                        let managed_turn_required =
-                                            should_route_prompt_via_managed_agent(
-                                                app.quorum_armed_once,
-                                                &app.messages,
-                                            );
-                                        if managed_turn_required {
-                                            // Quorum/system-hint turns must run through App::run_agent
-                                            // so fanout orchestration, artifact persistence, and arm/disarm
-                                            // behavior remain correct. Run it on a cloned App so the
-                                            // render loop can keep drawing live activity while the
-                                            // worker mutates/persists the final session state.
-                                            app.interrupt_controller.clear_interrupt();
-                                            let mut worker_app = app.clone();
-                                            worker_app.preserve_interrupt_on_next_run = true;
-                                            app.push_ui_user(trimmed.clone());
-                                            state.begin_processing_cycle(&app.current_model);
-                                            state.mark_blocking_action(
-                                                "running managed quorum/system turn",
-                                            );
-                                            state.managed_prompt = Some(trimmed.clone());
-                                            state.status_message =
-                                                "Running managed agent turn…".to_string();
-                                            draw_frame_now(&mut tui, &mut tab, &app, &mut state)?;
-                                            let stream_tx = tui.stream_sender();
-                                            let input_for_task = input.clone();
-                                            let task = tokio::spawn(async move {
-                                                let started = Instant::now();
-                                                let result = worker_app
-                                                    .handle_input(&input_for_task)
-                                                    .await
-                                                    .map(|_| Box::new(worker_app))
-                                                    .map_err(|e| e.to_string());
-                                                let _ = stream_tx.send(Event::ManagedAppRunComplete {
-                                                    result,
-                                                    elapsed_secs: started.elapsed().as_secs_f64(),
-                                                });
-                                            });
-                                            active_agent_task = Some(task);
-                                        } else {
-                                            if let Some(task) = spawn_tui_direct_agent_turn(
-                                                &mut app,
-                                                &mut state,
-                                                &trimmed,
-                                                tui.stream_sender(),
-                                            ) {
-                                                active_agent_task = Some(task);
-                                            }
-                                        }
+                                        active_agent_task = start_turn(
+                                            &mut app,
+                                            &mut state,
+                                            &trimmed,
+                                            tui.stream_sender(),
+                                        );
                                     }
                                 }
                             }
                         }
                         else if input_changed_by_key {
-                            persist_tui_composer_draft(&app, &state);
+                            persist_typed_composer_draft(&app, &mut state);
                         }
                         needs_redraw = true;
                     }
@@ -435,7 +403,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         needs_redraw = true;
                     }
                     TerminalEvent::Shutdown => {
-                        app.interrupt_controller.interrupt(None);
+                        queued_messages::interrupt(&app, &mut state);
                         abort_and_join_task(&mut active_agent_task).await;
                         finalize_interrupted_tui_session(&mut app, &mut state, "shutdown_signal");
                         state.finish_processing_cycle(INTERRUPTED_ACTIVITY);
@@ -447,6 +415,10 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         break 'main_loop;
                     }
                 }
+            }
+            Some(request) = approval_requests.recv() => {
+                state.approvals.push(request);
+                needs_redraw = true;
             }
             Some(first) = tui.stream_events.recv() => {
                 let (drain_cap, drain_budget) =
@@ -513,7 +485,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     Ok(())
 }
 
-fn log_disk_cleanup_session_end(
+pub(super) fn log_disk_cleanup_session_end(
     summary: Option<hermes_tools::tools::disk_cleanup::CleanupSummary>,
 ) {
     if let Some(summary) = summary {
@@ -533,18 +505,20 @@ const STOP_GRACE: Duration = Duration::from_secs(1);
 
 /// How long Ctrl+C must rest after a stop before it exits, so a double press or a held key only
 /// stops the work.
-const STOP_COOLDOWN: Duration = Duration::from_secs(1);
+pub(super) const STOP_COOLDOWN: Duration = Duration::from_secs(1);
 
-/// Ctrl+C: stops a running turn, or exits when nothing runs and nothing was stopped just now.
-async fn handle_ctrl_c(
+/// Ctrl+C, read at `read_at`: stops a running turn, or exits when nothing runs and nothing was
+/// stopped just before it.
+pub(super) async fn handle_ctrl_c(
     app: &mut App,
     state: &mut TuiState,
     active_agent_task: &mut Option<JoinHandle<()>>,
     stream_events: &mut mpsc::UnboundedReceiver<Event>,
+    read_at: Instant,
 ) {
     let pressed_again = state
         .stopped_at
-        .is_some_and(|stopped| stopped.elapsed() < STOP_COOLDOWN);
+        .is_some_and(|stopped| read_at.saturating_duration_since(stopped) < STOP_COOLDOWN);
     if stop_running_turn(app, state, active_agent_task, stream_events).await {
         state.stopped_at = Some(Instant::now());
     } else if pressed_again {
@@ -557,7 +531,7 @@ async fn handle_ctrl_c(
 
 /// Ctrl+C whilst a turn runs: ends its work and keeps the interface and the conversation.
 /// Returns `false` when no turn runs.
-async fn stop_running_turn(
+pub(super) async fn stop_running_turn(
     app: &mut App,
     state: &mut TuiState,
     active_agent_task: &mut Option<JoinHandle<()>>,
@@ -566,7 +540,7 @@ async fn stop_running_turn(
     let Some(mut turn) = active_agent_task.take() else {
         return false;
     };
-    app.interrupt_controller.interrupt(None);
+    let redirect_requeued = queued_messages::interrupt(app, state);
     if tokio::time::timeout(STOP_GRACE, &mut turn).await.is_err() {
         // A quorum voter may have used up the first interrupt.
         app.interrupt_controller.interrupt(None);
@@ -577,13 +551,7 @@ async fn stop_running_turn(
     }
     if state.processing {
         // The turn was dropped before it could report what it did.
-        if let Some(prompt) = state.managed_prompt.take() {
-            app.ui_messages.pop();
-            app.input_history.push(prompt.clone());
-            app.history_index = app.input_history.len();
-            app.messages.push(Message::user(prompt));
-            app.abandon_quorum_turn();
-        }
+        keep_managed_prompt(app, state);
         finalize_interrupted_tui_session(app, state, "ctrl_c");
         app.push_ui_assistant(INTERRUPTED_NOTICE);
         state.finish_processing_cycle(INTERRUPTED_ACTIVITY);
@@ -593,14 +561,29 @@ async fn stop_running_turn(
         state.stream_needs_break = false;
         state.active_tools.clear();
     }
+    queued_messages::reply_stopped(app, state, redirect_requeued);
     true
 }
 
+/// After a managed turn that left no copy of the app: moves its prompt from the display into the
+/// conversation and the input history.
+pub(super) fn keep_managed_prompt(app: &mut App, state: &mut TuiState) {
+    if let Some(prompt) = state.managed_prompt.take() {
+        app.ui_messages.pop();
+        // The copy that failed took the image hint of this prompt with it.
+        let message = app.prepare_user_message(&prompt);
+        app.messages.push(Message::user(message));
+        app.input_history.push(prompt);
+        app.history_index = app.input_history.len();
+        app.abandon_quorum_turn();
+    }
+}
+
 /// Returns the next held event before reading newer live events from `rx`.
-async fn next_terminal_event(
-    pending: &mut std::collections::VecDeque<TerminalEvent>,
-    rx: &mut mpsc::UnboundedReceiver<TerminalEvent>,
-) -> Option<TerminalEvent> {
+pub(super) async fn next_terminal_event(
+    pending: &mut std::collections::VecDeque<TimedEvent>,
+    rx: &mut mpsc::UnboundedReceiver<TimedEvent>,
+) -> Option<TimedEvent> {
     if let Some(event) = pending.pop_front() {
         return Some(event);
     }
@@ -609,11 +592,11 @@ async fn next_terminal_event(
 
 /// Runs a slash command, which holds the event loop, and lets Ctrl+C stop a reply it started.
 /// Other input waits in `held` until the command ends. `stopped_at` is set when Ctrl+C was pressed.
-async fn run_command_until_stopped<T>(
+pub(super) async fn run_command_until_stopped<T>(
     command: impl std::future::Future<Output = T>,
     stop: &InterruptController,
-    input: &mut mpsc::UnboundedReceiver<TerminalEvent>,
-    held: &mut std::collections::VecDeque<TerminalEvent>,
+    input: &mut mpsc::UnboundedReceiver<TimedEvent>,
+    held: &mut std::collections::VecDeque<TimedEvent>,
     stopped_at: &mut Option<Instant>,
 ) -> T {
     tokio::pin!(command);
@@ -624,7 +607,7 @@ async fn run_command_until_stopped<T>(
             biased;
             done = &mut command => break done,
             Some(event) = input.recv() => match event {
-                TerminalEvent::Key(key) if is_ctrl_c(&key) => {
+                (TerminalEvent::Key(key), _) if is_ctrl_c(&key) => {
                     stopped = true;
                     stop.interrupt(None);
                 }
@@ -634,7 +617,7 @@ async fn run_command_until_stopped<T>(
     };
     while let Ok(event) = input.try_recv() {
         match event {
-            TerminalEvent::Key(key) if is_ctrl_c(&key) => stopped = true,
+            (TerminalEvent::Key(key), _) if is_ctrl_c(&key) => stopped = true,
             other => waiting.push(other),
         }
     }
@@ -651,7 +634,7 @@ async fn finish_tui_quit(
     active_agent_task: &mut Option<JoinHandle<()>>,
     reason: &str,
 ) {
-    app.interrupt_controller.interrupt(None);
+    queued_messages::interrupt(app, state);
     abort_and_join_task(active_agent_task).await;
     if state.processing {
         finalize_interrupted_tui_session(app, state, reason);
@@ -659,7 +642,7 @@ async fn finish_tui_quit(
     app.running = false;
 }
 
-async fn maybe_finish_tui_quit(
+pub(super) async fn maybe_finish_tui_quit(
     reason: Option<&str>,
     app: &mut App,
     state: &mut TuiState,
@@ -671,7 +654,7 @@ async fn maybe_finish_tui_quit(
     reason.is_some()
 }
 
-async fn dispatch_modal_action(
+pub(super) async fn dispatch_modal_action(
     action: ModalAction,
     app: &mut App,
     state: &mut TuiState,
@@ -699,7 +682,7 @@ async fn dispatch_modal_action(
 /// The picker provider `/model <arg>` names: the argument itself when the
 /// curated table lists it, else its canonical id (so `togetherai` opens
 /// `together`).
-fn model_command_provider(arg: &str) -> Option<String> {
+pub(super) fn model_command_provider(arg: &str) -> Option<String> {
     let providers = crate::model_switch::curated_provider_slugs();
     let raw = arg.to_ascii_lowercase();
     let canonical = hermes_core::providers::canonical_provider_id(&raw);
@@ -708,7 +691,11 @@ fn model_command_provider(arg: &str) -> Option<String> {
         .find(|candidate| providers.iter().any(|p| p.eq_ignore_ascii_case(candidate)))
 }
 
-async fn try_handle_tui_slash_command(app: &mut App, state: &mut TuiState, input: &str) -> bool {
+pub(super) async fn try_handle_tui_slash_command(
+    app: &mut App,
+    state: &mut TuiState,
+    input: &str,
+) -> bool {
     let Some((cmd, args)) = parse_slash_parts(input) else {
         return false;
     };
@@ -746,7 +733,7 @@ async fn try_handle_tui_slash_command(app: &mut App, state: &mut TuiState, input
         }
         if let [arg] = args.as_slice() {
             if let Some(provider) = model_command_provider(arg) {
-                open_provider_model_modal(state, app, &provider).await;
+                open_provider_model_modal(state, &provider);
                 state.status_message = format!("Choose {provider} model");
                 return true;
             }
@@ -802,7 +789,7 @@ async fn try_handle_tui_slash_command(app: &mut App, state: &mut TuiState, input
     false
 }
 
-fn drain_stream_lane_events(
+pub(super) fn drain_stream_lane_events(
     app: &mut App,
     state: &mut TuiState,
     rx: &mut mpsc::UnboundedReceiver<Event>,
@@ -831,9 +818,47 @@ fn drain_stream_lane_events(
     (task_completed, redraw)
 }
 
+/// Sends `prompt` as the next turn. Returns `None` when the turn could not start.
+pub(super) fn start_turn(
+    app: &mut App,
+    state: &mut TuiState,
+    prompt: &str,
+    stream_tx: mpsc::UnboundedSender<Event>,
+) -> Option<JoinHandle<()>> {
+    if !should_route_prompt_via_managed_agent(app.quorum_armed_once, &app.messages) {
+        return spawn_tui_direct_agent_turn(app, state, prompt, stream_tx);
+    }
+    // Quorum/system-hint turns must run through App::run_agent
+    // so fanout orchestration, artifact persistence, and arm/disarm
+    // behavior remain correct. Run it on a cloned App so the
+    // render loop can keep drawing live activity while the
+    // worker mutates/persists the final session state.
+    app.interrupt_controller.clear_interrupt();
+    let mut worker_app = app.clone();
+    worker_app.preserve_interrupt_on_next_run = true;
+    app.push_ui_user(prompt);
+    state.begin_processing_cycle(&app.current_model);
+    state.mark_blocking_action("running managed quorum/system turn");
+    state.managed_prompt = Some(prompt.to_string());
+    state.status_message = "Running managed agent turn…".to_string();
+    let prompt = prompt.to_string();
+    Some(tokio::spawn(async move {
+        let started = Instant::now();
+        let result = worker_app
+            .handle_input(&prompt)
+            .await
+            .map(|_| Box::new(worker_app))
+            .map_err(|e| e.to_string());
+        let _ = stream_tx.send(Event::ManagedAppRunComplete {
+            result,
+            elapsed_secs: started.elapsed().as_secs_f64(),
+        });
+    }))
+}
+
 /// Queue a non-managed interactive prompt on a background Tokio task so stream
 /// chunks render live in the TUI event loop.
-fn spawn_tui_direct_agent_turn(
+pub(super) fn spawn_tui_direct_agent_turn(
     app: &mut App,
     state: &mut TuiState,
     trimmed: &str,
@@ -883,7 +908,3 @@ fn spawn_tui_direct_agent_turn(
         });
     }))
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "run_loop_coverage_gen.rs"]
-mod coverage_gen_tui_run_loop;

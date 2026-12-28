@@ -220,7 +220,7 @@ async fn specpatch_reports_failed_candidates_and_stops_at_the_first_verified_fix
         "{output}"
     );
     assert!(
-        output.contains("verify_exit=3\n    verify_stderr=missing fixture"),
+        output.contains("verify_exit=3\n    verify_stderr=missing fixture\n    Anything this candidate changed is still in place, and later candidates run on top of it.\n"),
         "{output}"
     );
     assert!(
@@ -240,12 +240,64 @@ async fn specpatch_reports_failed_candidates_and_stops_at_the_first_verified_fix
         "{output}"
     );
     assert!(output.ends_with(&format!("winner={selected}")), "{output}");
+    assert_eq!(output.matches("still in place").count(), 1, "{output}");
     assert!(!output.contains("[3] candidate:"), "{output}");
     assert_eq!(
         std::fs::read_to_string(home.join("selected-fixture.txt")).unwrap(),
         "selected fixture\n"
     );
     assert!(!home.join("later-fixture.txt").exists());
+
+    // A quoted command keeps its pipe instead of losing half of it to a candidate.
+    let piped = r#"printf 'one\ntwo\n' | grep two > "$HERMES_HOME/piped-fixture.txt""#;
+    app.input_history.push(format!(
+        r#"/specpatch 'test -s "$HERMES_HOME/piped-fixture.txt"' | "{}""#,
+        piped.replace('"', "\\\"")
+    ));
+    let output = command_output(&mut app, "/specpatch", &[]).await;
+    assert!(output.ends_with(&format!("winner={piped}")), "{output}");
+    assert_eq!(
+        std::fs::read_to_string(home.join("piped-fixture.txt")).unwrap(),
+        "two\n"
+    );
+
+    app.input_history
+        .push(format!("/specpatch false | 'touch \"{}\"", home.join("unrun").display()));
+    assert_eq!(
+        command_output(&mut app, "/specpatch", &[]).await,
+        "A quote is not closed, so nothing was run. Close it, then run /specpatch again."
+    );
+    assert!(!home.join("unrun").exists());
+    app.input_history.push("/specpatch".to_string());
+    assert_eq!(
+        command_output(&mut app, "/specpatch", &[]).await,
+        "Usage: /specpatch <verify_cmd> | <candidate_cmd_1> | <candidate_cmd_2> ...\nPut quotes around a command that has a | in it: \"cargo test | tee test.log\" | \"git apply fix.patch\""
+    );
+}
+
+#[test]
+fn specpatch_splits_only_at_bars_between_commands() {
+    for (line, expected) in [
+        ("a | b|c", &["a", "b", "c"][..]),
+        (" | a || b || c | | d", &["a || b || c", "d"]),
+        (r#""a | b" | 'c | "d'"#, &["a | b", r#"c | "d"#]),
+        (r#"echo "a | \" | b" | c"#, &[r#"echo "a | \" | b""#, "c"]),
+        (r"grep a\|b | grep \' | c", &[r"grep a\|b", r"grep \'", "c"]),
+        (r"echo '\' | b", &[r"echo '\'", "b"]),
+        (r#""a b" c | "d""#, &[r#""a b" c"#, "d"]),
+        ("a b", &["a b"]),
+        // Quotes around only part of a command stay on it.
+        (r#""a b">c | "d e"&&f"#, &[r#""a b">c"#, r#""d e"&&f"#]),
+        (r#""a b"'c' | d="e f""#, &[r#""a b"'c'"#, r#"d="e f""#]),
+        // An inner single quote does not end them.
+        (r"'a '\''b|c'\'' d' | e", &["a 'b|c' d", "e"]),
+        (r#""a"\''b' | c"#, &[r#""a"\''b'"#, "c"]),
+    ] {
+        assert_eq!(split_specpatch_commands(line).unwrap(), expected, "{line}");
+    }
+    for line in ["a | 'b", r#"a | "b' | c"#] {
+        assert_eq!(split_specpatch_commands(line), None, "{line}");
+    }
 }
 
 #[tokio::test]

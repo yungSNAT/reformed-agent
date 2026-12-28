@@ -114,8 +114,8 @@ async fn compat_commands_and_session_insights_report_to_stdout() {
             assert_eq!(
                 &output[1..5],
                 &[
-                    "Usage: /title <name>",
-                    "Session title marker set to: coverage session",
+                    "No session title. Use `/title <name>` to set one.",
+                    "This session is not saved yet. Send a message, then set the title.",
                     "Use `/branch` (native) for list/diff/merge/save controls.",
                     "Compatibility command acknowledged.",
                 ]
@@ -321,23 +321,18 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
 
     let jobs = home.join("background_jobs");
     fs::create_dir_all(&jobs).expect("create jobs directory");
-    #[cfg(unix)]
-    let mut child = std::process::Command::new("sleep")
-        .arg("60")
-        .stdin(std::process::Stdio::null())
+    // Ends with success at the end of its input, unless it is told to stop.
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn live child process");
-    #[cfg(windows)]
-    let mut child = std::process::Command::new("ping")
-        .args(["-n", "60", "127.0.0.1"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn live child process");
-    let live_job = format!(r#"{{"status":"running","pid":{}}}"#, child.id());
+    // The job that had this process ID started at another time.
+    let live_job = format!(
+        r#"{{"status":"running","pid":{},"pid_started":1}}"#,
+        child.id()
+    );
     let removable = [
         ("queued.json", r#"{"status":"queued"}"#.to_string()),
         ("running.json", r#"{"status":"running"}"#.to_string()),
@@ -363,8 +358,9 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
     }
 
     handled(handle_clear_queue_command(&mut app));
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child.stdin.take());
+    let ended = child.wait().expect("wait for the live child process");
+    assert!(ended.success(), "another program was stopped: {ended}");
     for (name, _) in &removable {
         assert!(!jobs.join(name).exists(), "{name} was not cleared");
     }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 /// Render slash-command completions as a popup over the conversation panel.
-fn render_completions_popup(
+pub(in crate::tui) fn render_completions_popup(
     frame: &mut Frame,
     completions: &[String],
     selected: Option<usize>,
@@ -134,7 +136,7 @@ fn render_completions_popup(
     }
 }
 
-fn render_picker_modal(
+pub(in crate::tui) fn render_picker_modal(
     frame: &mut Frame,
     modal: &PickerModal,
     colors: &crate::theme::RatatuiColors,
@@ -183,7 +185,8 @@ fn render_picker_modal(
     };
 
     let (start, end) = modal.visible_window();
-    let items: Vec<Line<'static>> = if modal.filtered_indices.is_empty() {
+    let items: Vec<Line<'static>> = if modal.filtered_indices.is_empty() && !modal.items.is_empty()
+    {
         vec![Line::from(vec![Span::styled(
             "No matches for current search query.",
             Style::default()
@@ -300,7 +303,7 @@ fn render_picker_modal(
 }
 
 /// Render the input area (supports multi-line display with wrapping).
-fn render_input(
+pub(in crate::tui) fn render_input(
     frame: &mut Frame,
     state: &TuiState,
     area: Rect,
@@ -344,6 +347,13 @@ fn render_input(
                 .bg(colors.background)
                 .add_modifier(Modifier::ITALIC),
         )));
+    } else if let Some(waiting) = queued_messages::summary(state) {
+        block = block.title_bottom(Line::styled(
+            waiting,
+            Style::default()
+                .fg(colors.status_bar_warn)
+                .bg(colors.background),
+        ));
     }
 
     let input_text = if state.input.is_empty()
@@ -384,7 +394,10 @@ fn render_input(
 }
 
 /// Render the status bar at the bottom of the screen.
-fn status_message_style(message: &str, colors: &crate::theme::RatatuiColors) -> Style {
+pub(in crate::tui) fn status_message_style(
+    message: &str,
+    colors: &crate::theme::RatatuiColors,
+) -> Style {
     let lower = message.to_ascii_lowercase();
     if lower.contains("error") {
         Style::default()
@@ -403,7 +416,7 @@ fn status_message_style(message: &str, colors: &crate::theme::RatatuiColors) -> 
 }
 
 /// Render the status bar at the bottom of the screen.
-fn render_status(
+pub(in crate::tui) fn render_status(
     frame: &mut Frame,
     app: &App,
     state: &TuiState,
@@ -512,7 +525,7 @@ fn render_status(
     frame.render_widget(status_bar, area);
 }
 
-fn animated_processing_bar(frame: usize, width: usize) -> String {
+pub(in crate::tui) fn animated_processing_bar(frame: usize, width: usize) -> String {
     let width = width.max(6);
     let head = frame % width;
     let trail = 3usize;
@@ -528,13 +541,13 @@ fn animated_processing_bar(frame: usize, width: usize) -> String {
     out
 }
 
-fn transcript_divider(content_width: u16) -> String {
+pub(in crate::tui) fn transcript_divider(content_width: u16) -> String {
     let width = usize::from(content_width.max(12));
     let rule = "─".repeat(width.saturating_sub(3).max(8));
     format!(" ╰{}", rule)
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
+pub(in crate::tui) fn truncate_chars(text: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
     }
@@ -551,7 +564,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn fit_status_line(text: &str, width: usize) -> String {
+pub(in crate::tui) fn fit_status_line(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
@@ -575,7 +588,7 @@ fn fit_status_line(text: &str, width: usize) -> String {
     out
 }
 
-fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<String> {
+pub(in crate::tui) fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<String> {
     let width = max_chars.max(1);
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -633,7 +646,7 @@ fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<String> {
     segments
 }
 
-fn fuzzy_subsequence_score(needle: &str, haystack: &str) -> i32 {
+pub(in crate::tui) fn fuzzy_subsequence_score(needle: &str, haystack: &str) -> i32 {
     if needle.is_empty() || haystack.is_empty() {
         return 0;
     }
@@ -661,7 +674,7 @@ fn fuzzy_subsequence_score(needle: &str, haystack: &str) -> i32 {
     score
 }
 
-fn pet_frame_token(
+pub(in crate::tui) fn pet_frame_token(
     settings: &crate::app::PetSettings,
     frame: usize,
     processing: bool,
@@ -709,7 +722,3 @@ fn pet_frame_token(
     };
     Some(frames[frame % frames.len()].to_string())
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "render_helpers_coverage_gen.rs"]
-mod coverage_gen_tui_rendering_modals_events_render_helpers;

@@ -61,6 +61,8 @@ use crate::runtime_tool_wiring::{connect_configured_mcp_servers, wire_stdio_clar
 use crate::terminal_backend::build_terminal_backend;
 use crate::tui::StreamHandle;
 
+mod command_approval;
+pub(crate) use command_approval::{ApprovalRequest, CommandApproval};
 mod session_rows;
 pub use session_rows::messages_from_rows;
 pub(crate) use session_rows::paired_tool_rows;

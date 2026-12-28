@@ -44,7 +44,7 @@ The CLI auto-detects multi-line pastes. Just paste a code block or error traceba
 
 ### Interrupt and Redirect
 
-Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. Wait 1 second after a stop, then press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
+Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. To redirect a reply without stopping it, type `/steer <text>`. Any other message you send [waits its turn](/user-guide/cli#messages-typed-during-a-reply). Wait 1 second after a stop, then press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
 
 ### Resume Sessions
 
@@ -206,7 +206,7 @@ This keeps PowerShell and child processes on UTF-8 and helps avoid Windows-only 
 
 ### Review Before You Approve
 
-When the agent wants to run a dangerous command (`rm -rf`, `DROP TABLE`, etc.) from a Telegram chat, it waits for your answer. Reply `/approve` to run it once or `/deny` to refuse it. Read the command carefully before you approve it. In the CLI, a command that needs approval is refused.
+When the agent wants to run a dangerous command (`rm -rf`, `DROP TABLE`, etc.) from a Telegram chat, it waits for your answer. Reply `/approve` to run it once or `/deny` to refuse it. Read the command carefully before you approve it. In the CLI, a [prompt](/user-guide/cli#allowing-a-risky-command) shows the whole command, and **Refuse** is marked first.
 
 ### Command Approval Is Your Safety Net
 

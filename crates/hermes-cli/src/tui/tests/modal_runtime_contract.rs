@@ -105,12 +105,15 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
     let mut state = TuiState::default();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(open_model_provider_modal(&mut state, &app));
+    while !runtime.block_on(show_provider_lists(&mut state)) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let modal = state.modal.as_ref().unwrap();
     assert!(matches!(modal.kind, PickerKind::ModelProvider));
     assert_eq!(modal.title, "Select Provider");
     let openai = modal.selected_item().unwrap();
     assert_eq!(openai.value, "openai");
-    assert!(openai.detail.contains("models"), "{}", openai.detail);
+    assert!(openai.detail.contains(" models • "), "{}", openai.detail);
     assert!(openai.detail.contains("auth:env:OPENAI_API_KEY"));
     let other = modal
         .items
@@ -213,12 +216,10 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         value: id.to_owned(),
     };
     runtime.block_on(async {
-        open_provider_model_modal(&mut state, &app, "fixture-unknown").await;
-        assert_eq!(
-            state.status_message,
-            "No models available for provider `fixture-unknown`"
-        );
-        assert!(!state.modal_active());
+        open_provider_model_modal(&mut state, "fixture-unknown");
+        let modal = loaded_model_picker(&mut state, &mut app).await;
+        assert_eq!(modal.title, "No models available for fixture-unknown");
+        assert!(modal.items.is_empty());
 
         state.open_modal(PickerModal::new(
             PickerKind::ModelProvider,
@@ -227,7 +228,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         ));
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert_eq!(state.status_message, "Provider selected: moa");
-        let modal = state.modal.as_ref().unwrap();
+        let modal = loaded_model_picker(&mut state, &mut app).await;
         assert!(
             matches!(&modal.kind, PickerKind::ModelForProvider { provider } if provider == "moa")
         );
@@ -260,7 +261,8 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         // A context warning belongs in the UI, never in the next model prompt.
         app.messages = vec![Message::user("abcd".repeat(140_000))];
         let history = app.messages.clone();
-        open_provider_model_modal(&mut state, &app, "moa").await;
+        open_provider_model_modal(&mut state, "moa");
+        loaded_model_picker(&mut state, &mut app).await;
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert!(state.status_message.contains("Context warning"));
         let notice = format!("Model switched to: moa:default\n{}", state.status_message);

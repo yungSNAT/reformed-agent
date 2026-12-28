@@ -91,12 +91,14 @@ fn split_jobs_run_report_and_gate_both_halves() {
         steps(job)
             .into_iter()
             .filter(|step| text(&step["uses"]).starts_with(&uses))
-            .map(|step| step["with"].clone())
             .collect()
     };
     let names = |job: &str, action: &str| -> Vec<String> {
         let found = artifacts(job, action);
-        found.iter().map(|with| text(&with["name"])).collect()
+        found
+            .iter()
+            .map(|step| text(&step["with"]["name"]))
+            .collect()
     };
 
     for (job, axis, halves, report) in [
@@ -111,8 +113,17 @@ fn split_jobs_run_report_and_gate_both_halves() {
         assert_eq!(list(&jobs[job]["strategy"]["matrix"][axis]), halves);
         let kept = artifacts(job, "upload");
         assert_eq!(kept.len(), 1, "{job}");
-        assert_eq!(kept[0]["name"], format!("{report}${{{{ matrix.{axis} }}}}"));
-        assert_eq!(kept[0]["if-no-files-found"], "error", "{job}");
+        let upload = &kept[0]["with"];
+        let suffix = if job == "windows-half" {
+            "${{ needs.changes.outputs.early }}"
+        } else {
+            ""
+        };
+        assert_eq!(
+            upload["name"],
+            format!("{report}${{{{ matrix.{axis} }}}}{suffix}")
+        );
+        assert_eq!(upload["if-no-files-found"], "error", "{job}");
     }
 
     // The Linux halves are nextest slices, and their joined report keeps its old name.
@@ -159,14 +170,31 @@ fn split_jobs_run_report_and_gate_both_halves() {
     for job in ["coverage", "windows-test"] {
         assert!(condition.contains(&format!("needs.{job}.result == 'success'")));
     }
+    // Only a successful upload can replace the two fresh Windows reports.
+    assert_eq!(names("changes", "upload"), ["platform-coverage"]);
     assert_eq!(
-        names("codecov", "download"),
-        [
-            "coverage-rust",
-            "coverage-rust-windows-cli",
-            "coverage-rust-windows-libraries"
-        ]
+        jobs["changes"]["outputs"]["platform_run"],
+        "${{ steps.reports.outcome == 'success' && steps.platform.outputs.run || '' }}"
     );
+    let reused = "needs.changes.outputs.platform_run != ''";
+    let fresh = "needs.changes.outputs.platform_run == ''";
+    let expected = [
+        ("coverage-rust", "", ""),
+        ("platform-coverage", reused, ""),
+        ("coverage-rust-windows-cli", fresh, "windows-cli"),
+        (
+            "coverage-rust-windows-libraries",
+            fresh,
+            "windows-libraries",
+        ),
+    ];
+    let downloads = artifacts("codecov", "download");
+    assert_eq!(downloads.len(), expected.len());
+    for (step, (name, condition, path)) in downloads.iter().zip(expected) {
+        assert_eq!(step["with"]["name"], name);
+        assert_eq!(text(&step["if"]), condition, "{name}");
+        assert_eq!(text(&step["with"]["path"]), path, "{name}");
+    }
     let upload = steps("codecov").pop().unwrap();
     assert_eq!(upload["with"]["flags"], "core");
     assert_eq!(

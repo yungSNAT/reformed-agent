@@ -243,18 +243,14 @@ fn background_queue_cancellation_and_recovery_use_persisted_status() {
 
     #[cfg(windows)]
     {
-        assert!(!process_running(0));
-        assert_eq!(
-            terminate_pid(0).unwrap_err().kind(),
-            std::io::ErrorKind::Unsupported
-        );
+        assert_eq!(process_start(0), None);
     }
 
     #[cfg(target_os = "linux")]
     {
         // Linux's maximum possible PID is below i32::MAX.
         let absent_pid = i32::MAX as u32;
-        assert!(!process_running(absent_pid));
+        assert_eq!(process_start(absent_pid), None);
         assert_eq!(
             terminate_pid(absent_pid).unwrap_err().raw_os_error(),
             Some(libc::ESRCH)
@@ -266,7 +262,7 @@ fn background_queue_cancellation_and_recovery_use_persisted_status() {
         write_json_map(&job.status_path, &stale).unwrap();
         assert!(terminate_background_job(&job.id)
             .unwrap()
-            .ends_with(&format!("Pid {absent_pid} was not running.")));
+            .ends_with(&format!("Pid {absent_pid} was not running this job.")));
         assert_eq!(
             read_json_map(&job.status_path)["pid"],
             serde_json::Value::Null
@@ -349,7 +345,8 @@ async fn background_child_receives_stdin_and_only_the_fixture_is_terminated() {
     // Keep the fixture's input open so it waits until signaled.
     let _stdin = waiting_child.stdin.take().unwrap();
     let pid = waiting_child.id().unwrap();
-    assert!(process_running(pid));
+    let started = process_start(pid).unwrap();
+    assert!(job_process_running(pid, Some(started)));
 
     // On this current-thread runtime, the scheduled task cannot claim this
     // record before we mark it canceled: there is no await in between.
@@ -357,9 +354,16 @@ async fn background_child_receives_stdin_and_only_the_fixture_is_terminated() {
     let mut running = read_json_map(&job.status_path);
     running.insert("status".to_owned(), serde_json::json!("running"));
     running.insert("pid".to_owned(), serde_json::json!(pid));
-    write_json_map(&job.status_path, &running).unwrap();
-    let message = terminate_background_job(&job.id).unwrap();
-    assert!(message.ends_with(&format!("Sent SIGTERM to pid {pid}.")));
+    // A job that started at another time had this ID before the fixture did.
+    for (start, note) in [
+        (started + 1, format!("Pid {pid} was not running this job.")),
+        (started, format!("Told process {pid} to stop.")),
+    ] {
+        running.insert("pid_started".to_owned(), serde_json::json!(start));
+        write_json_map(&job.status_path, &running).unwrap();
+        let message = terminate_background_job(&job.id).unwrap();
+        assert!(message.ends_with(&note), "{message}");
+    }
 
     let status = tokio::time::timeout(Duration::from_secs(5), waiting_child.wait())
         .await

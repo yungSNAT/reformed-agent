@@ -9,10 +9,20 @@ fn handle_session_compat_command(
     let arg_joined = args.join(" ");
     let msg = match cmd {
         "/title" => {
-            if arg_joined.trim().is_empty() {
-                "Usage: /title <name>".to_string()
+            let store = SessionPersistence::new(&app.state_root);
+            let title = arg_joined.trim();
+            if title.is_empty() {
+                match store.get_session_title(&app.session_id)? {
+                    Some(title) => format!("Session title: {title}"),
+                    None => "No session title. Use `/title <name>` to set one.".to_string(),
+                }
+            } else if title.chars().count() > 100 {
+                // Session lists cut longer titles.
+                "That title is too long. Use 100 characters at most.".to_string()
+            } else if store.update_session_title(&app.session_id, title)? {
+                format!("Session title saved: {title}")
             } else {
-                format!("Session title marker set to: {}", arg_joined.trim())
+                "This session is not saved yet. Send a message, then set the title.".to_string()
             }
         }
         "/branch" => "Use `/branch` (native) for list/diff/merge/save controls.".to_string(),
@@ -23,8 +33,21 @@ fn handle_session_compat_command(
 }
 
 fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError> {
+    let reply = clear_background_jobs(job_process_running, terminate_pid);
+    emit_command_output(app, reply);
+    Ok(CommandResult::Handled)
+}
+
+/// Removes the saved records of background jobs, stopping those that run, and
+/// returns what to say. A job that could not be stopped keeps its record.
+fn clear_background_jobs(
+    is_running: impl Fn(u32, Option<u64>) -> bool,
+    terminate: impl Fn(u32) -> std::io::Result<()>,
+) -> String {
     let jobs_dir = hermes_config::hermes_home().join("background_jobs");
     let mut removed = 0usize;
+    let mut kept = 0usize;
+    let _records = lock_background_job_records();
     if let Ok(read_dir) = std::fs::read_dir(&jobs_dir) {
         for entry in read_dir.flatten() {
             let path = entry.path();
@@ -50,9 +73,12 @@ fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError
                         .get("pid")
                         .and_then(|v| v.as_u64())
                         .and_then(|raw| u32::try_from(raw).ok());
+                    let started = map.get("pid_started").and_then(|v| v.as_u64());
                     if let Some(pid) = pid {
-                        if process_running(pid) {
-                            let _ = terminate_pid(pid);
+                        let runs = || is_running(pid, started);
+                        if runs() && terminate(pid).is_err() && runs() {
+                            kept += 1;
+                            continue;
                         }
                     }
                 }
@@ -62,11 +88,14 @@ fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError
             }
         }
     }
-    emit_command_output(
-        app,
-        format!("Cleared {} queued/background status file(s).", removed),
-    );
-    Ok(CommandResult::Handled)
+    let mut reply = format!("Cleared {} queued/background status file(s).", removed);
+    if kept > 0 {
+        let _ = write!(
+            reply,
+            "\nKept {kept} running job(s) that could not be stopped. Use `/background list` to find them and `/background stop <job-id>` to try again."
+        );
+    }
+    reply
 }
 
 fn handle_insights_command(app: &mut App) -> Result<CommandResult, AgentError> {
