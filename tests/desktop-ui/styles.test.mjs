@@ -20,6 +20,15 @@ test("scrollbars and lists follow the theme, and a wide window keeps Send in vie
   assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
 });
 
+test("a contrast theme still shows which page and chat are open", () => {
+  // jsdom has no contrast themes, so read the rule itself.
+  const [, forced] = css.match(/@media \(forced-colors: active\) \{\s*([^}]*\})/);
+  for (const open of ['.nav-btn[aria-current="page"]', '.session-item[aria-current="true"]']) {
+    assert.ok(forced.includes(`${open},`));
+  }
+  assert.match(forced, /forced-color-adjust: none;\s*background-color: Highlight;\s*color: HighlightText;/);
+});
+
 test("a waiting command stays in view, one at a time, and hides nothing past its edge", async (t) => {
   const { document, window } = await openDesktop(t);
   const sheet = document.createElement("style");

@@ -1046,6 +1046,20 @@ select:disabled {
   margin: 0;
 }
 
+/* Contrast themes replace every other background, which would hide the open page and chat. They
+   also paint a plate behind text, which would hide these labels, so take the colours directly. */
+@media (forced-colors: active) {
+  .nav-btn[aria-current="page"],
+  .session-item[aria-current="true"],
+  .session-item[aria-current="true"] .session-item-meta {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    outline-color: CanvasText;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   button {
     transition: none;
