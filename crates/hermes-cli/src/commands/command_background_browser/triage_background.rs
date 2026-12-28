@@ -1142,9 +1142,11 @@ fn process_start(pid: u32) -> Option<u64> {
 #[cfg(target_os = "macos")]
 fn process_start(pid: u32) -> Option<u64> {
     // SAFETY: an all-zero proc_bsdinfo is a valid value.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: the call writes at most `size` bytes into `info`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let written = unsafe {
         libc::proc_pidinfo(
             pid as libc::pid_t,
