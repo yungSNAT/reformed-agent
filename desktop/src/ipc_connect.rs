@@ -44,17 +44,13 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     let state = app.state::<AppState>();
     let (normalized_url, mut client, events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
-    let hydrated = match hydrate_candidate(&app, &client).await {
+    let hydrated = match hydrate_candidate(&app, &mut client).await {
         Ok(data) => data,
         Err(err) => {
             client.close();
             return Err(err);
         }
     };
-    client.restore_session_id = hydrated
-        .active_session
-        .as_ref()
-        .map(|chat| chat.session_id.as_str().into());
     let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
         &state,
@@ -103,19 +99,17 @@ async fn dial_candidate(
 /// `prompt.submit`. Its recovered transcript takes priority over the saved selection.
 async fn hydrate_candidate<R: Runtime>(
     app: &AppHandle<R>,
-    client: &RpcClient,
+    client: &mut RpcClient,
 ) -> Result<HydratedGateway, String> {
     let setup = query_setup_status(client).await;
     let page = fetch_sessions_page(client, None, None).await?;
     let state = app.state::<AppState>();
     let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
-        Some(history) => Some(history),
-        None => {
-            let last = TurnLedger::last_session(state.home_dir().as_deref()).filter(|id| {
-                client.has_session_authority() || page.sessions.iter().any(|s| s.id == *id)
-            });
-            load_latest_session(client, &page.sessions, last.as_deref()).await?
+        Some(history) => {
+            client.recovered_session_id = Some(history.session_id.as_str().into());
+            Some(history)
         }
+        None => load_latest_session(&state, client, &page.sessions).await?,
     };
     Ok(HydratedGateway {
         setup,
@@ -199,16 +193,20 @@ pub(super) async fn fetch_sessions_page(
     sessions::parse_session_list(reply)
 }
 
-async fn load_latest_session(
+pub(super) async fn load_latest_session(
+    state: &AppState,
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
-    last: Option<&str>,
 ) -> Result<Option<SessionHistory>, String> {
-    let Some(newest) = listed.first() else {
-        return Ok(None);
-    };
-    let preferred = last.filter(|id| *id != newest.id);
-    for id in preferred.into_iter().chain([newest.id.as_str()]) {
+    let recovered = client.recovered_session_id.as_deref();
+    let saved = TurnLedger::last_session(state.home_dir().as_deref())
+        .filter(|id| client.has_session_authority() || listed.iter().any(|s| s.id == *id));
+    let last = saved.as_deref().filter(|id| Some(*id) != recovered);
+    let newest = listed
+        .first()
+        .map(|s| s.id.as_str())
+        .filter(|id| Some(*id) != recovered && Some(*id) != last);
+    for id in [recovered, last, newest].into_iter().flatten() {
         match client
             .request::<Value>("session.resume", json!({ "session_id": id }))
             .await

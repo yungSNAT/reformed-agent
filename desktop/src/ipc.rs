@@ -202,11 +202,17 @@ pub async fn list_sessions<R: Runtime>(
     offset: Option<u32>,
 ) -> Result<SessionListPage, String> {
     let client = app.state::<AppState>().active_client().await?;
-    let mut page = connect::fetch_sessions_page(&client, limit, offset).await?;
-    if offset.unwrap_or(0) == 0 {
-        page.restore_session_id = client.restore_session_id.as_deref().map(str::to_owned);
-    }
-    Ok(page)
+    connect::fetch_sessions_page(&client, limit, offset).await
+}
+
+/// Restores a missed connection event without changing the selection or settling a turn twice.
+pub async fn restore_session<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Option<SessionHistory>, String> {
+    let state = app.state::<AppState>();
+    let client = state.active_client().await?;
+    let page = connect::fetch_sessions_page(&client, None, None).await?;
+    connect::load_latest_session(&state, &client, &page.sessions).await
 }
 
 /// Resumes a saved or live session and returns its full Rust-sanitised transcript.
@@ -462,6 +468,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                         list_sessions(app, args.limit, args.offset)
                     });
                 }
+                "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {
                         load_session_history(app, args.session_id)

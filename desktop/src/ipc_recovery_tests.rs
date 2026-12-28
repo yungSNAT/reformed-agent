@@ -209,11 +209,8 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
         let result: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
         assert_eq!(result.sessions[0].id, SEEDED_SESSION);
         let chat = result.active_session.expect("reopened chat");
-        let first: serde_json::Value = invoke_ok(&app, "list_sessions", json!({"limit": 1}));
-        assert_eq!(first["sessions"][0]["id"], SEEDED_SESSION);
-        assert_eq!(first["restore_session_id"], chat.session_id);
-        let later: serde_json::Value = invoke_ok(&app, "list_sessions", json!({"offset": 1}));
-        assert!(later.get("restore_session_id").is_none());
+        let restored: Option<SessionHistory> = invoke_ok(&app, "restore_session", json!({}));
+        assert_eq!(restored.as_ref(), Some(&chat));
         chat
     };
     let restored = reopen(&server);
@@ -230,6 +227,29 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
     select(&sent.session_id);
     let fresh = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
     assert_eq!(reopen(&fresh).session_id, SEEDED_SESSION);
+    assert_eq!(
+        reopen(&server).session_id,
+        sent.session_id,
+        "fallback must not replace the selection"
+    );
+}
+
+#[test]
+fn restore_session_returns_null_for_an_empty_profile_and_reports_disconnection() {
+    let home = TempDir::new().expect("profile directory");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+    let app = attached_app(home.path(), &server);
+    let error = invoke_raw(&app, "restore_session", json!({})).expect_err("closed connection");
+    let load = invoke_raw(
+        &app,
+        "load_session_history",
+        json!({"sessionId": SEEDED_SESSION}),
+    )
+    .expect_err("closed connection");
+    assert_eq!(error, load);
+    invoke_raw(&app, "connect_gateway", json!({})).expect("connect to empty gateway");
+    let restored: Option<SessionHistory> = invoke_ok(&app, "restore_session", json!({}));
+    assert!(restored.is_none());
 }
 
 #[test]
