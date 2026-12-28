@@ -114,8 +114,8 @@ async fn compat_commands_and_session_insights_report_to_stdout() {
             assert_eq!(
                 &output[1..5],
                 &[
-                    "Usage: /title <name>",
-                    "Session title marker set to: coverage session",
+                    "No session title. Use `/title <name>` to set one.",
+                    "This session is not saved yet. Send a message, then set the title.",
                     "Use `/branch` (native) for list/diff/merge/save controls.",
                     "Compatibility command acknowledged.",
                 ]

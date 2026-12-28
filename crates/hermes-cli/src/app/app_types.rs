@@ -275,6 +275,8 @@ pub struct App {
     pub interrupt_controller: InterruptController,
     /// Whether the most recent `run_agent` invocation ended on an interrupt.
     pub(crate) last_run_interrupted: bool,
+    /// Whether it ended by itself with a complete reply.
+    pub(crate) last_run_finished: bool,
     /// Preserves a stop already requested for the next managed `run_agent` call.
     pub(crate) preserve_interrupt_on_next_run: bool,
 
@@ -282,6 +284,8 @@ pub struct App {
     pub stream_handle: Option<StreamHandle>,
     /// Shared streaming sink used by agent callbacks for progress events.
     stream_handle_shared: Arc<StdMutex<Option<StreamHandle>>>,
+    /// Where `terminal` calls ask the user about a risky command.
+    pub(crate) command_approval: CommandApproval,
     /// Whether TUI mouse events are enabled.
     pub mouse_enabled: bool,
     /// Pending skin/theme slug to apply in the TUI loop.
@@ -371,9 +375,11 @@ impl Clone for App {
             history_index: self.history_index,
             interrupt_controller: self.interrupt_controller.clone(),
             last_run_interrupted: self.last_run_interrupted,
+            last_run_finished: self.last_run_finished,
             preserve_interrupt_on_next_run: self.preserve_interrupt_on_next_run,
             stream_handle: self.stream_handle.clone(),
             stream_handle_shared: self.stream_handle_shared.clone(),
+            command_approval: self.command_approval.clone(),
             mouse_enabled: self.mouse_enabled,
             pending_theme: self.pending_theme.clone(),
             pending_image_hint: self.pending_image_hint.clone(),

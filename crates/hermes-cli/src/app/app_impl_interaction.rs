@@ -513,6 +513,7 @@ impl App {
                 &self.tool_registry,
                 tool_schemas,
                 &self.interrupt_controller,
+                &self.command_approval,
             ));
 
             let agent_inner = hermes_agent::attach_discovered_memory(AgentLoop::with_interrupt(
@@ -751,6 +752,7 @@ impl App {
     /// An interrupt sent before the run is dropped; one sent at any point during it stops it.
     async fn run_agent(&mut self) -> Result<(), AgentError> {
         self.last_run_interrupted = false;
+        self.last_run_finished = false;
         if !std::mem::take(&mut self.preserve_interrupt_on_next_run) {
             self.interrupt_controller.clear_interrupt();
         }
@@ -898,6 +900,8 @@ impl App {
                         {
                             self.emit_ui_or_stdout(format!("[{note}]"));
                         }
+                    } else {
+                        self.last_run_finished = true;
                     }
                     break;
                 }

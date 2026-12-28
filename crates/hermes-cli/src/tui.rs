@@ -53,7 +53,9 @@ use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
 // and test surfaces for maintainable follow-up refactors.
 include!("tui/core.rs");
 include!("tui/state.rs");
+mod approval_prompt;
 mod backtrack;
+mod queued_messages;
 mod tab_status;
 use backtrack::BacktrackEdit;
 include!("tui/rendering.rs");

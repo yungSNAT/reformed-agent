@@ -230,6 +230,32 @@ fn assistant_markdown_closes_unlabelled_fence_before_following_text() {
 }
 
 #[test]
+fn a_frame_shows_a_waiting_approval_so_that_it_can_be_answered() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering_tests::a_frame_shows_a_waiting_approval_so_that_it_can_be_answered",
+    ) {
+        return;
+    }
+    let app = build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState::default();
+    let (request, mut answered) = crate::app::ApprovalRequest::new(
+        serde_json::json!({"command": "chmod 777 fixture"}),
+        "/srv".to_string(),
+    );
+    state.approvals.push(request);
+    let mut tab = tab_status::TabStatus::new(std::io::stdout(), |_| None);
+    draw_frame_now(&mut Tui::for_test(), &mut tab, &app, &mut state).unwrap();
+    // No key counts until the prompt has been drawn.
+    let mut now = Instant::now();
+    for code in [KeyCode::Tab, KeyCode::Enter] {
+        now += Duration::from_secs(1);
+        let key = KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        approval_prompt::intercept(TerminalEvent::Key(key), &mut state, now);
+    }
+    assert_eq!(answered.try_recv(), Ok(true));
+}
+
+#[test]
 fn rendering_accepts_a_zero_width_or_height() {
     if !crate::isolated_test_profile::enter(
         "tui::rendering_tests::rendering_accepts_a_zero_width_or_height",
@@ -400,8 +426,8 @@ fn composer_draft_restores_unsent_text_and_can_be_cleared() {
         "Restored unsent composer draft for this session."
     );
 
-    clear_tui_composer_draft(&app);
     state.input.clear();
+    persist_tui_composer_draft(&app, &state);
     assert!(!restore_tui_composer_draft(&app, &mut state));
     assert!(state.input.is_empty());
 }
@@ -426,6 +452,6 @@ fn composer_draft_keeps_input_and_store_when_saved_data_is_invalid() {
     assert_eq!(state.input, "unsent text");
     persist_tui_composer_draft(&app, &state);
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
-    clear_tui_composer_draft(&app);
+    persist_tui_composer_draft(&app, &TuiState::default());
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
 }

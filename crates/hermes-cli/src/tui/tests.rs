@@ -1047,6 +1047,9 @@ mod tests {
 
     include!("tests/interrupt_contract.rs");
 
+    include!("tests/queued_messages_contract.rs");
+    include!("tests/queued_messages_settle_contract.rs");
+
     #[test]
     fn test_animated_processing_bar_width_and_motion() {
         let bar_a = animated_processing_bar(0, 12);
