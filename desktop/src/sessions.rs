@@ -141,6 +141,18 @@ pub enum ToolCallState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEvent {
+    ApprovalRequest {
+        session_id: String,
+        request_id: String,
+        command: String,
+        folder: String,
+        reasons: Vec<String>,
+        settings: Option<String>,
+    },
+    ApprovalClosed {
+        session_id: String,
+        request_id: String,
+    },
     MessageStart {
         session_id: String,
         message_id: String,
@@ -172,18 +184,6 @@ pub enum StreamEvent {
         context: String,
         state: ToolCallState,
         result: String,
-    },
-    ApprovalRequest {
-        session_id: String,
-        request_id: String,
-        command: String,
-        folder: String,
-        reasons: Vec<String>,
-        settings: Option<String>,
-    },
-    ApprovalClosed {
-        session_id: String,
-        request_id: String,
     },
     GatewayDisconnected,
 }
