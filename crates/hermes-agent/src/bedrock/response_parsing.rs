@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::collections::{BTreeMap, HashMap};
+
+use hermes_core::{
+    AgentError, FunctionCall, FunctionCallDelta, LlmResponse, Message, MessageRole, StreamChunk,
+    StreamDelta, ToolCall, ToolCallDelta, UsageStats,
+};
+use serde_json::{json, Value};
+
+use super::{map_bedrock_error, truncate_json, AwsEventStreamMessage, StreamToolAccumulator};
+
 pub fn validate_bedrock_response(value: &Value) -> bool {
     value.get("output").and_then(|v| v.get("message")).is_some() && value.get("error").is_none()
 }
@@ -235,7 +245,7 @@ pub fn parse_bedrock_stream_events(json: &Value, model: &str) -> Result<LlmRespo
     })
 }
 
-fn take_aws_event_stream_message(
+pub(super) fn take_aws_event_stream_message(
     buffer: &mut Vec<u8>,
 ) -> Result<Option<AwsEventStreamMessage>, AgentError> {
     if buffer.len() < 12 {
@@ -283,7 +293,7 @@ fn take_aws_event_stream_message(
     }))
 }
 
-fn decode_bedrock_event_stream_message(
+pub(super) fn decode_bedrock_event_stream_message(
     message: &AwsEventStreamMessage,
 ) -> Result<Option<Value>, AgentError> {
     if message.payload.is_empty() {
@@ -315,7 +325,9 @@ fn decode_bedrock_event_stream_message(
     Ok(Some(payload))
 }
 
-fn bedrock_stream_event_to_chunks(event: &Value) -> Result<Vec<StreamChunk>, AgentError> {
+pub(super) fn bedrock_stream_event_to_chunks(
+    event: &Value,
+) -> Result<Vec<StreamChunk>, AgentError> {
     let mut chunks = Vec::new();
     if let Some(start_event) = event.get("contentBlockStart") {
         if let Some(tool_use) = start_event
@@ -602,7 +614,7 @@ fn read_be_u32(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-fn crc32_ieee(bytes: &[u8]) -> u32 {
+pub(super) fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for byte in bytes {
         crc ^= u32::from(*byte);
