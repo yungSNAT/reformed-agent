@@ -106,7 +106,7 @@ async fn hydrate_candidate<R: Runtime>(
     let state = app.state::<AppState>();
     let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
         Some(history) => {
-            client.recovered_session_id = Some(history.session_id.as_str().into());
+            client.set_recovery(&history.session_id);
             Some(history)
         }
         None => load_latest_session(&state, client, &page.sessions).await?,
@@ -198,7 +198,7 @@ pub(super) async fn load_latest_session(
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
 ) -> Result<Option<SessionHistory>, String> {
-    let recovered = client.recovered_session_id.as_deref();
+    let recovered = client.initial_recovery();
     let saved = TurnLedger::last_session(state.home_dir().as_deref())
         .filter(|id| client.has_session_authority() || listed.iter().any(|s| s.id == *id));
     let last = saved.as_deref().filter(|id| Some(*id) != recovered);

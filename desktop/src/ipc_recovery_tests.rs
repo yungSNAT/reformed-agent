@@ -292,8 +292,7 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
     );
 }
 
-#[test]
-fn a_recovered_turn_beats_the_saved_chat_without_replacing_it() {
+fn with_recovered_chat(check: impl FnOnce(&tauri::WebviewWindow<tauri::test::MockRuntime>, &str)) {
     let home = TempDir::new().expect("profile directory");
     let faults = MockFaults {
         submitted: Some("started"),
@@ -328,6 +327,61 @@ fn a_recovered_turn_beats_the_saved_chat_without_replacing_it() {
         TurnLedger::last_session(Some(home.path())).as_deref(),
         Some(SEEDED_SESSION)
     );
+    check(&window, &sent.session_id);
+}
+
+fn restored_id(window: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> String {
+    let chat: SessionHistory = invoke_ok(window, "restore_session", json!({}));
+    chat.session_id
+}
+
+#[test]
+fn a_recovered_turn_beats_the_saved_chat_until_another_chat_opens() {
+    with_recovered_chat(|window, recovered| {
+        invoke_raw(
+            window,
+            "load_session_history",
+            json!({"sessionId": "missing"}),
+        )
+        .expect_err("unavailable chat");
+        assert_eq!(restored_id(window), recovered);
+        let opened: SessionHistory = invoke_ok(
+            window,
+            "load_session_history",
+            json!({"sessionId": SEEDED_SESSION}),
+        );
+        assert_eq!(opened.session_id, SEEDED_SESSION);
+        assert_eq!(restored_id(window), SEEDED_SESSION);
+    });
+}
+
+#[test]
+fn a_confirmed_send_supersedes_the_recovered_chat_on_the_same_connection() {
+    with_recovered_chat(|window, recovered| {
+        window.state::<TurnLedger>().complete(&GatewayNotification {
+            kind: "message.complete".to_owned(),
+            session_id: Some(recovered.to_owned()),
+            seq: None,
+            replay_epoch: None,
+            admission_id: Some("adm-1".to_owned()),
+            payload: json!({"text": "reply"}),
+        });
+        invoke_raw(
+            window,
+            "send_message",
+            json!({"sessionId": SEEDED_SESSION, "text": "__fail_submit__"}),
+        )
+        .expect_err("busy session");
+        assert_eq!(restored_id(window), recovered);
+        let sent: SendMessageAck = invoke_ok(
+            window,
+            "send_message",
+            json!({"sessionId": null, "text": "fresh chat"}),
+        );
+        assert_eq!(sent.status, "started");
+        assert_ne!(sent.session_id, recovered);
+        assert_eq!(restored_id(window), sent.session_id);
+    });
 }
 
 #[test]
