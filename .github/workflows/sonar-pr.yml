@@ -14,7 +14,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Older drafts may lack the scripts that split the tests and join the reports.
+  plan:
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      split: ${{ steps.plan.outputs.split }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whether both coverage halves can run
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          [[ -f scripts/ci-linux-coverage.sh && -f scripts/ci-merge-coverage.sh ]] || exit 0
+          git diff --quiet "$BASE_SHA" HEAD -- scripts/ci-linux-coverage.sh scripts/ci-merge-coverage.sh || exit 0
+          git diff --quiet "$BASE_SHA...HEAD" -- '.github/sonar/*.rs' desktop/ui/app.js || exit 0
+          if git diff --quiet "$BASE_SHA...HEAD" -- 'crates/*.rs'; then
+            exit 0
+          else
+            [[ $? == 1 ]]
+          fi
+          echo 'split=true' >> "$GITHUB_OUTPUT"
+
   measure:
+    needs: plan
+    if: ${{ !cancelled() && !failure() }}
+    name: ${{ matrix.half == 0 && 'measure' || format('measure ({0}/2)', matrix.half) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        half: ${{ fromJSON(needs.plan.outputs.split == 'true' && '[1,2]' || '[0]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -111,6 +148,7 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SLICE: ${{ matrix.half != 0 && format('{0}/2', matrix.half) || '' }}
         run: |
           script=scripts/ci-linux-coverage.sh
           # The workflow runs from the merge, but the checkout can predate the script.
@@ -126,7 +164,7 @@ jobs:
             git show "$BASE_SHA:$script" > "$RUNNER_TEMP/ci-linux-coverage.sh"
             script="$RUNNER_TEMP/ci-linux-coverage.sh"
           fi
-          bash "$script"
+          bash "$script" ${SLICE:+"$SLICE"}
       - name: Include the reader's own coverage
         if: steps.changes.outputs.reader == 'true'
         run: |
@@ -136,10 +174,43 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.reader == 'true'
         with:
-          name: coverage-rust
+          name: ${{ matrix.half == 0 && 'coverage-rust' || format('coverage-rust-{0}', matrix.half) }}
           path: coverage-rust.lcov
           if-no-files-found: error
           retention-days: 1
       # This repository's own action at the running commit, so there is nothing to pin.
       - uses: $/tests/desktop-ui # nosemgrep: yaml.github-actions.security.third-party-action-not-pinned-to-commit-sha.third-party-action-not-pinned-to-commit-sha
         if: steps.changes.outputs.webview == 'true'
+
+  join:
+    needs: [plan, measure]
+    if: needs.plan.outputs.split == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-1
+          path: half-1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-2
+          path: half-2
+      - name: Join both halves before publishing the report
+        id: join
+        run: |
+          for report in half-{1,2}/coverage-rust.lcov; do
+            grep -q '^SF:' "$report"
+            grep -q '^DA:' "$report"
+          done
+          bash scripts/ci-merge-coverage.sh half-1/coverage-rust.lcov half-2/coverage-rust.lcov > coverage-rust.lcov
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust
+          path: coverage-rust.lcov
+          if-no-files-found: error
+          retention-days: 1

@@ -25,8 +25,12 @@ fn native_picker_driver() {
             return;
         }
         "standalone" => curses_select("Select a survey", &choices, 0),
-        "embedded" => {
+        "embedded" | "embedded-early" => {
             crossterm::terminal::enable_raw_mode().unwrap();
+            if mode == "embedded-early" {
+                println!("PICKER_WAITS");
+                assert!(crossterm::event::poll(Duration::from_secs(10)).unwrap());
+            }
             let result = curses_select_embedded("Select a report", &choices, 9);
             assert!(!hermes_cli::checklist::embedded_picker_active());
             crossterm::terminal::disable_raw_mode().unwrap();
@@ -155,6 +159,23 @@ async fn embedded_picker_cancel_preserves_initial_selection_and_screen() {
         .unwrap()
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn embedded_picker_ignores_an_enter_from_before_it_opened() {
+    let home = tempfile::tempdir().unwrap();
+    let command = picker_command(home.path(), "embedded-early");
+    let (mut child, mut terminal, _) = start_command_in_pty(command);
+    read_until(&mut terminal, b"PICKER_WAITS").await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, "❯ Choice 09".as_bytes()).await;
+    terminal.write_all(b"jq").unwrap();
+    read_until(&mut terminal, b"PICKER_RESULT index=9 confirmed=false").await;
+    assert!(timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
 }
 
 #[tokio::test]

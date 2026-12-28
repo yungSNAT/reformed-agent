@@ -59,13 +59,7 @@ def make_request(
 
 
 def make_response(req_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Build a success response. The caller supplies the *request* type;
-    we suffix it with ``_res`` so clients can assert they got the right
-    reply.
-
-    For simplicity we don't require the type here — clients usually just
-    key off ``id``. But we still emit a generic ``*_res`` envelope.
-    """
+    """Build a success response keyed by the request ID."""
     if not isinstance(payload, dict):
         raise ValueError("payload must be a dict")
     return {"type": "response", "id": req_id, "payload": payload}

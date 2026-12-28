@@ -178,7 +178,7 @@ checkpoints and subfolder instructions were each merged with tests and no produc
 | Idea | Reason |
 | --- | --- |
 | Make the agent's tool wrapper asynchronous | Decision 2 stops a running tool without it. |
-| Convert the remaining `include!` files to modules | On 22 December, 76 of 121 open pull requests touched `hermes-cli`, `hermes-agent` or `hermes-gateway`, which hold most of them, and users would see no change. Keep the [size limit](rust-module-size-policy.md) and convert a file when it is being changed anyway. |
+| Convert the remaining `include!` files to modules | On 22 December, 76 of 121 open pull requests touched `hermes-cli`, `hermes-agent` or `hermes-gateway`, which hold most of them, and users would see no change. Keep the [size limit](rust-module-size-policy.md) and convert a file when it is being changed anyway, as the terminal's were. |
 | Replace the hand-written HTTP listeners with one framework | They work, and strict parsing would be at risk. |
 | A second store for tool attempts or delivery | The message table and the gateway's pending reply records can hold both. |
 | Follow Hermes Agent's internal structure | [Parity](../roadmap.md#upstream-parity) compares contracts and results only. |

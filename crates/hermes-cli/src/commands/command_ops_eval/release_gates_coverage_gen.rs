@@ -4,18 +4,16 @@
 use super::*;
 
 #[test]
-fn gate_section_from_report_delegates_to_autopilot_section() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("report.json");
-    let report = serde_json::json!({"ok": true, "summary": {"total": 1}});
-    let got = gate_section_from_report("native eval trend gate", &report, &path);
-    let expected = autopilot_native_section_from_report("native eval trend gate", &report, &path);
-    assert_eq!(got, expected);
-
-    let failing = serde_json::json!({"ok": false});
-    let got_fail = gate_section_from_report("other", &failing, &path);
-    let expected_fail = autopilot_native_section_from_report("other", &failing, &path);
-    assert_eq!(got_fail, expected_fail);
+fn report_section_uses_the_explicit_status_without_a_timestamp() {
+    let path = std::path::Path::new("report.json");
+    for (ok, exit_code) in [(true, 0), (false, 1)] {
+        let report = serde_json::json!({"ok": ok, "summary": {"total": 1}});
+        let section = autopilot_native_section_from_report("native eval trend gate", &report, path);
+        assert_eq!(section["ok"], ok);
+        assert_eq!(section["exit_code"], exit_code);
+        assert_eq!(section["started_at"], "unknown");
+        assert_eq!(section["finished_at"], "unknown");
+    }
 }
 
 #[test]

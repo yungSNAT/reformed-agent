@@ -1739,14 +1739,7 @@ async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::Age
 
     print!("Access Token: ");
     stdout.flush().ok();
-    let access_token = stdin
-        .lock()
-        .lines()
-        .next()
-        .and_then(|l| l.ok())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let access_token = crate::secret_input::read_secret_line().unwrap_or_default();
 
     if access_token.is_empty() {
         println!("Aborted: access token is required.");

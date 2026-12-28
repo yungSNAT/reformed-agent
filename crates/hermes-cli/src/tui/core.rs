@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 // ---------------------------------------------------------------------------
 // Event
 // ---------------------------------------------------------------------------
@@ -80,7 +82,7 @@ pub enum ActivityLaneMode {
 }
 
 #[derive(Debug, Clone)]
-enum PickerKind {
+pub(super) enum PickerKind {
     ModelProvider,
     ModelForProvider { provider: String },
     Personality,
@@ -90,27 +92,27 @@ enum PickerKind {
 }
 
 #[derive(Debug, Clone)]
-struct PickerItem {
-    label: String,
-    detail: String,
-    value: String,
+pub(super) struct PickerItem {
+    pub(super) label: String,
+    pub(super) detail: String,
+    pub(super) value: String,
 }
 
 #[derive(Debug, Clone)]
-struct PickerModal {
-    kind: PickerKind,
-    title: String,
-    query: String,
-    items: Vec<PickerItem>,
-    filtered_indices: Vec<usize>,
-    selected_filtered: usize,
-    page_size: usize,
-    allow_multi: bool,
-    selected_values: HashSet<String>,
+pub(super) struct PickerModal {
+    pub(super) kind: PickerKind,
+    pub(super) title: String,
+    pub(super) query: String,
+    pub(super) items: Vec<PickerItem>,
+    pub(super) filtered_indices: Vec<usize>,
+    pub(super) selected_filtered: usize,
+    pub(super) page_size: usize,
+    pub(super) allow_multi: bool,
+    pub(super) selected_values: HashSet<String>,
 }
 
 impl PickerModal {
-    fn new(kind: PickerKind, title: impl Into<String>, items: Vec<PickerItem>) -> Self {
+    pub(super) fn new(kind: PickerKind, title: impl Into<String>, items: Vec<PickerItem>) -> Self {
         let mut this = Self {
             kind,
             title: title.into(),
@@ -126,7 +128,7 @@ impl PickerModal {
         this
     }
 
-    fn refresh_filter(&mut self) {
+    pub(super) fn refresh_filter(&mut self) {
         let needle = self.query.trim().to_ascii_lowercase();
         if needle.is_empty() {
             self.filtered_indices = (0..self.items.len()).collect();
@@ -174,12 +176,12 @@ impl PickerModal {
         }
     }
 
-    fn selected_item(&self) -> Option<&PickerItem> {
+    pub(super) fn selected_item(&self) -> Option<&PickerItem> {
         let idx = self.filtered_indices.get(self.selected_filtered).copied()?;
         self.items.get(idx)
     }
 
-    fn move_selection(&mut self, delta: isize) {
+    pub(super) fn move_selection(&mut self, delta: isize) {
         if self.filtered_indices.is_empty() {
             self.selected_filtered = 0;
             return;
@@ -193,12 +195,12 @@ impl PickerModal {
         self.selected_filtered = next as usize;
     }
 
-    fn page_move(&mut self, pages: isize) {
+    pub(super) fn page_move(&mut self, pages: isize) {
         let step = self.page_size.max(1) as isize;
         self.move_selection(pages * step);
     }
 
-    fn visible_window(&self) -> (usize, usize) {
+    pub(super) fn visible_window(&self) -> (usize, usize) {
         if self.filtered_indices.is_empty() {
             return (0, 0);
         }
@@ -211,7 +213,7 @@ impl PickerModal {
         (start, end)
     }
 
-    fn toggle_selected(&mut self) {
+    pub(super) fn toggle_selected(&mut self) {
         if !self.allow_multi {
             return;
         }
@@ -224,17 +226,17 @@ impl PickerModal {
 }
 
 #[derive(Debug, Clone)]
-struct TranscriptCache {
-    fingerprint: u64,
-    width: u16,
-    lines: Vec<Line<'static>>,
-    visual_rows: usize,
-    total_messages: usize,
-    rendered_messages: usize,
-    message_fingerprints: Vec<u64>,
-    show_timestamps: bool,
-    view_density: ViewDensity,
-    had_streaming: bool,
+pub(super) struct TranscriptCache {
+    pub(super) fingerprint: u64,
+    pub(super) width: u16,
+    pub(super) lines: Vec<Line<'static>>,
+    pub(super) visual_rows: usize,
+    pub(super) total_messages: usize,
+    pub(super) rendered_messages: usize,
+    pub(super) message_fingerprints: Vec<u64>,
+    pub(super) show_timestamps: bool,
+    pub(super) view_density: ViewDensity,
+    pub(super) had_streaming: bool,
 }
 
 impl Default for TranscriptCache {
@@ -255,7 +257,7 @@ impl Default for TranscriptCache {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ModalAction {
+pub(super) enum ModalAction {
     None,
     Close,
     Confirm,
@@ -278,15 +280,15 @@ pub struct Tui {
     /// Channel receiver for high-volume stream events (tokens/chunks).
     pub stream_events: mpsc::UnboundedReceiver<Event>,
     /// Channel sender for control/UI events.
-    event_sender: mpsc::UnboundedSender<Event>,
+    pub(super) event_sender: mpsc::UnboundedSender<Event>,
     /// Channel sender for stream events.
-    stream_sender: mpsc::UnboundedSender<Event>,
+    pub(super) stream_sender: mpsc::UnboundedSender<Event>,
     /// The active color theme.
-    theme: Theme,
+    pub(super) theme: Theme,
     /// Whether terminal cleanup has already run.
-    restored: bool,
+    pub(super) restored: bool,
     /// Whether mouse capture is currently enabled on the terminal backend.
-    mouse_capture_enabled: bool,
+    pub(super) mouse_capture_enabled: bool,
 }
 
 impl Tui {
@@ -384,13 +386,9 @@ impl Drop for Tui {
     }
 }
 
-async fn abort_and_join_task(task: &mut Option<JoinHandle<()>>) {
+pub(super) async fn abort_and_join_task(task: &mut Option<JoinHandle<()>>) {
     if let Some(handle) = task.take() {
         handle.abort();
         let _ = handle.await;
     }
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "core_coverage_gen.rs"]
-mod coverage_gen_tui_core;

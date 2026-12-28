@@ -11,9 +11,10 @@
 // stopped waiting. An answer goes down its own request's channel, so it cannot reach another.
 //
 // A prompt can appear whilst the user types, so a key counts as an answer only once the prompt
-// has been drawn and the keyboard has then rested. Any other key takes the choice back to Refuse,
-// and Enter must rest again after Allow once is selected, so typing cannot allow a command. Pasted
-// text, repeats of a held key and keys with a modifier never count.
+// is on the screen and the keyboard has then rested. Any other key takes the choice back to Refuse,
+// and Enter must rest again once the screen shows Allow once selected, so typing cannot allow a
+// command. Pasted text, repeats of a held key and keys with a modifier never count. What matters is
+// when a key was read, not when the interface got to it, which can be much later.
 //
 // The key that closed a prompt can be pressed twice or held. Enter and Esc then do nothing until
 // the keyboard has rested, so they neither send nor clear what is in the composer.
@@ -34,6 +35,22 @@ const REST: Duration = Duration::from_millis(500);
 /// the keyboard must then rest again.
 const KEY_GAP: Duration = Duration::from_millis(100);
 
+/// When a list that has just opened may take Enter.
+pub(crate) fn list_usable_from() -> Instant {
+    Instant::now() + REST
+}
+
+/// Whether an Enter was meant for the command that opened a list, which nobody has read yet.
+/// The pause then starts again, as the key may be held.
+pub(crate) fn enter_is_early(usable_from: &mut Option<Instant>) -> bool {
+    let early =
+        usable_from.is_some_and(|from| from.checked_duration_since(Instant::now()).is_some());
+    if early {
+        *usable_from = Some(list_usable_from());
+    }
+    early
+}
+
 const MAX_COLS: u16 = 100;
 const MIN_COLS: u16 = 48;
 const MIN_ROWS: u16 = 12;
@@ -49,7 +66,9 @@ const PASTE_IGNORED: &str = "Paste ignored whilst a command waits for your answe
 #[derive(Default)]
 pub(super) struct ApprovalPrompts {
     queue: VecDeque<Prompt>,
-    /// When a prompt was last open, or Enter or Esc last came too soon after that.
+    /// The screen shows a prompt.
+    on_screen: bool,
+    /// When a prompt left the screen, or Enter or Esc last came too soon after that.
     resting_from: Option<Instant>,
     /// Whether any key or paste starts the rest again, not only Enter and Esc.
     typing_restarts_rest: bool,
@@ -57,9 +76,10 @@ pub(super) struct ApprovalPrompts {
 
 struct Prompt {
     request: ApprovalRequest,
-    /// When the prompt was first drawn, or the last key after that. No key counts before.
+    /// When the prompt and its choice reached the screen, or the last key after that. No key
+    /// counts before.
     last_key: Option<Instant>,
-    /// The keyboard has rested since the prompt was drawn, or since keys came too fast.
+    /// The keyboard has rested since the prompt was shown, or since keys came too fast.
     rested: bool,
     /// `Allow once` is selected, not `Refuse`.
     allow: bool,
@@ -88,26 +108,31 @@ impl ApprovalPrompts {
         });
     }
 
-    /// Makes Enter and Esc wait until the keyboard has rested from `now`.
-    pub(super) fn rest_keys(&mut self, now: Instant) {
-        self.resting_from = Some(now);
-        self.typing_restarts_rest = false;
+    /// A frame has reached the screen, with the oldest prompt if one waits.
+    pub(super) fn shown(&mut self, now: Instant) {
+        let was_on_screen = std::mem::replace(&mut self.on_screen, !self.queue.is_empty());
+        if let Some(prompt) = self.queue.front_mut() {
+            prompt.last_key.get_or_insert(now);
+            self.typing_restarts_rest = false;
+        } else if was_on_screen {
+            self.resting_from = Some(now);
+        }
     }
 
-    /// After a command put text in the composer: as `rest_keys`, but typing starts the rest again,
-    /// so that an Enter meant for the command or for new text does not send what came back.
+    /// Makes Enter and Esc wait after a command put text in the composer. Typing starts the rest
+    /// again, so that an Enter meant for the command or for new text does not send what came back.
     pub(super) fn composer_filled(&mut self, now: Instant) {
         self.resting_from = Some(now);
         self.typing_restarts_rest = true;
     }
 
-    /// Whether the keyboard has rested. If not, the rest starts again.
-    fn keys_rested(&mut self, now: Instant) -> bool {
+    /// Whether the keyboard had rested at `read_at`. If not, the rest starts again.
+    fn keys_rested(&mut self, read_at: Instant) -> bool {
         let rested = self
             .resting_from
-            .is_none_or(|from| now.duration_since(from) >= REST);
+            .is_none_or(|from| read_at.saturating_duration_since(from) >= REST);
         if !rested {
-            self.resting_from = Some(now);
+            self.resting_from = self.resting_from.max(Some(read_at));
         }
         rested
     }
@@ -116,14 +141,14 @@ impl ApprovalPrompts {
         self.queue.retain(|prompt| !prompt.request.is_abandoned());
     }
 
-    fn on_key(&mut self, key: KeyEvent, now: Instant) {
+    fn on_key(&mut self, key: KeyEvent, read_at: Instant) {
         self.drop_abandoned();
         let Some(prompt) = self.queue.front_mut() else {
             return;
         };
         let plain = key.modifiers.is_empty()
             || (key.code == KeyCode::BackTab && key.modifiers == KeyModifiers::SHIFT);
-        let answers = prompt.keyboard_rested(now) && plain && key.kind == KeyEventKind::Press;
+        let answers = prompt.keyboard_rested(read_at) && plain && key.kind == KeyEventKind::Press;
         let view = &mut prompt.view;
         match key.code {
             KeyCode::Up => view.top = view.top.saturating_sub(1),
@@ -133,6 +158,10 @@ impl ApprovalPrompts {
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab if answers => {
                 prompt.allow = !prompt.allow && prompt.view.read_in_full();
                 prompt.rested = !prompt.allow;
+                if prompt.allow {
+                    // Enter counts only once the screen shows this choice.
+                    prompt.last_key = None;
+                }
             }
             KeyCode::Enter if answers => self.confirm(),
             KeyCode::Esc if answers => {
@@ -156,26 +185,30 @@ impl ApprovalPrompts {
 }
 
 impl Prompt {
-    /// Whether a key at `now` was pressed for this prompt, not typed ahead, pasted or held.
-    fn keyboard_rested(&mut self, now: Instant) -> bool {
+    /// Whether a key read at `read_at` was pressed for this prompt, not typed ahead, pasted or held.
+    fn keyboard_rested(&mut self, read_at: Instant) -> bool {
         let Some(last) = self.last_key else {
             return false;
         };
-        self.last_key = Some(now);
+        self.last_key = Some(last.max(read_at));
         let pause = if self.rested { KEY_GAP } else { REST };
-        self.rested = now.duration_since(last) >= pause;
+        self.rested = read_at.saturating_duration_since(last) >= pause;
         self.rested
     }
 
-    /// Notes that the rows that fit `page` are drawn. Text wrapped anew must be read anew.
-    fn drawn(&mut self, cols: usize, rows: usize, page: usize, now: Instant) {
+    /// Notes that the rows that fit `page` are drawn. Text wrapped anew must be read anew. No key
+    /// from before this frame may use a choice that it changes or makes possible.
+    fn drawn(&mut self, cols: usize, rows: usize, page: usize) {
         if self.view.cols != cols {
             self.allow = false;
+            self.rested = false;
+            self.last_key = None;
             self.view = View {
                 cols,
                 ..View::default()
             };
         }
+        let was_read = self.view.read_in_full();
         let view = &mut self.view;
         view.rows = rows;
         view.page = page;
@@ -183,7 +216,9 @@ impl Prompt {
         if view.top <= view.read {
             view.read = view.read.max(rows.min(view.top + page));
         }
-        self.last_key.get_or_insert(now);
+        if !was_read && view.read_in_full() {
+            self.last_key = None;
+        }
     }
 
     /// The choices, with the selected one marked, and what the keys do.
@@ -218,11 +253,12 @@ impl View {
     }
 }
 
-/// Gives `event` to the prompt, if one waits. Returns it when the interface must act on it too.
+/// Gives `event`, read at `read_at`, to the prompt, if one waits. Returns it when the interface must
+/// act on it too.
 pub(super) fn intercept(
     event: TerminalEvent,
     state: &mut TuiState,
-    now: Instant,
+    read_at: Instant,
 ) -> Option<TerminalEvent> {
     if state.approvals.queue.is_empty() {
         let must_rest = matches!(&event, TerminalEvent::Key(key)
@@ -230,10 +266,9 @@ pub(super) fn intercept(
         let counts = must_rest
             || state.approvals.typing_restarts_rest
                 && matches!(event, TerminalEvent::Key(_) | TerminalEvent::Paste(_));
-        let rested = !counts || state.approvals.keys_rested(now);
+        let rested = !counts || state.approvals.keys_rested(read_at);
         return (!must_rest || rested).then_some(event);
     }
-    state.approvals.rest_keys(now);
     match event {
         TerminalEvent::Key(key) if is_ctrl_c(&key) => {
             state.approvals.queue.clear();
@@ -241,7 +276,7 @@ pub(super) fn intercept(
             state.processing.then_some(TerminalEvent::Key(key))
         }
         TerminalEvent::Key(key) => {
-            state.approvals.on_key(key, now);
+            state.approvals.on_key(key, read_at);
             None
         }
         TerminalEvent::Paste(_) => {
@@ -257,10 +292,7 @@ pub(super) fn intercept(
 }
 
 /// Draws the oldest prompt over the frame, or refuses every command when it could not be read.
-pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme, now: Instant) {
-    if !state.approvals.queue.is_empty() {
-        state.approvals.rest_keys(now);
-    }
+pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme) {
     state.approvals.drop_abandoned();
     let waiting = state.approvals.queue.len();
     let Some(prompt) = state.approvals.queue.front_mut() else {
@@ -297,7 +329,7 @@ pub(super) fn render(frame: &mut Frame, state: &mut TuiState, theme: &Theme, now
     .areas(block.inner(popup));
 
     let page = usize::from(body.height);
-    prompt.drawn(cols, rows.len(), page, now);
+    prompt.drawn(cols, rows.len(), page);
     let shown: Vec<_> = rows.into_iter().skip(prompt.view.top).take(page).collect();
     let [choices_line, hint_line] = prompt.footer(&colors, base);
 

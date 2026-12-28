@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 /// Render the message history area.
-fn role_visuals(
+pub(in crate::tui) fn role_visuals(
     role: hermes_core::MessageRole,
     styles: &crate::theme::ResolvedStyles,
     colors: &crate::theme::RatatuiColors,
@@ -33,7 +35,7 @@ fn role_visuals(
     }
 }
 
-fn render_inline_with_code(
+pub(in crate::tui) fn render_inline_with_code(
     prefix: &str,
     text: &str,
     base_style: Style,
@@ -71,7 +73,7 @@ fn render_inline_with_code(
     Line::from(spans)
 }
 
-fn parse_markdown_numbered_marker(line: &str) -> Option<(&str, &str)> {
+pub(in crate::tui) fn parse_markdown_numbered_marker(line: &str) -> Option<(&str, &str)> {
     let digits = line
         .char_indices()
         .take_while(|(_, ch)| ch.is_ascii_digit())
@@ -91,7 +93,7 @@ fn parse_markdown_numbered_marker(line: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn keyword_set_for_lang(lang: &str) -> &'static [&'static str] {
+pub(in crate::tui) fn keyword_set_for_lang(lang: &str) -> &'static [&'static str] {
     match lang.trim().to_ascii_lowercase().as_str() {
         "rust" | "rs" => &[
             "fn", "let", "mut", "pub", "impl", "struct", "enum", "match", "if", "else", "for",
@@ -114,7 +116,7 @@ fn keyword_set_for_lang(lang: &str) -> &'static [&'static str] {
     }
 }
 
-fn render_highlighted_code_line(
+pub(super) fn render_highlighted_code_line(
     line: &str,
     lang: &str,
     colors: &crate::theme::RatatuiColors,
@@ -197,7 +199,7 @@ fn render_highlighted_code_line(
     Line::from(spans)
 }
 
-fn parse_table_cells(line: &str) -> Option<Vec<String>> {
+pub(in crate::tui) fn parse_table_cells(line: &str) -> Option<Vec<String>> {
     let trimmed = line.trim();
     if !trimmed.contains('|') {
         return None;
@@ -214,11 +216,11 @@ fn parse_table_cells(line: &str) -> Option<Vec<String>> {
     Some(cells)
 }
 
-fn content_width_for_table_row(cells: usize, min_per_cell: usize) -> usize {
+pub(in crate::tui) fn content_width_for_table_row(cells: usize, min_per_cell: usize) -> usize {
     cells.saturating_mul(min_per_cell).max(8)
 }
 
-fn message_fingerprint(msg: &hermes_core::Message) -> u64 {
+pub(in crate::tui) fn message_fingerprint(msg: &hermes_core::Message) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -242,7 +244,11 @@ fn message_fingerprint(msg: &hermes_core::Message) -> u64 {
     hasher.finish()
 }
 
-fn transcript_fingerprint(messages: &[hermes_core::Message], state: &TuiState, width: u16) -> u64 {
+pub(in crate::tui) fn transcript_fingerprint(
+    messages: &[hermes_core::Message],
+    state: &TuiState,
+    width: u16,
+) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -261,18 +267,18 @@ fn transcript_fingerprint(messages: &[hermes_core::Message], state: &TuiState, w
     hasher.finish()
 }
 
-fn transcript_message_fingerprints(messages: &[hermes_core::Message]) -> Vec<u64> {
+pub(super) fn transcript_message_fingerprints(messages: &[hermes_core::Message]) -> Vec<u64> {
     messages.iter().map(message_fingerprint).collect()
 }
 
-fn count_renderable_messages(messages: &[hermes_core::Message]) -> usize {
+pub(in crate::tui) fn count_renderable_messages(messages: &[hermes_core::Message]) -> usize {
     messages
         .iter()
         .filter(|msg| !matches!(msg.role, hermes_core::MessageRole::System))
         .count()
 }
 
-fn looks_like_internal_scaffold_line(line: &str) -> bool {
+pub(in crate::tui) fn looks_like_internal_scaffold_line(line: &str) -> bool {
     let trimmed = line.trim_start();
     let lowered = trimmed.to_ascii_lowercase();
     trimmed.starts_with("to=functions.")
@@ -316,7 +322,7 @@ fn looks_like_internal_scaffold_line(line: &str) -> bool {
         || lowered.contains("to=memory.")
 }
 
-fn strict_default_language_output_enabled() -> bool {
+pub(in crate::tui) fn strict_default_language_output_enabled() -> bool {
     match std::env::var("HERMES_TUI_STRICT_DEFAULT_LANGUAGE") {
         Ok(raw) => !matches!(
             raw.trim().to_ascii_lowercase().as_str(),
@@ -326,7 +332,10 @@ fn strict_default_language_output_enabled() -> bool {
     }
 }
 
-fn sanitize_line_to_default_language_ascii(line: &str, compact_ws: bool) -> Option<String> {
+pub(in crate::tui) fn sanitize_line_to_default_language_ascii(
+    line: &str,
+    compact_ws: bool,
+) -> Option<String> {
     let leading_len = line.len().saturating_sub(line.trim_start().len());
     let leading = &line[..leading_len];
     let mut body = String::new();
@@ -383,7 +392,3 @@ fn sanitize_line_to_default_language_ascii(line: &str, compact_ws: bool) -> Opti
     }
     Some(format!("{leading}{body}"))
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "inline_markdown_coverage_gen.rs"]
-mod coverage_gen_tui_rendering_inline_markdown;

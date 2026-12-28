@@ -523,9 +523,14 @@ async fn native_tui_opens_the_same_preset_from_the_provider_list_and_by_name() {
         .write_all(b"\x1b[200~/model list\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Select Provider").await;
+    // The model counts appear without a key. Only changed cells are written, so the text can
+    // end before the "s".
+    read_until(&mut terminal, b"9 model").await;
     // Home selects the exact match even when filtering retained a later row.
     terminal.write_all(b"moa\x1b[H\r").unwrap();
     read_until(&mut terminal, b"moa:default").await;
+    // Enter chooses a model once the list has been there for half a second.
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Model switched to: moa:default").await;
 
@@ -604,13 +609,16 @@ llm_providers:
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
     terminal.write_all(b"q").unwrap();
-    read_until(&mut terminal, b"Model switch cancelled.").await;
+    let cancelled = read_until(&mut terminal, b"Model switch cancelled.").await;
+    // Every cell is painted again, so none of the picker's text stays.
+    assert!(cancelled.windows(4).any(|bytes| bytes == b"\x1b[2J"));
     assert_eq!(std::fs::read(&config).unwrap(), original);
 
     terminal.write_all(open_picker).unwrap();
     read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Persisted default model").await;
     let persisted: serde_yaml::Value =
@@ -1214,7 +1222,7 @@ async fn native_tui_reports_a_failed_save_and_accepts_the_next_command() {
     );
     read_until(&mut terminal, b"\x1b[?1049h").await;
     terminal
-        .write_all(b"\x1b[200~/save fixture-blocked\x1b[201~\r")
+        .write_all(b"\x1b[200~/save fixture-blocked --force\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Failed to write session snapshot").await;
     assert_eq!(
@@ -1671,12 +1679,28 @@ streaming:
     let (mut child, mut terminal, initial_flags) =
         start_in_pty(sandbox.path(), &["--ignore-rules"], true);
     read_until(&mut terminal, b"\x1b[?1049h").await;
-    let first = "Read the first synthetic fixture";
+    // An /image question streams like any other message and keeps its layout. The reply repeats the
+    // hint's path, or the agent asks for a better answer.
+    let image = sandbox.path().join("heron nest.png");
+    std::fs::write(&image, "").unwrap();
+    let image = image.display();
+    let question = "What is this?\n  - keep  this";
+    write!(terminal, "\x1b[200~/image {image} {question}\x1b[201~\r").unwrap();
+    let (mut connection, prompt) = next_request().await;
+    assert_eq!(prompt, format!("[IMAGE_HINT] path={image}\n{question}"));
+    let reply = begin(&format!("TopazEcho for path={image}"));
+    connection.write_all(reply.as_bytes()).await.unwrap();
+    read_until(&mut terminal, b"TopazEcho").await;
+    connection.write_all(end.as_bytes()).await.unwrap();
+    connection.shutdown().await.unwrap();
+
+    // A path is not a slash command. The reply names it, or the agent asks for a better answer.
+    let first = "/srv/first.log is the first synthetic fixture";
     write!(terminal, "\x1b[200~{first}\x1b[201~\r").unwrap();
     let (mut connection, prompt) = next_request().await;
     assert_eq!(prompt, first);
     connection
-        .write_all(begin("QuartzEcho").as_bytes())
+        .write_all(begin("QuartzEcho for /srv/first.log").as_bytes())
         .await
         .unwrap();
     read_until(&mut terminal, b"QuartzEcho").await;

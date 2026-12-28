@@ -203,6 +203,10 @@ mod cron_inbox;
 mod isolated_test_profile;
 #[cfg(test)]
 mod test_home_guard;
+#[cfg(test)]
+#[cfg(windows)]
+#[path = "main/windows_bin_cov_tests.rs"]
+mod windows_bin_cov_tests;
 
 #[cfg(test)]
 mod test_subprocess_helpers {

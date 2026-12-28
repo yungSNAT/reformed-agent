@@ -33,10 +33,11 @@ fn autocomplete_contextual_with_runtime(
     partial: &str,
     runtime: Option<CompletionRuntime<'_>>,
 ) -> Vec<String> {
-    let trimmed_start = partial.trim_start();
-    if !trimmed_start.starts_with('/') {
+    // A second line is text for the command, where the arrow keys move the cursor.
+    if !is_slash_command(partial, None) || partial.contains('\n') {
         return Vec::new();
     }
+    let trimmed_start = partial.trim_start();
     let trailing_space = trimmed_start
         .chars()
         .last()

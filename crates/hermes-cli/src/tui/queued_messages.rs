@@ -9,7 +9,8 @@
 // next turn. After Ctrl+C or a failed reply they wait until the user presses Enter on an empty
 // composer. `/steer <text>`, or plain text when `display.busy_input_mode` is `steer`, goes to the
 // running reply instead, and waits with the others if the reply ends before the agent reads it or
-// does not leave it in the conversation.
+// does not leave it in the conversation. Other slash commands are refused and stay in the composer.
+// A message that starts with a file path is not a command, so it waits like any other.
 //
 // The unsent draft of the session holds the redirects of a running reply, the waiting messages and
 // the composer's text, so closing the app keeps them. A message belongs to the conversation it was typed in and never goes to
@@ -45,7 +46,8 @@ const NOT_SAVED: &str =
 /// Messages that wait to be sent.
 #[derive(Default)]
 pub(super) struct QueuedMessages {
-    /// Oldest first. None starts with `/`, so none can run as a command.
+    /// Oldest first. `commands::is_slash_command` refuses commands here and picks them out again
+    /// when a message is sent, so none of these can run as a command.
     waiting: VecDeque<String>,
     /// What the running reply accepted as redirects, oldest first. Only the conversation that the
     /// reply leaves can hold them, and a reply that fails leaves none.
@@ -78,7 +80,7 @@ pub(super) fn submit_during_reply(app: &App, state: &mut TuiState) {
             app.config.display.normalized_busy_input_mode() == "steer",
         ),
     };
-    if text.is_empty() || text.starts_with('/') {
+    if text.is_empty() || commands::is_slash_command(text, Some(&app.config)) {
         state.status_message = STILL_PROCESSING.to_string();
         return;
     }
@@ -145,6 +147,8 @@ pub(super) fn reply_ended(app: &mut App, state: &mut TuiState, normally: bool) {
 
 /// Interrupts the reply. Returns whether a redirect that the agent had not read now waits.
 pub(super) fn interrupt(app: &App, state: &mut TuiState) -> bool {
+    // Closing passes here first, and the rest of it can take long enough to be cut short.
+    state.draft_saver.save_typed();
     // An interrupt drops an unread redirect, so it is taken first.
     let requeued = requeue_unread_redirect(app, state);
     app.interrupt_controller.interrupt(None);
@@ -245,8 +249,8 @@ fn preview(text: &str) -> String {
     truncate_chars(&words.join(" "), PREVIEW_CHARS)
 }
 
-/// What tells one conversation from another. `/reset` and `/load` keep the session id, so the
-/// user's prompts count too.
+/// What tells one conversation from another. `/reset` keeps the session id, so the user's
+/// prompts count too.
 pub(super) struct Conversation {
     pub(super) session_id: String,
     prompts: Vec<Option<String>>,

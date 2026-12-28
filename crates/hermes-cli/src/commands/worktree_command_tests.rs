@@ -57,6 +57,30 @@ fn repo() -> (tempfile::TempDir, PathBuf) {
     (tmp, root)
 }
 
+#[test]
+fn a_one_shot_that_starts_with_a_path_gets_a_tree_but_a_command_does_not() {
+    if !crate::isolated_test_profile::enter(
+        "commands::worktree_command::tests::a_one_shot_that_starts_with_a_path_gets_a_tree_but_a_command_does_not",
+    ) {
+        return;
+    }
+    // Only a run that wants a tree minds that the terminal is not local.
+    let mut config = GatewayConfig {
+        worktree: true,
+        ..GatewayConfig::default()
+    };
+    config.terminal.backend = hermes_config::TerminalBackendType::Docker;
+    for (text, wants_tree) in [
+        ("/home/ana/error.log why?", true),
+        ("/worktree prune", false),
+    ] {
+        let cli = <crate::Cli as clap::Parser>::try_parse_from(["reformed", "-z", text]).unwrap();
+        let mut command = cli.effective_command();
+        let started = start_in_worktree(&cli, &mut command, Some(&config));
+        assert_eq!(started.is_err(), wants_tree, "{text}: {started:?}");
+    }
+}
+
 /// The repository's branches, one per line.
 fn branches(root: &Path) -> String {
     run_git(

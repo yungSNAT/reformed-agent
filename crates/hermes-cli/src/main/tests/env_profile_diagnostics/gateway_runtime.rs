@@ -47,11 +47,27 @@ fn read_interactive_lock_pid_supports_plain_and_json_records() {
     assert_eq!(read_interactive_lock_pid(&json), Some(23456));
 }
 
-#[test]
-fn query_is_local_slash_command_detects_prefixed_queries() {
-    assert!(query_is_local_slash_command("/model list"));
-    assert!(query_is_local_slash_command("   /graph status"));
-    assert!(!query_is_local_slash_command("hello world"));
+#[tokio::test]
+async fn query_is_local_slash_command_detects_prefixed_queries() {
+    if !crate::isolated_test_profile::enter(
+        "tests::env_profile_diagnostics::query_is_local_slash_command_detects_prefixed_queries",
+    ) {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let config = "quick_commands:\n  ops/recent:\n    type: alias\n    target: /help\n";
+    std::fs::write(home.path().join("config.yaml"), config).unwrap();
+    let args = ["reformed", "-C", home.path().to_str().unwrap()];
+    let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap();
+    for (query, runs) in [
+        ("   /help", true),
+        ("/ops/recent", true),
+        ("hello world", false),
+        ("/home/ana/error.log why?", false),
+    ] {
+        let ran = handle_local_slash_query(cli.clone(), query).await.unwrap();
+        assert_eq!(ran, runs, "{query}");
+    }
 }
 
 #[test]
