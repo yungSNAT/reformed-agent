@@ -258,17 +258,24 @@ fn ci_arm64_routes_on_the_test_runner_before_setup() {
         .unwrap();
     assert!(!workflow.contains("\n  changes:"));
     assert!(job.contains("  test-linux-arm64:"));
-    assert!(
-        job.contains("if: github.event_name != 'pull_request' || !github.event.pull_request.draft")
-    );
+    for guard in [
+        "github.event_name != 'pull_request' || !github.event.pull_request.draft ||",
+        "github.event.pull_request.head.repo.id == github.event.repository.id &&",
+        "contains(github.event.pull_request.body, '<!-- ci:parallel -->')",
+    ] {
+        assert!(job.contains(guard), "missing draft guard: {guard}");
+    }
     assert_eq!(workflow.matches("uses: actions/checkout@").count(), 1);
     assert!(job.contains("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}"));
     assert!(steps.contains("if: github.event_name == 'pull_request'"));
-    assert!(steps.contains("      - name: Tests\n"));
+    assert!(steps.contains("      - name: Tests${{ steps.platform.outputs.early }}\n"));
 
     let mut gated = steps.split("      - name: ").skip(1);
-    let setup = gated.next().expect("first setup step after classification");
+    let lookup = gated.next().expect("draft result lookup");
+    assert!(lookup.contains("bash scripts/ci-ready-platforms.sh ci-arm64"));
+    let setup = gated.next().expect("first setup step after lookup");
     assert!(setup.contains("if: &full_tests steps.classify.outputs.rust_changed != 'false'"));
+    assert!(setup.contains("(steps.platform.outcome != 'success' || !steps.platform.outputs.run)"));
     for step in gated {
         assert!(step.contains("if: *full_tests\n"), "unguarded step: {step}");
     }
@@ -397,7 +404,7 @@ fn joined_coverage_halves_keep_every_line_and_refuse_a_cut_off_report() {
         let dir = tempfile::tempdir().unwrap();
         // cargo-llvm-cov leaves out the last newline.
         let first =
-            "SF:a.rs\nFN:1,f\nFNDA:3,f\nDA:1,3\nDA:2,0\nDA:10,0\nLF:3\nLH:1\nend_of_record\n\
+            "SF:a.rs\nFN:1,f\nFNDA:3,f\nDA:1,3\nDA:2,0\nDA:10,0\nDA:313,2\nDA:314,2\nLF:5\nLH:3\nend_of_record\n\
                      SF:b.rs\nDA:4,0\nend_of_record";
         fs::write(dir.path().join("1.lcov"), first).unwrap();
         fs::write(dir.path().join("2.lcov"), second).unwrap();
@@ -408,22 +415,45 @@ fn joined_coverage_halves_keep_every_line_and_refuse_a_cut_off_report() {
             .output()
             .expect("join coverage reports")
     };
+    // LLVM can emit counts near u64::MAX. The join must preserve every digit for the reader.
     let joined = join(
-        "SF:b.rs\nDA:4,3000000000\nend_of_record\nSF:a.rs\nDA:1,2\nDA:2,0\nDA:10,1\nend_of_record",
+        "SF:b.rs\nDA:4,3000000000\nend_of_record\n\
+         SF:a.rs\nDA:1,2\nDA:2,0\nDA:10,1\nDA:313,18446744073709551612\n\
+         DA:314,9007199999999999\nDA:315,18446744073709551615\nend_of_record",
     );
     assert!(joined.status.success(), "{joined:?}");
     assert_eq!(
         String::from_utf8(joined.stdout).unwrap(),
-        "SF:a.rs\nDA:1,5\nDA:2,0\nDA:10,1\nend_of_record\nSF:b.rs\nDA:4,3000000000\nend_of_record\n"
+        "SF:a.rs\nDA:1,5\nDA:2,0\nDA:10,1\nDA:313,18446744073709551614\n\
+         DA:314,9007200000000001\nDA:315,18446744073709551615\nend_of_record\n\
+         SF:b.rs\nDA:4,3000000000\nend_of_record\n"
     );
-    for bad in ["", "SF:a.rs\nDA:1,2\n"] {
+    assert!(joined.stderr.is_empty());
+    // Each half can be valid even when their sum needs 65 bits.
+    let capped =
+        join("SF:a.rs\nDA:313,18446744073709551614\nDA:314,18446744073709551615\nend_of_record");
+    assert!(capped.status.success(), "{capped:?}");
+    assert_eq!(
+        String::from_utf8(capped.stdout).unwrap(),
+        "SF:a.rs\nDA:1,3\nDA:2,0\nDA:10,0\nDA:313,18446744073709551615\n\
+         DA:314,18446744073709551615\nend_of_record\nSF:b.rs\nDA:4,0\nend_of_record\n"
+    );
+    assert!(String::from_utf8_lossy(&capped.stderr).contains("::warning::Capped 2 LCOV"));
+    for bad in [
+        "",
+        "SF:a.rs\nDA:1,2\n",
+        "SF:a.rs\nDA:1,-1\nend_of_record",
+        "SF:a.rs\nDA:2,1e9\nend_of_record",
+        "SF:a.rs\nDA:2,18446744073709551616\nend_of_record",
+        "SF:a.rs\nDA:313,18446744073709551616\nend_of_record",
+    ] {
         let refused = join(bad);
         assert!(!refused.status.success(), "{bad:?}");
         assert!(refused.stdout.is_empty(), "{bad:?}");
     }
 }
 
-/// CI measures a pull request with each half, and SonarCloud's draft job with the whole suite.
+/// Both CI and SonarCloud can measure slices. A serial run must still cover the whole suite.
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_coverage_runs_the_given_slice_or_every_test() {

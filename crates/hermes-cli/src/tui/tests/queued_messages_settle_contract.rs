@@ -223,7 +223,7 @@ async fn settle_command(app: &mut App, command: &str, now: Instant) -> TuiState 
     state.begin_processing_cycle("fixture");
     queue_enter(app, &mut state, "two");
     state.finish_processing_cycle("⏹ interrupted after");
-    let draft_saved = persist_tui_composer_draft(app, &state);
+    let draft_saved = persist_tui_composer_draft(app, &mut state);
     let earlier = queued_messages::Conversation::of(app);
     let result = app.handle_input(command).await;
     finish_slash_command(app, &mut state, result, &earlier, draft_saved, now);

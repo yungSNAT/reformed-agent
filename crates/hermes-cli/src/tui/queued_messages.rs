@@ -147,6 +147,8 @@ pub(super) fn reply_ended(app: &mut App, state: &mut TuiState, normally: bool) {
 
 /// Interrupts the reply. Returns whether a redirect that the agent had not read now waits.
 pub(super) fn interrupt(app: &App, state: &mut TuiState) -> bool {
+    // Closing passes here first, and the rest of it can take long enough to be cut short.
+    state.draft_saver.save_typed();
     // An interrupt drops an unread redirect, so it is taken first.
     let requeued = requeue_unread_redirect(app, state);
     app.interrupt_controller.interrupt(None);

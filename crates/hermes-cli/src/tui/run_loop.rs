@@ -226,6 +226,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
     // Main event loop
     'main_loop: while app.running {
+        // Here, as the frame tick can wait for as long as other events keep coming.
+        state.draft_saver.tick(Instant::now());
         app.command_approval.ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
             .map_err(|e| AgentError::Config(e.to_string()))?;
@@ -260,7 +262,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         } else {
                             let line_count = text.lines().count().max(1);
                             state.insert_paste_at_cursor(&text);
-                            persist_tui_composer_draft(&app, &state);
+                            persist_typed_composer_draft(&app, &mut state);
                             state.status_message = format!("Pasted {} line(s)", line_count);
                         }
                         needs_redraw = true;
@@ -305,7 +307,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             state.completions.clear();
                             state.completion_index = None;
                             state.jump_to_latest();
-                            let draft_saved = persist_tui_composer_draft(&app, &state);
+                            let draft_saved = persist_tui_composer_draft(&app, &mut state);
 
                             if !input.is_empty() {
                                 let handled_by_tui =
@@ -356,7 +358,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             }
                         }
                         else if input_changed_by_key {
-                            persist_tui_composer_draft(&app, &state);
+                            persist_typed_composer_draft(&app, &mut state);
                         }
                         needs_redraw = true;
                     }
