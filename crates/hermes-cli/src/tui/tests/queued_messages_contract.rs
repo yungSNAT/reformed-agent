@@ -207,6 +207,18 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     persist_tui_composer_draft(&app, &mut state);
     assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
 
+    // Typing alone is saved later, but no later than a stop.
+    state.input = "typing on".to_string();
+    persist_typed_composer_draft(&app, &mut state);
+    assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
+    queued_messages::interrupt(&app, &mut state);
+    assert_eq!(
+        queue_draft(&app).as_deref(),
+        Some("two\n\nthree\n\ntyping on")
+    );
+    app.interrupt_controller.clear_interrupt();
+    state.input = "typing".to_string();
+
     // A search through earlier prompts takes nothing back either.
     state.input.clear();
     queue_ctrl(&mut app, &mut state, 'r');

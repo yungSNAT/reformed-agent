@@ -121,12 +121,14 @@ impl App {
     }
 
     /// Persist unsent composer text for the active session.
-    pub fn persist_current_composer_draft(&self, text: &str) -> Result<(), AgentError> {
+    #[cfg(test)]
+    pub(crate) fn persist_current_composer_draft(&self, text: &str) -> Result<(), AgentError> {
         self.composer_draft(text.to_string()).persist()
     }
 
     /// Clear unsent composer text for the active session.
-    pub fn clear_current_composer_draft(&self) -> Result<(), AgentError> {
+    #[cfg(test)]
+    pub(crate) fn clear_current_composer_draft(&self) -> Result<(), AgentError> {
         self.persist_current_composer_draft("")
     }
 
@@ -215,10 +217,8 @@ impl ComposerDraft {
                 updated_at: hermes_core::time::now_rfc3339(),
             });
         }
-        if store.drafts.len() > MAX_COMPOSER_DRAFTS {
-            let keep_from = store.drafts.len() - MAX_COMPOSER_DRAFTS;
-            store.drafts.drain(0..keep_from);
-        }
+        let extra = store.drafts.len().saturating_sub(MAX_COMPOSER_DRAFTS);
+        store.drafts.drain(..extra);
         store.version = 1;
         self.write_store(&store)
     }

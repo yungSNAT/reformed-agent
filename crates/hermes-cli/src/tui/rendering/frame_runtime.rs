@@ -254,7 +254,6 @@ fn should_render_completions_popup(state: &TuiState) -> bool {
 }
 
 fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
-    state.draft_saver.save_typed();
     match app.load_current_composer_draft() {
         Ok(Some(draft)) if !draft.trim().is_empty() => {
             state.input = draft;

@@ -223,6 +223,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
     // Main event loop
     'main_loop: while app.running {
+        // Here, as the frame tick can wait for as long as other events keep coming.
+        state.draft_saver.tick(Instant::now());
         app.command_approval.ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
             .map_err(|e| AgentError::Config(e.to_string()))?;
@@ -417,7 +419,6 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                 }
             }
             _ = frame_tick.tick() => {
-                state.draft_saver.tick(Instant::now());
                 let previous_jobs = state.background_jobs_running;
                 let previous_subagents = state.active_subagents_running;
                 if last_jobs_refresh.elapsed() >= Duration::from_secs(1) {
