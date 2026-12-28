@@ -51,6 +51,26 @@ fn query_is_local_slash_command_detects_prefixed_queries() {
     assert!(!query_is_local_slash_command("hello world"));
 }
 
+/// `--allow-tools` outranks the setting that turns tools off, as for a plain query.
+#[tokio::test]
+async fn allow_tools_outranks_the_setting_for_a_local_command() {
+    if !crate::isolated_test_profile::enter(
+        "tests::env_profile_diagnostics::allow_tools_outranks_the_setting_for_a_local_command",
+    ) {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let args = ["reformed", "-C", home.path().to_str().unwrap()];
+    let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap();
+    let setting = hermes_app_runtime::QUERY_DISABLE_TOOLS_ENV_KEY;
+    std::env::set_var(setting, "1");
+    for allow_tools in [false, true] {
+        let cli = Cli { allow_tools, ..cli.clone() };
+        assert!(handle_local_slash_query(cli, "/help").await.unwrap());
+        assert_eq!(std::env::var_os(setting).is_none(), allow_tools);
+    }
+}
+
 #[test]
 fn interactive_tty_error_is_actionable() {
     let msg = interactive_tty_error_message();
