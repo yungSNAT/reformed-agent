@@ -60,6 +60,33 @@ async fn concurrent_requests_are_independent_and_disconnect_refuses_the_rest() {
     assert!(!terminal.ask(&params).await);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_cannot_follow_a_redirected_working_folder() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let shown = root.path().join("shown");
+    let other = root.path().join("other");
+    let link = root.path().join("current");
+    std::fs::create_dir(&shown).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&shown, &link).unwrap();
+    let (terminal, mut events) = listener();
+    let params = json!({"command":"test", "workdir":link});
+    let mut call = Box::pin(terminal.ask(&params));
+    let id = tokio::select! {
+        biased;
+        _ = &mut call => panic!("expected a waiting call"),
+        frame = events.recv() => event(frame.unwrap(), "approval.request"),
+    };
+    std::fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    assert_eq!(terminal.cards.answer(7, "s", &id, true), "allowed");
+    assert!(!call.await);
+    assert_eq!(terminal.cards.answer(7, "s", &id, true), "ended");
+}
+
 #[tokio::test]
 async fn expiry_stop_and_dropping_the_call_end_the_card() {
     for mode in ["expiry", "stop", "drop", "interrupt", "retire"] {
