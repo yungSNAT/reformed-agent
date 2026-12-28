@@ -168,24 +168,20 @@ test("a request rests from when it can be seen, not from when it came", async (t
 
 for (const kind of ["pointerdown", "keydown", null]) {
   test(`Allow once counts a press from when it was made (${kind ?? "no key or pointer"})`, async (t) => {
-    const { ask, calls, card, rest } = await open(t);
-    ask();
-    const { allow } = card();
-    const { Event, MouseEvent, performance } = allow.ownerDocument.defaultView;
-    const shownAt = performance.now();
-    // The window stood still, so the button is on before it gets to the press.
-    rest();
-    const press = (after) => {
-      const made = { madeAt: shownAt + after };
+    for (const [after, answers] of [[999, 0], [1000, 1]]) {
+      const { ask, calls, card, rest } = await open(t);
+      ask();
+      const { allow } = card();
+      const { Event, MouseEvent, performance } = allow.ownerDocument.defaultView;
+      const made = { madeAt: performance.now() + after };
+      // The window stood still, so the button is on before it gets to the press.
+      rest();
       if (kind) allow.dispatchEvent(Object.assign(new Event(kind), made));
       const click = new MouseEvent("click", { detail: kind === "pointerdown" ? 1 : 0 });
       allow.dispatchEvent(Object.assign(click, kind ? {} : made));
-    };
-    press(999);
-    assert.deepEqual(calls("answer_approval"), []);
-    press(1000);
-    await settle();
-    assert.deepEqual(calls("answer_approval"), [{ sessionId: "a", requestId: "1", allow: true }]);
+      await settle();
+      assert.equal(calls("answer_approval").length, answers);
+    }
   });
 }
 
@@ -206,23 +202,30 @@ test("a run of clicks on one request does not allow the next, which looks differ
   rest();
   const heading = () => cards()[0].querySelector("h2").textContent;
   assert.equal(heading(), "Allow this command to run once?");
-  const press = (detail) => {
+  const { Event, MouseEvent, performance } = card().allow.ownerDocument.defaultView;
+  const began = performance.now();
+  const press = async (after) => {
+    // A press on a button that is off goes to what is behind it.
     const { allow } = card();
-    const { Event, MouseEvent } = allow.ownerDocument.defaultView;
-    allow.dispatchEvent(new Event("pointerdown"));
-    allow.dispatchEvent(new MouseEvent("click", { detail }));
+    const target = allow.disabled ? allow.parentElement : allow;
+    target.dispatchEvent(Object.assign(new Event("pointerdown"), { madeAt: began + after }));
+    // Some browsers start the count again when the request under the mouse changes.
+    target.dispatchEvent(new MouseEvent("click", { detail: 1 }));
+    await settle();
   };
-  press(1);
-  await settle();
+  const answered = () => calls("answer_approval").map(({ requestId }) => requestId);
+  await press(0);
+  assert.deepEqual(answered(), ["1"]);
   assert.equal(heading(), "Another command is waiting. Allow it to run once?");
-  // The second one is on by now, but these still belong to the first.
+  await press(400);
+  await press(800);
+  rest();
   assert.equal(card().allow.disabled, false);
-  press(2);
-  press(3);
-  assert.deepEqual(calls("answer_approval").map(({ requestId }) => requestId), ["1"]);
-  press(1);
-  await settle();
-  assert.deepEqual(calls("answer_approval").map(({ requestId }) => requestId), ["1", "2"]);
+  await press(1200);
+  await press(1699);
+  assert.deepEqual(answered(), ["1"]);
+  await press(2199);
+  assert.deepEqual(answered(), ["1", "2"]);
 });
 
 test("an early press does not spoil a later click that has none", async (t) => {

@@ -1025,6 +1025,11 @@ select:disabled {
   color: inherit;
 }
 
+/* A button that is off tells nobody about a press, so let what is behind it do so. */
+.approval-request button:disabled {
+  pointer-events: none;
+}
+
 .approval-request .field-hint,
 .approval-request .field-error {
   margin: var(--space-2) 0 var(--space-3);
