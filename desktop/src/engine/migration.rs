@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+//! One preview per window process. Only the bundled engine reads the migration
+//! format and writes the profile. No caller supplies a destination or an apply command.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager, Runtime};
+
+use super::{Config, launch};
+use crate::state::{AppState, profile, user_home_dir};
+
+#[cfg(test)]
+#[path = "migration_tests.rs"]
+mod tests;
+
+const MISSING: &str = "No Hermes home was found in that folder.";
+const CHANGED: &str = "The source or destination changed. Check the migration again.";
+const FAILED: &str = "The migration could not finish. Check the folders and try again.";
+
+#[derive(Default)]
+pub(crate) struct Migration(Mutex<Option<Plan>>);
+
+struct Plan {
+    id: String,
+    from: PathBuf,
+    config: Config,
+    snapshot: [u8; 32],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Preview {
+    from: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Apply {
+    plan_id: String,
+}
+
+fn source(from: Option<&str>) -> Result<PathBuf, String> {
+    let home = user_home_dir();
+    let path = if let Some(raw) = from {
+        profile::expand_home_spelling_with(raw, &|_| None, &home)
+    } else {
+        let mut name = std::ffi::OsString::from(if cfg!(windows) { "hermes" } else { ".hermes" });
+        name.push(std::env::var_os("HERMES_DATA_DIR_SUFFIX").unwrap_or_default());
+        #[cfg(windows)]
+        let home = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| home.join("AppData/Local"), PathBuf::from);
+        home.join(name)
+    };
+    if !path.is_absolute() || !path.is_dir() || path.to_string_lossy().contains(['\n', '\r']) {
+        return Err(MISSING.into());
+    }
+    Ok(path)
+}
+
+// Hash only the files the engine considers. Skip links and special files as
+// migrate does. A profile's live gateway logs are not migration inputs.
+fn snapshot(from: &Path, to: &Path) -> Result<[u8; 32], String> {
+    if !from.is_dir() {
+        return Err(MISSING.into());
+    }
+    let mut digest = Sha256::new();
+    for (root, names) in [
+        (
+            from,
+            &[
+                "config.yaml",
+                ".env",
+                "SOUL.md",
+                "memories",
+                "skills",
+                "plugins",
+                "scripts",
+                "mcp_servers.json",
+                "state.db",
+                "state.db-wal",
+                "cron",
+                "auth.json",
+            ][..],
+        ),
+        (
+            to,
+            &[
+                "config.yaml",
+                ".env",
+                "SOUL.md",
+                "memories",
+                "skills",
+                "plugins",
+                "scripts",
+                "mcp_servers.json",
+                "sessions.db",
+                "sessions.db-wal",
+                "sessions",
+                "cron",
+            ][..],
+        ),
+    ] {
+        let root = root.canonicalize().map_err(|_| CHANGED)?;
+        for name in names {
+            stamp(&root.join(name), &mut digest, 0).map_err(|_| CHANGED)?;
+        }
+    }
+    Ok(digest.finalize().into())
+}
+
+fn stamp(path: &Path, digest: &mut Sha256, depth: usize) -> io::Result<()> {
+    if depth > 128 {
+        return Err(io::Error::other("Folder nesting is too deep."));
+    }
+    let name = path.as_os_str().as_encoded_bytes();
+    digest.update(name.len().to_le_bytes());
+    digest.update(name);
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            digest.update([0]);
+            return Ok(());
+        }
+        result => result?,
+    };
+    if meta.is_dir() {
+        digest.update([1]);
+        let mut entries = fs::read_dir(path)?
+            .map(|e| e.map(|v| v.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        entries.sort();
+        for entry in entries {
+            stamp(&entry, digest, depth + 1)?;
+        }
+    } else if meta.is_file() {
+        digest.update([2]);
+        digest.update(meta.len().to_le_bytes());
+        digest.update(format!("{:?}{:?}", meta.modified()?, meta.permissions()));
+        io::copy(&mut fs::File::open(path)?, digest)?;
+    } else {
+        digest.update([3]);
+    }
+    Ok(())
+}
+
+fn report(config: &Config, from: &Path, apply: bool) -> Result<(Vec<String>, bool), String> {
+    let mut command = launch::command(config, &["migrate", "--into-existing", "--from"]);
+    command.arg(from).arg("--to").arg(&config.home);
+    if apply {
+        command.arg("--apply");
+    }
+    let output = command.output().map_err(|_| FAILED)?;
+    // Never return diagnostics, environment values or an unexpected engine response.
+    let text = String::from_utf8(output.stdout).map_err(|_| FAILED)?;
+    let mut lines = text.lines();
+    if lines.next() != Some(format!("Hermes home: {}", from.display()).as_str())
+        || lines.next()
+            != Some(format!("Reformed home: {} (existing)", config.home.display()).as_str())
+    {
+        return Err(FAILED.into());
+    }
+    Ok((lines.map(str::to_owned).collect(), !output.status.success()))
+}
+
+fn has_work(line: &str) -> bool {
+    if let Some(jobs) = line.strip_prefix("cron/jobs.json: ") {
+        return jobs
+            .split_once(" jobs to write paused")
+            .is_some_and(|(n, _)| n.parse::<usize>().is_ok_and(|n| n > 0));
+    }
+    !line.starts_with(' ')
+        && line
+            .split_once(": ")
+            .is_some_and(|(_, action)| action.starts_with("to copy"))
+}
+
+impl Migration {
+    fn preview(&self, config: Config, from: PathBuf, id: String) -> Result<Value, String> {
+        let mut slot = self
+            .0
+            .try_lock()
+            .map_err(|_| "Another migration is in progress.")?;
+        *slot = None;
+        let target = config.home.canonicalize().map_err(|_| FAILED)?;
+        let origin = from.canonicalize().map_err(|_| MISSING)?;
+        if origin.starts_with(&target) || target.starts_with(&origin) {
+            return Err("Choose separate folders for Hermes and Reformed.".to_owned());
+        }
+        let before = snapshot(&from, &config.home)?;
+        let (lines, failed) = report(&config, &from, false)?;
+        let actionable = !failed && lines.iter().any(|line| has_work(line));
+        let result = json!({"from":from, "to":config.home, "lines":lines, "failed":failed,
+            "plan_id":actionable.then_some(&id)});
+        if actionable {
+            if snapshot(&from, &config.home)? != before {
+                return Err(CHANGED.into());
+            }
+            *slot = Some(Plan {
+                id,
+                from,
+                config,
+                snapshot: before,
+            });
+        }
+        Ok(result)
+    }
+
+    fn apply(&self, id: &str) -> Result<Value, String> {
+        let mut slot = self
+            .0
+            .try_lock()
+            .map_err(|_| "Another migration is in progress.")?;
+        let plan = slot
+            .take_if(|p| p.id == id)
+            .ok_or("Check the migration again before copying.")?;
+        if snapshot(&plan.from, &plan.config.home)? != plan.snapshot {
+            return Err(CHANGED.into());
+        }
+        // The gateway opens the store per operation. The engine skips any existing
+        // store and publishes a new one with a no-clobber link, never a replacement.
+        let (lines, failed) = report(&plan.config, &plan.from, true)?;
+        Ok(json!({"lines":lines, "failed":failed}))
+    }
+}
+
+pub(crate) async fn plan<R: Runtime>(app: AppHandle<R>, args: Preview) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let from = source(args.from.as_deref())?;
+        let home = state.home_dir().ok_or("Choose a Reformed profile first.")?;
+        let config = Config::discover(&home)?;
+        app.state::<Migration>()
+            .preview(config, from, state.next_op_id("migration"))
+    })
+    .await
+    .map_err(|_| FAILED.to_owned())?
+}
+
+pub(crate) async fn apply<R: Runtime>(app: AppHandle<R>, args: Apply) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || app.state::<Migration>().apply(&args.plan_id))
+        .await
+        .map_err(|_| FAILED.to_owned())?
+}

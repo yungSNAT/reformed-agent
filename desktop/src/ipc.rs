@@ -22,6 +22,7 @@ use tauri::ipc::InvokeBody;
 use tauri::ipc::InvokeError;
 use tokio::sync::mpsc;
 
+use crate::engine::migration;
 use crate::gateway;
 use crate::gateway::GatewayStatus;
 use crate::gateway::ValidatedGatewayUrl;
@@ -483,6 +484,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
         .manage(state)
         .manage(crate::owned::OwnedGateway::new())
         .manage(TurnLedger::default())
+        .manage(migration::Migration::default())
         .plugin(links::guard())
         .invoke_handler(move |invoke| {
             match invoke.message.command() {
@@ -496,6 +498,8 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                         list_sessions(app, args.limit, args.offset)
                     });
                 }
+                "plan_migration" => dispatch_async(invoke, migration::plan),
+                "apply_migration" => dispatch_async(invoke, migration::apply),
                 "answer_approval" => dispatch_async(invoke, answer_approval),
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
