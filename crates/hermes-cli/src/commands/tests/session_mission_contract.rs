@@ -408,7 +408,7 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
     }
     let loaded = command_output(&mut app, "/load", &["checkpoint"]).await;
     assert!(!loaded.contains("Model restored"), "{loaded}");
-    assert!(!file(&started).exists());
+    assert!(!file(started).exists());
     assert!(file(&app.session_id).exists());
     assert_eq!(
         command_output(&mut app, "/title", &["Tax", "notes"]).await,
