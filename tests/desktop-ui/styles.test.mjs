@@ -38,6 +38,10 @@ test("a waiting command stays in view, one at a time, and hides nothing past its
   }
   assert.equal(style(first).display, "block");
   assert.equal(style(second).display, "none");
+  // A press on Allow once whilst it is off must still reach the page, which times presses.
+  const [refuse, allow] = first.querySelectorAll("button");
+  assert.equal(style(refuse).pointerEvents, "auto");
+  assert.equal(style(allow).pointerEvents, "none");
   const value = document.createElement("dd");
   first.querySelector("dl").append(value);
   assert.equal(style(value).whiteSpace, "break-spaces");
