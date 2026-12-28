@@ -40,6 +40,37 @@ fn same_size_edits_nested_files_and_an_arriving_store_invalidate_the_plan() {
 }
 
 #[test]
+fn skipped_files_need_only_metadata_but_removing_the_store_restores_content_checks() {
+    let from = tempfile::tempdir().expect("source");
+    let to = tempfile::tempdir().expect("destination");
+    let db = to.path().join("sessions.db");
+    fs::write(&db, "existing").expect("existing store");
+    let state = from.path().join("state.db");
+    let auth = from.path().join("auth.json");
+    let write = |path: &Path, text: &str| {
+        fs::write(path, text).expect("fixture");
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("file")
+            .set_modified(std::time::UNIX_EPOCH)
+            .expect("fixed time");
+    };
+    let current = || snapshot(from.path(), to.path()).expect("snapshot");
+    write(&auth, "one");
+    write(&state, "one");
+    let skipped = current();
+    write(&auth, "two");
+    write(&state, "two");
+    assert_eq!(skipped, current());
+    fs::remove_file(db).expect("remove fixture");
+    let copying = current();
+    assert_ne!(skipped, copying);
+    write(&state, "one");
+    assert_ne!(copying, current());
+}
+
+#[test]
 fn a_consumed_or_changed_preview_cannot_copy_again() {
     let from = tempfile::tempdir().expect("source");
     let to = tempfile::tempdir().expect("destination");

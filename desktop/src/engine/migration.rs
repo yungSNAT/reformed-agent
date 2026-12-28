@@ -73,51 +73,40 @@ fn snapshot(from: &Path, to: &Path) -> Result<[u8; 32], String> {
         return Err(MISSING.into());
     }
     let mut digest = Sha256::new();
-    for (root, names) in [
-        (
-            from,
-            &[
-                "config.yaml",
-                ".env",
-                "SOUL.md",
-                "memories",
-                "skills",
-                "plugins",
-                "scripts",
-                "mcp_servers.json",
-                "state.db",
-                "state.db-wal",
-                "cron",
-                "auth.json",
-            ][..],
-        ),
-        (
-            to,
-            &[
-                "config.yaml",
-                ".env",
-                "SOUL.md",
-                "memories",
-                "skills",
-                "plugins",
-                "scripts",
-                "mcp_servers.json",
-                "sessions.db",
-                "sessions.db-wal",
-                "sessions",
-                "cron",
-            ][..],
-        ),
+    let from = from.canonicalize().map_err(|_| MISSING)?;
+    let to = to.canonicalize().map_err(|_| CHANGED)?;
+    let mut record = |root: &Path, name: &str, contents: bool| {
+        stamp(&root.join(name), &mut digest, 0, contents).map_err(|_| CHANGED)
+    };
+    // Existing targets are never replaced. Check metadata without reading either
+    // copy. Scripts can also affect conversion of scheduled jobs.
+    for name in [
+        "config.yaml",
+        ".env",
+        "SOUL.md",
+        "memories",
+        "skills",
+        "plugins",
+        "scripts",
     ] {
-        let root = root.canonicalize().map_err(|_| CHANGED)?;
-        for name in names {
-            stamp(&root.join(name), &mut digest, 0).map_err(|_| CHANGED)?;
-        }
+        let exists = record(&to, name, false)?;
+        record(&from, name, !exists || name == "scripts")?;
     }
+    record(&from, "auth.json", false)?;
+    record(&from, "mcp_servers.json", false)?;
+    record(&to, "mcp_servers.json", false)?;
+    let db = record(&to, "sessions.db", false)?;
+    let sessions = record(&to, "sessions", false)?;
+    record(&to, "sessions.db-wal", false)?;
+    for name in ["state.db", "state.db-wal"] {
+        record(&from, name, !db && !sessions)?;
+    }
+    record(&from, "cron", true)?;
+    record(&to, "cron", true)?;
     Ok(digest.finalize().into())
 }
 
-fn stamp(path: &Path, digest: &mut Sha256, depth: usize) -> io::Result<()> {
+fn stamp(path: &Path, digest: &mut Sha256, depth: usize, contents: bool) -> io::Result<bool> {
     if depth > 128 {
         return Err(io::Error::other("Folder nesting is too deep."));
     }
@@ -127,28 +116,30 @@ fn stamp(path: &Path, digest: &mut Sha256, depth: usize) -> io::Result<()> {
     let meta = match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             digest.update([0]);
-            return Ok(());
+            return Ok(false);
         }
         result => result?,
     };
-    if meta.is_dir() {
+    if !contents || meta.is_file() {
+        digest.update([2, u8::from(meta.is_dir()), u8::from(meta.is_file())]);
+        digest.update(meta.len().to_le_bytes());
+        digest.update(format!("{:?}{:?}", meta.modified()?, meta.permissions()));
+        if contents {
+            io::copy(&mut fs::File::open(path)?, digest)?;
+        }
+    } else if meta.is_dir() {
         digest.update([1]);
         let mut entries = fs::read_dir(path)?
             .map(|e| e.map(|v| v.path()))
             .collect::<io::Result<Vec<_>>>()?;
         entries.sort();
         for entry in entries {
-            stamp(&entry, digest, depth + 1)?;
+            stamp(&entry, digest, depth + 1, true)?;
         }
-    } else if meta.is_file() {
-        digest.update([2]);
-        digest.update(meta.len().to_le_bytes());
-        digest.update(format!("{:?}{:?}", meta.modified()?, meta.permissions()));
-        io::copy(&mut fs::File::open(path)?, digest)?;
     } else {
         digest.update([3]);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn report(config: &Config, from: &Path, apply: bool) -> Result<(Vec<String>, bool), String> {
