@@ -30,12 +30,11 @@ impl TurnLedger {
         let Ok(mut tmp) = tempfile::NamedTempFile::new_in(home) else {
             return;
         };
-        if tmp.write_all(id.as_bytes()).is_err() {
-            return;
-        }
-        let current = self.selection.lock().expect("selection lock");
-        if *current == generation {
-            let _ = tmp.persist(home.join(FILE));
+        if tmp.write_all(id.as_bytes()).is_ok() {
+            let current = self.selection.lock().expect("selection lock");
+            if *current == generation {
+                let _ = tmp.persist(home.join(FILE));
+            }
         }
     }
 
@@ -80,6 +79,11 @@ mod tests {
         ledger.remember(profile, ledger.start_selection(), "../bad");
         assert_eq!(TurnLedger::last_session(profile), None);
         let path = home.path().join(FILE);
+        fs::create_dir(&path).expect("directory where preference should be");
+        assert_eq!(TurnLedger::last_session(profile), None);
+        fs::remove_dir(&path).expect("remove empty test directory");
+        ledger.remember(Some(&path), ledger.start_selection(), "valid");
+        assert!(!path.exists());
         fs::write(&path, "invalid id").expect("write invalid preference");
         assert_eq!(TurnLedger::last_session(profile), None);
         fs::write(&path, vec![b'a'; 32_768]).expect("write oversized preference");

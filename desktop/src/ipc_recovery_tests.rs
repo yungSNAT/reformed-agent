@@ -235,6 +235,44 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
 }
 
 #[test]
+fn a_recovered_turn_beats_the_saved_chat_without_replacing_it() {
+    let home = TempDir::new().expect("profile directory");
+    let faults = MockFaults {
+        submitted: Some("started"),
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let app = attached_app(home.path(), &server);
+    invoke_raw(&app, "connect_gateway", json!({})).expect("first connection");
+    let sent: SendMessageAck = invoke_ok(
+        &app,
+        "send_message",
+        json!({"sessionId": null, "text": "another chat"}),
+    );
+    wait_until_absent(&home.path().join(SHARED_RECORD));
+    let _: SessionHistory = invoke_ok(
+        &app,
+        "load_session_history",
+        json!({"sessionId": SEEDED_SESSION}),
+    );
+    write_record(home.path(), &sent.session_id);
+    let window = attached_app(home.path(), &server);
+    let result: ConnectOutcome = invoke_ok(&window, "connect_gateway", json!({}));
+    assert_eq!(
+        result.active_session.expect("recovered turn").session_id,
+        sent.session_id
+    );
+    let before = notice(&window);
+    let restored: SessionHistory = invoke_ok(&window, "restore_session", json!({}));
+    assert_eq!(restored.session_id, sent.session_id);
+    assert_eq!(notice(&window), before);
+    assert_eq!(
+        TurnLedger::last_session(Some(home.path())).as_deref(),
+        Some(SEEDED_SESSION)
+    );
+}
+
+#[test]
 fn restore_session_returns_null_for_an_empty_profile_and_reports_disconnection() {
     let home = TempDir::new().expect("profile directory");
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);

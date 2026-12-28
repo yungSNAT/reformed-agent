@@ -96,6 +96,9 @@ fn parses_session_history_roles_and_sanitizes_markdown_blocks() {
     assert!(!has_js_link, "javascript: link must be stripped from AST");
 
     assert!(parse_session_history("fallback", json!({})).is_err());
+    assert!(
+        parse_session_history("selected", json!({"session_id":"other", "messages":[]})).is_err()
+    );
 }
 
 #[test]

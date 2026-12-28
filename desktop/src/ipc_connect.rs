@@ -212,9 +212,7 @@ pub(super) async fn load_latest_session(
             .await
         {
             Ok(reply) => {
-                if let Ok(history) = sessions::parse_session_history(id, reply)
-                    && history.session_id == id
-                {
+                if let Ok(history) = sessions::parse_session_history(id, reply) {
                     return Ok(Some(history));
                 }
             }

@@ -198,6 +198,9 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_id)
         .to_owned();
+    if session_id != fallback_id {
+        return Err("The gateway returned a different session.".to_owned());
+    }
     let running = value["running"].as_bool().unwrap_or(false);
     let raw_messages = value["messages"]
         .as_array()

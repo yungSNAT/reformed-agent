@@ -233,9 +233,6 @@ pub async fn load_session_history<R: Runtime>(
         .await
         .map_err(|err| err.to_string())?;
     let history = sessions::parse_session_history(trimmed, reply)?;
-    if history.session_id != trimmed {
-        return Err("The gateway returned a different session.".to_owned());
-    }
     ledger.remember(state.home_dir().as_deref(), selection, trimmed);
     Ok(history)
 }
