@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hermes_agent::InterruptController;
 use hermes_core::sync::MutexExt;
@@ -13,16 +14,19 @@ use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{detect_dangerous_command, redact_approval_command};
 use hermes_tools::gateway_approval::{SessionGeneration, PENDING_TTL};
-use hermes_tools::waiting_command::execute_waiting;
+use hermes_tools::waiting_command::{execute_waiting, Answer};
 use hermes_tools::TerminalHandler;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{ready, Conn, Handler, Origin, Outbox, Request, RpcError, Turn, INVALID_PARAMS};
+use super::{Conn, Handler, Origin, Outbox, Request, RpcError, Turn, INVALID_PARAMS};
 use crate::approval::{ApprovalChoice, ApprovalRespondParams};
 
-pub(super) const METHODS: &[(&str, Handler)] = &[("approval.respond", |r| ready(respond(r)))];
+pub(super) const METHODS: &[(&str, Handler)] = &[("approval.respond", |r| Box::pin(respond(r)))];
+
+// Leave time to report a lost confirmation before the desktop request times out.
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 #[path = "cards_tests.rs"]
@@ -41,7 +45,7 @@ struct Pending {
     stop: InterruptController,
     expires: Instant,
     generation: SessionGeneration,
-    answer: oneshot::Sender<bool>,
+    answer: oneshot::Sender<Answer>,
 }
 
 impl Cards {
@@ -71,37 +75,50 @@ impl Cards {
         }
     }
 
-    fn answer(&self, owner: u64, session: &str, id: &str, allow: bool) -> &'static str {
+    fn take_pending(&self, owner: u64, session: &str, id: &str) -> Option<Pending> {
         let mut clients = self.0.lock_or_recover();
-        let Some(client) = clients.get_mut(&owner) else {
-            return "ended";
-        };
-        let Some(pending) = client.pending.get(id) else {
-            return "ended";
-        };
-        if pending.session != session {
-            return "ended";
+        let client = clients.get_mut(&owner)?;
+        if client.pending.get(id)?.session != session {
+            return None;
         }
-        let Some(pending) = client.pending.remove(id) else {
-            return "ended";
-        };
+        let pending = client.pending.remove(id)?;
         if pending.generation.is_retired()
             || pending.stop.is_interrupted()
             || client.outbox.is_closed()
             || Instant::now() >= pending.expires
-            || pending.answer.send(allow).is_err()
         {
-            return "ended";
+            return None;
         }
-        if allow {
+        Some(pending)
+    }
+
+    async fn answer(&self, owner: u64, session: &str, id: &str, allow: bool) -> &'static str {
+        let Some(pending) = self.take_pending(owner, session, id) else {
+            return "ended";
+        };
+        if !allow {
+            return if pending.answer.send(Answer::Deny).is_ok() {
+                "refused"
+            } else {
+                "ended"
+            };
+        }
+        let (confirm, acknowledged) = oneshot::channel();
+        let deadline = pending.expires.min(Instant::now() + CONFIRM_TIMEOUT);
+        if pending.answer.send(Answer::Once(Some(confirm))).is_ok()
+            && matches!(
+                tokio::time::timeout_at(deadline, acknowledged).await,
+                Ok(Ok(()))
+            )
+        {
             "allowed"
         } else {
-            "refused"
+            "ended"
         }
     }
 }
 
-fn respond(r: Request) -> Result<Value, RpcError> {
+async fn respond(r: Request) -> Result<Value, RpcError> {
     let invalid = || {
         (
             INVALID_PARAMS,
@@ -122,7 +139,8 @@ fn respond(r: Request) -> Result<Value, RpcError> {
     let status = r
         .chat
         .cards
-        .answer(r.conn.id, &params.session_id, &id, allow);
+        .answer(r.conn.id, &params.session_id, &id, allow)
+        .await;
     Ok(json!({"status": status}))
 }
 
@@ -157,7 +175,7 @@ impl AskingTerminal {
         })
     }
 
-    async fn ask(&self, params: &Value) -> Option<bool> {
+    async fn ask(&self, params: &Value) -> Option<Answer> {
         let (folder, mut payload) = card(params)?;
         let id = uuid::Uuid::new_v4().to_string();
         payload["request_id"] = json!(id);
@@ -185,16 +203,23 @@ impl AskingTerminal {
             client.outbox.clone()
         };
         let _waiting = Waiting { terminal: self, id };
-        Some(tokio::select! {
+        let reply = tokio::select! {
             biased;
-            () = outbox.closed() => false,
-            () = tokio::time::sleep_until(expires) => false,
-            reply = response => matches!(reply, Ok(true))
-                && self.cards.0.lock_or_recover().contains_key(&self.owner)
-                && !self.stop.is_interrupted()
-                && !self.generation.is_retired()
-                && working_folder(params).as_ref() == Some(&folder),
-        })
+            () = outbox.closed() => Answer::Ended,
+            () = tokio::time::sleep_until(expires) => Answer::Ended,
+            reply = response => reply.unwrap_or(Answer::Ended),
+        };
+        if matches!(reply, Answer::Once(_))
+            && (working_folder(params).as_ref() != Some(&folder)
+                || !self.cards.0.lock_or_recover().contains_key(&self.owner)
+                || outbox.is_closed()
+                || self.stop.is_interrupted()
+                || self.generation.is_retired()
+                || Instant::now() >= expires)
+        {
+            return Some(Answer::Ended);
+        }
+        Some(reply)
     }
 }
 
