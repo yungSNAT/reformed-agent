@@ -157,7 +157,23 @@ fn keys_are_awaited_for_the_gap_only() {
         Some(PASTED_KEY_GAP),
     );
     assert_eq!(waits[0], Duration::from_millis(16));
-    assert_eq!(waits[1..], [PASTED_KEY_GAP, PASTED_KEY_GAP]);
+    assert_eq!(waits[1..3], [PASTED_KEY_GAP, PASTED_KEY_GAP]);
+    assert_eq!(waits[3..], [Duration::ZERO; 3]);
+}
+
+#[test]
+fn keys_that_are_ready_after_the_gap_belong_to_the_paste() {
+    // The Ctrl of each line feed uses up the gap.
+    let mut ready = windows_keys("a\nb").into_iter().peekable();
+    let line_feed = windows_keys("\n").remove(0);
+    let events = next_events(
+        |wait| {
+            let used_up = !wait.is_zero() && ready.peek() == Some(&line_feed);
+            (!used_up).then(|| ready.next()).flatten()
+        },
+        Some(PASTED_KEY_GAP),
+    );
+    assert_eq!(events, [CrosstermEvent::Paste("a\nb".to_string())]);
 }
 
 #[test]

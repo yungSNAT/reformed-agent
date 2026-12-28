@@ -37,7 +37,10 @@ fn next_events(
                 .last()
                 .is_some_and(|event| pasted_char(event).is_some() || is_key_release(event))
         {
-            let Some(event) = read_within(gap) else {
+            // A key without an event of its own, such as the Ctrl of a line feed, can use up the
+            // gap whilst more keys are ready. Those need no wait.
+            let waits = [gap, Duration::ZERO, Duration::ZERO, Duration::ZERO];
+            let Some(event) = waits.into_iter().find_map(&mut read_within) else {
                 break;
             };
             events.push(event);
