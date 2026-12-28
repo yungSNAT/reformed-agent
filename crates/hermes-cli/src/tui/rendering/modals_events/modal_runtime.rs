@@ -308,41 +308,83 @@ pub(in crate::tui) fn format_provider_modal_detail(
     }
 }
 
-pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
-    let providers = crate::model_switch::curated_provider_slugs();
-    let entries = crate::model_switch::provider_catalog_entries(&providers).await;
+/// The lines of the provider picker. `entries` is `None` until the model lists are here.
+async fn provider_items(entries: Option<&[ProviderCatalogEntry]>) -> Vec<PickerItem> {
     let token_store_providers = load_token_store_providers().await;
-    let mut items: Vec<PickerItem> = Vec::new();
-    for provider in providers {
-        let entry = entries
-            .iter()
-            .find(|entry| entry.provider.eq_ignore_ascii_case(provider));
-        let auth_detail = provider_auth_detail(provider, &token_store_providers);
-        let description = crate::model_switch::provider_picker_description(provider);
-        let detail = format_provider_modal_detail(
-            description,
-            entry.map(|e| (e.total_models, e.models.as_slice())),
-            &auth_detail,
-        );
-        items.push(PickerItem {
-            label: provider.to_string(),
-            detail,
-            value: provider.to_string(),
-        });
+    crate::model_switch::curated_provider_slugs()
+        .into_iter()
+        .map(|provider| {
+            let auth_detail = provider_auth_detail(provider, &token_store_providers);
+            let description = crate::model_switch::provider_picker_description(provider);
+            let detail = match entries {
+                None => format!("{description} • loading models • {auth_detail}"),
+                Some(entries) => {
+                    let entry = entries
+                        .iter()
+                        .find(|entry| entry.provider.eq_ignore_ascii_case(provider));
+                    format_provider_modal_detail(
+                        description,
+                        entry.map(|e| (e.total_models, e.models.as_slice())),
+                        &auth_detail,
+                    )
+                }
+            };
+            PickerItem {
+                label: provider.to_string(),
+                detail,
+                value: provider.to_string(),
+            }
+        })
+        .collect()
+}
+
+fn select_provider(modal: &mut PickerModal, provider: &str) {
+    if let Some(idx) = modal
+        .filtered_indices
+        .iter()
+        .position(|item_idx| modal.items[*item_idx].value.eq_ignore_ascii_case(provider))
+    {
+        modal.selected_filtered = idx;
     }
+}
+
+/// Opens the provider picker at once. The model lists can take many seconds, so
+/// `show_provider_lists` adds them later.
+pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
+    state.provider_lists.get_or_insert_with(|| {
+        tokio::spawn(async {
+            let providers = crate::model_switch::curated_provider_slugs();
+            crate::model_switch::provider_catalog_entries(&providers).await
+        })
+    });
+    let items = provider_items(None).await;
     let mut modal = PickerModal::new(PickerKind::ModelProvider, "Select Provider", items);
     let (current_provider, _) = app
         .current_model
         .split_once(':')
         .unwrap_or(("openai", app.current_model.as_str()));
-    if let Some(idx) = modal.filtered_indices.iter().position(|item_idx| {
-        modal.items[*item_idx]
-            .value
-            .eq_ignore_ascii_case(current_provider)
-    }) {
-        modal.selected_filtered = idx;
-    }
+    select_provider(&mut modal, current_provider);
     state.open_modal(modal);
+}
+
+/// Adds the model lists to an open provider picker once they are here, and says whether it did.
+pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
+    let Some(lists) = state.provider_lists.take_if(|lists| lists.is_finished()) else {
+        return false;
+    };
+    let entries = lists.await.unwrap_or_default();
+    let Some(modal) = state
+        .modal
+        .as_mut()
+        .filter(|modal| matches!(modal.kind, PickerKind::ModelProvider))
+    else {
+        return false;
+    };
+    let selected = modal.selected_item().map(|item| item.value.clone());
+    modal.items = provider_items(Some(&entries)).await;
+    modal.refresh_filter();
+    select_provider(modal, &selected.unwrap_or_default());
+    true
 }
 
 pub(in crate::tui) async fn open_provider_model_modal(

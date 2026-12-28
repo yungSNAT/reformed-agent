@@ -104,13 +104,46 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
 
     let mut state = TuiState::default();
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    // Lists that arrive whilst another picker is open leave it alone.
+    state.open_modal(PickerModal::new(PickerKind::Personality, "Other", Vec::new()));
+    state.provider_lists = Some(runtime.spawn(std::future::ready(Vec::new())));
+    while state.provider_lists.is_some() {
+        assert!(!runtime.block_on(show_provider_lists(&mut state)));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(state.modal.as_ref().unwrap().items.is_empty());
+
+    // The lists are still to come, but the picker is open and takes keys.
+    state.provider_lists = Some(runtime.spawn(std::future::pending()));
     runtime.block_on(open_model_provider_modal(&mut state, &app));
+    assert!(!runtime.block_on(show_provider_lists(&mut state)));
+    let modal = state.modal.as_ref().unwrap();
+    assert_eq!(modal.selected_item().unwrap().value, "openai");
+    assert!(modal
+        .items
+        .iter()
+        .all(|item| item.detail.contains("• loading models •")));
+
+    // They fill in later, and the selection stays where it is.
+    state.provider_lists.take().unwrap().abort();
+    runtime.block_on(open_model_provider_modal(&mut state, &app));
+    let modal = state.modal.as_mut().unwrap();
+    modal.move_selection(1);
+    let moved_to = modal.selected_item().unwrap().value.clone();
+    while !runtime.block_on(show_provider_lists(&mut state)) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let modal = state.modal.as_mut().unwrap();
+    assert_eq!(modal.selected_item().unwrap().value, moved_to);
+    assert_ne!(moved_to, "openai");
+    modal.move_selection(-1);
     let modal = state.modal.as_ref().unwrap();
     assert!(matches!(modal.kind, PickerKind::ModelProvider));
     assert_eq!(modal.title, "Select Provider");
     let openai = modal.selected_item().unwrap();
     assert_eq!(openai.value, "openai");
-    assert!(openai.detail.contains("models"), "{}", openai.detail);
+    assert!(openai.detail.contains(" models • "), "{}", openai.detail);
+    assert!(!openai.detail.contains("loading"), "{}", openai.detail);
     assert!(openai.detail.contains("auth:env:OPENAI_API_KEY"));
     let other = modal
         .items

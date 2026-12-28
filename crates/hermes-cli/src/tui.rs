@@ -45,6 +45,7 @@ use hermes_core::{AgentError, AgentResult, Message, StreamChunk};
 
 use crate::app::App;
 use crate::commands;
+use crate::model_switch::ProviderCatalogEntry;
 use crate::theme::Theme;
 use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
 

@@ -114,6 +114,8 @@ pub struct TuiState {
     /// Commands that wait for the user to allow or refuse them.
     pub(super) approvals: approval_prompt::ApprovalPrompts,
     pub(super) draft_saver: draft_saver::DraftSaver,
+    /// The lookup of every provider's models, whilst the provider picker waits for it.
+    pub(super) provider_lists: Option<JoinHandle<Vec<ProviderCatalogEntry>>>,
     /// Messages typed whilst a reply ran, which wait to be sent.
     pub(super) queued: queued_messages::QueuedMessages,
 }
@@ -216,6 +218,7 @@ impl Default for TuiState {
             backtrack_edit: None,
             approvals: approval_prompt::ApprovalPrompts::default(),
             draft_saver: draft_saver::DraftSaver::default(),
+            provider_lists: None,
             queued: queued_messages::QueuedMessages::default(),
         }
     }
