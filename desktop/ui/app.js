@@ -2094,8 +2094,9 @@ function setGatewayNotice(reason, nextStep) {
   }
   reasonEl.textContent = text;
   nextStepEl.textContent = nextStep;
+  nextStepEl.hidden = !nextStep;
   notice.hidden = !text;
-  if (text) announce(`${text} ${nextStep}`);
+  if (text) announce(`${text} ${nextStep}`.trim());
   // The notice moves what is below it, so keep the text being typed on screen.
   if (focused.matches("input, textarea") && box.bottom > 0 && box.top < window.innerHeight) {
     focused.scrollIntoView({ block: "nearest" });
@@ -2107,7 +2108,9 @@ function updateGatewayCard(status) {
     setGatewayNotice("", "");
   } else {
     const reopen = status.state === "stopped" && !status.can_reattach;
-    setGatewayNotice(status.detail, reopen ? REOPEN_APP : CHOOSE_CONNECT);
+    // A shared gateway's reason already ends with this step, and may put another one first.
+    const said = status.detail?.includes("reopen the app");
+    setGatewayNotice(status.detail, !reopen ? CHOOSE_CONNECT : said ? "" : REOPEN_APP);
   }
   if (status.background_error) {
     const notice = document.getElementById("background-error");
