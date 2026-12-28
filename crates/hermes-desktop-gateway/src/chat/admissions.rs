@@ -5,10 +5,10 @@
 //! `desktop_admissions.db` in the Hermes home, written before the client is told the prompt was
 //! taken, moved to `started` before its turn calls the model and settled before its last event.
 //! It is apart from the sessions database, so a long hold on that one (an index rebuild, another
-//! process's transaction) neither refuses nor delays a prompt. A gateway that
-//! starts again finds what the last one left (see `Chat::claim_admissions`): `queued` prompts
-//! run again in order, on the model their session chose, and a `started` one becomes `unknown`,
-//! never run twice.
+//! process's transaction) refuses no prompt, and delays asking the model by `PROMPT_SAVE_WAIT`
+//! at most. A gateway that starts again finds what the last one left (see
+//! `Chat::claim_admissions`): `queued` prompts run again in order, on the model their session
+//! chose, and a `started` one becomes `unknown`, never run twice.
 //!
 //! One gateway a home records: it holds `desktop_admissions.lock` for its life. Both files are
 //! the owner's alone. A settled row keeps no prompt text, only a SHA-256 of it to refuse a

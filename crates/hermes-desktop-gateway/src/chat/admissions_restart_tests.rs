@@ -475,3 +475,47 @@ fn a_prompt_whose_start_and_failure_cannot_be_recorded_runs_after_a_restart() {
     // The session's first turn settled before the restart as generation 1.
     assert_eq!(admission(home.path(), "s-2"), ("failed".into(), Some(2)));
 }
+
+/// A prompt is in its session's history before the model is asked, so a gateway that dies
+/// during the turn keeps it, and the next one shows it once and does not run it again.
+#[test]
+fn a_prompt_whose_turn_a_crash_cut_short_is_in_the_history_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let said = |snapshot: &Value| -> Vec<(String, String)> {
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap().to_string();
+        snapshot["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (text(row, "role"), text(row, "content")))
+            .collect()
+    };
+    let prompt = [("user".to_string(), "U1".to_string())];
+    let session = runtime().block_on(async {
+        let (model, api) = silent_model();
+        model.set_nonblocking(true).unwrap();
+        let model = tokio::net::TcpListener::from_std(model).unwrap();
+        let chat = gateway(home.path(), &api);
+        let (conn, _events) = canonical(1);
+        let session = create(&chat, &conn).await;
+        submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+        let _asked = tokio::time::timeout(Duration::from_secs(10), model.accept())
+            .await
+            .expect("the model is asked within 10 s")
+            .unwrap();
+        let resume = json!({"session_id": session});
+        let live = chat.call(&conn, "session.resume", resume).await.unwrap();
+        assert_eq!(said(&live), prompt, "{live}");
+        assert_eq!(live["pending"][0]["status"], "started", "{live}");
+        session
+    });
+    runtime().block_on(async {
+        let chat = gateway(home.path(), CLOSED);
+        let (conn, _events) = canonical(2);
+        let resume = json!({"session_id": session});
+        let resumed = chat.call(&conn, "session.resume", resume).await.unwrap();
+        assert_eq!(said(&resumed), prompt, "{resumed}");
+        assert_eq!(resumed["pending"][0]["status"], "unknown", "{resumed}");
+        assert_eq!(resumed["running"], false, "{resumed}");
+    });
+}
