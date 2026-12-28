@@ -49,7 +49,12 @@ impl App {
         has_session_objective: bool,
     ) -> bool {
         let session_id = session_id.trim();
-        if session_id.is_empty() {
+        // An unsent draft returns only whilst its conversation can be resumed.
+        let has_draft = self.load_composer_draft_store().map_or(true, |store| {
+            let mut drafts = store.drafts.iter();
+            drafts.any(|draft| draft.session_id == session_id && !draft.text.trim().is_empty())
+        });
+        if session_id.is_empty() || has_draft {
             return false;
         }
 

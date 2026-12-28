@@ -181,7 +181,12 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
     let named = sessions.join("fixture-backup.json");
     assert!(saved.contains(&named.display().to_string()), "{saved}");
     let canonical_name = format!("{original_id}.json");
-    std::fs::copy(&named, sessions.join(&canonical_name)).expect("canonical snapshot");
+    // Written after the backup, so it is the newer one on every system.
+    std::fs::write(
+        sessions.join(&canonical_name),
+        std::fs::read(&named).unwrap(),
+    )
+    .expect("canonical snapshot");
     std::fs::write(sessions.join("fixture-invalid.json"), "{").expect("malformed snapshot");
     std::fs::write(sessions.join("fixture-no-messages.json"), "{}").expect("incomplete snapshot");
 
@@ -229,7 +234,12 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
         loaded.contains("Loaded session 'fixture-backup'"),
         "{loaded}"
     );
-    assert_eq!(app.session_id, "unrelated-active-session");
+    assert_ne!(app.session_id, "unrelated-active-session");
+    assert_ne!(app.session_id, original_id);
+    assert_eq!(
+        app.agent.config.session_id.as_deref(),
+        Some(app.session_id.as_str())
+    );
     assert_eq!(app.current_personality.as_deref(), Some("Fixture persona"));
     assert_eq!(app.messages[0].content.as_deref(), Some("saved question"));
 
@@ -251,6 +261,216 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
         app.agent.config.session_id.as_deref(),
         Some(original_id.as_str())
     );
+}
+
+#[tokio::test]
+async fn loading_or_saving_a_chat_never_replaces_another_saved_chat() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::session_mission_contract::loading_or_saving_a_chat_never_replaces_another_saved_chat",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let cli = crate::cli::Cli::try_parse_from(["hermes", "--ignore-user-config", "--ignore-rules"])
+        .expect("parse isolated arguments");
+    let mut app = App::new(cli).await.expect("build isolated app");
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::tui::Event>();
+    app.set_stream_handle(Some(tx.into()));
+    let sessions = home.join("sessions");
+    let read = |name: &str| std::fs::read(sessions.join(format!("{name}.json"))).unwrap();
+
+    let model = std::mem::replace(&mut app.current_model, "moa:default".into());
+    app.messages = vec![hermes_core::Message::user("checkpoint question")];
+    command_output(&mut app, "/save", &["checkpoint"]).await;
+    let checkpoint = read("checkpoint");
+    let source_id = app.session_id.clone();
+    // Newer than the current chat's own copy, so `latest` picks it.
+    let newest = std::time::SystemTime::now() + std::time::Duration::from_secs(3_600);
+    std::fs::File::options()
+        .write(true)
+        .open(sessions.join("checkpoint.json"))
+        .unwrap()
+        .set_modified(newest)
+        .unwrap();
+
+    for (command, args) in [
+        ("/load", &["checkpoint"][..]),
+        ("/rollback", &["latest"]),
+        ("/rollback", &["load", "checkpoint"]),
+        ("/timetravel", &["goto", "checkpoint"]),
+        ("/resume", &["checkpoint"]),
+    ] {
+        // The chat the checkpoint was saved from has gone on since.
+        app.current_model = model.clone();
+        app.resume_session_id(source_id.clone());
+        app.messages = vec![hermes_core::Message::user("current question")];
+        app.persist_session_snapshot(None).unwrap();
+        let current_id = app.session_id.clone();
+        let current = read(&current_id);
+
+        let reply = command_output(&mut app, command, args).await;
+        let restored = format!("Model restored: {model} -> moa:default");
+        assert!(reply.contains(&restored), "{command} {args:?}: {reply}");
+        assert_eq!(
+            app.messages,
+            [hermes_core::Message::user("checkpoint question")],
+            "{command} {args:?}"
+        );
+        let copy: serde_json::Value = serde_json::from_slice(&read(&app.session_id)).unwrap();
+        assert_eq!(copy["messages"][0]["content"], "checkpoint question");
+        assert_eq!(copy["session_info"]["model"], "moa:default");
+        app.persist_session_snapshot(None).unwrap();
+        assert_eq!(read(&current_id), current, "{command} {args:?}");
+        assert_eq!(read("checkpoint"), checkpoint, "{command} {args:?}");
+    }
+
+    app.messages = vec![hermes_core::Message::user("newer question")];
+    for (command, args, hint) in [
+        ("/save", &["checkpoint"][..], "/save checkpoint --force"),
+        (
+            "/snapshot",
+            &["save", "checkpoint"],
+            "/snapshot save checkpoint --force",
+        ),
+        (
+            "/snapshot",
+            &["checkpoint"],
+            "/snapshot save checkpoint --force",
+        ),
+    ] {
+        assert_eq!(
+            command_output(&mut app, command, args).await,
+            format!("A saved chat named 'checkpoint' already exists, so nothing was saved. Use another name, or replace it with `{hint}`.")
+        );
+        assert_eq!(read("checkpoint"), checkpoint, "{command} {args:?}");
+    }
+
+    let path = sessions.join("checkpoint.json");
+    assert_eq!(
+        command_output(&mut app, "/save", &["checkpoint", "--force"]).await,
+        format!("Session saved to {}", path.display())
+    );
+    assert_ne!(read("checkpoint"), checkpoint);
+    std::fs::write(&path, &checkpoint).unwrap();
+    assert_eq!(
+        command_output(&mut app, "/snapshot", &["save", "--force", "checkpoint"]).await,
+        format!("Snapshot saved: {}", path.display())
+    );
+    assert_ne!(read("checkpoint"), checkpoint);
+
+    // With no name the chat keeps saving over its own copy.
+    let own = sessions.join(format!("{}.json", app.session_id));
+    assert!(own.exists());
+    assert_eq!(
+        command_output(&mut app, "/save", &[]).await,
+        format!("Session saved to {}", own.display())
+    );
+}
+
+#[tokio::test]
+async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::session_mission_contract::a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let cli = crate::cli::Cli::try_parse_from(["hermes", "--ignore-user-config", "--ignore-rules"])
+        .expect("parse isolated arguments");
+    let mut app = App::new(cli).await.expect("build isolated app");
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::tui::Event>();
+    app.set_stream_handle(Some(tx.into()));
+    let file = |name: &str| home.join("sessions").join(format!("{name}.json"));
+
+    // Resuming the empty chat on screen keeps its file as it is.
+    let started = app.session_id.clone();
+    let empty = std::fs::read(file(&started)).unwrap();
+    command_output(&mut app, "/resume", &[&started]).await;
+    assert_eq!(app.session_id, started);
+    assert_eq!(std::fs::read(file(&started)).unwrap(), empty);
+
+    let oneshot = "oneshot-00000000-0000-4000-8000-000000000001";
+    for (name, id) in [("checkpoint", "source"), (oneshot, oneshot)] {
+        let chat = serde_json::json!({
+            "session_info": {"session_id": id},
+            "messages": [{"role": "User", "content": "saved question"}],
+        });
+        std::fs::write(file(name), chat.to_string()).unwrap();
+    }
+    let loaded = command_output(&mut app, "/load", &["checkpoint"]).await;
+    assert!(!loaded.contains("Model restored"), "{loaded}");
+    assert!(!file(&started).exists());
+    assert!(file(&app.session_id).exists());
+    assert_eq!(
+        command_output(&mut app, "/title", &["Tax", "notes"]).await,
+        "Session title saved: Tax notes"
+    );
+
+    // A chat with messages stays, and a finished one-shot run gets its own copy.
+    let checkpoint_copy = app.session_id.clone();
+    command_output(&mut app, "/resume", &[oneshot]).await;
+    assert!(file(&checkpoint_copy).exists());
+    assert_ne!(app.session_id, oneshot);
+    assert!(file(&app.session_id).exists());
+
+    // So is a chat that was resumed from another folder under its own ID.
+    let messages = vec![hermes_core::Message::user("saved question")];
+    continue_saved_chat(&mut app, "elsewhere", Some("elsewhere"), messages, None);
+    assert_eq!(app.session_id, "elsewhere");
+    assert!(file("elsewhere").exists());
+
+    // A copy that cannot be saved still opens.
+    let lock = home.join(".snapshot-writer.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    app.messages.clear();
+    let loaded = command_output(&mut app, "/load", &["checkpoint"]).await;
+    assert!(loaded.contains("Loaded session 'checkpoint'"), "{loaded}");
+    assert_eq!(app.messages, [hermes_core::Message::user("saved question")]);
+    assert!(!file(&app.session_id).exists());
+}
+
+#[tokio::test]
+async fn repeated_branches_keep_the_earlier_checkpoints() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::session_mission_contract::repeated_branches_keep_the_earlier_checkpoints",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let mut app = build_test_app_with_stream(&home).await;
+    // `/branch merge` looks in the profile.
+    app.state_root = home.clone();
+    app.session_id = "12345678-fixture".into();
+    let question = |name: &str| {
+        let path = home.join("sessions").join(format!("{name}.json"));
+        load_messages_from_snapshot(&path).unwrap()[0]
+            .content
+            .clone()
+    };
+
+    for (asked, name) in [
+        ("first", "branch-12345678-try-a"),
+        ("second", "branch-12345678-try-a-2"),
+        ("third", "branch-12345678-try-a-3"),
+    ] {
+        app.messages = vec![hermes_core::Message::user(asked)];
+        let reply = command_output(&mut app, "/branch", &["try-a"]).await;
+        assert!(reply.contains(&format!("`/resume {name}`")), "{reply}");
+        assert_eq!(question(name).as_deref(), Some(asked));
+    }
+    assert_eq!(question("branch-12345678-try-a").as_deref(), Some("first"));
+
+    let merge = "branch-12345678-merge-branch-12345678-try-a-into-current";
+    for (asked, name) in [
+        ("fourth", merge.to_string()),
+        ("fifth", format!("{merge}-2")),
+    ] {
+        app.messages = vec![hermes_core::Message::user(asked)];
+        command_output(&mut app, "/branch", &["merge", "branch-12345678-try-a"]).await;
+        assert_eq!(question(&name).as_deref(), Some(asked));
+    }
+    assert_eq!(question(merge).as_deref(), Some("fourth"));
 }
 
 #[tokio::test]
@@ -305,8 +525,13 @@ async fn bare_resume_can_recover_legacy_and_empty_canonical_snapshots() {
         restored.contains("Resumed session 'legacy-name'"),
         "{restored}"
     );
-    assert_eq!(app.session_id, legacy);
-    assert_eq!(app.agent.config.session_id.as_deref(), Some(legacy));
+    // The file is not named after the ID it holds, so it is a copy.
+    assert_ne!(app.session_id, legacy);
+    assert_ne!(app.session_id, active);
+    assert_eq!(
+        app.agent.config.session_id.as_deref(),
+        Some(app.session_id.as_str())
+    );
     assert_eq!(
         app.messages,
         [hermes_core::Message::user("Legacy local message")]
@@ -331,6 +556,62 @@ async fn bare_resume_can_recover_legacy_and_empty_canonical_snapshots() {
 }
 
 #[tokio::test]
+async fn mission_init_keeps_existing_files_unless_forced() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::session_mission_contract::mission_init_keeps_existing_files_unless_forced",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let mut app = build_test_app_with_stream(&home).await;
+    let alpha = crate::alpha_runtime::alpha_state_dir();
+    if alpha.exists() {
+        std::fs::remove_dir_all(&alpha).unwrap();
+    }
+    let kept = "Files that already existed were kept. To empty the event queue and reset the mission files, trading settings, objective and quorum settings and lessons to their defaults, use `/mission init --force`.\nUse `/mission status` to inspect active loops.";
+
+    let first = command_output(&mut app, "/mission", &["init"]).await;
+    assert!(first.ends_with(kept), "{first}");
+    let written: Vec<PathBuf> = first
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .map(PathBuf::from)
+        .collect();
+    for path in [
+        alpha.join("loops.json"),
+        alpha.join("trading/runtime_config.json"),
+        alpha.join("objective_learning_ledger.json"),
+    ] {
+        assert!(written.contains(&path), "{path:?}: {first}");
+    }
+
+    for path in &written {
+        std::fs::write(path, "edited by hand").unwrap();
+    }
+    let removed = written.last().unwrap();
+    std::fs::remove_file(removed).unwrap();
+    assert_eq!(
+        command_output(&mut app, "/mission", &["init"]).await,
+        format!(
+            "Mission runtime initialized.\n- {}\n{kept}",
+            removed.display()
+        )
+    );
+    for path in &written[..written.len() - 1] {
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "edited by hand");
+    }
+
+    let forced = command_output(&mut app, "/mission", &["init", "--force"]).await;
+    assert_eq!(
+        forced,
+        first.replace(kept, "Use `/mission status` to inspect active loops.")
+    );
+    for path in &written {
+        assert_ne!(std::fs::read_to_string(path).unwrap(), "edited by hand");
+    }
+}
+
+#[tokio::test]
 async fn mission_commands_recover_and_deduplicate_the_isolated_queue() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::session_mission_contract::mission_commands_recover_and_deduplicate_the_isolated_queue",
@@ -344,6 +625,8 @@ async fn mission_commands_recover_and_deduplicate_the_isolated_queue() {
         initialized.contains("Mission runtime initialized."),
         "{initialized}"
     );
+    let status = command_output(&mut app, "/mission", &["status"]).await;
+    assert!(status.contains("- /mission init [--force]\n"), "{status}");
     let usage = command_output(&mut app, "/mission", &["enqueue", "fixture-loop"]).await;
     assert!(usage.contains("Usage: /mission enqueue"), "{usage}");
 

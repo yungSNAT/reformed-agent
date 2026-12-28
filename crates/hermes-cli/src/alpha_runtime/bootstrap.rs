@@ -72,8 +72,9 @@ pub fn ensure_alpha_runtime_bootstrap(force: bool) -> Result<Vec<PathBuf>, Agent
     ensure_alpha_dir()?;
     let mut written = Vec::new();
 
-    let loops = write_default_alpha_loops(force)?;
-    written.push(loops);
+    if force || !loops_path().exists() {
+        written.push(write_default_alpha_loops(force)?);
+    }
 
     let subagent_path = subagent_registry_path();
     if force || !subagent_path.exists() {
