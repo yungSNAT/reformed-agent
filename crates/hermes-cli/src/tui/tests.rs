@@ -538,6 +538,9 @@ mod tests {
         assert!(empty.contains("No matches for current search query."));
         assert!(empty.contains("Search: missing fixture"));
         assert!(!empty.contains("Fixture Two"));
+
+        modal.items.clear();
+        assert!(!render(&modal).contains("No matches"));
     }
 
     #[test]

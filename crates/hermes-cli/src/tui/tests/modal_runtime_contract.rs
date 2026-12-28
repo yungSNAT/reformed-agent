@@ -217,7 +217,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
     };
     runtime.block_on(async {
         open_provider_model_modal(&mut state, "fixture-unknown");
-        let modal = loaded_model_picker(&mut state, &app).await;
+        let modal = loaded_model_picker(&mut state, &mut app).await;
         assert_eq!(modal.title, "No models available for fixture-unknown");
         assert!(modal.items.is_empty());
 
@@ -228,7 +228,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         ));
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert_eq!(state.status_message, "Provider selected: moa");
-        let modal = loaded_model_picker(&mut state, &app).await;
+        let modal = loaded_model_picker(&mut state, &mut app).await;
         assert!(
             matches!(&modal.kind, PickerKind::ModelForProvider { provider } if provider == "moa")
         );
@@ -262,7 +262,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         app.messages = vec![Message::user("abcd".repeat(140_000))];
         let history = app.messages.clone();
         open_provider_model_modal(&mut state, "moa");
-        loaded_model_picker(&mut state, &app).await;
+        loaded_model_picker(&mut state, &mut app).await;
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert!(state.status_message.contains("Context warning"));
         let notice = format!("Model switched to: moa:default\n{}", state.status_message);

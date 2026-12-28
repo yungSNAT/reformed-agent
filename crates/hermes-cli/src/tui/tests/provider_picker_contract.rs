@@ -59,11 +59,16 @@ fn provider_picker_takes_keys_whilst_the_model_lists_load() {
     });
 }
 
-async fn loaded_model_picker(state: &mut TuiState, app: &App) -> PickerModal {
+async fn loaded_model_picker(state: &mut TuiState, app: &mut App) -> PickerModal {
     while !show_provider_models(state, app).await {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    state.modal.clone().unwrap()
+    // A key pressed as the models land chooses none of them.
+    let modal = state.modal.clone().unwrap();
+    process_modal_confirm(state, app).await.unwrap();
+    assert!(state.modal_active());
+    state.models_usable_from = None;
+    modal
 }
 
 #[test]
@@ -92,7 +97,7 @@ fn model_picker_takes_keys_whilst_its_models_load() {
         assert_eq!(app.current_model, "moa:second");
         let sent = ["first", "other", "second"].map(str::to_owned);
         send_models.send(sent.to_vec()).unwrap();
-        let modal = loaded_model_picker(&mut state, &app).await;
+        let modal = loaded_model_picker(&mut state, &mut app).await;
         assert_eq!(modal.title, "Select moa model");
         assert_eq!(modal.filtered_indices.len(), 2);
         let selected = modal.selected_item().unwrap();

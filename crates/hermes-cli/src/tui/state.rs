@@ -118,6 +118,8 @@ pub struct TuiState {
     pub(super) provider_lists: Option<JoinHandle<Vec<ProviderCatalogEntry>>>,
     /// The lookup of the models that the open model picker waits for, and their provider.
     pub(super) provider_models: Option<(String, JoinHandle<Vec<String>>)>,
+    /// When Enter counts again after a model picker got its models.
+    pub(super) models_usable_from: Option<Instant>,
     /// Messages typed whilst a reply ran, which wait to be sent.
     pub(super) queued: queued_messages::QueuedMessages,
 }
@@ -222,6 +224,7 @@ impl Default for TuiState {
             draft_saver: draft_saver::DraftSaver::default(),
             provider_lists: None,
             provider_models: None,
+            models_usable_from: None,
             queued: queued_messages::QueuedMessages::default(),
         }
     }

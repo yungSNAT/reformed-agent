@@ -30,7 +30,7 @@ use crate::commands::format_bootstrap_text;
 use crate::theme::RatatuiColors;
 
 /// How long the keyboard must rest after a prompt is drawn before a key can answer it.
-const REST: Duration = Duration::from_millis(500);
+pub(super) const REST: Duration = Duration::from_millis(500);
 /// The shortest pause between 2 keys that answer. Keys that come faster are pasted or held, and
 /// the keyboard must then rest again.
 const KEY_GAP: Duration = Duration::from_millis(100);

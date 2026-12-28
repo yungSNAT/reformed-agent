@@ -433,6 +433,7 @@ pub(in crate::tui) async fn show_provider_models(state: &mut TuiState, app: &App
         .split_once(':')
         .unwrap_or(("openai", app.current_model.as_str()));
     select_value(modal, current_model_id);
+    state.models_usable_from = Some(Instant::now() + approval_prompt::REST);
     true
 }
 
@@ -535,6 +536,11 @@ pub(in crate::tui) async fn process_modal_confirm(
     state: &mut TuiState,
     app: &mut App,
 ) -> Result<(), AgentError> {
+    // An Enter meant for the loading picker must not choose a model nobody has read yet.
+    let usable_from = state.models_usable_from;
+    if usable_from.is_some_and(|from| from.checked_duration_since(Instant::now()).is_some()) {
+        return Ok(());
+    }
     let Some(modal) = state.modal.clone() else {
         return Ok(());
     };
