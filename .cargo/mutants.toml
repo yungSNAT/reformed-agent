@@ -6,6 +6,7 @@ all_features = true
 # Mutation testing runs on Linux (ubuntu-latest); Windows-only modules are not
 # compiled or executed there and would otherwise produce false-negative misses.
 exclude_globs = [
+    "crates/hermes-cli/src/secret_input/windows.rs",
     "crates/hermes-config/src/managed_policy/windows.rs",
     "crates/hermes-config/src/pinned_dir/windows.rs",
     "crates/hermes-config/src/windows_app.rs",

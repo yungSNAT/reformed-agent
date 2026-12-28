@@ -238,6 +238,93 @@ fn shared_tests_with_windows_branches_pass_here() {
 }
 
 #[test]
+fn a_secret_typed_at_a_console_is_not_shown() {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, ReadConsoleOutputCharacterW, SetStdHandle, WriteConsoleInputW, COORD,
+        ENABLE_ECHO_INPUT, INPUT_RECORD, KEY_EVENT, STD_INPUT_HANDLE,
+    };
+
+    const NAME: &str = "a_secret_typed_at_a_console_is_not_shown";
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if !in_child(NAME) {
+        // A hidden console of its own keeps the typing away from this one.
+        run_test_in_child(&own_test(NAME), None, |command| {
+            command.env(CHILD, NAME).creation_flags(CREATE_NO_WINDOW);
+        });
+        return;
+    }
+
+    let open = |name| {
+        std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(name)
+            .unwrap()
+    };
+    let (keyboard, screen) = (open("CONIN$"), open("CONOUT$"));
+    // SAFETY: `keyboard` stays open until the test ends.
+    assert_ne!(
+        unsafe { SetStdHandle(STD_INPUT_HANDLE, keyboard.as_raw_handle()) },
+        0
+    );
+    let type_line = |text: &str| {
+        for unit in text.encode_utf16().chain([u16::from(b'\r')]) {
+            // SAFETY: every field is a plain number or a union of them.
+            let mut key: INPUT_RECORD = unsafe { std::mem::zeroed() };
+            key.EventType = KEY_EVENT as u16;
+            key.Event.KeyEvent.bKeyDown = 1;
+            key.Event.KeyEvent.wRepeatCount = 1;
+            key.Event.KeyEvent.uChar.UnicodeChar = unit;
+            let mut written = 0;
+            // SAFETY: the console is open and the record is initialised.
+            let typed =
+                unsafe { WriteConsoleInputW(keyboard.as_raw_handle(), &key, 1, &mut written) };
+            assert_eq!((typed != 0, written), (true, 1));
+        }
+    };
+
+    type_line("fixture-key");
+    assert_eq!(
+        hermes_cli::secret_input::read_secret_line().unwrap(),
+        "fixture-key"
+    );
+    // Typing shows again for the next question.
+    type_line("shown-answer");
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).unwrap();
+    assert_eq!(answer.trim(), "shown-answer");
+
+    let mut shown = [0u16; 2000];
+    let mut read = 0;
+    let top = COORD { X: 0, Y: 0 };
+    // SAFETY: the buffer holds as many units as the call may write.
+    assert_ne!(
+        unsafe {
+            ReadConsoleOutputCharacterW(
+                screen.as_raw_handle(),
+                shown.as_mut_ptr(),
+                shown.len() as u32,
+                top,
+                &mut read,
+            )
+        },
+        0
+    );
+    let shown = String::from_utf16_lossy(&shown);
+    assert!(shown.contains("shown-answer"), "{shown}");
+    assert!(!shown.contains("fixture-key"), "{shown}");
+    let mut mode = 0;
+    // SAFETY: the console is open and `mode` is writable.
+    assert_ne!(
+        unsafe { GetConsoleMode(keyboard.as_raw_handle(), &mut mode) },
+        0
+    );
+    assert_ne!(mode & ENABLE_ECHO_INPUT, 0);
+}
+
+#[test]
 fn gateway_shutdown_signal_resolves_on_ctrl_c() {
     const NAME: &str = "gateway_shutdown_signal_resolves_on_ctrl_c";
     if !in_child(NAME) {

@@ -768,6 +768,51 @@ async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
     assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
 }
 
+/// Reads until `output` ends with `text`.
+#[cfg(unix)]
+async fn read_until(output: &mut ChildStdout, text: &str) -> String {
+    let mut seen = Vec::new();
+    while !seen.ends_with(text.as_bytes()) {
+        let next = tokio::time::timeout(Duration::from_secs(30), output.read_u8()).await;
+        seen.push(next.expect(text).expect(text));
+    }
+    String::from_utf8(seen).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_is_not_shown_as_it_is_typed_at_a_terminal() {
+    use std::io::{Read, Write};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    for (token, count) in [("", ""), ("fixture-token", "13 characters read")] {
+        let (mut typing, terminal) = terminal_input();
+        let mut child = isolated_hermes::isolated_hermes(sandbox.path())
+            .args(["auth", "login", "telegram"])
+            .stdin(terminal)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+
+        read_until(&mut output, "(from @BotFather): (hidden) ").await;
+        writeln!(typing, "{token}").unwrap();
+        assert_eq!(read_until(&mut output, "\n").await, format!("{count}\n"));
+        if token.is_empty() {
+            assert!(!child.wait().await.unwrap().success());
+            continue;
+        }
+
+        // The answer to the next question shows again, and nothing showed before it.
+        read_until(&mut output, "]: ").await;
+        writeln!(typing, "n").unwrap();
+        let mut shown = [0; 64];
+        let read = typing.read(&mut shown).unwrap();
+        assert_eq!(String::from_utf8_lossy(&shown[..read]), "n\r\n");
+        child.kill().await.unwrap();
+    }
+}
+
 /// Runs `auth login` with a terminal for input and returns what it printed.
 #[cfg(unix)]
 async fn sign_in_at_a_terminal(home: &Path, platform: &str, answers: &[u8]) -> String {

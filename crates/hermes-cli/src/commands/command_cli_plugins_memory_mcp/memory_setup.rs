@@ -24,9 +24,12 @@ fn prompt_memory_setup_value(
         .flush()
         .map_err(|e| AgentError::Io(format!("flush stdout: {e}")))?;
     let mut input = String::new();
-    std::io::stdin()
-        .read_line(&mut input)
-        .map_err(|e| AgentError::Io(format!("read setup input: {e}")))?;
+    let read = if memory_setup_label_is_secret(label) {
+        crate::secret_input::read_secret_line().map(|secret| input = secret)
+    } else {
+        std::io::stdin().read_line(&mut input).map(|_| ())
+    };
+    read.map_err(|e| AgentError::Io(format!("read setup input: {e}")))?;
     let trimmed = input.trim();
     if trimmed.is_empty() {
         Ok(default.unwrap_or_default().to_string())
