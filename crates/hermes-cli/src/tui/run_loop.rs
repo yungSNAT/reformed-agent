@@ -257,7 +257,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         } else {
                             let line_count = text.lines().count().max(1);
                             state.insert_paste_at_cursor(&text);
-                            persist_tui_composer_draft(&app, &state);
+                            persist_typed_composer_draft(&app, &mut state);
                             state.status_message = format!("Pasted {} line(s)", line_count);
                         }
                         needs_redraw = true;
@@ -301,7 +301,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             state.completions.clear();
                             state.completion_index = None;
                             state.jump_to_latest();
-                            let draft_saved = persist_tui_composer_draft(&app, &state);
+                            let draft_saved = persist_tui_composer_draft(&app, &mut state);
 
                             if !input.is_empty() {
                                 let handled_by_tui =
@@ -352,7 +352,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             }
                         }
                         else if input_changed_by_key {
-                            persist_tui_composer_draft(&app, &state);
+                            persist_typed_composer_draft(&app, &mut state);
                         }
                         needs_redraw = true;
                     }
@@ -417,6 +417,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                 }
             }
             _ = frame_tick.tick() => {
+                state.draft_saver.tick(Instant::now());
                 let previous_jobs = state.background_jobs_running;
                 let previous_subagents = state.active_subagents_running;
                 if last_jobs_refresh.elapsed() >= Duration::from_secs(1) {

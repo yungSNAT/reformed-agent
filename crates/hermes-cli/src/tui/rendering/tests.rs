@@ -416,7 +416,7 @@ fn composer_draft_restores_unsent_text_and_can_be_cleared() {
         input: draft.to_string(),
         ..TuiState::default()
     };
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     state.input.clear();
     assert!(restore_tui_composer_draft(&app, &mut state));
     assert_eq!(state.input, draft);
@@ -427,7 +427,7 @@ fn composer_draft_restores_unsent_text_and_can_be_cleared() {
     );
 
     state.input.clear();
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     assert!(!restore_tui_composer_draft(&app, &mut state));
     assert!(state.input.is_empty());
 }
@@ -450,8 +450,8 @@ fn composer_draft_keeps_input_and_store_when_saved_data_is_invalid() {
 
     assert!(!restore_tui_composer_draft(&app, &mut state));
     assert_eq!(state.input, "unsent text");
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
-    persist_tui_composer_draft(&app, &TuiState::default());
+    persist_tui_composer_draft(&app, &mut TuiState::default());
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
 }

@@ -110,112 +110,19 @@ impl App {
         self.pending_agent_seed.take()
     }
 
-    fn composer_drafts_path(&self) -> PathBuf {
-        self.state_root.join(COMPOSER_DRAFTS_FILE)
-    }
-
-    fn composer_draft_key(&self) -> String {
-        let trimmed = self.session_id.trim();
-        if trimmed.is_empty() {
-            "__new__".to_string()
-        } else {
-            trimmed.to_string()
-        }
-    }
-
-    fn load_composer_draft_store(&self) -> Result<ComposerDraftStore, AgentError> {
-        let path = self.composer_drafts_path();
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(ComposerDraftStore {
-                    version: 1,
-                    drafts: Vec::new(),
-                });
-            }
-            Err(err) => {
-                return Err(AgentError::Io(format!(
-                    "Failed to read composer drafts {}: {}",
-                    path.display(),
-                    err
-                )));
-            }
-        };
-        let mut store: ComposerDraftStore = serde_json::from_str(&raw).map_err(|err| {
-            AgentError::Config(format!(
-                "Failed to parse composer drafts {}: {}",
-                path.display(),
-                err
-            ))
-        })?;
-        store.version = 1;
-        Ok(store)
-    }
-
-    fn write_composer_draft_store(&self, store: &ComposerDraftStore) -> Result<(), AgentError> {
-        let path = self.composer_drafts_path();
-        if store.drafts.is_empty() {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => {
-                    return Err(AgentError::Io(format!(
-                        "Failed to remove composer drafts {}: {}",
-                        path.display(),
-                        err
-                    )));
-                }
-            }
-            return Ok(());
-        }
-
-        std::fs::create_dir_all(&self.state_root).map_err(|err| {
-            AgentError::Io(format!(
-                "Failed to create composer draft dir {}: {}",
-                self.state_root.display(),
-                err
-            ))
-        })?;
-        let raw = serialize_composer_drafts(store)?;
-        hermes_config::atomic_write_bytes(&path, raw.as_bytes()).map_err(|err| {
-            AgentError::Io(format!(
-                "Failed to write composer drafts {}: {}",
-                path.display(),
-                err
-            ))
-        })
+    /// `text` as the unsent composer text of the active session.
+    pub(crate) fn composer_draft(&self, text: String) -> ComposerDraft {
+        ComposerDraft::new(self.state_root.clone(), &self.session_id, text)
     }
 
     /// Load unsent composer text for the active session.
     pub fn load_current_composer_draft(&self) -> Result<Option<String>, AgentError> {
-        let key = self.composer_draft_key();
-        let store = self.load_composer_draft_store()?;
-        Ok(store
-            .drafts
-            .into_iter()
-            .rev()
-            .find(|draft| draft.session_id == key && !draft.text.trim().is_empty())
-            .map(|draft| draft.text))
+        self.composer_draft(String::new()).saved()
     }
 
     /// Persist unsent composer text for the active session.
     pub fn persist_current_composer_draft(&self, text: &str) -> Result<(), AgentError> {
-        let key = self.composer_draft_key();
-        let mut store = self.load_composer_draft_store()?;
-        store.drafts.retain(|draft| draft.session_id != key);
-        if !text.trim().is_empty() {
-            store.drafts.push(ComposerDraftRecord {
-                session_id: key,
-                text: text.to_string(),
-                updated_at: hermes_core::time::now_rfc3339(),
-            });
-        }
-        if store.drafts.len() > MAX_COMPOSER_DRAFTS {
-            let keep_from = store.drafts.len() - MAX_COMPOSER_DRAFTS;
-            store.drafts.drain(0..keep_from);
-        }
-        store.version = 1;
-        self.write_composer_draft_store(&store)
+        self.composer_draft(text.to_string()).persist()
     }
 
     /// Clear unsent composer text for the active session.
@@ -256,6 +163,131 @@ impl App {
         persist_pet_settings(&normalized)?;
         self.pet_settings = normalized;
         Ok(())
+    }
+}
+
+impl ComposerDraft {
+    pub(crate) fn new(state_root: PathBuf, session_id: &str, text: String) -> Self {
+        let session_id = match session_id.trim() {
+            "" => "__new__",
+            id => id,
+        };
+        Self {
+            state_root,
+            session_id: session_id.to_string(),
+            text,
+        }
+    }
+
+    /// The saved text of this draft's conversation.
+    pub(crate) fn saved(&self) -> Result<Option<String>, AgentError> {
+        Ok(self
+            .load_store()?
+            .drafts
+            .into_iter()
+            .rev()
+            .find(|draft| draft.session_id == self.session_id && !draft.text.trim().is_empty())
+            .map(|draft| draft.text))
+    }
+
+    /// Whether `other` belongs to the same conversation, and so replaces this one.
+    pub(crate) fn is_of_same_conversation(&self, other: &Self) -> bool {
+        self.session_id == other.session_id && self.state_root == other.state_root
+    }
+
+    /// Saves the draft, or clears the saved one when there is no text. Logs a failure and returns
+    /// whether it worked.
+    pub(crate) fn save(&self) -> bool {
+        self.persist()
+            .inspect_err(|err| tracing::warn!(error = %err, "failed to persist composer draft"))
+            .is_ok()
+    }
+
+    fn persist(&self) -> Result<(), AgentError> {
+        let mut store = self.load_store()?;
+        store
+            .drafts
+            .retain(|draft| draft.session_id != self.session_id);
+        if !self.text.trim().is_empty() {
+            store.drafts.push(ComposerDraftRecord {
+                session_id: self.session_id.clone(),
+                text: self.text.clone(),
+                updated_at: hermes_core::time::now_rfc3339(),
+            });
+        }
+        if store.drafts.len() > MAX_COMPOSER_DRAFTS {
+            let keep_from = store.drafts.len() - MAX_COMPOSER_DRAFTS;
+            store.drafts.drain(0..keep_from);
+        }
+        store.version = 1;
+        self.write_store(&store)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.state_root.join(COMPOSER_DRAFTS_FILE)
+    }
+
+    fn load_store(&self) -> Result<ComposerDraftStore, AgentError> {
+        let path = self.path();
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ComposerDraftStore {
+                    version: 1,
+                    drafts: Vec::new(),
+                });
+            }
+            Err(err) => {
+                return Err(AgentError::Io(format!(
+                    "Failed to read composer drafts {}: {}",
+                    path.display(),
+                    err
+                )));
+            }
+        };
+        let mut store: ComposerDraftStore = serde_json::from_str(&raw).map_err(|err| {
+            AgentError::Config(format!(
+                "Failed to parse composer drafts {}: {}",
+                path.display(),
+                err
+            ))
+        })?;
+        store.version = 1;
+        Ok(store)
+    }
+
+    fn write_store(&self, store: &ComposerDraftStore) -> Result<(), AgentError> {
+        let path = self.path();
+        if store.drafts.is_empty() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(AgentError::Io(format!(
+                        "Failed to remove composer drafts {}: {}",
+                        path.display(),
+                        err
+                    )));
+                }
+            }
+            return Ok(());
+        }
+
+        std::fs::create_dir_all(&self.state_root).map_err(|err| {
+            AgentError::Io(format!(
+                "Failed to create composer draft dir {}: {}",
+                self.state_root.display(),
+                err
+            ))
+        })?;
+        let raw = serialize_composer_drafts(store)?;
+        hermes_config::atomic_write_bytes(&path, raw.as_bytes()).map_err(|err| {
+            AgentError::Io(format!(
+                "Failed to write composer drafts {}: {}",
+                path.display(),
+                err
+            ))
+        })
     }
 }
 

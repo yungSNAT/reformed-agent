@@ -55,6 +55,7 @@ include!("tui/core.rs");
 include!("tui/state.rs");
 mod approval_prompt;
 mod backtrack;
+mod draft_saver;
 mod queued_messages;
 mod tab_status;
 use backtrack::BacktrackEdit;

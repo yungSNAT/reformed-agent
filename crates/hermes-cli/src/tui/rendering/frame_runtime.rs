@@ -254,6 +254,7 @@ fn should_render_completions_popup(state: &TuiState) -> bool {
 }
 
 fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
+    state.draft_saver.save_typed();
     match app.load_current_composer_draft() {
         Ok(Some(draft)) if !draft.trim().is_empty() => {
             state.input = draft;
@@ -272,10 +273,15 @@ fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
 
 /// Saves the text that is not sent yet: the waiting messages, then the composer's. Returns whether
 /// it is saved.
-fn persist_tui_composer_draft(app: &App, state: &TuiState) -> bool {
-    app.persist_current_composer_draft(&queued_messages::unsent_text(state))
-        .inspect_err(|err| tracing::warn!(error = %err, "failed to persist composer draft"))
-        .is_ok()
+fn persist_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
+    let draft = app.composer_draft(queued_messages::unsent_text(state));
+    state.draft_saver.save(&draft)
+}
+
+/// As `persist_tui_composer_draft`, for text that is still being typed: it is saved a little later.
+fn persist_typed_composer_draft(app: &App, state: &mut TuiState) {
+    let draft = app.composer_draft(queued_messages::unsent_text(state));
+    state.draft_saver.typed(draft, Instant::now());
 }
 
 /// Shows how a slash command ended and settles the composer and the waiting messages. `draft_saved`

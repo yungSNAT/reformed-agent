@@ -111,6 +111,7 @@ pub struct TuiState {
     backtrack_edit: Option<BacktrackEdit>,
     /// Commands that wait for the user to allow or refuse them.
     approvals: approval_prompt::ApprovalPrompts,
+    draft_saver: draft_saver::DraftSaver,
     /// Messages typed whilst a reply ran, which wait to be sent.
     queued: queued_messages::QueuedMessages,
 }
@@ -212,6 +213,7 @@ impl Default for TuiState {
             stopped_at: None,
             backtrack_edit: None,
             approvals: approval_prompt::ApprovalPrompts::default(),
+            draft_saver: draft_saver::DraftSaver::default(),
             queued: queued_messages::QueuedMessages::default(),
         }
     }

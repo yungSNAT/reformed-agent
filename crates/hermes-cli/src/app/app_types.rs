@@ -32,6 +32,13 @@ struct ComposerDraftStore {
     drafts: Vec<ComposerDraftRecord>,
 }
 
+/// Text of the composer that is not sent yet, for the conversation it was typed in.
+pub(crate) struct ComposerDraft {
+    state_root: PathBuf,
+    session_id: String,
+    text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ComposerDraftRecord {
     session_id: String,
