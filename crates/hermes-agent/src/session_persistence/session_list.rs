@@ -167,11 +167,36 @@ impl SessionPersistence {
     }
 
     fn holds_chat_conversation(&self, id: &str) -> Result<bool, AgentError> {
+        Self::connect(&self.db_path)
+            .and_then(|conn| Self::is_chat_row(&conn, id))
+            .map_err(|e| AgentError::Io(format!("Failed to look up the session: {e}")))
+    }
+
+    fn is_chat_row(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<bool> {
         let sql =
             format!("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND {CHAT_PLATFORM_ROW})");
-        Self::connect(&self.db_path)
-            .and_then(|conn| conn.query_row(&sql, [id], |row| row.get(0)))
-            .map_err(|e| AgentError::Io(format!("Failed to look up the session: {e}")))
+        conn.query_row(&sql, [id], |row| row.get(0))
+    }
+
+    /// Append an interrupted desktop prompt only if the local history still matches the
+    /// one read before the turn. Check and write under the same lock so a late save wins.
+    pub fn recover_local_prompt(
+        &self,
+        id: &str,
+        mut prior: Vec<Message>,
+        text: String,
+        model: Option<&str>,
+    ) -> Result<(), AgentError> {
+        self.write_session(|tx| {
+            let failed = |e| AgentError::Io(format!("Failed to check session history: {e}"));
+            if Self::is_chat_row(tx, id).map_err(failed)?
+                || !Self::active_history_matches(tx, id, &prior).map_err(failed)?
+            {
+                return Ok(());
+            }
+            prior.push(Message::user(text));
+            Self::upsert_session(tx, id, &prior, model, Some("desktop"), None, None)
+        })
     }
 }
 

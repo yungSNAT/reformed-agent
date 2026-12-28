@@ -8,6 +8,8 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+use super::AppState;
+use super::RpcClient;
 use super::TurnLedger;
 use super::is_plain_id;
 use super::read_bounded;
@@ -21,21 +23,35 @@ impl TurnLedger {
         Some(*generation)
     }
 
-    pub(crate) fn remember(&self, home: Option<&Path>, generation: Option<u64>, id: &str) {
+    /// A late acknowledgement cannot retire recovery for a choice that never took effect.
+    pub(crate) fn confirm_selection(
+        &self,
+        state: &AppState,
+        client: &RpcClient,
+        generation: Option<u64>,
+        id: &str,
+    ) {
+        if self.remember(state.home_dir().as_deref(), generation, id) {
+            client.note_selection();
+        }
+    }
+
+    fn remember(&self, home: Option<&Path>, generation: Option<u64>, id: &str) -> bool {
         let (Some(home), Some(generation)) = (home.filter(|_| is_plain_id(id)), generation) else {
-            return;
+            return false;
         };
         // Preferences are best effort. A failed save must never turn an accepted
         // prompt into a submission error that invites a duplicate.
         let Ok(mut tmp) = tempfile::NamedTempFile::new_in(home) else {
-            return;
+            return false;
         };
         if tmp.write_all(id.as_bytes()).is_ok()
             && let Ok(current) = self.selection.lock()
             && *current == generation
         {
-            let _ = tmp.persist(home.join(FILE));
+            return tmp.persist(home.join(FILE)).is_ok();
         }
+        false
     }
 
     pub(crate) fn last_session(home: Option<&Path>) -> Option<String> {
@@ -60,8 +76,8 @@ mod tests {
         let ledger = TurnLedger::default();
         let first = ledger.start_selection();
         let second = ledger.start_selection();
-        ledger.remember(profile, second, "selected_2");
-        ledger.remember(profile, first, "stale");
+        assert!(ledger.remember(profile, second, "selected_2"));
+        assert!(!ledger.remember(profile, first, "stale"));
         drop(ledger);
         assert_eq!(
             TurnLedger::last_session(profile).as_deref(),
@@ -86,10 +102,10 @@ mod tests {
             assert!(worker.join().is_err());
         });
         assert!(ledger.selection.is_poisoned());
-        ledger.remember(profile, pending, "pending");
+        assert!(!ledger.remember(profile, pending, "pending"));
         let next = ledger.start_selection();
         assert_eq!(next, None);
-        ledger.remember(profile, next, "next");
+        assert!(!ledger.remember(profile, next, "next"));
         assert_eq!(TurnLedger::last_session(profile).as_deref(), Some("saved"));
     }
 
@@ -98,13 +114,14 @@ mod tests {
         let home = tempfile::tempdir().expect("profile directory");
         let profile = Some(home.path());
         let ledger = TurnLedger::default();
-        ledger.remember(profile, ledger.start_selection(), "../bad");
+        assert!(!ledger.remember(profile, ledger.start_selection(), "../bad"));
         assert_eq!(TurnLedger::last_session(profile), None);
         let path = home.path().join(FILE);
         fs::create_dir(&path).expect("directory where preference should be");
+        assert!(!ledger.remember(profile, ledger.start_selection(), "valid"));
         assert_eq!(TurnLedger::last_session(profile), None);
         fs::remove_dir(&path).expect("remove empty test directory");
-        ledger.remember(Some(&path), ledger.start_selection(), "valid");
+        assert!(!ledger.remember(Some(&path), ledger.start_selection(), "valid"));
         assert!(!path.exists());
         fs::write(&path, "invalid id").expect("write invalid preference");
         assert_eq!(TurnLedger::last_session(profile), None);
