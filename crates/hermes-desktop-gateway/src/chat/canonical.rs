@@ -341,7 +341,9 @@ impl Chat {
         let admission = Admission::new(self, admission_id, input_id.clone(), text.clone());
         let reference = admission.reference(id);
         let admission_id = admission.id.clone();
-        if params.get("approval_cards").and_then(Value::as_bool) == Some(true) {
+        if params.get("approval_cards").and_then(Value::as_bool) == Some(true)
+            && conn.authorize("approval.respond", params).is_ok()
+        {
             self.cards.listen(conn);
         }
         let taken = match self.start_turn(id, text, conn, Some(admission)) {

@@ -86,7 +86,7 @@ impl Guarded {
 async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
     let home = tempfile::tempdir().unwrap();
     let file = Guarded::new(home.path());
-    let command = file.command();
+    let command = file.command().trim_end().to_owned();
     let model = model(vec![terminal(&command), Reply::Text("done")]);
     let chat = gateway(home.path(), &model.api);
     let (mut client, mut events) = canonical(1);

@@ -134,10 +134,22 @@ fn authorize_rpc_enforces_scopes_canonical_sessions_expiry_and_exact_revocation(
     }
 
     let approver = caller(&[RpcScope::ApprovalRespond], Some(&["sess-1"]));
-    assert_eq!(
+    assert!(authorize_rpc("approval.respond", &params, &approver, 500, 2).is_ok());
+    assert!(matches!(
         authorize_rpc("approval.respond", &Map::new(), &approver, 500, 2),
-        Err(RpcAuthError::UnknownMethod("approval.respond".into()))
-    );
+        Err(RpcAuthError::MissingSessionId(_))
+    ));
+    assert!(matches!(
+        authorize_rpc("approval.respond", &other, &approver, 500, 2),
+        Err(RpcAuthError::UnauthorizedSession { .. })
+    ));
+    assert!(matches!(
+        authorize_rpc("approval.respond", &params, &writer, 500, 2),
+        Err(RpcAuthError::MissingScope {
+            required: RpcScope::ApprovalRespond,
+            ..
+        })
+    ));
 
     for e in [
         RpcAuthError::UnknownMethod("x".into()),
