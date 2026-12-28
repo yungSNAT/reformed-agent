@@ -356,6 +356,24 @@ fn a_recovered_turn_beats_the_saved_chat_until_another_chat_opens() {
 }
 
 #[test]
+fn a_late_success_after_a_failed_selection_keeps_the_recovered_chat() {
+    with_recovered_chat(|window, recovered| {
+        let state = window.state::<AppState>();
+        let ledger = window.state::<TurnLedger>();
+        let client = tauri::async_runtime::block_on(state.active_client()).expect("connected");
+        let earlier = ledger.start_selection();
+        invoke_raw(
+            window,
+            "load_session_history",
+            json!({"sessionId": "missing"}),
+        )
+        .expect_err("the newer choice failed");
+        ledger.confirm_selection(&state, &client, earlier, SEEDED_SESSION);
+        assert_eq!(restored_id(window), recovered);
+    });
+}
+
+#[test]
 fn a_confirmed_send_supersedes_the_recovered_chat_on_the_same_connection() {
     with_recovered_chat(|window, recovered| {
         window.state::<TurnLedger>().complete(&GatewayNotification {

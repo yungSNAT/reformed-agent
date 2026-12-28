@@ -476,6 +476,76 @@ fn a_prompt_whose_start_and_failure_cannot_be_recorded_runs_after_a_restart() {
     assert_eq!(admission(home.path(), "s-2"), ("failed".into(), Some(2)));
 }
 
+/// Kill the turn once the model sees the prompt. The first save can fail immediately,
+/// stay blocked and fail, or commit late as the runtime drains its blocking tasks.
+fn crash_during_prompt_save(home: &Path, blocked: bool, late_save: bool) -> String {
+    let sessions = SessionPersistence::new(home);
+    let (model, api) = silent_model();
+    let rt = runtime();
+    let chat = rt.block_on(async { gateway(home, &api) });
+    let (conn, _events) = canonical(1);
+    let session = rt.block_on(create(&chat, &conn));
+    let first = [Message::user("U1")];
+    sessions
+        .persist_session(&session, &first, None, Some("desktop"), None, None)
+        .unwrap();
+    let db = Connection::open(sessions.db_path()).unwrap();
+    if !late_save {
+        db.execute_batch(
+            "CREATE TRIGGER no_save BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    }
+    let held = blocked.then(|| chat.writes.lock().expect("hold the initial write"));
+    rt.block_on(async {
+        model.set_nonblocking(true).unwrap();
+        let model = tokio::net::TcpListener::from_std(model).unwrap();
+        submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+        let _asked = tokio::time::timeout(Duration::from_secs(30), model.accept())
+            .await
+            .expect("the model was asked during the failed or delayed write")
+            .unwrap();
+        assert_eq!(sessions.load_session(&session).unwrap(), first);
+    });
+    drop(held);
+    drop(rt);
+    if !late_save {
+        db.execute("DROP TRIGGER no_save", []).unwrap();
+    }
+    let stored = sessions.load_session(&session).unwrap();
+    assert_eq!(stored.len(), if late_save { 2 } else { 1 });
+    session
+}
+
+/// The second prompt is identical to the first. Neither a late write nor another
+/// restart adds a copy or runs the model again.
+#[test]
+fn a_crash_during_an_unsaved_turn_recovers_only_the_missing_prompt() {
+    for (blocked, late_save) in [(false, false), (true, false), (true, true)] {
+        let home = tempfile::tempdir().unwrap();
+        let session = crash_during_prompt_save(home.path(), blocked, late_save);
+        let sessions = SessionPersistence::new(home.path());
+        let prompts = [Message::user("U1"), Message::user("U1")];
+        for connection in [2, 3] {
+            runtime().block_on(async {
+                let chat = gateway(home.path(), CLOSED);
+                let (conn, _events) = canonical(connection);
+                let resume = json!({"session_id": session});
+                let resumed = chat.call(&conn, "session.resume", resume).await.unwrap();
+                assert_eq!(resumed["pending"][0]["status"], "unknown", "{resumed}");
+                assert_eq!(resumed["running"], false, "{resumed}");
+                assert_eq!(
+                    resumed["messages"].as_array().unwrap().len(),
+                    2,
+                    "{resumed}"
+                );
+                assert_eq!(sessions.load_session(&session).unwrap(), prompts);
+            });
+        }
+    }
+}
+
 /// A prompt is in its session's history before the model is asked, so a gateway that dies
 /// during the turn keeps it, and the next one shows it once and does not run it again.
 #[test]

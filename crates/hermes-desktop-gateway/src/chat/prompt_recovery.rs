@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+//! Keep a prompt across a restart when the sessions database cannot save it before the model runs.
+
+use std::sync::Arc;
+
+use hermes_agent::SessionPersistence;
+use hermes_core::Message;
+use sha2::{Digest, Sha256};
+
+use super::{with_markers, Admissions, Chat, Row, Turn};
+
+fn prompt_digest(prior: &[Message], text: &str) -> Result<String, String> {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &(prior, text)).map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+impl Turn {
+    /// If a prompt write failed or is still blocked, leave its place in the independent
+    /// admissions journal before asking the model. The normal save needs no extra write.
+    pub(super) async fn mark_unsaved_prompt(
+        &self,
+        transcript: Arc<Vec<Message>>,
+    ) -> Result<(), String> {
+        let Some(store) = self.chat.admissions.get().cloned() else {
+            return Ok(());
+        };
+        let receipt = self.receipt.clone();
+        tokio::task::spawn_blocking(move || {
+            let (prompt, prior) = transcript.split_last().ok_or("missing prompt")?;
+            let base = prompt_digest(prior, prompt.content.as_deref().ok_or("empty prompt")?)?;
+            store.set_prompt_base(&receipt, Some(&base))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+impl Chat {
+    /// Recover only the missing write. A delayed save, a reply or an edit changes the
+    /// digest, even when two consecutive prompts have exactly the same words.
+    pub(super) fn recover_prompt(
+        &self,
+        store: &Admissions,
+        row: &Row,
+        base: &str,
+    ) -> Result<(), String> {
+        let sessions = SessionPersistence::new(&self.home);
+        let id = &row.session_id;
+        let Some(prior) = sessions.load_local_session(id).map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        let text = match row.images.as_deref() {
+            Some([]) => row.text.clone(),
+            Some(images) => with_markers(row.text.clone(), images),
+            None => return Err("the prompt attachments could not be read".into()),
+        };
+        if prompt_digest(&prior, &text)? == base {
+            sessions
+                .recover_local_prompt(id, prior, text, row.model.as_deref())
+                .map_err(|e| e.to_string())?;
+        }
+        store.set_prompt_base(&row.admission_id, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_marker_includes_the_prior_rows_and_the_exact_prompt() {
+        let prior = [Message::user("again"), Message::assistant("one")];
+        let text = "héron\n\"two\"";
+        let expected = serde_json::to_string(&(&prior, text)).unwrap();
+        let marker = prompt_digest(&prior, text).unwrap();
+        assert_eq!(marker, crate::chat::admissions::digest(&expected));
+        assert_ne!(marker, prompt_digest(&prior, "again").unwrap());
+        assert_ne!(marker, prompt_digest(&prior[..1], text).unwrap());
+    }
+}
