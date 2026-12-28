@@ -30,8 +30,7 @@ const MUTATING_COMMANDS = [
   'tools',
   'undo',
   'verbose',
-  'voice',
-  'yolo'
+  'voice'
 ] as const
 
 // Use the same catalogue boundary as hermes-parity-tools' upstream slash gate.

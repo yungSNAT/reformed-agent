@@ -42,6 +42,13 @@ for path in README.md crates/foo/src/lib.rs scripts/tool.sh ui-tui/index.ts unkn
     classify "$path"
     grep -Eq '^(rust_changed|ci_script_changed)=true$' "$GITHUB_OUTPUT"
 done
+for path in ui-tui/index.ts crates/hermes-cli/src/commands/command_catalog.rs; do
+    classify "$path"
+    grep -qx rust_changed=true "$GITHUB_OUTPUT"
+    grep -qx ui_tui=true "$GITHUB_OUTPUT"
+done
+classify crates/foo/src/lib.rs
+grep -qx ui_tui=false "$GITHUB_OUTPUT"
 for event in push workflow_dispatch; do
     classify docs/guide.md "$event"
     grep -qx rust_changed=true "$GITHUB_OUTPUT"
