@@ -507,6 +507,11 @@ fn a_prompt_whose_turn_a_crash_cut_short_is_in_the_history_after_a_restart() {
         let live = chat.call(&conn, "session.resume", resume).await.unwrap();
         assert_eq!(said(&live), prompt, "{live}");
         assert_eq!(live["pending"][0]["status"], "started", "{live}");
+        assert!(live["messages"][0]["id"].is_u64());
+        assert_eq!(
+            live["pending"][0]["prompt_message_id"],
+            live["messages"][0]["id"]
+        );
         session
     });
     runtime().block_on(async {

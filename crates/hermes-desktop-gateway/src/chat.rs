@@ -1657,6 +1657,9 @@ impl Turn {
             .count();
         let mut messages = transcript[prompt_rows..].to_vec();
         transcript.push(Message::user(text.clone()));
+        // History numbers all transcript rows from 1. Publish the association before
+        // the write so even a resume racing the save can recognise the prompt.
+        session.mark_prompt_row(transcript.len());
         // Share the transcript with the writer until we know whether the turn needs it again.
         let transcript = Arc::new(transcript);
         let save = self.save_prompt(Arc::clone(&transcript), model.clone());

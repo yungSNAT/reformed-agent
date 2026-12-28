@@ -142,6 +142,28 @@ fn parses_submit_ack_and_setup_status_variants() {
 }
 
 #[test]
+fn only_the_started_prompt_with_a_matching_history_row_is_already_visible() {
+    let mut snapshot = json!({
+        "messages": [{"id": 1, "role": "user", "content": "again"}],
+        "pending": [
+            {"status": "started", "input_id": "second", "text": "again", "prompt_message_id": 2},
+            {"status": "queued", "input_id": "third", "text": "again", "prompt_message_id": 2}
+        ]
+    });
+    let before = parse_session_history("s", snapshot.clone()).unwrap();
+    assert_eq!(before.messages.len(), 3);
+    assert_eq!(before.messages[1].id, "user-second");
+    snapshot["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": 2, "role": "user", "content": "again"}));
+    let after = parse_session_history("s", snapshot).unwrap();
+    assert_eq!(after.messages.len(), 3);
+    assert_eq!(after.messages[1].id, "msg-1");
+    assert_eq!(after.messages[2].id, "user-third");
+}
+
+#[test]
 fn a_running_chat_shows_the_messages_that_are_not_saved_yet() {
     let long = "a".repeat(MAX_INPUT_BYTES + 1);
     let history = parse_session_history(

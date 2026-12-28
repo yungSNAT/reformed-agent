@@ -96,20 +96,27 @@ async fn dial_candidate(
 }
 
 /// Loads the gateway's state and asks it about any turn this profile recorded before
-/// `prompt.submit`; a turn still running becomes the active session.
+/// `prompt.submit`. Its recovered transcript takes priority over the saved selection.
 async fn hydrate_candidate<R: Runtime>(
     app: &AppHandle<R>,
     client: &RpcClient,
 ) -> Result<HydratedGateway, String> {
     let setup = query_setup_status(client).await;
     let page = fetch_sessions_page(client, None, None).await?;
-    let latest = load_latest_session(client, &page.sessions).await?;
     let state = app.state::<AppState>();
-    let recovered = app.state::<TurnLedger>().recover(&state, client).await;
+    let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
+        Some(history) => Some(history),
+        None => {
+            let last = TurnLedger::last_session(state.home_dir().as_deref()).filter(|id| {
+                client.has_session_authority() || page.sessions.iter().any(|s| s.id == *id)
+            });
+            load_latest_session(client, &page.sessions, last.as_deref()).await?
+        }
+    };
     Ok(HydratedGateway {
         setup,
         page,
-        active_session: recovered.or(latest),
+        active_session,
     })
 }
 
@@ -191,16 +198,27 @@ pub(super) async fn fetch_sessions_page(
 async fn load_latest_session(
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
+    last: Option<&str>,
 ) -> Result<Option<SessionHistory>, String> {
     let Some(newest) = listed.first() else {
         return Ok(None);
     };
-    match client
-        .request::<Value>("session.resume", json!({ "session_id": newest.id }))
-        .await
-    {
-        Ok(reply) => Ok(sessions::parse_session_history(&newest.id, reply).ok()),
-        Err(rpc::RpcError::Rpc { .. }) => Ok(None),
-        Err(err) => Err(err.to_string()),
+    let preferred = last.filter(|id| *id != newest.id);
+    for id in preferred.into_iter().chain([newest.id.as_str()]) {
+        match client
+            .request::<Value>("session.resume", json!({ "session_id": id }))
+            .await
+        {
+            Ok(reply) => {
+                if let Ok(history) = sessions::parse_session_history(id, reply)
+                    && history.session_id == id
+                {
+                    return Ok(Some(history));
+                }
+            }
+            Err(rpc::RpcError::Rpc { .. }) => continue,
+            Err(err) => return Err(err.to_string()),
+        }
     }
+    Ok(None)
 }

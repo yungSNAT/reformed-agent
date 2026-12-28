@@ -13,6 +13,7 @@
 
 mod assess;
 mod platform;
+mod selection;
 
 use std::fs;
 use std::fs::File;
@@ -259,6 +260,7 @@ fn retire(held: &mut Option<Held>) {
 #[derive(Debug, Default)]
 pub struct TurnLedger {
     held: Mutex<Option<Held>>,
+    selection: Mutex<u64>,
     /// Kept until dismissed, so a page that loads after the connect still shows it. Always
     /// locked after `held`.
     notice: Mutex<Option<RecoveryNotice>>,
@@ -456,7 +458,7 @@ impl TurnLedger {
     }
 
     /// Asks the gateway about a recorded turn after connecting, without sending it again, and
-    /// returns the history a still-running turn streams into.
+    /// returns the verified transcript of a running or interrupted turn.
     pub(crate) async fn recover(
         &self,
         state: &AppState,

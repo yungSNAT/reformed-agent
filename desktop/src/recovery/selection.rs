@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+//! A profile remembers only the identifier of its last successfully opened chat.
+//! The transcript remains with the gateway. A slow request cannot replace a newer selection.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+use super::TurnLedger;
+use super::is_plain_id;
+use super::read_bounded;
+
+const FILE: &str = "desktop-last-session";
+
+impl TurnLedger {
+    pub(crate) fn start_selection(&self) -> u64 {
+        let mut generation = self.selection.lock().expect("selection lock");
+        *generation = generation.wrapping_add(1);
+        *generation
+    }
+
+    pub(crate) fn remember(&self, home: Option<&Path>, generation: u64, id: &str) {
+        let Some(home) = home.filter(|_| is_plain_id(id)) else {
+            return;
+        };
+        // Preferences are best effort. A failed save must never turn an accepted
+        // prompt into a submission error that invites a duplicate.
+        let Ok(mut tmp) = tempfile::NamedTempFile::new_in(home) else {
+            return;
+        };
+        if tmp.write_all(id.as_bytes()).is_err() {
+            return;
+        }
+        let current = self.selection.lock().expect("selection lock");
+        if *current == generation {
+            let _ = tmp.persist(home.join(FILE));
+        }
+    }
+
+    pub(crate) fn last_session(home: Option<&Path>) -> Option<String> {
+        let path = home?.join(FILE);
+        if !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        let id = String::from_utf8(read_bounded(&path)?).ok()?;
+        is_plain_id(&id).then_some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn later_selection_wins_and_survives_a_restart_only_in_this_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let profile = Some(home.path());
+        let ledger = TurnLedger::default();
+        let first = ledger.start_selection();
+        let second = ledger.start_selection();
+        ledger.remember(profile, second, "selected_2");
+        ledger.remember(profile, first, "stale");
+        drop(ledger);
+        assert_eq!(
+            TurnLedger::last_session(profile).as_deref(),
+            Some("selected_2")
+        );
+        assert_eq!(TurnLedger::last_session(Some(other.path())), None);
+        assert_eq!(TurnLedger::last_session(None), None);
+    }
+
+    #[test]
+    fn invalid_ids_and_unreadable_preferences_do_not_replace_a_chat() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = Some(home.path());
+        let ledger = TurnLedger::default();
+        ledger.remember(profile, ledger.start_selection(), "../bad");
+        assert_eq!(TurnLedger::last_session(profile), None);
+        let path = home.path().join(FILE);
+        fs::write(&path, "invalid id").unwrap();
+        assert_eq!(TurnLedger::last_session(profile), None);
+        fs::write(&path, vec![b'a'; 32_768]).unwrap();
+        assert_eq!(TurnLedger::last_session(profile), None);
+    }
+}

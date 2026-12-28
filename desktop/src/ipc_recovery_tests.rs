@@ -26,6 +26,7 @@ use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::rpc::resolve_loopback_target;
 use crate::sessions::CancelTurnAck;
+use crate::sessions::ConnectOutcome;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
 use crate::sessions::StreamAccumulator;
@@ -189,6 +190,40 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
     );
     assert_eq!(again.status, "started");
     wait_until_absent(&path);
+}
+
+#[test]
+fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
+    let home = TempDir::new().unwrap();
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).unwrap();
+    let sent: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "remember this chat" }),
+    );
+    wait_until_absent(&home.path().join(SHARED_RECORD));
+    let reopen = |server: &BlockingMockGateway| {
+        let app = attached_app(home.path(), server);
+        let result: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
+        assert_eq!(result.sessions[0].id, SEEDED_SESSION);
+        result.active_session.unwrap()
+    };
+    let restored = reopen(&server);
+    assert_eq!(restored.session_id, sent.session_id);
+    assert_eq!(restored.messages.len(), 2);
+    assert_eq!(restored.messages[0].content, "remember this chat");
+
+    let select = |id: &str| {
+        let _: SessionHistory =
+            invoke_ok(&webview, "load_session_history", json!({ "sessionId": id }));
+    };
+    select(SEEDED_SESSION);
+    assert_eq!(reopen(&server).session_id, SEEDED_SESSION);
+    select(&sent.session_id);
+    let fresh = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    assert_eq!(reopen(&fresh).session_id, SEEDED_SESSION);
 }
 
 #[test]

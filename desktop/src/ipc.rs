@@ -160,7 +160,7 @@ pub fn dismiss_onboarding(state: State<'_, AppState>) -> OnboardingStatus {
 
 /// Connects to a validated loopback gateway WebSocket endpoint using Rust-only credentials,
 /// retiring any owned-gateway auto-recovery once the replacement connection is committed,
-/// loads onboarding status, lists sessions, and hydrates the latest session history.
+/// loads onboarding status, lists sessions and restores the active chat.
 pub async fn connect_gateway<R: Runtime>(
     app: AppHandle<R>,
     url: Option<String>,
@@ -214,12 +214,20 @@ pub async fn load_session_history<R: Runtime>(
     if trimmed.is_empty() {
         return Err("session_id must not be empty".to_owned());
     }
-    let client = app.state::<AppState>().active_client().await?;
+    let state = app.state::<AppState>();
+    let ledger = app.state::<TurnLedger>();
+    let selection = ledger.start_selection();
+    let client = state.active_client().await?;
     let reply: Value = client
         .request("session.resume", json!({ "session_id": trimmed }))
         .await
         .map_err(|err| err.to_string())?;
-    sessions::parse_session_history(trimmed, reply)
+    let history = sessions::parse_session_history(trimmed, reply)?;
+    if history.session_id != trimmed {
+        return Err("The gateway returned a different session.".to_owned());
+    }
+    ledger.remember(state.home_dir().as_deref(), selection, trimmed);
+    Ok(history)
 }
 
 /// Submits a user prompt to an existing session or creates a new canonical session first.
@@ -239,9 +247,10 @@ pub async fn send_message<R: Runtime>(
     }
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
+    let ledger = app.state::<TurnLedger>();
+    let selection = ledger.start_selection();
     let sid = resolve_or_create_session(&client, &state, session_id).await?;
     let submission_id = state.next_op_id("sub");
-    let ledger = app.state::<TurnLedger>();
     let canonical = client.has_session_authority();
     ledger.begin(
         &state,
@@ -277,7 +286,11 @@ pub async fn send_message<R: Runtime>(
         // The gateway may hold the message, so the page keeps it in the chat it was sent to.
         Err(_) => json!({ "status": sessions::UNCONFIRMED }),
     };
-    Ok(sessions::parse_submit_ack(sid, submission_id, &reply))
+    let ack = sessions::parse_submit_ack(sid, submission_id, &reply);
+    if ack.status != sessions::UNCONFIRMED {
+        ledger.remember(state.home_dir().as_deref(), selection, &ack.session_id);
+    }
+    Ok(ack)
 }
 
 /// Returns the recovered-turn notice as the window shows it.
