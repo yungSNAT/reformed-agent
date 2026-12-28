@@ -166,6 +166,7 @@ impl<R: std::io::Read> std::io::Read for LimitedRestoreReader<'_, R> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn restore_backup_archive_with_roots(
     archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,
@@ -174,6 +175,7 @@ pub(super) fn restore_backup_archive_with_roots(
     restore_backup_archive_with_limits(archive, hermes_dir, external_roots, DEFAULT_RESTORE_LIMITS)
 }
 
+#[cfg(test)]
 pub(super) fn restore_backup_archive_with_limits(
     archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,
@@ -181,9 +183,19 @@ pub(super) fn restore_backup_archive_with_limits(
     limits: RestoreLimits,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     let (archive, files) = checked_backup(archive, limits)?;
-    // A gateway can start whilst a large archive is being checked.
+    settle_and_restore(archive, &files, hermes_dir, external_roots, limits)
+}
+
+fn settle_and_restore(
+    archive: tar::Archive<BackupReader>,
+    files: &[BackupFile],
+    hermes_dir: &Path,
+    external_roots: &ExternalRestoreRoots,
+    limits: RestoreLimits,
+) -> Result<RestoreReport, hermes_core::AgentError> {
+    // A gateway can start whilst a large archive is being checked or the home is being copied.
     refuse_running_gateway(hermes_dir)?;
-    settle_replaced_databases(&files, hermes_dir, external_roots)?;
+    settle_replaced_databases(files, hermes_dir, external_roots)?;
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }
 
@@ -256,12 +268,23 @@ fn restore_checked_backup(
     }
 }
 
+/// Restores `archive` into `hermes_dir`. Runs `before_write` once the whole archive has passed its
+/// checks, and writes nothing if that fails.
 pub(super) fn restore_backup_archive(
     archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,
     homes: &[PathBuf],
+    before_write: impl FnOnce() -> Result<(), hermes_core::AgentError>,
 ) -> Result<RestoreReport, hermes_core::AgentError> {
     let declared_paths = installed_memory_provider_backup_paths();
     let external_roots = ExternalRestoreRoots::from_homes(homes, hermes_dir, &declared_paths);
-    restore_backup_archive_with_roots(archive, hermes_dir, &external_roots)
+    let (archive, files) = checked_backup(archive, DEFAULT_RESTORE_LIMITS)?;
+    before_write()?;
+    settle_and_restore(
+        archive,
+        &files,
+        hermes_dir,
+        &external_roots,
+        DEFAULT_RESTORE_LIMITS,
+    )
 }

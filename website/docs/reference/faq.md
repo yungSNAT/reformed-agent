@@ -772,6 +772,9 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    # On the new machine
    reformed import ~/home-backup.tar.gz
    ```
+   If the new machine's home already has settings, keys or chats, the import asks before it replaces them. In a script, add `--yes` (or `--force`), because without a terminal to ask on the import stops and changes nothing.
+
+   It then copies the current settings, keys and chats into a state snapshot and prints the `/backup snapshot restore` command that puts them back. Run that command in a chat. It does not remove files the import added. Memory files, skills and other profiles are not in that copy. To keep everything, run `reformed backup` on the new machine first.
 
 4. On the new machine, run `reformed setup` to check the provider settings.
 

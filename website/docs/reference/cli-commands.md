@@ -95,7 +95,7 @@ The descriptions are the binary's own `--help` text.
 | `reformed claw` | OpenClaw migration utilities |
 | `reformed acp` | ACP (Agent Client Protocol) server |
 | `reformed backup` | Backup configuration and sessions |
-| `reformed import` | Import configuration from backup |
+| `reformed import` | Import configuration and sessions from a backup. Asks first when the home already has settings, keys or chats, and `--yes` (or `--force`) skips the question |
 | `reformed import-hermes-sessions` | Convert a Hermes JSONL session export into resumable snapshots in a new profile |
 | `reformed audit` | Independent offline audit ledger inspection and verification |
 | `reformed migrate` | Move a Hermes Agent home into this one: config, .env, sessions, memories, skills, SOUL.md, plugins, cron jobs and scripts. A dry run unless --apply |

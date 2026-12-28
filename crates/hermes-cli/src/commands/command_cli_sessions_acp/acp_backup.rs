@@ -610,6 +610,8 @@ pub async fn handle_cli_acp(
 
 #[path = "backup_external_restore.rs"]
 mod backup_external_restore;
+#[path = "import_guard.rs"]
+mod import_guard;
 
 use backup_external_restore::{
     append_file, append_home, collect_memory_provider_external_backup_files,
@@ -685,8 +687,9 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
     Ok(())
 }
 
-/// Handle `hermes import <path>`.
-pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentError> {
+/// Handle `hermes import <path>`. `yes` skips the question asked before an import into a home
+/// that already has settings, keys or chats.
+pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_core::AgentError> {
     let src = std::path::Path::new(&path);
     if !src.exists() {
         return Err(hermes_core::AgentError::Io(format!(
@@ -697,6 +700,7 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
     println!("Importing configuration from: {}", path);
 
     let hermes_dir = hermes_config::hermes_home();
+    let in_use = import_guard::confirm(&hermes_dir, yes, import_guard::ask)?;
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let report = tokio::task::spawn_blocking(move || {
@@ -707,7 +711,12 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
         let dec = flate2::read::GzDecoder::new(file);
         let archive = tar::Archive::new(dec);
         let homes = crate::account_homes();
-        restore_backup_archive(archive, &restore_dir, &homes)
+        restore_backup_archive(archive, &restore_dir, &homes, || {
+            if in_use {
+                println!("{}", import_guard::keep_state(&restore_dir)?);
+            }
+            Ok(())
+        })
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;

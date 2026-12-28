@@ -498,3 +498,28 @@ base_url: https://ops:supersecret@api.example.com/v1
         Some("https://[REDACTED]@api.example.com/v1")
     );
 }
+
+#[tokio::test]
+async fn import_asks_only_when_the_home_is_in_use() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let home = root.join("hermes");
+    let config = home.join("config.yaml");
+    fs::create_dir(&home).unwrap();
+    fs::write(&config, "model: archived\n").unwrap();
+    command(root, &["backup", "backup.tar.gz"], 0).await;
+    fs::write(&config, "model: live\n").unwrap();
+
+    let refused = command(root, &["import", "backup.tar.gz"], 1).await;
+    assert!(refused.contains("nothing was changed"), "{refused}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "model: live\n");
+
+    let forced = command(root, &["import", "backup.tar.gz", "--force"], 0).await;
+    assert!(forced.contains("-before-import"), "{forced}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "model: archived\n");
+
+    fs::remove_dir_all(&home).unwrap();
+    let unused = command(root, &["import", "backup.tar.gz"], 0).await;
+    assert!(!unused.contains("before-import"), "{unused}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), "model: archived\n");
+}

@@ -60,7 +60,7 @@ async fn back_up() {
 }
 
 async fn import() -> Result<(), AgentError> {
-    handle_cli_import(archive_path().to_string_lossy().into_owned()).await
+    handle_cli_import(archive_path().to_string_lossy().into_owned(), true).await
 }
 
 /// Writes an archive holding `files` as earlier versions did.

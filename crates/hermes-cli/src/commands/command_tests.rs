@@ -254,7 +254,7 @@ mod tests {
             .await
             .expect("backup");
         std::fs::remove_file(hermes_home.join("config.yaml")).expect("remove config");
-        handle_cli_import(archive.to_string_lossy().to_string())
+        handle_cli_import(archive.to_string_lossy().to_string(), false)
             .await
             .expect("import");
 
@@ -362,7 +362,7 @@ mod tests {
             .any(|entry| entry == "external/.openviking/link.json"));
 
         std::fs::remove_dir_all(&openviking_dir).expect("remove external");
-        handle_cli_import(archive.to_string_lossy().to_string())
+        handle_cli_import(archive.to_string_lossy().to_string(), false)
             .await
             .expect("import");
 
@@ -419,7 +419,7 @@ mod tests {
                 .expect("finish");
         }
 
-        handle_cli_import(archive.to_string_lossy().to_string())
+        handle_cli_import(archive.to_string_lossy().to_string(), false)
             .await
             .expect("import");
         assert_eq!(

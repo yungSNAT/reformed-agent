@@ -79,7 +79,8 @@ fn restore_reports_directory_creation_errors_without_overwriting_a_file() {
             &[(name, entry_type, b"")],
         );
         let error =
-            restore_backup_archive(archive, &hermes, std::slice::from_ref(&home)).unwrap_err();
+            restore_backup_archive(archive, &hermes, std::slice::from_ref(&home), || Ok(()))
+                .unwrap_err();
         assert!(
             matches!(error, hermes_core::AgentError::Io(ref message) if message.starts_with("Create dir error: ")),
             "{error}"
@@ -93,7 +94,9 @@ async fn import_reports_the_path_of_a_missing_archive() {
     let sandbox = tempfile::tempdir().unwrap();
     let missing = sandbox.path().join("missing.tar.gz");
     let path = missing.to_str().unwrap();
-    let error = handle_cli_import(path.to_string()).await.unwrap_err();
+    let error = handle_cli_import(path.to_string(), false)
+        .await
+        .unwrap_err();
     assert!(
         matches!(error, hermes_core::AgentError::Io(ref message) if message == &format!("Backup archive not found: {path}")),
         "{error}"
@@ -293,7 +296,7 @@ async fn isolated_backup_and_import() {
         .collect();
     assert_eq!(archives.len(), 1);
     std::fs::remove_dir_all(&hermes).unwrap();
-    handle_cli_import(archives[0].to_str().unwrap().to_string())
+    handle_cli_import(archives[0].to_str().unwrap().to_string(), false)
         .await
         .unwrap();
     assert_eq!(
@@ -317,7 +320,9 @@ async fn isolated_backup_and_import() {
             std::io::Error::last_os_error()
         );
         let path = socket.to_str().unwrap();
-        let error = handle_cli_import(path.to_string()).await.unwrap_err();
+        let error = handle_cli_import(path.to_string(), false)
+            .await
+            .unwrap_err();
         assert!(
             matches!(error, hermes_core::AgentError::Io(ref message)
                 if message.starts_with(&format!("Cannot open {path}: "))),

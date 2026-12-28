@@ -3,6 +3,7 @@
 
 //! Tests for what a snapshot holds and for the failure paths of `create` and `restore`.
 
+use super::db_guard_tests::create_link_or_reparse;
 use super::put_back::FAULTS;
 #[cfg(unix)]
 use super::tests::fake_snapshot;
@@ -284,6 +285,36 @@ async fn sessions_and_cron_jobs_round_trip_in_the_default_layout() {
 }
 
 #[test]
+fn a_copy_made_before_an_import_puts_back_saved_chats_and_older_settings() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let files = [
+        "sessions/a.json",
+        "sessions/saved/b.json",
+        "cli-config.yaml",
+        "gateway.json",
+    ];
+    for rel in files {
+        write(&home.join(rel), "before");
+    }
+    let id = created_id(&copy_state_before_import(home).unwrap());
+    for rel in files {
+        write(&home.join(rel), "after");
+    }
+
+    let out = snapshot(home, &["restore", &id]);
+
+    assert!(out.starts_with("Restored 4 files"), "{out}");
+    for rel in files {
+        assert_eq!(
+            fs::read_to_string(home.join(rel)).unwrap(),
+            "before",
+            "{rel}"
+        );
+    }
+}
+
+#[test]
 fn the_state_list_names_this_trees_stores() {
     assert_eq!(
         state_entries(),
@@ -306,4 +337,37 @@ fn the_state_list_names_this_trees_stores() {
             "webhook_subscriptions.json",
         ]
     );
+}
+
+#[test]
+fn a_copy_made_before_an_import_leaves_out_a_folder_linked_from_outside() {
+    let tmp = tempdir().expect("create a folder");
+    let (home, outside) = (tmp.path().join("home"), tmp.path().join("outside"));
+    write(&outside.join("a.json"), "{}");
+    write(&home.join("config.yaml"), "model: live\n");
+    create_link_or_reparse(&outside, &home.join("sessions"));
+
+    let told = copy_state_before_import(&home).expect("copy the state files");
+    write(&home.join("config.yaml"), "model: imported\n");
+    let home = fs::canonicalize(&home).expect("resolve the home");
+    put_back::restore(&home, &created_id(&told)).expect("put the copy back");
+
+    let config = fs::read_to_string(home.join("config.yaml")).expect("read the config");
+    assert_eq!(config, "model: live\n");
+}
+
+#[test]
+fn no_copy_is_made_before_an_import_through_a_link_inside_the_home() {
+    let tmp = tempdir().expect("create a folder");
+    let home = tmp.path();
+    write(&home.join("data/a.json"), "{}");
+    write(&home.join("config.yaml"), "model: live\n");
+    create_link_or_reparse(&home.join("data"), &home.join("sessions"));
+
+    let refused = copy_state_before_import(home)
+        .expect_err("the link cannot be put back")
+        .to_string();
+
+    assert!(refused.contains("'sessions' is a link"), "{refused}");
+    assert!(!home.join(SNAPSHOTS).exists());
 }

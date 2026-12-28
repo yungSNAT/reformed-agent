@@ -103,6 +103,24 @@ fn state_entries() -> Vec<String> {
         .collect()
 }
 
+/// What the copy made before an import holds, and so what `restore` accepts: [`state_entries`],
+/// the older settings files and the saved chats `/resume` opens. An import can replace them all.
+fn import_entries() -> Vec<String> {
+    let settings = [
+        hermes_config::cli_config_path(),
+        hermes_config::gateway_json_path(),
+    ];
+    let mut entries = state_entries();
+    entries.extend(
+        settings
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned()),
+    );
+    entries.push("sessions".into());
+    entries
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Manifest {
@@ -289,26 +307,66 @@ fn next_snapshot_meta(root: &Path, raw_label: &str) -> SnapshotMeta {
     }
 }
 
+/// A copy of the state files that `list` leaves out until [`finish`] publishes it.
+struct Staged {
+    root: PathBuf,
+    staging: PathBuf,
+    manifest: Manifest,
+}
+
 fn create(home: &Path, label: &str) -> io::Result<String> {
+    finish(stage(home, label, &state_entries())?)
+}
+
+/// Whether `home` holds a file [`copy_state_before_import`] would copy.
+pub(super) fn holds_state(home: &Path) -> bool {
+    import_entries()
+        .iter()
+        .map(|rel| home.join(rel))
+        .any(|path| path.is_file() || put_back::holds_files(&path))
+}
+
+/// Copies the [`import_entries`] of `home` for `reformed import`. Fails and publishes nothing
+/// when a file cannot be copied. `restore` refuses a copy that names a link, so links are left
+/// out: an import does not write to a linked file or outside the home. It does write through a
+/// link to another folder in the home, so such a link is an error.
+pub(super) fn copy_state_before_import(home: &Path) -> io::Result<String> {
+    // Resolved for the reason given in `snapshot`.
+    let home = &fs::canonicalize(home)?;
+    let (entries, linked): (Vec<_>, Vec<_>) = import_entries()
+        .into_iter()
+        .partition(|rel| confined(home, rel).is_ok());
+    let inside = |rel: &&String| {
+        fs::canonicalize(home.join(rel)).is_ok_and(|to| to.is_dir() && to.starts_with(home))
+    };
+    if let Some(rel) = linked.iter().find(inside) {
+        return Err(io::Error::other(format!(
+            "'{rel}' is a link to another folder in the home, so a copy of it could not be put \
+             back. Replace the link with the folder itself, then import again"
+        )));
+    }
+    let staged = stage(home, "before-import", &entries)?;
+    if staged.manifest.failed.is_empty() {
+        return finish(staged);
+    }
+    let _ = fs::remove_dir_all(&staged.staging);
+    Err(io::Error::other(format!(
+        "these state files could not be copied: {}. Repair them or move them out of the home, \
+         then import again",
+        staged.manifest.failed.join(", ")
+    )))
+}
+
+fn stage(home: &Path, label: &str, entries: &[String]) -> io::Result<Staged> {
     let root = home.join(SNAPSHOTS);
     private_dir(&root)?;
     let meta = next_snapshot_meta(&root, label);
     let staging = root.join(format!(".{}.{}.partial", meta.id, std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     private_dir(&staging)?;
-    let copied = copy_state(home, &staging);
-    if copied.files.is_empty() {
-        let _ = fs::remove_dir_all(&staging);
-        return Ok(match copied.failed.as_slice() {
-            [] => hermes_config::i18n::t("cli.commands.snapshot.nothing_to_snapshot", &[]),
-            _ => format!(
-                "Snapshot aborted: no files captured; these files could not be copied: {}",
-                copied.failed.join(", ")
-            ),
-        });
-    }
+    let copied = copy_state(home, &staging, entries);
     let manifest = Manifest {
-        id: meta.id.clone(),
+        id: meta.id,
         timestamp: meta.timestamp,
         label: meta.label,
         file_count: copied.files.len(),
@@ -317,10 +375,34 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         hashes: copied.hashes,
         failed: copied.failed,
     };
-    publish(&staging, &root.join(&meta.id), &manifest)?;
+    Ok(Staged {
+        root,
+        staging,
+        manifest,
+    })
+}
+
+/// Publishes a staged copy, or removes it when it holds no files. Returns what to tell the user.
+fn finish(staged: Staged) -> io::Result<String> {
+    let Staged {
+        root,
+        staging,
+        manifest,
+    } = staged;
+    if manifest.files.is_empty() {
+        let _ = fs::remove_dir_all(&staging);
+        return Ok(match manifest.failed.as_slice() {
+            [] => hermes_config::i18n::t("cli.commands.snapshot.nothing_to_snapshot", &[]),
+            failed => format!(
+                "Snapshot aborted: no files captured; these files could not be copied: {}",
+                failed.join(", ")
+            ),
+        });
+    }
+    publish(&staging, &root.join(&manifest.id), &manifest)?;
     let mut out = format!(
         "State snapshot created: {} ({} files, {} bytes)\nRestore with: /backup snapshot restore {}",
-        meta.id, manifest.file_count, manifest.total_size, meta.id
+        manifest.id, manifest.file_count, manifest.total_size, manifest.id
     );
     match manifest.failed.as_slice() {
         [] => {
@@ -357,20 +439,19 @@ fn free_id(root: &Path, base: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Copies each present state file into `staging`. Returns the copied files with their sizes,
+/// Copies each of `entries` present in `home` into `staging`. Returns the copied files with their sizes,
 /// SHA-256 digests and the files that could not be copied. A top-level link is read through, as
 /// upstream does; links inside a state folder are skipped.
-fn copy_state(home: &Path, staging: &Path) -> CopiedState {
+fn copy_state(home: &Path, staging: &Path, entries: &[String]) -> CopiedState {
     let mut files = BTreeMap::new();
     let mut hashes = BTreeMap::new();
     let mut failed = Vec::new();
-    for rel in state_entries() {
-        let rel = rel.as_str();
+    for rel in entries {
         let meta = match fs::metadata(home.join(rel)) {
             Ok(meta) => meta,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => {
-                failed.push(rel.to_string());
+                failed.push(rel.clone());
                 continue;
             }
         };
