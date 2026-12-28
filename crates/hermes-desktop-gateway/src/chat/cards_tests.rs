@@ -147,7 +147,9 @@ async fn a_command_the_desktop_cannot_show_keeps_the_delivery_error() {
     let home = tempfile::tempdir().unwrap();
     let guarded = crate::chat::tools_approval_tests::Guarded::new(home.path());
     let params = json!({"command":format!("{} # sudo", guarded.command())});
-    let result = terminal.execute(params).await.unwrap();
+    let ToolError::ExecutionFailed(result) = terminal.execute(params).await.unwrap_err() else {
+        panic!("expected the gateway delivery error");
+    };
     assert!(result.contains("could not be sent to the user"), "{result}");
     assert!(guarded.untouched());
     assert!(events.try_recv().is_err());
