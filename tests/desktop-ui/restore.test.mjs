@@ -63,6 +63,16 @@ test("a restored chat older than the listed ones keeps its name and its row", as
   assert.equal(get("workspace-heading").textContent, "Budgets");
 });
 
+test("a restored chat with no message is not listed by its id", async (t) => {
+  const { get } = await openDesktop(t, {
+    gateway_status: () => connected,
+    list_sessions: () => page([session("newest")], 1),
+    restore_session: () => history("last"),
+  });
+  assert.equal(get("workspace-heading").textContent, "Chat");
+  assert.deepEqual(names(get), ["newest"]);
+});
+
 test("a restored chat that still answers goes on in place and is not sent again", async (t) => {
   // The gateway lists a new chat once its first reply ends.
   let listed = [];
@@ -170,6 +180,35 @@ test("New chat pressed whilst the app connects stays through later connections",
   emit(stream, { kind: "gateway_disconnected", reason: "closed" });
   emit(attached, restored);
   assert.equal(get("workspace-heading").textContent, "New chat");
+});
+
+test("New chat counts only until another chat opens", async (t) => {
+  const { emit, get } = await openDesktop(t, { load_session_history: () => last() });
+  const restored = outcome({ sessions: [session("last", "Budgets")], active_session: last() });
+  emit(attached, restored);
+  get("new-chat-btn").click();
+  rows(get)[0].click();
+  await settle();
+  assert.equal(get("workspace-heading").textContent, "Budgets");
+  // Another gateway has no chat to show, and nobody asked for the empty one.
+  emit(attached, outcome());
+  assert.equal(get("workspace-heading").textContent, "New chat");
+  emit(attached, restored);
+  assert.equal(get("workspace-heading").textContent, "Budgets");
+});
+
+test("a first message on its way does not hold a new connection to the empty chat", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, { send_message: () => sending.promise });
+  emit(attached, outcome());
+  get("new-chat-btn").click();
+  get("chat-input").value = "Hello";
+  get("chat-form").requestSubmit();
+  emit(attached, outcome({ sessions: [session("last", "Budgets")], active_session: last() }));
+  assert.equal(get("workspace-heading").textContent, "Budgets");
+  sending.reject("The connection to the gateway closed.");
+  await settle();
+  assert.match(get("unsent-messages").textContent, /Hello/);
 });
 
 // The page may hear of the failed load before it hears that the connection closed.
