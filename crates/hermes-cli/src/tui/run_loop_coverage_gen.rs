@@ -59,10 +59,10 @@ fn lines_pasted_as_keys_become_one_paste() {
         None,
         &tx
     ));
-    let Ok((TerminalEvent::Key(_), read_at)) = rx.try_recv() else {
-        panic!("the key arrives with the time it was read");
-    };
-    assert!((started..=Instant::now()).contains(&read_at));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok((TerminalEvent::Key(_), read_at)) if (started..=Instant::now()).contains(&read_at)
+    ));
     shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(forward_terminal_events(
         &shutdown,
