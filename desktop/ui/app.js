@@ -116,6 +116,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   loadMoreFocused: boolean;
  *   selectionGen: number;
  *   openingGen: number | null;
+ *   newChat: boolean;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
  *   transcriptTop: number;
@@ -163,6 +164,8 @@ const appState = {
   selectionGen: 0,
   // The selection that is still loading. It ends when a newer one begins.
   openingGen: null,
+  // The person asked for the empty chat on screen, so no saved chat replaces it.
+  newChat: false,
   activeSessionId: null,
   messages: [],
   // Scroll position to restore, or Infinity to follow the end.
@@ -578,13 +581,24 @@ function sanitizeStartedPreview(text) {
   return Array.from(cleaned).slice(0, PREVIEW_LENGTH).join("");
 }
 
+function firstWords(messages) {
+  const first = messages.find(({ role }) => role === "user");
+  return sanitizeStartedPreview(first?.content ?? "");
+}
+
 // Keeps a row for a chat until the gateway lists it, so the person can go back to it.
 function listStartedChat(id, messages) {
   if (!id || appState.sessions.some((chat) => chat.id === id)) return;
-  const first = messages.find(({ role }) => role === "user");
-  const preview = sanitizeStartedPreview(first?.content ?? "");
-  appState.startedChats.unshift({ id, preview, started_at: 0 });
+  appState.startedChats.unshift({ id, preview: firstWords(messages), started_at: 0 });
   appState.sessions.unshift(appState.startedChats[0]);
+}
+
+// Names an open chat that is older than the listed ones. A chat with no message has no name.
+function listRestoredChat(id, messages) {
+  const preview = firstWords(messages);
+  const listed = appState.sessionsNextOffset === null || appState.sessions.some((chat) => chat.id === id);
+  if (!preview || listed) return;
+  appState.sessions.push({ id, preview, started_at: 0, restored: true });
 }
 
 function withStartedChats(listed) {
@@ -713,7 +727,9 @@ function renderSessionSidebar() {
   let focusTarget = findEl.hidden ? document.getElementById("new-chat-btn") : searchEl;
   const limit = words.length > 0 ? SESSION_PAGE_SIZE : appState.sessionsShown;
   const fragment = document.createDocumentFragment();
-  for (const session of matches.slice(0, limit)) {
+  // An open chat that is older than the rows shown comes after them.
+  const shown = matches.filter(({ id }, at) => at < limit || id === appState.activeSessionId);
+  for (const session of shown) {
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
@@ -910,7 +926,10 @@ async function changeChatSetting(setting, value, source = "saving") {
   if (savingChatSetting()) return null;
   const generation = ++appState.chatSettingsGen;
   // A choice in a new chat makes that chat, so a saved chat still loading must not replace it.
-  if (appState.activeSessionId === null) appState.selectionGen += 1;
+  if (appState.activeSessionId === null) {
+    appState.selectionGen += 1;
+    appState.newChat = true;
+  }
   // Loading the settings again after a failure turns the list off, which drops its focus.
   const focused = document.activeElement;
   let error;
@@ -1119,6 +1138,7 @@ function renderTranscript(toEnd = false) {
 
 function applySessionHistory(history, toEnd = true) {
   appState.pendingSend = null;
+  appState.newChat = false;
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
@@ -1131,6 +1151,7 @@ function applySessionHistory(history, toEnd = true) {
   appState.activeSessionId = history.session_id;
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   if (history.running) listStartedChat(history.session_id, appState.messages);
+  else listRestoredChat(history.session_id, appState.messages);
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
   renderTranscript(toEnd);
@@ -1381,7 +1402,10 @@ async function refreshSessions() {
       offset = nextOffset;
     }
 
-    appState.sessions = withStartedChats(collected);
+    // The chat on screen may be older than the rows that the gateway sent.
+    const older = ({ id }) => nextOffset !== null && id === appState.activeSessionId;
+    const open = appState.sessions.filter(older);
+    appState.sessions = mergeSessionsDeduplicated(withStartedChats(collected), open);
     appState.sessionsNextOffset = nextOffset;
     appState.sessionsLoadingMore = false;
     renderSessionSidebar();
@@ -1432,7 +1456,11 @@ async function loadMoreSessions() {
       return;
     }
     const rows = Array.isArray(page.sessions) ? page.sessions : [];
-    appState.sessions = mergeSessionsDeduplicated(appState.sessions, rows);
+    // A restored chat is named by its first words until the gateway lists it.
+    const listed = ({ id, restored }) => restored && rows.some((row) => row?.id === id);
+    const others = appState.sessions.filter((chat) => !listed(chat));
+    appState.sessions = mergeSessionsDeduplicated(others, rows);
+    renderHeading();
     const candidate = normalizeNextOffset(page.next_offset);
     appState.sessionsNextOffset = candidate !== null && candidate > offset ? candidate : null;
     announce(`Loaded ${chatCount(appState.sessions.length)}.`);
@@ -1456,7 +1484,15 @@ function searchOlderSessions() {
   void refreshSessions();
 }
 
-// `returning` loads the chat that is on screen again, after the connection was lost.
+// Says whether the person pressed New chat, chose a setting for it or typed a message in it.
+function keepsNewChat() {
+  const { activeSessionId, messages, newChat } = appState;
+  const typed = document.getElementById("chat-input").value;
+  return activeSessionId === null && Boolean(typed || (newChat && messages.length === 0));
+}
+
+// `returning` loads the chat that is on screen again, after the connection was lost. Without an
+// id the app picks the chat: one with an interrupted reply, or else the last one that was open.
 async function handleSelectSession(sessionId, returning = false) {
   const requestGen = ++appState.selectionGen;
   appState.openingGen = requestGen;
@@ -1468,11 +1504,18 @@ async function handleSelectSession(sessionId, returning = false) {
     errorEl.textContent = "";
   }
   try {
-    const history = await invokeCommand("load_session_history", { sessionId });
+    const history = sessionId === null
+      ? await invokeCommand("restore_session", {})
+      : await invokeCommand("load_session_history", { sessionId });
     if (requestGen !== appState.selectionGen) {
       return;
     }
     appState.openingGen = null;
+    if (sessionId === null && (!history || keepsNewChat())) {
+      updateStreamingControls(false);
+      announce("New chat started.");
+      return;
+    }
     if (returning) keepUnsentMessages(history);
     applySessionHistory(history, !returning);
     announce("Chat opened.");
@@ -1515,6 +1558,11 @@ function keepUnsentMessages({ messages }) {
   }
 }
 
+function startNewChat() {
+  applySessionHistory(null);
+  appState.newChat = true;
+}
+
 // Starts a new chat with the model and effort that the person chose in the empty one. Send
 // waits for them, or the message could go to the default model.
 async function replaceEmptyChat() {
@@ -1522,7 +1570,7 @@ async function replaceEmptyChat() {
   const own = chatSettings?.session?.override;
   const unsent = { messages: [] };
   keepUnsentMessages(unsent);
-  applySessionHistory(null);
+  startNewChat();
   appState.messages = unsent.messages;
   renderTranscript(true);
   appState.chatSettings = chatSettings;
@@ -1765,8 +1813,9 @@ function applyConnectOutcome(outcome) {
     renderOnboardingBanner(outcome.onboarding);
   }
   const openId = appState.activeSessionId;
-  const draft = openId === null && document.getElementById("chat-input").value;
-  const stay = appState.connectionLost || Boolean(draft);
+  // An empty chat that nobody asked for gives way to the restored one.
+  const used = openId !== null || appState.messages.length > 0;
+  const stay = keepsNewChat() || (appState.connectionLost && used);
   appState.connectionLost = false;
   // An older chat is not among the newest ones, so keep its name.
   const open = stay ? appState.sessions.filter(({ id }) => id === openId) : [];
@@ -1778,6 +1827,8 @@ function applyConnectOutcome(outcome) {
   appState.sessionsShown = SESSION_PAGE_SIZE;
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
   if (!stay) {
+    // An earlier chat's problem does not belong to this one.
+    document.getElementById("chat-error").hidden = true;
     applySessionHistory(outcome.active_session || null);
   } else {
     renderSessionSidebar();
@@ -2244,7 +2295,7 @@ function wireEvents() {
   if (newChatBtn) {
     newChatBtn.addEventListener("click", () => {
       appState.selectionGen += 1;
-      applySessionHistory(null);
+      startNewChat();
       const chatInput = document.getElementById("chat-input");
       if (chatInput) chatInput.focus();
       announce("New chat started.");
@@ -2425,13 +2476,11 @@ async function bootstrap() {
         if (
           appState.gatewayConnected &&
           appState.gatewayEventEpoch === preBootstrapGatewayEpoch &&
-          appState.sessions.length > 0 &&
           appState.activeSessionId === null &&
           !appState.pendingSend &&
-          !document.getElementById("chat-input").value &&
-          !savingChatSetting()
+          !keepsNewChat()
         ) {
-          await handleSelectSession(appState.sessions[0].id);
+          await handleSelectSession(null);
         }
       } else if (gwStatus.endpoint && gwStatus.state === "standby") {
         setBadge(statusBadge, "Connecting", "badge-neutral");
