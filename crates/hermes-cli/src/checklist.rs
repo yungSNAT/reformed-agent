@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Instant;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -312,6 +313,14 @@ fn step_checklist_key(
     None
 }
 
+/// Drops an Enter from before `usable_from`. It was meant for the command that opened the list,
+/// and must not choose an item nobody has read yet.
+fn without_early_enter(key: Option<KeyCode>, usable_from: Option<Instant>) -> Option<KeyCode> {
+    let early =
+        usable_from.is_some_and(|from| from.checked_duration_since(Instant::now()).is_some());
+    key.filter(|key| !(early && *key == KeyCode::Enter))
+}
+
 fn step_select_key(
     code: Option<KeyCode>,
     item_count: usize,
@@ -509,6 +518,7 @@ fn curses_select_inner(
     let mut scroll_offset: usize = 0;
     let colors = skin_colors();
     let mut stdout = io::stdout();
+    let usable_from = (!manage_terminal).then(|| Instant::now() + crate::tui::REST);
 
     if manage_terminal {
         enable_raw_mode()?;
@@ -551,7 +561,7 @@ fn curses_select_inner(
         stdout.flush()?;
 
         if let Some(done) = step_select_key(
-            event::read().ok().and_then(pressed_key),
+            without_early_enter(event::read().ok().and_then(pressed_key), usable_from),
             items.len(),
             &mut cursor_pos,
             initial_index,

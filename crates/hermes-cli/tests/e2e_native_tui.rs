@@ -616,6 +616,7 @@ llm_providers:
     read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Persisted default model").await;
     let persisted: serde_yaml::Value =

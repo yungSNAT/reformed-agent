@@ -90,6 +90,19 @@ fn a_key_release_is_not_a_key_press() {
 }
 
 #[test]
+fn an_enter_from_before_the_list_was_there_chooses_nothing() {
+    let now = Instant::now();
+    let read = |key, from| without_early_enter(Some(key), from);
+    let soon = Some(now + std::time::Duration::from_secs(3600));
+    assert_eq!(read(KeyCode::Enter, soon), None);
+    assert_eq!(read(KeyCode::Down, soon), Some(KeyCode::Down));
+    for usable in [None, Some(now - std::time::Duration::from_millis(1))] {
+        assert_eq!(read(KeyCode::Enter, usable), Some(KeyCode::Enter));
+        assert_eq!(read(KeyCode::Down, usable), Some(KeyCode::Down));
+    }
+}
+
+#[test]
 fn test_checklist_result_default() {
     let result = ChecklistResult {
         selected: HashSet::new(),
