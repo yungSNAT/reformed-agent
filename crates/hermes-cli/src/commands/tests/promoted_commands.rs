@@ -204,7 +204,8 @@
         let _home_guard = TempHomeGuard::new(tmp.path());
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
-        handle_steer_command(&mut app, &["focus", "on", "repo", "map"]).expect("set steer");
+        let steer = handle_slash_command(&mut app, "/steer", &["focus", "on", "repo", "map"]).await;
+        assert_eq!(steer.expect("set steer"), CommandResult::Handled);
         assert_eq!(
             current_session_steer(&app).as_deref(),
             Some("focus on repo map")

@@ -45,7 +45,11 @@ async fn run_quick_exec(
     command: &str,
     timeout_secs: u64,
 ) -> Result<String, AgentError> {
-    let child = tokio::process::Command::new("sh")
+    let failed = |e: std::io::Error| {
+        AgentError::ToolExecution(format!("quick command `{name}` failed: {e}"))
+    };
+    let shell = hermes_core::windows_shell::posix_shell("sh").map_err(failed)?;
+    let child = tokio::process::Command::new(shell)
         .arg("-c")
         .arg(command)
         .kill_on_drop(true)
@@ -54,9 +58,7 @@ async fn run_quick_exec(
         .suppress_windows_console()
         .output();
     let output = match tokio::time::timeout(Duration::from_secs(timeout_secs), child).await {
-        Ok(result) => result.map_err(|e| {
-            AgentError::ToolExecution(format!("quick command `{name}` failed: {e}"))
-        })?,
+        Ok(result) => result.map_err(failed)?,
         Err(_) => {
             return Ok(format!(
                 "Quick command `{name}` timed out after {timeout_secs}s."

@@ -1579,11 +1579,23 @@ llm_providers:
         assert!(specpatch_block_reason("git reset --hard HEAD").is_some());
     }
 
-    /// On Windows a bare `bash` is WSL's launcher, which runs nothing without WSL.
+    /// Git for Windows puts only its `cmd` folder on `PATH`, which holds no
+    /// shell, and a bare `bash` is WSL's launcher, which runs nothing without WSL.
+    #[cfg(windows)]
     #[tokio::test]
-    async fn specpatch_commands_run_in_the_host_bash() {
-        let ran = run_shell_capture("printf ran").await.expect("start bash");
-        assert_eq!(ran, (0, "ran".to_string(), String::new()));
+    async fn typed_commands_run_in_the_shell_of_a_usual_git_install() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let path = std::env::var_os("PATH").expect("PATH");
+        let git = std::env::split_paths(&path)
+            .find(|dir| dir.ends_with("cmd") && dir.join("git.exe").is_file())
+            .expect("Git for Windows on PATH");
+        std::env::set_var("PATH", git);
+        let quick = run_quick_exec("quick", "printf ran", 30).await;
+        let specpatch = run_shell_capture("printf ran").await;
+        std::env::set_var("PATH", path);
+        assert_eq!(quick.expect("start sh"), "ran");
+        let ran = (0, "ran".to_string(), String::new());
+        assert_eq!(specpatch.expect("start bash"), ran);
     }
 
     #[test]
