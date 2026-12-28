@@ -1707,7 +1707,7 @@ mod tests {
         attach_lifecycle_recorder(&mut app, seen.clone());
         let old_session_id = app.session_id.clone();
 
-        app.new_session();
+        app.new_session().expect("new session");
 
         let events = seen.lock().unwrap().clone();
         assert_eq!(events.len(), 2);
@@ -1768,7 +1768,7 @@ mod tests {
                     .is_some_and(|t| t.contains("Warning:") && t.contains("kit"))
             })
         };
-        app.new_session();
+        app.new_session().expect("new session");
         assert!(has_warning(&app));
         app.reset_session();
         assert!(has_warning(&app));

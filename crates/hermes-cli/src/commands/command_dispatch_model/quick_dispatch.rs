@@ -224,7 +224,7 @@ async fn dispatch_slash_command(
     match canonical_command(cmd) {
         "/start" => Ok(CommandResult::Handled),
         "/new" => {
-            app.new_session();
+            app.new_session()?;
             emit_command_output(app, format!("[New session started: {}]", app.session_id));
             Ok(CommandResult::Handled)
         }

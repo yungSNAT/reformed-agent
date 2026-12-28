@@ -746,9 +746,6 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages = crate::app::messages_from_rows(messages);
-    app.ui_messages.clear();
-
     let session_info = data.get("session_info");
     if resume_mode {
         if let Some(restored_id) = session_info
@@ -757,9 +754,11 @@ fn load_session_from_path(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            app.resume_session_id(crate::app::resumed_session_id(restored_id));
+            app.resume_session_id(crate::app::resumed_session_id(restored_id))?;
         }
     }
+    app.messages = crate::app::messages_from_rows(messages);
+    app.ui_messages.clear();
 
     let mut model_note = String::new();
     if let Some(restored_model) = session_info

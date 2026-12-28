@@ -585,7 +585,7 @@ fn handle_feedback_command(app: &mut App, args: &[&str]) -> Result<CommandResult
 }
 
 fn handle_restart_command(app: &mut App, _args: &[&str]) -> Result<CommandResult, AgentError> {
-    app.new_session();
+    app.new_session()?;
     emit_command_output(
         app,
         format!(
