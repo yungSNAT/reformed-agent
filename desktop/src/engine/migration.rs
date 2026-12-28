@@ -158,7 +158,15 @@ fn report(config: &Config, from: &Path, apply: bool) -> Result<(Vec<String>, boo
     {
         return Err(FAILED.into());
     }
-    Ok((lines.map(str::to_owned).collect(), !output.status.success()))
+    let mut lines: Vec<_> = lines.map(str::to_owned).collect();
+    if !apply
+        && lines.last().is_some_and(|line| {
+            line == "Dry run: nothing was written. Run again with --apply to migrate."
+        })
+    {
+        lines.pop();
+    }
+    Ok((lines, !output.status.success()))
 }
 
 fn has_work(line: &str) -> bool {

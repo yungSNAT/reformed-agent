@@ -124,6 +124,8 @@ fn the_engine_previews_then_copies_once_without_replacing_the_profile() {
         .preview(config, from, "one".to_owned())
         .expect("preview");
     assert_eq!(preview["plan_id"], "one");
+    assert!(!preview["lines"].to_string().contains("--apply"));
+    assert!(preview["lines"].to_string().contains("SOUL.md: to copy"));
     assert!(!preview.to_string().contains("unique fixture content"));
     assert!(!to.join("SOUL.md").exists());
     let applied = migration.apply("one").expect("apply");
