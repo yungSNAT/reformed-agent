@@ -198,7 +198,7 @@ pub(super) async fn load_latest_session(
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
 ) -> Result<Option<SessionHistory>, String> {
-    let recovered = client.recovered_session_id.as_deref();
+    let recovered = client.initial_recovery();
     let saved = TurnLedger::last_session(state.home_dir().as_deref())
         .filter(|id| client.has_session_authority() || listed.iter().any(|s| s.id == *id));
     let last = saved.as_deref().filter(|id| Some(*id) != recovered);

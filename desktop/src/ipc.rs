@@ -234,6 +234,7 @@ pub async fn load_session_history<R: Runtime>(
         .map_err(|err| err.to_string())?;
     let history = sessions::parse_session_history(trimmed, reply)?;
     ledger.remember(state.home_dir().as_deref(), selection, trimmed);
+    client.note_selection();
     Ok(history)
 }
 
@@ -288,6 +289,7 @@ pub async fn send_message<R: Runtime>(
     let ack = sessions::parse_submit_ack(sid, submission_id, &reply);
     if ack.status != sessions::UNCONFIRMED {
         ledger.remember(state.home_dir().as_deref(), selection, &ack.session_id);
+        client.note_selection();
     }
     Ok(ack)
 }

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -65,6 +66,8 @@ pub struct RpcClient {
     replay_epoch: Arc<str>,
     /// The interrupted chat verified when this connection was established.
     pub(crate) recovered_session_id: Option<Arc<str>>,
+    // IPC commands use clones of this client. A later choice applies to all of them.
+    selection_changed: Arc<AtomicBool>,
 }
 
 impl RpcClient {
@@ -89,8 +92,19 @@ impl RpcClient {
             session_authority: ready.session_authority,
             replay_epoch: Arc::from(ready.replay_epoch.as_str()),
             recovered_session_id: None,
+            selection_changed: Arc::new(AtomicBool::new(false)),
         };
         Ok((client, evt_rx, ready.replay_epoch))
+    }
+
+    pub(crate) fn initial_recovery(&self) -> Option<&str> {
+        self.recovered_session_id
+            .as_deref()
+            .filter(|_| !self.selection_changed.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn note_selection(&self) {
+        self.selection_changed.store(true, Ordering::Release);
     }
 
     /// Returns whether this connection negotiated canonical `session_authority` semantics.
