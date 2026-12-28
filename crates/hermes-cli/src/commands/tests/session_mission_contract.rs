@@ -184,7 +184,12 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
     let named = sessions.join("fixture-backup.json");
     assert!(saved.contains(&named.display().to_string()), "{saved}");
     let canonical_name = format!("{original_id}.json");
-    std::fs::copy(&named, sessions.join(&canonical_name)).expect("canonical snapshot");
+    // Written after the backup, so it is the newer one on every system.
+    std::fs::write(
+        sessions.join(&canonical_name),
+        std::fs::read(&named).unwrap(),
+    )
+    .expect("canonical snapshot");
     std::fs::write(sessions.join("fixture-invalid.json"), "{").expect("malformed snapshot");
     std::fs::write(sessions.join("fixture-no-messages.json"), "{}").expect("incomplete snapshot");
 
@@ -241,8 +246,6 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
     assert_eq!(app.current_personality.as_deref(), Some("Fixture persona"));
     assert_eq!(app.messages[0].content.as_deref(), Some("saved question"));
 
-    // The loaded chat is saved at once, so a bare resume would pick it.
-    std::fs::remove_file(sessions.join(format!("{}.json", app.session_id))).unwrap();
     app.current_personality = None;
     app.messages.clear();
 
@@ -412,6 +415,12 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
     assert!(file(&checkpoint_copy).exists());
     assert_ne!(app.session_id, oneshot);
     assert!(file(&app.session_id).exists());
+
+    // So is a chat that was resumed from another folder under its own ID.
+    let messages = vec![hermes_core::Message::user("saved question")];
+    continue_saved_chat(&mut app, "elsewhere", Some("elsewhere"), messages, None);
+    assert_eq!(app.session_id, "elsewhere");
+    assert!(file("elsewhere").exists());
 
     // A copy that cannot be saved still opens.
     let lock = home.join(".snapshot-writer.lock");

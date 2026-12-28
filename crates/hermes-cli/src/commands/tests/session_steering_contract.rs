@@ -322,8 +322,6 @@ async fn session_checkpoints_compare_merge_and_rewind_local_messages() {
         app.messages.last().unwrap().content.as_deref(),
         Some("left reply")
     );
-    // The jump saved its copy, which is now the newest.
-    std::fs::remove_file(sessions.join(format!("{}.json", app.session_id))).unwrap();
     let latest = command_output(&mut app, "/timetravel", &["latest"]).await;
     assert!(
         latest.contains("merge-branch-left-into-branch-right"),

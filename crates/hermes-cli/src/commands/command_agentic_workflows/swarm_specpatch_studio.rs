@@ -205,7 +205,7 @@ fn split_specpatch_commands(payload: &str) -> Option<Vec<String>> {
     let mut commands = Vec::new();
     let mut command = String::new();
     let mut quote = None;
-    // Where the command's first quote closes.
+    // Where the command's first quote closes. `'\''` is a quote inside the text.
     let mut closed = None;
     let mut chars = payload.chars().peekable();
     while let Some(c) = chars.next() {
@@ -218,7 +218,9 @@ fn split_specpatch_commands(payload: &str) -> Option<Vec<String>> {
             (None, '"' | '\'') => quote = Some(c),
             (Some(open), _) if c == open => {
                 quote = None;
-                closed.get_or_insert(command.len());
+                if c == '"' || !chars.clone().take(3).eq(['\\', '\'', '\'']) {
+                    closed.get_or_insert(command.len());
+                }
             }
             (None | Some('"'), '\\') => {
                 command.push(c);

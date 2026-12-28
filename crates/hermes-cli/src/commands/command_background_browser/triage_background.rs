@@ -554,20 +554,22 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                     dry_run = true;
                     continue;
                 }
-                if let Ok(parsed) = token_l.parse::<usize>() {
-                    limit = parsed.clamp(1, 8);
+                if let Ok(parsed @ 1..=8) = token_l.parse::<usize>() {
+                    limit = parsed;
                     continue;
                 }
                 if token_l.starts_with("sc-") {
                     task_id = Some(token_l);
                     continue;
                 }
-                if let Some(raw) = token_l.strip_prefix("profile=") {
-                    profile_override = SubconsciousProfile::parse(raw);
-                    continue;
-                }
+                let name = token_l.strip_prefix("profile=").unwrap_or(&token_l);
+                profile_override = SubconsciousProfile::parse(name);
                 if profile_override.is_none() {
-                    profile_override = SubconsciousProfile::parse(&token_l);
+                    emit_command_output(
+                        app,
+                        format!("Nothing was started: `{token}` is not a task ID, a number from 1 to 8 or a profile."),
+                    );
+                    return Ok(CommandResult::Handled);
                 }
             }
             let profile = profile_override.unwrap_or_else(subconscious_profile_env);
@@ -1153,6 +1155,12 @@ fn process_start(pid: u32) -> Option<u64> {
         )
     };
     (written == size).then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+/// Unknown on other systems, so no process is signalled there.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+fn process_start(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// When `pid` started, in units of 100 nanoseconds, or `None` once it has ended.

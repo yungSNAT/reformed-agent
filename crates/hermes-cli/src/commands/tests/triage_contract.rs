@@ -379,6 +379,13 @@ async fn subconscious_profile_changes_and_clears_within_the_isolated_session() {
 
     for (args, expected) in [
         (&["profile", "status"][..], "Subconscious profile: balanced"),
+        // An ID without its prefix does not start another task.
+        (
+            &["run", "3f2a91bc"],
+            "Nothing was started: `3f2a91bc` is not a task ID, a number from 1 to 8 or a profile.",
+        ),
+        (&["run", "12345678"], "Nothing was started"),
+        (&["run", "profile=devv"], "Nothing was started"),
         (
             &["profile", "list"],
             "strict: only low-risk non-approval tasks auto-dispatch",

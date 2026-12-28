@@ -761,8 +761,9 @@ fn summarize_branch_diff(
 ///
 /// Saves go to the session ID. Only a file named after the ID it holds is that
 /// chat's own copy, so any other gets a new ID: under the one it holds it would
-/// replace the chat it was copied from. The new ID is saved at once, so that
-/// drafts, titles and edits find it.
+/// replace the chat it was copied from. A chat not saved yet under its ID is
+/// saved at once, so that drafts, titles and edits find it. It takes the time
+/// of `<name>.json`, so that the latest chat stays the one last written to.
 pub fn continue_saved_chat(
     app: &mut App,
     name: &str,
@@ -777,7 +778,6 @@ pub fn continue_saved_chat(
             || uuid::Uuid::new_v4().to_string(),
             crate::app::resumed_session_id,
         );
-    let is_new = !id.eq_ignore_ascii_case(name);
     if id != app.session_id {
         app.discard_current_session_if_empty();
     }
@@ -787,11 +787,24 @@ pub fn continue_saved_chat(
     if let Some(model) = model.filter(|model| !model.eq_ignore_ascii_case(&app.current_model)) {
         app.switch_model(model);
     }
-    if is_new {
-        if let Err(err) = app.persist_session_snapshot(None) {
-            tracing::warn!("loaded session not saved yet: {err}");
+    if !saved_chat_exists(app, &app.session_id) {
+        match app.persist_session_snapshot(None) {
+            // Without the time, the copy is only listed as newer than it is.
+            Ok(copy) => drop(copy_modified_time(
+                &copy.with_file_name(format!("{name}.json")),
+                &copy,
+            )),
+            Err(err) => tracing::warn!("loaded session not saved yet: {err}"),
         }
     }
+}
+
+fn copy_modified_time(from: &Path, to: &Path) -> std::io::Result<()> {
+    let time = std::fs::metadata(from)?.modified()?;
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(time)
 }
 
 fn load_session_from_path(
