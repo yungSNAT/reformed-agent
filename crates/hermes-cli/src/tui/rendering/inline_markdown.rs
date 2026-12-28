@@ -244,7 +244,11 @@ pub(in crate::tui) fn message_fingerprint(msg: &hermes_core::Message) -> u64 {
     hasher.finish()
 }
 
-pub(in crate::tui) fn transcript_fingerprint(messages: &[hermes_core::Message], state: &TuiState, width: u16) -> u64 {
+pub(in crate::tui) fn transcript_fingerprint(
+    messages: &[hermes_core::Message],
+    state: &TuiState,
+    width: u16,
+) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -328,7 +332,10 @@ pub(in crate::tui) fn strict_default_language_output_enabled() -> bool {
     }
 }
 
-pub(in crate::tui) fn sanitize_line_to_default_language_ascii(line: &str, compact_ws: bool) -> Option<String> {
+pub(in crate::tui) fn sanitize_line_to_default_language_ascii(
+    line: &str,
+    compact_ws: bool,
+) -> Option<String> {
     let leading_len = line.len().saturating_sub(line.trim_start().len());
     let leading = &line[..leading_len];
     let mut body = String::new();

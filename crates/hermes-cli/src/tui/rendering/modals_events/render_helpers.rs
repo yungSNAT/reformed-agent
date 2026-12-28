@@ -393,7 +393,10 @@ pub(in crate::tui) fn render_input(
 }
 
 /// Render the status bar at the bottom of the screen.
-pub(in crate::tui) fn status_message_style(message: &str, colors: &crate::theme::RatatuiColors) -> Style {
+pub(in crate::tui) fn status_message_style(
+    message: &str,
+    colors: &crate::theme::RatatuiColors,
+) -> Style {
     let lower = message.to_ascii_lowercase();
     if lower.contains("error") {
         Style::default()

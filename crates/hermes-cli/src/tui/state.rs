@@ -426,7 +426,12 @@ impl TuiState {
         }
     }
 
-    pub(super) fn update_processing_phase(&mut self, phase: &str, label: &str, progress_pct: Option<u8>) {
+    pub(super) fn update_processing_phase(
+        &mut self,
+        phase: &str,
+        label: &str,
+        progress_pct: Option<u8>,
+    ) {
         if !self.processing {
             return;
         }

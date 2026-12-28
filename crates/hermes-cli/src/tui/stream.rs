@@ -38,4 +38,3 @@ impl From<mpsc::UnboundedSender<Event>> for StreamHandle {
         Self { sender }
     }
 }
-

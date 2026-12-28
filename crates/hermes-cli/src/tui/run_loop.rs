@@ -241,7 +241,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     'main_loop: while app.running {
         // Here, as the frame tick can wait for as long as other events keep coming.
         state.draft_saver.tick(Instant::now());
-        app.command_approval.ask_through(Some(approval_sender.clone()));
+        app.command_approval
+            .ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
             .map_err(|e| AgentError::Config(e.to_string()))?;
 
@@ -688,7 +689,11 @@ pub(super) fn model_command_provider(arg: &str) -> Option<String> {
         .find(|candidate| providers.iter().any(|p| p.eq_ignore_ascii_case(candidate)))
 }
 
-pub(super) async fn try_handle_tui_slash_command(app: &mut App, state: &mut TuiState, input: &str) -> bool {
+pub(super) async fn try_handle_tui_slash_command(
+    app: &mut App,
+    state: &mut TuiState,
+    input: &str,
+) -> bool {
     let Some((cmd, args)) = parse_slash_parts(input) else {
         return false;
     };

@@ -104,7 +104,9 @@ pub(in crate::tui) fn parse_question_option(value: &str) -> PickerItem {
     }
 }
 
-pub(in crate::tui) fn parse_interactive_question_request(input: &str) -> Result<InteractiveQuestionRequest, String> {
+pub(in crate::tui) fn parse_interactive_question_request(
+    input: &str,
+) -> Result<InteractiveQuestionRequest, String> {
     let trimmed = input.trim();
     if !(trimmed.starts_with("/ask") || trimmed.starts_with("/question")) {
         return Err("not an interactive question command".to_string());
@@ -343,7 +345,11 @@ pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app:
     state.open_modal(modal);
 }
 
-pub(in crate::tui) async fn open_provider_model_modal(state: &mut TuiState, app: &App, provider: &str) {
+pub(in crate::tui) async fn open_provider_model_modal(
+    state: &mut TuiState,
+    app: &App,
+    provider: &str,
+) {
     let models = crate::model_switch::provider_model_ids(provider).await;
     if models.is_empty() {
         state.status_message = format!("No models available for provider `{provider}`");
@@ -424,7 +430,10 @@ pub(in crate::tui) fn open_skin_modal(state: &mut TuiState) {
     state.open_modal(modal);
 }
 
-pub(in crate::tui) fn open_interactive_question_modal(state: &mut TuiState, request: InteractiveQuestionRequest) {
+pub(in crate::tui) fn open_interactive_question_modal(
+    state: &mut TuiState,
+    request: InteractiveQuestionRequest,
+) {
     let mut modal = PickerModal::new(
         PickerKind::InteractiveQuestion {
             prompt: request.prompt,
@@ -437,7 +446,10 @@ pub(in crate::tui) fn open_interactive_question_modal(state: &mut TuiState, requ
     state.open_modal(modal);
 }
 
-pub(in crate::tui) async fn process_modal_disconnect(state: &mut TuiState, app: &mut App) -> Result<(), AgentError> {
+pub(in crate::tui) async fn process_modal_disconnect(
+    state: &mut TuiState,
+    app: &mut App,
+) -> Result<(), AgentError> {
     let Some(modal) = state.modal.clone() else {
         return Ok(());
     };
@@ -467,7 +479,10 @@ pub(in crate::tui) async fn process_modal_disconnect(state: &mut TuiState, app: 
     Ok(())
 }
 
-pub(in crate::tui) async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<(), AgentError> {
+pub(in crate::tui) async fn process_modal_confirm(
+    state: &mut TuiState,
+    app: &mut App,
+) -> Result<(), AgentError> {
     let Some(modal) = state.modal.clone() else {
         return Ok(());
     };
@@ -627,7 +642,11 @@ fn handle_managed_app_run_complete(
     state.awaiting_run_complete = false;
 }
 
-pub(in crate::tui) fn finalize_interrupted_tui_session(app: &mut App, state: &mut TuiState, reason: &str) {
+pub(in crate::tui) fn finalize_interrupted_tui_session(
+    app: &mut App,
+    state: &mut TuiState,
+    reason: &str,
+) {
     let partial_assistant = if state.stream_buffer.trim().is_empty() {
         None
     } else {
@@ -700,7 +719,11 @@ pub(in crate::tui) fn stream_chunk_has_progress(chunk: &StreamChunk) -> bool {
         || chunk.usage.is_some()
 }
 
-pub(in crate::tui) fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) -> bool {
+pub(in crate::tui) fn process_stream_lane_event(
+    app: &mut App,
+    state: &mut TuiState,
+    event: Event,
+) -> bool {
     match event {
         Event::StreamDelta(delta) => {
             if !delta.is_empty() {

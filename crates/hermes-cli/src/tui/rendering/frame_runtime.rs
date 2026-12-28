@@ -51,7 +51,10 @@ pub(in crate::tui) fn transcript_wrap_width(viewport_width: u16) -> u16 {
     viewport_width.clamp(1, TRANSCRIPT_HARD_WRAP_COLS)
 }
 
-pub(in crate::tui) fn stream_lane_budget(processing: bool, chunk_count: usize) -> (usize, Duration) {
+pub(in crate::tui) fn stream_lane_budget(
+    processing: bool,
+    chunk_count: usize,
+) -> (usize, Duration) {
     let profile = std::env::var("HERMES_PERF_AUTOPILOT_PROFILE")
         .ok()
         .map(|v| v.to_ascii_lowercase())
@@ -327,7 +330,10 @@ pub(in crate::tui) fn finish_slash_command(
     queued_messages::settle_conversation(app, state, earlier, draft_saved, now);
 }
 
-pub(in crate::tui) fn should_route_prompt_via_managed_agent(quorum_armed_once: bool, messages: &[Message]) -> bool {
+pub(in crate::tui) fn should_route_prompt_via_managed_agent(
+    quorum_armed_once: bool,
+    messages: &[Message],
+) -> bool {
     if quorum_armed_once {
         return true;
     }
