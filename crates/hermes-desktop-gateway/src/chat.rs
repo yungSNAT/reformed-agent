@@ -505,8 +505,8 @@ pub struct Chat {
     revocation_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Gateway-owned PTY terminal sessions for local native desktop clients.
     pty: pty_manager::PtyManager,
-    /// Connections subscribed to `model_catalog.changed` notifications.
     cards: Arc<cards::Cards>,
+    /// Connections subscribed to `model_catalog.changed` notifications.
     catalog_watchers: hello_catalog::CatalogWatchers,
     /// The code index turns' agents reuse ([`AgentLoop::reuse_code_index`]), so a turn reads
     /// only the files changed since the last instead of the whole working folder. One for the

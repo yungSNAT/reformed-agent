@@ -26,14 +26,15 @@ const ENDED: &str = "The approval request ended without a valid answer. The comm
 pub enum Answer {
     /// The user declined.
     Deny,
-    /// Confirm the grant to a waiting client, if there is one.
-    Once(Option<oneshot::Sender<()>>),
+    /// The desktop also supplies the confirmation channel and the resolved
+    /// directory it showed. Neither comes from the client's answer.
+    Once(Option<(oneshot::Sender<()>, String)>),
     /// The request was withdrawn, timed out or lost its original context.
     Ended,
 }
 
 impl Answer {
-    fn resolve(self, key: &str, user: &str) -> Result<(), &'static str> {
+    fn resolve(self, key: &str, user: &str) -> Result<Option<String>, &'static str> {
         match self {
             Self::Deny => Err(REFUSED),
             Self::Ended => Err(ENDED),
@@ -46,10 +47,11 @@ impl Answer {
                     });
                 }
                 // A lost reply withdraws the grant before the terminal can consume it.
-                if let Some(tx) = confirmation {
+                if let Some((tx, folder)) = confirmation {
                     tx.send(()).map_err(|()| ENDED)?;
+                    return Ok(Some(folder));
                 }
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -82,8 +84,9 @@ where
                     return false;
                 };
                 let decision = choice.resolve(&key, user);
+                let approved = decision.is_ok();
                 let _ = answer.set(decision);
-                decision.is_ok()
+                approved
             }
         })
     };
@@ -96,7 +99,7 @@ where
     let unasked = terminal.execute(params.clone()).await;
     match answer.get() {
         None => unasked,
-        Some(Ok(())) => terminal.execute(params).await,
+        Some(Ok(folder)) => terminal.execute_in(params, folder.as_deref()).await,
         Some(Err(reason)) => Ok((*reason).to_owned()),
     }
 }
@@ -118,7 +121,8 @@ mod tests {
     fn a_missing_grant_cannot_confirm_an_answer() {
         let key = "test:waiting-command-no-request";
         let (tx, mut rx) = oneshot::channel();
-        assert_eq!(Answer::Once(Some(tx)).resolve(key, "desktop"), Err(ENDED));
+        let answer = Answer::Once(Some((tx, "/shown".to_owned())));
+        assert_eq!(answer.resolve(key, "desktop"), Err(ENDED));
         assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
         assert_eq!(Answer::Once(None).resolve(key, "terminal"), Err(REFUSED));
     }
