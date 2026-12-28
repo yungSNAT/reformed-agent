@@ -15,14 +15,14 @@ use super::read_bounded;
 const FILE: &str = "desktop-last-session";
 
 impl TurnLedger {
-    pub(crate) fn start_selection(&self) -> u64 {
-        let mut generation = self.selection.lock().expect("selection lock");
+    pub(crate) fn start_selection(&self) -> Option<u64> {
+        let mut generation = self.selection.lock().ok()?;
         *generation = generation.wrapping_add(1);
-        *generation
+        Some(*generation)
     }
 
-    pub(crate) fn remember(&self, home: Option<&Path>, generation: u64, id: &str) {
-        let Some(home) = home.filter(|_| is_plain_id(id)) else {
+    pub(crate) fn remember(&self, home: Option<&Path>, generation: Option<u64>, id: &str) {
+        let (Some(home), Some(generation)) = (home.filter(|_| is_plain_id(id)), generation) else {
             return;
         };
         // Preferences are best effort. A failed save must never turn an accepted
@@ -30,11 +30,11 @@ impl TurnLedger {
         let Ok(mut tmp) = tempfile::NamedTempFile::new_in(home) else {
             return;
         };
-        if tmp.write_all(id.as_bytes()).is_ok() {
-            let current = self.selection.lock().expect("selection lock");
-            if *current == generation {
-                let _ = tmp.persist(home.join(FILE));
-            }
+        if tmp.write_all(id.as_bytes()).is_ok()
+            && let Ok(current) = self.selection.lock()
+            && *current == generation
+        {
+            let _ = tmp.persist(home.join(FILE));
         }
     }
 
@@ -69,6 +69,28 @@ mod tests {
         );
         assert_eq!(TurnLedger::last_session(Some(other.path())), None);
         assert_eq!(TurnLedger::last_session(None), None);
+    }
+
+    #[test]
+    fn a_poisoned_selection_leaves_the_last_good_chat_in_place() {
+        let home = tempfile::tempdir().expect("profile directory");
+        let profile = Some(home.path());
+        let ledger = TurnLedger::default();
+        ledger.remember(profile, ledger.start_selection(), "saved");
+        let pending = ledger.start_selection();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let _held = ledger.selection.lock().expect("clean selection");
+                panic!("interrupt a selection");
+            });
+            assert!(worker.join().is_err());
+        });
+        assert!(ledger.selection.is_poisoned());
+        ledger.remember(profile, pending, "pending");
+        let next = ledger.start_selection();
+        assert_eq!(next, None);
+        ledger.remember(profile, next, "next");
+        assert_eq!(TurnLedger::last_session(profile).as_deref(), Some("saved"));
     }
 
     #[test]
