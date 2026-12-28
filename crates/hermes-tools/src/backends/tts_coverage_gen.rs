@@ -391,11 +391,9 @@ async fn missing_remote_credentials() {
             .await
             .unwrap_err(),
     );
-    assert!(message.contains("HERMES_OPENAI_API_KEY"), "{message}");
-    assert!(
-        message.contains("no managed openai-audio gateway"),
-        "{message}"
-    );
+    for hint in ["tts-1", "tts.provider", "elevenlabs", "minimax", "piper"] {
+        assert!(message.contains(hint), "{message}");
+    }
 }
 
 #[tokio::test]

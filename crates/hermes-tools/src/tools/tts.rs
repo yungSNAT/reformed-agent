@@ -548,7 +548,7 @@ impl ToolHandler for TextToSpeechHandler {
             .collect();
         tool_schema(
             "text_to_speech",
-            "Convert text to speech audio using ElevenLabs, OpenAI, MiniMax, or local Piper. HTTP providers use direct API calls; Piper uses a local binary (no Python runtime required).",
+            "Convert text to speech using ElevenLabs, MiniMax, local Piper or an OpenAI-compatible gateway. Direct OpenAI speech is unavailable.",
             JsonSchema::object(props, vec!["text".into()]),
         )
     }
