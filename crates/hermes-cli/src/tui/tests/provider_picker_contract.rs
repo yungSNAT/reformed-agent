@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+#[test]
+fn provider_picker_takes_keys_whilst_the_model_lists_load() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::provider_picker_takes_keys_whilst_the_model_lists_load",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    app.current_model = "openai:fixture-chat".to_owned();
+    let mut state = TuiState::default();
+    let provider = |state: &TuiState| {
+        let modal = state.modal.as_ref().unwrap();
+        modal.selected_item().unwrap().value.clone()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let (send_lists, lists) = tokio::sync::oneshot::channel();
+        state.provider_lists = Some(tokio::spawn(async { lists.await.unwrap() }));
+        open_model_provider_modal(&mut state, &app).await;
+        assert!(!show_provider_lists(&mut state).await);
+        assert_eq!(provider(&state), "openai");
+        let modal = state.modal.as_mut().unwrap();
+        assert_eq!(modal.title, "Select Provider (loading model lists)");
+
+        // A model name can rank another provider first. The selection stays where it was.
+        modal.query = "anpc".to_owned();
+        modal.selected_filtered = 0;
+        modal.refresh_filter();
+        assert_eq!(provider(&state), "anthropic");
+        let entry = ProviderCatalogEntry {
+            provider: "openai".to_owned(),
+            models: vec!["anpc-1".to_owned()],
+            total_models: 1,
+        };
+        send_lists.send(vec![entry]).unwrap();
+        while !show_provider_lists(&mut state).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(provider(&state), "anthropic");
+        let modal = state.modal.as_ref().unwrap();
+        assert_eq!(modal.title, "Select Provider");
+        let first = &modal.items[modal.filtered_indices[0]];
+        assert_eq!(first.value, "openai");
+        assert!(first.detail.contains("• 1 models • anpc-1 •"), "{}", first.detail);
+
+        // Lists that arrive whilst another picker is open leave it alone.
+        state.open_modal(PickerModal::new(PickerKind::Personality, "Other", Vec::new()));
+        state.provider_lists = Some(tokio::spawn(std::future::ready(Vec::new())));
+        while state.provider_lists.is_some() {
+            assert!(!show_provider_lists(&mut state).await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(state.modal.as_ref().unwrap().title, "Other");
+        assert!(state.modal.as_ref().unwrap().items.is_empty());
+    });
+}
+
+#[test]
+fn chosen_provider_loads_its_models_once_and_closing_the_picker_drops_them() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::chosen_provider_loads_its_models_once_and_closing_the_picker_drops_them",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState::default();
+    let picker = |provider: &str| {
+        let item = PickerItem {
+            label: provider.to_owned(),
+            detail: String::new(),
+            value: provider.to_owned(),
+        };
+        PickerModal::new(PickerKind::ModelProvider, "Select Provider", vec![item])
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        // Enter again does not start again, and nothing opens until the models are here.
+        state.open_modal(picker("moa"));
+        let (send_models, models) = tokio::sync::oneshot::channel();
+        let models = tokio::spawn(async { models.await.unwrap() });
+        state.provider_models = Some(("moa".to_owned(), models));
+        process_modal_confirm(&mut state, &mut app).await.unwrap();
+        assert!(!show_provider_models(&mut state, &app).await);
+        assert_eq!(state.modal.as_ref().unwrap().title, "Select Provider");
+        send_models.send(vec!["sent".to_owned()]).unwrap();
+        while !show_provider_models(&mut state, &app).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let modal = state.modal.as_ref().unwrap();
+        assert_eq!(modal.title, "Select moa model");
+        assert_eq!(modal.selected_item().unwrap().value, "sent");
+
+        // Another provider takes the place of the first one.
+        state.open_modal(picker("moa"));
+        let slow = tokio::spawn(std::future::pending());
+        state.provider_models = Some(("openai".to_owned(), slow));
+        process_modal_confirm(&mut state, &mut app).await.unwrap();
+        assert_eq!(state.provider_models.as_ref().unwrap().0, "moa");
+        assert_eq!(state.status_message, "Loading moa models");
+
+        state.close_modal();
+        assert!(state.provider_models.is_none());
+    });
+}

@@ -104,46 +104,16 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
 
     let mut state = TuiState::default();
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    // Lists that arrive whilst another picker is open leave it alone.
-    state.open_modal(PickerModal::new(PickerKind::Personality, "Other", Vec::new()));
-    state.provider_lists = Some(runtime.spawn(std::future::ready(Vec::new())));
-    while state.provider_lists.is_some() {
-        assert!(!runtime.block_on(show_provider_lists(&mut state)));
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(state.modal.as_ref().unwrap().items.is_empty());
-
-    // The lists are still to come, but the picker is open and takes keys.
-    state.provider_lists = Some(runtime.spawn(std::future::pending()));
     runtime.block_on(open_model_provider_modal(&mut state, &app));
-    assert!(!runtime.block_on(show_provider_lists(&mut state)));
-    let modal = state.modal.as_ref().unwrap();
-    assert_eq!(modal.selected_item().unwrap().value, "openai");
-    assert!(modal
-        .items
-        .iter()
-        .all(|item| item.detail.contains("• loading models •")));
-
-    // They fill in later, and the selection stays where it is.
-    state.provider_lists.take().unwrap().abort();
-    runtime.block_on(open_model_provider_modal(&mut state, &app));
-    let modal = state.modal.as_mut().unwrap();
-    modal.move_selection(1);
-    let moved_to = modal.selected_item().unwrap().value.clone();
     while !runtime.block_on(show_provider_lists(&mut state)) {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let modal = state.modal.as_mut().unwrap();
-    assert_eq!(modal.selected_item().unwrap().value, moved_to);
-    assert_ne!(moved_to, "openai");
-    modal.move_selection(-1);
     let modal = state.modal.as_ref().unwrap();
     assert!(matches!(modal.kind, PickerKind::ModelProvider));
     assert_eq!(modal.title, "Select Provider");
     let openai = modal.selected_item().unwrap();
     assert_eq!(openai.value, "openai");
     assert!(openai.detail.contains(" models • "), "{}", openai.detail);
-    assert!(!openai.detail.contains("loading"), "{}", openai.detail);
     assert!(openai.detail.contains("auth:env:OPENAI_API_KEY"));
     let other = modal
         .items
@@ -246,7 +216,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         value: id.to_owned(),
     };
     runtime.block_on(async {
-        open_provider_model_modal(&mut state, &app, "fixture-unknown").await;
+        open_provider_model_modal(&mut state, &app, "fixture-unknown", Vec::new());
         assert_eq!(
             state.status_message,
             "No models available for provider `fixture-unknown`"
@@ -259,7 +229,11 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
             vec![preset("moa")],
         ));
         process_modal_confirm(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.status_message, "Provider selected: moa");
+        assert_eq!(state.status_message, "Loading moa models");
+        while !show_provider_models(&mut state, &app).await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(state.status_message, "Choose moa model");
         let modal = state.modal.as_ref().unwrap();
         assert!(
             matches!(&modal.kind, PickerKind::ModelForProvider { provider } if provider == "moa")
@@ -293,7 +267,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         // A context warning belongs in the UI, never in the next model prompt.
         app.messages = vec![Message::user("abcd".repeat(140_000))];
         let history = app.messages.clone();
-        open_provider_model_modal(&mut state, &app, "moa").await;
+        open_provider_model_modal(&mut state, &app, "moa", vec!["default".to_owned()]);
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert!(state.status_message.contains("Context warning"));
         let notice = format!("Model switched to: moa:default\n{}", state.status_message);

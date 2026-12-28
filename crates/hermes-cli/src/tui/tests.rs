@@ -1038,6 +1038,7 @@ mod tests {
     include!("streaming_tests.rs");
     #[cfg(unix)]
     include!("tests/modal_runtime_contract.rs");
+    include!("tests/provider_picker_contract.rs");
     #[cfg(unix)]
     include!("tests/input_navigation_contract.rs");
     #[cfg(unix)]

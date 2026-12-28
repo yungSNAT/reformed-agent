@@ -523,6 +523,9 @@ async fn native_tui_opens_the_same_preset_from_the_provider_list_and_by_name() {
         .write_all(b"\x1b[200~/model list\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Select Provider").await;
+    // The model counts appear without a key. Only changed cells are written, so the text can
+    // end before the "s".
+    read_until(&mut terminal, b"9 model").await;
     // Home selects the exact match even when filtering retained a later row.
     terminal.write_all(b"moa\x1b[H\r").unwrap();
     read_until(&mut terminal, b"moa:default").await;

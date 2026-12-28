@@ -116,6 +116,8 @@ pub struct TuiState {
     pub(super) draft_saver: draft_saver::DraftSaver,
     /// The lookup of every provider's models, whilst the provider picker waits for it.
     pub(super) provider_lists: Option<JoinHandle<Vec<ProviderCatalogEntry>>>,
+    /// The provider chosen in the picker, and the lookup of its models.
+    pub(super) provider_models: Option<(String, JoinHandle<Vec<String>>)>,
     /// Messages typed whilst a reply ran, which wait to be sent.
     pub(super) queued: queued_messages::QueuedMessages,
 }
@@ -219,6 +221,7 @@ impl Default for TuiState {
             approvals: approval_prompt::ApprovalPrompts::default(),
             draft_saver: draft_saver::DraftSaver::default(),
             provider_lists: None,
+            provider_models: None,
             queued: queued_messages::QueuedMessages::default(),
         }
     }
