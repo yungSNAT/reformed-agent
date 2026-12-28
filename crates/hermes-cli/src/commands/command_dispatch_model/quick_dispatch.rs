@@ -28,6 +28,43 @@ pub fn is_slash_command(text: &str, config: Option<&GatewayConfig>) -> bool {
     })
 }
 
+/// Built-in commands that only show information. Without options they also run when the
+/// terminal screen is closed: `chat --query`, `--query-file`, `-z` and background jobs.
+/// `/diff` takes its options there too, because they only choose what it shows. So does
+/// `/worktree prune`, which `leave_worktree` suggests and which keeps unmerged work.
+const SCREENLESS_COMMANDS: &[&str] = &[
+    "/about",
+    "/approvals",
+    "/bundles",
+    "/commands",
+    "/config",
+    "/context",
+    "/cron",
+    "/diff",
+    "/help",
+    "/log",
+    "/mcp",
+    "/memory",
+    "/platforms",
+    "/plugins",
+    "/policy",
+    "/profile",
+    "/provider",
+    "/skills",
+    "/status",
+    "/tools",
+    "/toolsets",
+    "/usage",
+    "/version",
+    "/worktree",
+];
+
+fn needs_screen(command: &str) -> AgentError {
+    AgentError::Config(format!(
+        "{command} works only in the terminal app. Start `reformed` and type it there."
+    ))
+}
+
 fn quick_command_args(args: &[&str]) -> String {
     args.join(" ")
 }
@@ -100,6 +137,9 @@ async fn handle_quick_command(
                 );
                 return Ok(Some(QuickCommandDispatch::Handled));
             };
+            if app.stream_handle.is_none() {
+                return Err(needs_screen(cmd));
+            }
             let output = run_quick_exec(&key, command, quick.timeout_secs()).await?;
             emit_command_output(app, output);
             Ok(Some(QuickCommandDispatch::Handled))
@@ -223,7 +263,20 @@ async fn dispatch_slash_command(
     cmd: &str,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
-    match canonical_command(cmd) {
+    let command = canonical_command(cmd);
+    if app.stream_handle.is_none() && command != "/init" {
+        if !SCREENLESS_COMMANDS.contains(&command) {
+            if SLASH_COMMANDS.iter().any(|(name, _)| *name == command) {
+                return Err(needs_screen(command));
+            }
+            return run_skill_command(app, cmd, args).await;
+        }
+        let allowed = command == "/diff" || (command, args) == ("/worktree", &["prune"]);
+        if !args.is_empty() && !allowed {
+            return Err(needs_screen(&format!("{command} with options")));
+        }
+    }
+    match command {
         "/start" => Ok(CommandResult::Handled),
         "/new" => {
             app.new_session();
@@ -414,26 +467,29 @@ async fn dispatch_slash_command(
             emit_command_output(app, "Goodbye!");
             Ok(CommandResult::Quit)
         }
-        _ => {
-            match resolve_cli_skill_slash_command(app, cmd, args) {
-                Ok(Some(invocation)) => {
-                    app.submit_user_message(&invocation.message).await?;
-                    return Ok(CommandResult::Handled);
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    emit_command_output(app, format!("Skill command blocked: {err}"));
-                    return Ok(CommandResult::Handled);
-                }
-            }
-            let reply = unavailable_command_note(cmd).map_or_else(
-                || format!("Unknown command: {cmd}. Type /help for available commands."),
-                str::to_string,
-            );
-            emit_command_output(app, reply);
-            Ok(CommandResult::Handled)
-        }
+        _ => run_skill_command(app, cmd, args).await,
     }
+}
+
+/// Sends the model the installed skill that `cmd` names, or says that there is none.
+async fn run_skill_command(
+    app: &mut App,
+    cmd: &str,
+    args: &[&str],
+) -> Result<CommandResult, AgentError> {
+    let reply = match resolve_cli_skill_slash_command(app, cmd, args) {
+        Ok(Some(invocation)) => {
+            app.submit_user_message(&invocation.message).await?;
+            return Ok(CommandResult::Handled);
+        }
+        Ok(None) => unavailable_command_note(cmd).map_or_else(
+            || format!("Unknown command: {cmd}. Type /help for available commands."),
+            str::to_string,
+        ),
+        Err(err) => format!("Skill command blocked: {err}"),
+    };
+    emit_command_output(app, reply);
+    Ok(CommandResult::Handled)
 }
 
 const PROMPT_EDITOR_HEADER: &str = "#! Compose your prompt below. Lines starting with '#!' are ignored.\n#! Save and quit to send; leave empty to cancel.\n\n";
@@ -780,6 +836,9 @@ mod quick_dispatch_extra_cov_tests {
         let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
         let mut app = App::new(cli).await.unwrap();
 
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<crate::tui::Event>();
+        app.set_stream_handle(Some(tx.into()));
+
         // /undo with whitespace-only user turn hits Some(_) without prefill.
         app.messages.push(hermes_core::Message::user("   "));
         handle_slash_command(&mut app, "/undo", &[]).await.unwrap();
@@ -805,7 +864,8 @@ mod quick_dispatch_extra_cov_tests {
         assert_eq!(submitted.as_deref(), Some("compare options"));
         assert_eq!(result, CommandResult::Handled);
 
-        // Skill slash command blocked (Err) and allowed (Ok(Some)).
+        // Skill slash command blocked (Err) and allowed (Ok(Some)), also without the screen.
+        app.set_stream_handle(None);
         let danger_dir = home.join("skills").join("danger");
         std::fs::create_dir_all(&danger_dir).unwrap();
         std::fs::write(

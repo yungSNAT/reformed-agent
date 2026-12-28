@@ -337,3 +337,57 @@ async fn refine_starts_the_review_now_and_names_the_focus() {
         "Refining in the background, focused on: naming rules. Lessons are saved to memory and skills when the review finishes."
     );
 }
+
+#[tokio::test]
+async fn without_the_screen_only_commands_that_show_information_run() {
+    let mut cli = SettingsApp::new(APPROVALS_KEYS).await;
+    let made = cli._tmp.path().join("made");
+    let app = &mut cli.app;
+    app.set_stream_handle(None);
+    let quick = &mut std::sync::Arc::make_mut(&mut app.config).quick_commands;
+    for (name, kind, text) in [
+        ("make", "exec", format!("echo ran > '{}'", made.display())),
+        ("off", "alias", "/approvals off".to_string()),
+        ("mode", "alias", "/approvals".to_string()),
+    ] {
+        let command = hermes_config::QuickCommandConfig {
+            kind: kind.to_string(),
+            command: Some(text.clone()),
+            target: Some(text),
+            ..Default::default()
+        };
+        quick.insert(name.to_string(), command);
+    }
+
+    for (command, _) in SLASH_COMMANDS {
+        let canonical = canonical_command(command);
+        if canonical != "/init" && !SCREENLESS_COMMANDS.contains(&canonical) {
+            refused(app, command, canonical).await;
+        }
+    }
+    for command in SCREENLESS_COMMANDS {
+        let listed = SLASH_COMMANDS.iter().any(|(name, _)| name == command);
+        assert!(listed && canonical_command(command) == *command, "{command}");
+        if *command != "/diff" {
+            refused(app, &format!("{command} off"), &format!("{command} with options")).await;
+        }
+    }
+    refused(app, "/worktree prune now", "/worktree with options").await;
+    let specpatch = format!("/specpatch true | echo ran > '{}'", made.display());
+    refused(app, &specpatch, "/specpatch").await;
+    refused(app, "/make", "/make").await;
+    refused(app, "/off", "/approvals with options").await;
+    refused(app, "/mode off", "/approvals with options").await;
+    assert!(!made.exists());
+    assert_eq!(setting("/approvals/mode"), None);
+
+    for shown in ["/approvals", "/mode", "/status", "/diff session", "/no-such-command"] {
+        app.handle_input(shown).await.expect(shown);
+    }
+}
+
+async fn refused(app: &mut App, input: &str, command: &str) {
+    let reply = app.handle_input(input).await.expect_err(input).to_string();
+    let expected = format!("Configuration error: {command} works only in the terminal app. Start `reformed` and type it there.");
+    assert_eq!(reply, expected);
+}

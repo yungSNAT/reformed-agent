@@ -81,6 +81,8 @@
             .map(|i| hermes_core::Message::user(format!("message-{i} {}", "x".repeat(80))))
             .collect();
         pause_automatic_compaction(&app);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
         block_on_test(crate::commands::handle_slash_command(&mut app, "/compress", &[]))
             .expect("compress command");
         assert_eq!(app.messages.len(), 3, "compressed");

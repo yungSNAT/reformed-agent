@@ -580,22 +580,6 @@ fn normalize_model_target_for_providers<S: AsRef<str>>(
     format!("{provider}:{trimmed}")
 }
 
-/// Run `curses_select` safely from both plain CLI and active TUI sessions.
-///
-/// In TUI mode, use an embedded selector that does not toggle terminal mode.
-fn run_model_picker_select(
-    app: &App,
-    title: &str,
-    items: &[String],
-    initial_index: usize,
-) -> crate::SelectResult {
-    if app.stream_handle.is_some() {
-        crate::curses_select_embedded(title, items, initial_index)
-    } else {
-        crate::curses_select(title, items, initial_index)
-    }
-}
-
 fn persist_current_model_selection(app: &App) -> Result<PathBuf, AgentError> {
     let cfg_path = app.state_root.join("config.yaml");
     hermes_config::persist_model_selection(&cfg_path, &app.current_model)
@@ -699,7 +683,7 @@ async fn pick_model_for_provider(
         .unwrap_or(0);
     let labels: Vec<String> = filtered_models.clone();
     let title = format!("Select {} model ({} available)", provider, labels.len());
-    let pick = run_model_picker_select(app, &title, &labels, default_index);
+    let pick = crate::curses_select_embedded(&title, &labels, default_index);
     if !pick.confirmed || pick.index >= filtered_models.len() {
         emit_command_output(
             app,

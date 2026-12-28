@@ -17,7 +17,7 @@ In the tables, square brackets mark an optional argument, angle brackets mark a 
 
 ## Interactive CLI slash commands
 
-Type `/` to open the completion menu. Type command names in lower case. You can also run a single command without opening the screen, for example `reformed chat --query "/status"`.
+Type `/` to open the completion menu. Type command names in lower case. You can also run a single command without opening the screen, for example `reformed chat --query "/status"`. There, only commands that show information run: `/about`, `/approvals`, `/bundles`, `/commands`, `/config`, `/context`, `/cron`, `/diff`, `/help`, `/log`, `/mcp`, `/memory`, `/platforms`, `/plugins`, `/policy`, `/profile`, `/provider`, `/skills`, `/status`, `/tools`, `/toolsets`, `/usage`, `/version` and `/worktree`. Only `/diff` and `/worktree prune` take options. `/init` and installed skills work too. The other built-in commands, and quick commands that run a program, stop with an error. An alias works if its target does.
 
 ### Session
 
