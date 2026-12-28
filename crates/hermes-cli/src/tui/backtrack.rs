@@ -256,7 +256,7 @@ impl TuiState {
             return true;
         };
         let text = self.input.trim();
-        if text.is_empty() || text.starts_with('/') {
+        if text.is_empty() || commands::is_slash_command(text, Some(&app.config)) {
             self.status_message = BACKTRACK_EDIT_CANCELLED.to_string();
             return true;
         }

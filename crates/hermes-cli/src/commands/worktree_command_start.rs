@@ -25,10 +25,12 @@ pub fn start_in_worktree(
 ) -> Result<(), String> {
     // A one-shot slash command, such as the `/worktree prune` that `leave_worktree`
     // suggests, holds no conversation.
-    let slash = cli
-        .oneshot
-        .as_deref()
-        .is_some_and(|text| text.trim_start().starts_with('/'));
+    let query = match command {
+        CliCommand::Chat(chat) => chat.query.as_deref(),
+        _ => None,
+    };
+    let query = cli.oneshot.as_deref().or(query);
+    let slash = query.is_some_and(|text| crate::commands::is_slash_command(text, config));
     // Children inherit the variable, and work in the tree of their parent.
     let by_config = cli.holds_conversation()
         && !slash

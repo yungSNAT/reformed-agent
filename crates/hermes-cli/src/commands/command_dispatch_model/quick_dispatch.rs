@@ -16,6 +16,17 @@ fn quick_command_key(cmd: &str) -> String {
         .replace('-', "_")
 }
 
+/// Whether typed `text` is a slash command: its first word starts with `/` and has no other `/`,
+/// so a message that starts with a file path is not one. A lone `/` is, and so is a name with
+/// another `/` that `config` gives to a quick command.
+pub fn is_slash_command(text: &str, config: Option<&GatewayConfig>) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    first.strip_prefix('/').is_some_and(|name| {
+        !name.contains('/')
+            || config.is_some_and(|c| c.quick_commands.contains_key(&quick_command_key(first)))
+    })
+}
+
 fn quick_command_args(args: &[&str]) -> String {
     args.join(" ")
 }

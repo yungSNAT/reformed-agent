@@ -148,7 +148,7 @@ impl TuiState {
         if self.handle_insert_control_chord(key) || queued_messages::handle_key(key, app, self) {
             return false;
         }
-        let completion_nav_active = self.input.starts_with('/')
+        let completion_nav_active = commands::is_slash_command(&self.input, None)
             && !self.completions.is_empty()
             && !self.history_search_active;
 

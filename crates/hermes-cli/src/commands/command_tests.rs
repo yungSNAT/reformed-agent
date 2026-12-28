@@ -723,6 +723,35 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_command_has_no_other_slash_in_its_first_word() {
+        let mut config = GatewayConfig::default();
+        let quick = serde_json::from_str("{}").unwrap();
+        config.quick_commands.insert("ops/re_start".into(), quick);
+        assert!(!is_slash_command("/ops/re-start", None));
+        for command in ["/", " /quit\n", "/nope", "/image /tmp/a.png", "/a\n/b/c", "/ops/re-start x"] {
+            assert!(is_slash_command(command, Some(&config)), "{command:?}");
+        }
+        for text in ["", "  ", "hi /quit", "/etc/hosts", " /home/ana/a.log why?", "//x"] {
+            assert!(!is_slash_command(text, Some(&config)), "{text:?}");
+        }
+        for (name, _) in SLASH_COMMANDS {
+            assert!(is_slash_command(name, None), "{name}");
+        }
+    }
+
+    #[test]
+    fn slash_completions_are_not_offered_for_a_path() {
+        // The description of `/branch` holds `branch/fork`.
+        assert!(autocomplete("/branch/fork").contains(&"/branch"));
+        for path in ["/branch/fork", "/branch/fork what is this?"] {
+            assert!(autocomplete_contextual(path).is_empty(), "{path}");
+        }
+        assert!(!autocomplete_contextual("/").is_empty());
+        assert!(!autocomplete_contextual(" /agents ").is_empty());
+        assert!(autocomplete_contextual(" /agents\n").is_empty());
+    }
+
+    #[test]
     fn test_autocomplete_empty() {
         let results = autocomplete("");
         assert_eq!(results.len(), SLASH_COMMANDS.len());

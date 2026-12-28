@@ -1671,7 +1671,8 @@ streaming:
     let (mut child, mut terminal, initial_flags) =
         start_in_pty(sandbox.path(), &["--ignore-rules"], true);
     read_until(&mut terminal, b"\x1b[?1049h").await;
-    let first = "Read the first synthetic fixture";
+    // A path is not a slash command.
+    let first = "/srv/first.log is the first synthetic note";
     write!(terminal, "\x1b[200~{first}\x1b[201~\r").unwrap();
     let (mut connection, prompt) = next_request().await;
     assert_eq!(prompt, first);

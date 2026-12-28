@@ -309,7 +309,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
                                 if !handled_by_tui {
                                     let trimmed = input.trim().to_string();
-                                    if trimmed.starts_with('/') {
+                                    if commands::is_slash_command(&trimmed, Some(&app.config)) {
                                         let command_name =
                                             trimmed.split_whitespace().next().unwrap_or("/");
                                         if command_name.eq_ignore_ascii_case("/quit")

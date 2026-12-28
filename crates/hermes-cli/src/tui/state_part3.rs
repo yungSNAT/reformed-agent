@@ -2,36 +2,22 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 impl TuiState {
-    /// Update auto-completion suggestions based on current input.
     #[cfg(test)]
     fn update_completions(&mut self) {
-        self.update_completions_for_app(None);
-    }
-
-    fn update_completions_for_app(&mut self, app: Option<&App>) {
-        if self.input.starts_with('/') {
-            self.completions = match app {
-                Some(app) => commands::autocomplete_contextual_for_app(&self.input, app),
-                None => commands::autocomplete_contextual(&self.input),
-            };
-            self.completion_index = None;
-        } else {
-            self.completions.clear();
-            self.completion_index = None;
-        }
+        self.refresh_completions();
     }
 
     fn refresh_completions(&mut self) {
         self.refresh_completions_for_app(None);
     }
 
+    /// Update auto-completion suggestions based on current input. Only a slash command has any.
     fn refresh_completions_for_app(&mut self, app: Option<&App>) {
-        if self.input.starts_with('/') {
-            self.update_completions_for_app(app);
-        } else {
-            self.completions.clear();
-            self.completion_index = None;
-        }
+        self.completions = match app {
+            Some(app) => commands::autocomplete_contextual_for_app(&self.input, app),
+            None => commands::autocomplete_contextual(&self.input),
+        };
+        self.completion_index = None;
     }
 
     fn clamp_char_boundary(input: &str, cursor_byte: usize) -> usize {

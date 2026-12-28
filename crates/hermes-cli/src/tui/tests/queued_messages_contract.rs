@@ -304,6 +304,46 @@ async fn commands_are_refused_during_a_reply_and_never_queued() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_typed_during_a_reply_waits_and_is_then_sent_as_text() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::a_path_typed_during_a_reply_waits_and_is_then_sent_as_text",
+    ) {
+        return;
+    }
+    let (mut app, _server, mut state) = queue_app().await;
+    let path = "/home/ana/error.log why?";
+    add_quick_command_with_a_slash(&mut app);
+    queue_enter(&mut app, &mut state, path);
+    for command in ["/quit", "/ops/image"] {
+        queue_enter(&mut app, &mut state, command);
+        assert!(state.status_message.contains("Still processing"), "{command}");
+    }
+    assert!(queue_shows(&state, "1 waiting: /home/ana"));
+
+    // A managed turn reads its prompt as typed input, where a command would run.
+    for managed in [false, true] {
+        app.quorum_armed_once = managed;
+        let end = queue_reply(&app, true, false);
+        process_stream_lane_event(&mut app, &mut state, end);
+        let (events, mut lane) = mpsc::unbounded_channel();
+        let task = queued_messages::send_next(&mut app, &mut state, events);
+        assert_eq!(state.managed_prompt.is_some(), managed);
+        task.expect("a turn runs").await.unwrap();
+        while state.processing {
+            let event = lane.recv().await.expect("the turn reports its end");
+            process_stream_lane_event(&mut app, &mut state, event);
+        }
+        assert!(app.running && !queue_said(&app, "Unknown command"));
+        let sent = (hermes_core::MessageRole::User, path.to_string());
+        assert!(conversation(&app).contains(&sent), "managed: {managed}");
+
+        app.messages = vec![Message::user("one")];
+        state.begin_processing_cycle("fixture");
+        queue_enter(&mut app, &mut state, path);
+    }
+}
+
 #[tokio::test]
 async fn plain_text_redirects_only_when_the_setting_is_steer() {
     if !crate::isolated_test_profile::enter(
