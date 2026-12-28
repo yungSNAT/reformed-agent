@@ -183,7 +183,7 @@ fn slash_command_payload_from_history(app: &App, cmd: &str, args: &[&str]) -> St
 }
 
 async fn run_shell_capture(command: &str) -> Result<(i32, String, String), AgentError> {
-    let output = tokio::process::Command::new("bash")
+    let output = tokio::process::Command::new(hermes_tools::tools::code_execution::host_bash())
         .arg("-lc")
         .arg(command)
         .stdin(Stdio::null())

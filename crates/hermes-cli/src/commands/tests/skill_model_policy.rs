@@ -1579,6 +1579,13 @@ llm_providers:
         assert!(specpatch_block_reason("git reset --hard HEAD").is_some());
     }
 
+    /// On Windows a bare `bash` is WSL's launcher, which runs nothing without WSL.
+    #[tokio::test]
+    async fn specpatch_commands_run_in_the_host_bash() {
+        let ran = run_shell_capture("printf ran").await.expect("start bash");
+        assert_eq!(ran, (0, "ran".to_string(), String::new()));
+    }
+
     #[test]
     fn extract_marker_paths_captures_path_and_file_tokens() {
         let text = "PATCH_VERIFIED: path=/tmp/a.rs file=src/main.rs cmd=rg -n foo";
