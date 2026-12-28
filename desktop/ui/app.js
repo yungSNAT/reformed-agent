@@ -2200,6 +2200,7 @@ function showMigration(text, variant = "", lines = []) {
   showExactly(linesEl, lines.join("\n"));
   linesEl.hidden = lines.length === 0;
   document.getElementById("migration-apply-btn").hidden = appState.migrationPlan === null;
+  if (text) resultEl.scrollIntoView({ block: "nearest" });
 }
 
 function dropMigrationPlan() {
