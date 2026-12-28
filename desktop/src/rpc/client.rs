@@ -63,6 +63,8 @@ pub struct RpcClient {
     request_timeout: Duration,
     session_authority: bool,
     replay_epoch: Arc<str>,
+    /// Set by the desktop after hydration and before committing this connection.
+    pub(crate) restore_session_id: Option<Arc<str>>,
 }
 
 impl RpcClient {
@@ -86,6 +88,7 @@ impl RpcClient {
             request_timeout: config.request_timeout,
             session_authority: ready.session_authority,
             replay_epoch: Arc::from(ready.replay_epoch.as_str()),
+            restore_session_id: None,
         };
         Ok((client, evt_rx, ready.replay_epoch))
     }

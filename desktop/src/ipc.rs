@@ -202,7 +202,11 @@ pub async fn list_sessions<R: Runtime>(
     offset: Option<u32>,
 ) -> Result<SessionListPage, String> {
     let client = app.state::<AppState>().active_client().await?;
-    connect::fetch_sessions_page(&client, limit, offset).await
+    let mut page = connect::fetch_sessions_page(&client, limit, offset).await?;
+    if offset.unwrap_or(0) == 0 {
+        page.restore_session_id = client.restore_session_id.as_deref().map(str::to_owned);
+    }
+    Ok(page)
 }
 
 /// Resumes a saved or live session and returns its full Rust-sanitised transcript.

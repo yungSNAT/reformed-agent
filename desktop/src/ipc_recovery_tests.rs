@@ -208,7 +208,13 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
         let app = attached_app(home.path(), server);
         let result: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
         assert_eq!(result.sessions[0].id, SEEDED_SESSION);
-        result.active_session.expect("reopened chat")
+        let chat = result.active_session.expect("reopened chat");
+        let first: serde_json::Value = invoke_ok(&app, "list_sessions", json!({"limit": 1}));
+        assert_eq!(first["sessions"][0]["id"], SEEDED_SESSION);
+        assert_eq!(first["restore_session_id"], chat.session_id);
+        let later: serde_json::Value = invoke_ok(&app, "list_sessions", json!({"offset": 1}));
+        assert!(later.get("restore_session_id").is_none());
+        chat
     };
     let restored = reopen(&server);
     assert_eq!(restored.session_id, sent.session_id);

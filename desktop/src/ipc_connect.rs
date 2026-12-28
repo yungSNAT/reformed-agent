@@ -42,7 +42,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     owned_run: Option<u64>,
 ) -> Result<Option<(u64, ConnectOutcome)>, String> {
     let state = app.state::<AppState>();
-    let (normalized_url, client, events, replay_epoch) =
+    let (normalized_url, mut client, events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
     let hydrated = match hydrate_candidate(&app, &client).await {
         Ok(data) => data,
@@ -51,6 +51,10 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
             return Err(err);
         }
     };
+    client.restore_session_id = hydrated
+        .active_session
+        .as_ref()
+        .map(|chat| chat.session_id.as_str().into());
     let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
         &state,

@@ -53,6 +53,10 @@ pub struct SessionSummary {
 /// Paginated session list returned by `list_sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionListPage {
+    /// The connection's initial chat when the window missed the connected event.
+    /// Never take a selection from the gateway's list response.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub restore_session_id: Option<String>,
     pub sessions: Vec<SessionSummary>,
     pub next_offset: Option<usize>,
 }
