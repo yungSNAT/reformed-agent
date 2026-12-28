@@ -529,6 +529,8 @@ async fn native_tui_opens_the_same_preset_from_the_provider_list_and_by_name() {
     // Home selects the exact match even when filtering retained a later row.
     terminal.write_all(b"moa\x1b[H\r").unwrap();
     read_until(&mut terminal, b"moa:default").await;
+    // Enter chooses a model once the list has been there for half a second.
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Model switched to: moa:default").await;
 
