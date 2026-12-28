@@ -12,7 +12,7 @@ use hermes_core::sync::MutexExt;
 use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{detect_dangerous_command, redact_approval_command};
-use hermes_tools::gateway_approval::{notify_with, SessionGeneration, PENDING_TTL};
+use hermes_tools::gateway_approval::{SessionGeneration, PENDING_TTL};
 use hermes_tools::waiting_command::execute_waiting;
 use hermes_tools::TerminalHandler;
 use serde_json::{json, Value};
@@ -157,24 +157,20 @@ impl AskingTerminal {
         })
     }
 
-    async fn ask(&self, params: &Value) -> bool {
-        let Some((folder, mut payload)) = card(params) else {
-            return false;
-        };
+    async fn ask(&self, params: &Value) -> Option<bool> {
+        let (folder, mut payload) = card(params)?;
         let id = uuid::Uuid::new_v4().to_string();
         payload["request_id"] = json!(id);
         let (answer, response) = oneshot::channel();
         let expires = Instant::now() + PENDING_TTL;
         let outbox = {
             let mut clients = self.cards.0.lock_or_recover();
-            let Some(client) = clients.get_mut(&self.owner) else {
-                return false;
-            };
+            let client = clients.get_mut(&self.owner)?;
             if self.stop.is_interrupted()
                 || self.generation.is_retired()
                 || !send(&client.outbox, &self.session, "approval.request", payload)
             {
-                return false;
+                return None;
             }
             client.pending.insert(
                 id.clone(),
@@ -189,7 +185,7 @@ impl AskingTerminal {
             client.outbox.clone()
         };
         let _waiting = Waiting { terminal: self, id };
-        tokio::select! {
+        Some(tokio::select! {
             biased;
             () = outbox.closed() => false,
             () = tokio::time::sleep_until(expires) => false,
@@ -198,7 +194,7 @@ impl AskingTerminal {
                 && !self.stop.is_interrupted()
                 && !self.generation.is_retired()
                 && working_folder(params).as_ref() == Some(&folder),
-        }
+        })
     }
 }
 
@@ -243,6 +239,22 @@ fn working_folder(params: &Value) -> Option<String> {
         .ok()
 }
 
+#[cfg(any(windows, test))]
+fn display_folder(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    if let Some(drive) = path.strip_prefix(r"\\?\") {
+        if matches!(
+            drive.as_bytes(),
+            [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]
+        ) {
+            return drive.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
 fn card(params: &Value) -> Option<(String, Value)> {
     let mut settings = params.as_object()?.clone();
     let command = settings.remove("command")?;
@@ -261,8 +273,12 @@ fn card(params: &Value) -> Option<(String, Value)> {
         || "This command needs confirmation.".to_owned(),
         |f| f.description,
     );
+    #[cfg(windows)]
+    let shown = display_folder(&folder);
+    #[cfg(not(windows))]
+    let shown = &folder;
     let payload =
-        json!({"command": command, "folder": folder, "settings": settings, "reasons": [reason]});
+        json!({"command": command, "folder": shown, "settings": settings, "reasons": [reason]});
     Some((folder, payload))
 }
 
@@ -276,10 +292,10 @@ impl ToolHandler for AskingTerminal {
             "desktop",
             self.generation.clone(),
             params,
-            notify_with(move |_| {
+            move || {
                 let (terminal, params) = (terminal.clone(), asked.clone());
                 async move { terminal.ask(&params).await }
-            }),
+            },
         )
         .await
     }
