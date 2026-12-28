@@ -114,6 +114,7 @@ fn typed_keys_stay_keys() {
     for stopper in [
         KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
         KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+        KeyEvent::new(KeyCode::Char('\n'), KeyModifiers::ALT),
         KeyEvent::new(KeyCode::Char('\u{3}'), KeyModifiers::NONE),
     ] {
         let mut keys = windows_keys("a");
