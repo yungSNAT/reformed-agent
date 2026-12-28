@@ -244,6 +244,7 @@ async fn session_commands_restore_saved_messages_and_diagnose_invalid_snapshots(
         Some(app.session_id.as_str())
     );
     assert_eq!(app.current_personality.as_deref(), Some("Fixture persona"));
+    assert_eq!(app.agent.config.personality.as_deref(), Some("Fixture persona"));
     assert_eq!(app.messages[0].content.as_deref(), Some("saved question"));
 
     app.current_personality = None;

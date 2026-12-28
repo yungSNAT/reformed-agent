@@ -66,7 +66,6 @@ fn handle_interactive_question_command(
 const SESSION_STEER_PREFIX: &str = "[SESSION_STEER] ";
 const HOME_SESSION_MARKER_FILE: &str = "home-session.json";
 const SUBGOAL_DIR: &str = "subgoals";
-const HANDOFF_REQUESTS_DIR: &str = "handoff_requests";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SubgoalItem {
@@ -354,7 +353,7 @@ fn handle_queue_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     if args.is_empty() {
         emit_command_output(
             app,
-            "Usage: /queue <prompt>\nUse `/queue status` to inspect queued/running background jobs.",
+            "Usage: /queue <prompt>\nStarts a separate background job, as `/background` does. Use `/queue status` to see your jobs.",
         );
         return Ok(CommandResult::Handled);
     }
@@ -421,108 +420,6 @@ fn handle_btw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
             job.id,
             job.status_path.display(),
             job.log_path.display()
-        ),
-    );
-    Ok(CommandResult::Handled)
-}
-
-fn handle_handoff_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let mut configured: Vec<_> = app.config.platforms.keys().cloned().collect();
-    configured.sort();
-    if args.is_empty() {
-        let configured_text = if configured.is_empty() {
-            "(none configured)".to_string()
-        } else {
-            configured.join(", ")
-        };
-        emit_command_output(
-            app,
-            format!(
-                "Usage: /handoff <platform>\nConfigured platforms: {}\nThis queues a handoff request under ~/.reformed-agent/handoff_requests for gateway pickup.",
-                configured_text
-            ),
-        );
-        return Ok(CommandResult::Handled);
-    }
-
-    let platform = args[0].trim().to_ascii_lowercase();
-    let Some(platform_cfg) = app.config.platforms.get(&platform) else {
-        emit_command_output(
-            app,
-            format!(
-                "Unknown platform '{}'. Configured platforms: {}",
-                platform,
-                if configured.is_empty() {
-                    "(none configured)".to_string()
-                } else {
-                    configured.join(", ")
-                }
-            ),
-        );
-        return Ok(CommandResult::Handled);
-    };
-    if !platform_cfg.enabled {
-        emit_command_output(
-            app,
-            format!(
-                "Platform '{}' is configured but disabled. Enable it in config.yaml before handoff.",
-                platform
-            ),
-        );
-        return Ok(CommandResult::Handled);
-    }
-
-    let home_channel = platform_cfg
-        .home_channel
-        .clone()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            load_home_session_marker().and_then(|value| {
-                value
-                    .get("home")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                    .filter(|v| !v.trim().is_empty())
-            })
-        });
-    let Some(home_channel) = home_channel else {
-        emit_command_output(
-            app,
-            format!(
-                "No home channel marker for '{}'. Run `/sethome <channel-or-thread>` first, then retry `/handoff {}`.",
-                platform, platform
-            ),
-        );
-        return Ok(CommandResult::Handled);
-    };
-
-    let dir = hermes_config::hermes_home().join(HANDOFF_REQUESTS_DIR);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", dir.display(), e)))?;
-    let request_path = dir.join(format!("{}-{}.json", app.session_id, platform));
-    let payload = serde_json::json!({
-        "session_id": app.session_id,
-        "platform": platform,
-        "home_channel": home_channel,
-        "requested_at": hermes_core::time::now_rfc3339(),
-        "requested_by": "cli",
-        "state": "pending",
-    });
-    std::fs::write(
-        &request_path,
-        serde_json::to_string_pretty(&payload)
-            .map_err(|e| AgentError::Config(format!("serialize handoff request: {e}")))?,
-    )
-    .map_err(|e| AgentError::Io(format!("Failed to write {}: {}", request_path.display(), e)))?;
-
-    emit_command_output(
-        app,
-        format!(
-            "Queued handoff request.\n  session: {}\n  platform: {}\n  home_channel: {}\n  request_file: {}\n\nGateway workers can pick this up immediately when running.",
-            app.session_id,
-            payload["platform"].as_str().unwrap_or_default(),
-            payload["home_channel"].as_str().unwrap_or_default(),
-            request_path.display(),
         ),
     );
     Ok(CommandResult::Handled)

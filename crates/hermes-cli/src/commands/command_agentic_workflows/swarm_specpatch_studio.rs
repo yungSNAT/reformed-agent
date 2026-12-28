@@ -70,7 +70,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             emit_command_output(
                 app,
                 format!(
-                    "Swarm execution plan\n{}\n\nUsage: /swarm run [passes] [mode]\nmode: concurrent|sequential|graph",
+                    "Swarm execution plan\n{}\n\nUsage: /swarm run [passes]\nThe mode describes this plan only. A run asks the models one after another.",
                     pretty
                 ),
             );
@@ -80,11 +80,13 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 .get(1)
                 .and_then(|raw| raw.trim().parse::<usize>().ok())
                 .map(|v| v.clamp(1, 64));
-            let mode = if pass_override.is_some() {
-                parse_swarm_mode(args.get(2).copied())
-            } else {
-                parse_swarm_mode(args.get(1).copied())
-            };
+            if args.len() > 1 + usize::from(pass_override.is_some()) {
+                emit_command_output(
+                    app,
+                    "Usage: /swarm run [passes]\nNothing was started. A run always asks the models one after another, so it takes no mode.",
+                );
+                return Ok(CommandResult::Handled);
+            }
             if let Some(passes) = pass_override {
                 std::env::set_var("HERMES_QUORUM_VOTER_PASSES", passes.to_string());
             }
@@ -101,8 +103,7 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             emit_command_output(
                 app,
                 format!(
-                    "Swarm run armed.\nmode={}\npass_cap={}\nnext user prompt will execute multi-voter fan-out + synthesis and persist an artifact.",
-                    mode.as_str(),
+                    "Swarm run armed.\npass_cap={}\nnext user prompt will execute multi-voter fan-out + synthesis and persist an artifact.",
                     read_swarm_pass_cap(),
                 ),
             );

@@ -199,7 +199,7 @@ async fn interaction_surface_behaviour() {
     assert_eq!(app.current_model, previous_model);
 
     // Personality switch updates state.
-    app.switch_personality("pirate");
+    app.switch_personality("pirate").unwrap();
     assert_eq!(app.current_personality.as_deref(), Some("pirate"));
 
     // Passive auth verification reports a structured summary.

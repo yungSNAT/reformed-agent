@@ -622,8 +622,8 @@ mod tests {
         // Wide characters take 2 columns, so the first row must not push out the second.
         let wide = popup(
             &[
-                "/handoff 界界界界界界界界abcdefgh",
-                "/handoff 界界界界界界界界abcdefgi",
+                "/subgoal 界界界界界界界界abcdefgh",
+                "/subgoal 界界界界界界界界abcdefgi",
             ],
             1,
         );

@@ -281,7 +281,7 @@ async fn battery_toggles_the_status_bar_reading_and_saves_it() {
     );
     assert_eq!(
         cli.said("/statusbar", &[]).await,
-        "Status bar is always enabled in the current TUI renderer."
+        "The status bar is always shown. Use `/battery` to show or hide the battery level in it."
     );
 
     let config = break_config();

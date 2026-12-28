@@ -266,6 +266,24 @@ async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interru
 }
 
 #[tokio::test]
+async fn native_tui_redraw_clears_the_screen_and_draws_it_again() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal.write_all(b"\x1b[200~/redraw\x1b[201~").unwrap();
+    read_until(&mut terminal, b"Pasted").await;
+    terminal.write_all(b"\r").unwrap();
+    // Both can arrive in one read.
+    let drawn = read_until(&mut terminal, b"Drawing the screen again.").await;
+    assert!(drawn.windows(4).any(|bytes| bytes == b"\x1b[2J"));
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
 async fn native_tui_exports_saved_tool_cards_after_a_write_failure() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");

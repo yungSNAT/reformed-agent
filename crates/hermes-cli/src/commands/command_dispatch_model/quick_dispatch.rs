@@ -274,7 +274,7 @@ async fn dispatch_slash_command(
         "/init" => init_command::handle_init_command(app, args),
         "/recap" => handle_recap_command(app, args),
         "/context" => handle_context_command(app, args),
-        "/title" => handle_session_compat_command(app, canonical_command(cmd), args),
+        "/title" => handle_title_command(app, args),
         "/branch" => handle_branch_command(app, args),
         "/timetravel" => handle_timetravel_command(app, args),
         "/snapshot" => handle_snapshot_command(app, args),
@@ -283,7 +283,6 @@ async fn dispatch_slash_command(
         "/diff" => diff_command::handle_diff_command(app, args).await,
         "/worktree" => worktree_command::handle_worktree_command(app, args).await,
         "/queue" => handle_queue_command(app, args),
-        "/handoff" => handle_handoff_command(app, args),
         "/steer" => handle_steer_command(app, args),
         "/btw" => handle_btw_command(app, args),
         "/review" => review_command::handle_review_command(app, args),
@@ -335,7 +334,7 @@ async fn dispatch_slash_command(
         "/disk-cleanup" => handle_disk_cleanup_command(app, args),
         "/mcp" => handle_mcp_command(app),
         "/reload" => handle_reload_command(app, args),
-        "/cron" => handle_cron_command(app),
+        "/cron" => handle_cron_command(app).await,
         "/blueprint" => handle_blueprint_command(app, args).await,
         "/suggestions" => handle_suggestions_command(app, args).await,
         "/agents" => handle_agents_command(app, args),
@@ -391,16 +390,14 @@ async fn dispatch_slash_command(
         "/background" => handle_background_command(app, args),
         "/mouse" => handle_mouse_command(app, args),
         "/verbose" => handle_verbose_command(app),
-        "/statusbar"
+        "/statusbar" | "/sb" | "/footer" | "/indicator"
             if args
                 .first()
                 .is_some_and(|a| a.eq_ignore_ascii_case("battery")) =>
         {
             settings_commands::handle_battery_command(app, &args[1..])
         }
-        "/statusbar" => handle_statusbar_command(app),
         "/battery" => settings_commands::handle_battery_command(app, args),
-        "/yolo" => handle_yolo_command(app),
         "/approvals" => settings_commands::handle_approvals_command(app, args),
         "/autoprune" => settings_commands::handle_autoprune_command(app, args),
         "/browser" => handle_browser_command(app, args).await,
@@ -427,13 +424,11 @@ async fn dispatch_slash_command(
                     return Ok(CommandResult::Handled);
                 }
             }
-            emit_command_output(
-                app,
-                format!(
-                    "Unknown command: {}. Type /help for available commands.",
-                    cmd
-                ),
+            let reply = unavailable_command_note(cmd).map_or_else(
+                || format!("Unknown command: {cmd}. Type /help for available commands."),
+                str::to_string,
             );
+            emit_command_output(app, reply);
             Ok(CommandResult::Handled)
         }
     }
