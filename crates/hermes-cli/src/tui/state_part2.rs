@@ -13,6 +13,7 @@ impl TuiState {
     pub(super) fn close_modal(&mut self) {
         self.modal = None;
         self.provider_models = None;
+        self.models_usable_from = None;
     }
 
     pub(super) fn modal_active(&self) -> bool {

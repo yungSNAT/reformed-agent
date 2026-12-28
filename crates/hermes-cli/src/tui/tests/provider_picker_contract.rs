@@ -104,11 +104,13 @@ fn model_picker_takes_keys_whilst_its_models_load() {
         assert_eq!(selected.value, "second");
         assert_eq!(selected.detail, "moa:second");
 
-        // Another picker, or closing this one, drops the lookup.
+        // Another picker, or closing this one, drops the lookup and the pause before Enter.
         open_provider_model_modal(&mut state, "moa");
         assert!(state.provider_models.is_some());
+        state.models_usable_from = Some(std::time::Instant::now());
         state.open_modal(modal);
         assert!(state.provider_models.is_none());
+        assert_eq!(state.models_usable_from, None);
         open_provider_model_modal(&mut state, "moa");
         state.close_modal();
         assert!(state.provider_models.is_none());

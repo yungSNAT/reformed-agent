@@ -523,7 +523,7 @@ fn curses_select_inner(
     let mut scroll_offset: usize = 0;
     let colors = skin_colors();
     let mut stdout = io::stdout();
-    let mut usable_from = (!manage_terminal).then(crate::tui::list_usable_from);
+    let mut usable_from = None;
 
     if manage_terminal {
         enable_raw_mode()?;
@@ -564,6 +564,9 @@ fn curses_select_inner(
         render_note(&mut stdout, &colors, &footer)?;
 
         stdout.flush()?;
+        if !manage_terminal {
+            usable_from.get_or_insert_with(crate::tui::list_usable_from);
+        }
 
         if let Some(done) = step_select_key(
             without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from),
