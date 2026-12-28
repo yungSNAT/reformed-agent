@@ -159,22 +159,25 @@ fn elite_gate_lookup_treats_any_file_as_runnable_and_defaults_a_blank_pathext() 
 }
 
 #[test]
-fn interactive_lock_replaces_a_lock_whose_holder_cannot_be_seen() {
+fn interactive_lock_replaces_an_unverifiable_holder() {
+    const NAME: &str = "interactive_lock_replaces_an_unverifiable_holder";
+    if !in_child(NAME) {
+        run_test_in_child(&own_test(NAME), None, |command| {
+            command
+                .env(CHILD, NAME)
+                .env_remove(INTERACTIVE_SESSION_LOCK_BYPASS_ENV);
+        });
+        return;
+    }
+
     let tmp = tempfile::tempdir().unwrap();
     let cli = cli_with_dir(tmp.path());
     let lock_path = interactive_lock_path_for_cli(&cli);
     std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
-    // Spawn and reap a short-lived child so its PID is demonstrably exited.
-    let mut exited = Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args(["--list", "--exact", "__nonexistent_pid_probe__"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let dead_pid = exited.id();
-    assert!(exited.wait().unwrap().success());
-    std::fs::write(&lock_path, format!("{dead_pid}\n")).unwrap();
-    assert!(!process_pid_is_alive(dead_pid));
+    // Windows cannot probe the holder. Exercise replacement with a synthetic foreign PID.
+    let holder = u32::MAX;
+    assert_ne!(holder, std::process::id());
+    std::fs::write(&lock_path, format!("{holder}\n")).unwrap();
 
     let guard = InteractiveSessionLockGuard::acquire(&cli)
         .unwrap()
@@ -184,6 +187,7 @@ fn interactive_lock_replaces_a_lock_whose_holder_cannot_be_seen() {
         std::process::id().to_string()
     );
     drop(guard);
+    assert!(!lock_path.try_exists().unwrap());
 }
 
 /// The binary links the library as shipped, without `cfg(test)`, so this reaches the release
