@@ -177,12 +177,15 @@ mod tests {
     const SECOND: &str = "1:fixture-second";
 
     async fn check(api: &str, platform: BotPlatform, answers: &str) -> (String, String) {
-        let (mut input, mut output) = (answers.as_bytes(), Vec::new());
+        let mut input = answers.as_bytes();
+        // The questions must end with the input: a loop fills this and fails, and never hangs.
+        let mut output = io::Cursor::new([0; 2048]);
         let first = FIRST.to_string();
         let kept = offer_token_check_at(api, &mut input, &mut output, platform, first)
             .await
             .unwrap();
-        let output = String::from_utf8(output).unwrap();
+        let written = usize::try_from(output.position()).unwrap();
+        let output = String::from_utf8(output.get_ref()[..written].to_vec()).unwrap();
         assert!(!output.contains("fixture-"), "{output}");
         (kept, output)
     }
