@@ -81,6 +81,14 @@ struct SessionIdArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApprovalArgs {
+    session_id: String,
+    request_id: String,
+    allow: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendMessageArgs {
     #[serde(default)]
@@ -268,6 +276,7 @@ pub async fn send_message<R: Runtime>(
     let mut params = json!({ "session_id": sid, "text": text });
     if canonical {
         params["submission_id"] = json!(submission_id);
+        params["approval_cards"] = json!(true);
     }
     let mut reply = client.request::<Value>("prompt.submit", params).await;
     ledger.settle_submit(&submission_id, &reply);
@@ -306,6 +315,27 @@ pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger
     let mut view = ledger.view(state.is_connected());
     view.lines.extend(failed);
     view
+}
+
+async fn answer_approval<R: Runtime>(
+    app: AppHandle<R>,
+    args: ApprovalArgs,
+) -> Result<Value, String> {
+    let client = app.state::<AppState>().active_client().await?;
+    let choice = if args.allow { "once" } else { "deny" };
+    let params = json!({
+        "session_id": args.session_id,
+        "request_id": args.request_id,
+        "choice": choice,
+    });
+    let reply = client
+        .request::<Value>("approval.respond", params)
+        .await
+        .map_err(|err| err.to_string())?;
+    match reply["status"].as_str() {
+        Some(status @ ("allowed" | "refused" | "ended")) => Ok(json!({"status":status})),
+        _ => Err("The gateway did not confirm the answer.".to_owned()),
+    }
 }
 
 /// Requests interruption (`session.interrupt`) of the active turn for `session_id`.
@@ -465,6 +495,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                         list_sessions(app, args.limit, args.offset)
                     });
                 }
+                "answer_approval" => dispatch_async(invoke, answer_approval),
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {

@@ -85,6 +85,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("session.defaults.get", S::SessionRead, REQ_SID),
     // Session mutations, attachments & interrupts
     p!("session.defaults.update", S::SessionWrite, REQ_SID),
+    p!("approval.respond", S::SessionWrite, REQ_SID),
     p!("prompt.submit", S::SessionWrite, REQ_SID),
     p!("file.attach", S::SessionWrite, REQ_SID),
     p!("image.attach_bytes", S::SessionWrite, REQ_SID),

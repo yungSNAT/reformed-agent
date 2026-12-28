@@ -173,6 +173,18 @@ pub enum StreamEvent {
         state: ToolCallState,
         result: String,
     },
+    ApprovalRequest {
+        session_id: String,
+        request_id: String,
+        command: String,
+        folder: String,
+        reasons: Vec<String>,
+        settings: Option<String>,
+    },
+    ApprovalClosed {
+        session_id: String,
+        request_id: String,
+    },
     GatewayDisconnected,
 }
 
@@ -344,6 +356,21 @@ impl StreamAccumulator {
     /// Translates one gateway notification into a WebView-safe `StreamEvent`.
     pub fn translate(&mut self, note: &GatewayNotification) -> Option<StreamEvent> {
         match note.kind.as_str() {
+            "approval.request" => {
+                let payload = &note.payload;
+                Some(StreamEvent::ApprovalRequest {
+                    session_id: note.session_id.clone()?,
+                    request_id: payload["request_id"].as_str()?.to_owned(),
+                    command: payload["command"].as_str()?.to_owned(),
+                    folder: payload["folder"].as_str()?.to_owned(),
+                    reasons: serde_json::from_value(payload["reasons"].clone()).ok()?,
+                    settings: serde_json::from_value(payload.get("settings")?.clone()).ok()?,
+                })
+            }
+            "approval.closed" => Some(StreamEvent::ApprovalClosed {
+                session_id: note.session_id.clone()?,
+                request_id: note.payload["request_id"].as_str()?.to_owned(),
+            }),
             "message.start" => Some(self.on_start(note)),
             "message.delta" => Some(self.on_delta(note)),
             "message.complete" => Some(self.on_complete(note)),

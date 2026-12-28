@@ -341,6 +341,9 @@ impl Chat {
         let admission = Admission::new(self, admission_id, input_id.clone(), text.clone());
         let reference = admission.reference(id);
         let admission_id = admission.id.clone();
+        if params.get("approval_cards").and_then(Value::as_bool) == Some(true) {
+            self.cards.listen(conn);
+        }
         let taken = match self.start_turn(id, text, conn, Some(admission)) {
             Ok(taken) => taken,
             // A send of the same submission at the same moment recorded it first.

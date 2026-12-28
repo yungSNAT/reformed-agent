@@ -3,8 +3,7 @@
 
 //! Command approval in desktop turns: a command that needs confirmation never runs without a
 //! grant; a grant is one-use, bound to the exact parameters, lapses with a turn that began after
-//! it and belongs to one live session. The desktop has no way to give a grant yet, so the tests
-//! make their own.
+//! it and belongs to one live session. Exercise the local card and direct grants separately.
 //!
 //! The tests on a real file run on Unix only: they use `chmod`, and a Windows path holds
 //! backslashes, which an approval prompt refuses to show.
@@ -82,7 +81,87 @@ impl Guarded {
     }
 }
 
-/// The desktop cannot answer a request yet, so none is sent and none stays pending.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
+    let home = tempfile::tempdir().unwrap();
+    let file = Guarded::new(home.path());
+    let command = file.command();
+    let model = model(vec![terminal(&command), Reply::Text("done")]);
+    let chat = gateway(home.path(), &model.api);
+    let (mut client, mut events) = canonical(1);
+    client.origin = Origin::Local;
+    let (other, _unused) = canonical(2);
+    let session = create(&chat, &client).await;
+    chat.call(
+        &client,
+        "prompt.submit",
+        json!({
+            "session_id":session, "submission_id":"a", "text":"test", "approval_cards":true
+        }),
+    )
+    .await
+    .unwrap();
+    let request = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = events.recv().await.unwrap();
+            let event: Value = serde_json::from_str(&frame.text).unwrap();
+            if event["params"]["type"] == "approval.request" {
+                break event["params"]["payload"].clone();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(file.untouched());
+    assert_eq!(request["command"], command);
+    assert!(request["settings"].is_null());
+    let id = request["request_id"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(id).is_ok());
+    let answer = |conn: &Conn, sid: &str, choice: &str| {
+        chat.call(
+            conn,
+            "approval.respond",
+            json!({"session_id": sid, "request_id": id, "choice": choice}),
+        )
+    };
+    assert_eq!(
+        answer(&other, &session, "once").await.unwrap()["status"],
+        "ended"
+    );
+    assert_eq!(
+        answer(&client, "other", "once").await.unwrap()["status"],
+        "ended"
+    );
+    assert!(answer(&client, &session, "always").await.is_err());
+    assert!(answer(&client, &session, "session").await.is_err());
+    assert!(chat
+        .call(
+            &client,
+            "approval.respond",
+            json!({
+                "session_id":session, "request_id":id, "choice":"once", "workdir":"other"
+            })
+        )
+        .await
+        .is_err());
+    assert!(file.untouched());
+    assert_eq!(
+        answer(&client, &session, "once").await.unwrap()["status"],
+        "allowed"
+    );
+    assert_eq!(
+        answer(&client, &session, "once").await.unwrap()["status"],
+        "ended"
+    );
+    let seen = turn_events(&mut events).await;
+    assert!(seen
+        .iter()
+        .any(|event| event["type"] == "approval.closed" && event["payload"]["request_id"] == id));
+    assert!(!file.untouched(), "the original call ran");
+}
+
+/// Without an opted-in listener no request is sent or kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_needs_confirmation_is_refused_and_leaves_no_request() {
     let home = tempfile::tempdir().unwrap();

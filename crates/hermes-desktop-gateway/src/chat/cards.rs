@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+//! Ephemeral requests go only to the local connection that submitted the turn.
+//! They are never saved, replayed, or answered through a replacement connection.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use hermes_agent::InterruptController;
+use hermes_core::sync::MutexExt;
+use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
+use hermes_environments::local::resolve_path;
+use hermes_tools::approval::{detect_dangerous_command, redact_approval_command};
+use hermes_tools::gateway_approval::{notify_with, SessionGeneration, PENDING_TTL};
+use hermes_tools::waiting_command::execute_waiting;
+use hermes_tools::TerminalHandler;
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+
+use super::{ready, Conn, Handler, Origin, Outbox, Request, RpcError, Turn, INVALID_PARAMS};
+use crate::approval::{ApprovalChoice, ApprovalRespondParams};
+
+pub(super) const METHODS: &[(&str, Handler)] = &[("approval.respond", |r| ready(respond(r)))];
+
+#[cfg(test)]
+#[path = "cards_tests.rs"]
+mod tests;
+
+#[derive(Default)]
+pub(super) struct Cards(Mutex<HashMap<u64, Client>>);
+
+struct Client {
+    outbox: Outbox,
+    pending: HashMap<String, Pending>,
+}
+
+struct Pending {
+    session: String,
+    stop: InterruptController,
+    expires: Instant,
+    answer: oneshot::Sender<bool>,
+}
+
+impl Cards {
+    pub(super) fn listen(&self, conn: &Conn) {
+        if conn.canonical && conn.origin == Origin::Local {
+            self.0
+                .lock_or_recover()
+                .entry(conn.id)
+                .or_insert_with(|| Client {
+                    outbox: conn.outbox.clone(),
+                    pending: HashMap::new(),
+                });
+        }
+    }
+
+    pub(super) fn disconnect(&self, id: u64) {
+        self.0.lock_or_recover().remove(&id);
+    }
+
+    fn answer(&self, owner: u64, session: &str, id: &str, allow: bool) -> &'static str {
+        let mut clients = self.0.lock_or_recover();
+        let Some(client) = clients.get_mut(&owner) else {
+            return "ended";
+        };
+        let Some(pending) = client.pending.get(id) else {
+            return "ended";
+        };
+        if pending.session != session {
+            return "ended";
+        }
+        let Some(pending) = client.pending.remove(id) else {
+            return "ended";
+        };
+        if pending.stop.is_interrupted()
+            || client.outbox.is_closed()
+            || Instant::now() >= pending.expires
+            || pending.answer.send(allow).is_err()
+        {
+            return "ended";
+        }
+        if allow {
+            "allowed"
+        } else {
+            "refused"
+        }
+    }
+}
+
+fn respond(r: Request) -> Result<Value, RpcError> {
+    let invalid = || {
+        (
+            INVALID_PARAMS,
+            "Expected an approval request and once or deny.".to_owned(),
+        )
+    };
+    let params: ApprovalRespondParams =
+        serde_json::from_value(Value::Object(r.params)).map_err(|_| invalid())?;
+    let allow = match params.choice {
+        Some(ApprovalChoice::Once) => true,
+        Some(ApprovalChoice::Deny) => false,
+        _ => return Err(invalid()),
+    };
+    if params.all.is_some() || params.reason.is_some() {
+        return Err(invalid());
+    }
+    let id = params.request_id.ok_or_else(invalid)?;
+    let status = r
+        .chat
+        .cards
+        .answer(r.conn.id, &params.session_id, &id, allow);
+    Ok(json!({"status": status}))
+}
+
+#[derive(Clone)]
+pub(super) struct AskingTerminal {
+    cards: Arc<Cards>,
+    owner: u64,
+    session: String,
+    generation: SessionGeneration,
+    stop: InterruptController,
+    backend: Arc<dyn TerminalBackend>,
+}
+
+impl AskingTerminal {
+    pub(super) fn for_turn(
+        turn: &Turn,
+        generation: &SessionGeneration,
+        stop: &InterruptController,
+        backend: &Arc<dyn TerminalBackend>,
+    ) -> Option<Self> {
+        let cards = &turn.chat.cards;
+        if !backend.is_local_backend() || !cards.0.lock_or_recover().contains_key(&turn.owner) {
+            return None;
+        }
+        Some(Self {
+            cards: Arc::clone(cards),
+            owner: turn.owner,
+            session: turn.id.clone(),
+            generation: generation.clone(),
+            stop: stop.clone(),
+            backend: Arc::clone(backend),
+        })
+    }
+
+    async fn ask(&self, params: &Value) -> bool {
+        let Some((folder, mut payload)) = card(params) else {
+            return false;
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        payload["request_id"] = json!(id);
+        let (answer, response) = oneshot::channel();
+        let expires = Instant::now() + PENDING_TTL;
+        let outbox = {
+            let mut clients = self.cards.0.lock_or_recover();
+            let Some(client) = clients.get_mut(&self.owner) else {
+                return false;
+            };
+            if self.stop.is_interrupted()
+                || self.generation.is_retired()
+                || !send(&client.outbox, &self.session, "approval.request", payload)
+            {
+                return false;
+            }
+            client.pending.insert(
+                id.clone(),
+                Pending {
+                    session: self.session.clone(),
+                    stop: self.stop.clone(),
+                    expires,
+                    answer,
+                },
+            );
+            client.outbox.clone()
+        };
+        let _waiting = Waiting { terminal: self, id };
+        tokio::select! {
+            biased;
+            () = outbox.closed() => false,
+            () = tokio::time::sleep_until(expires) => false,
+            reply = response => matches!(reply, Ok(true))
+                && self.cards.0.lock_or_recover().contains_key(&self.owner)
+                && !self.stop.is_interrupted()
+                && !self.generation.is_retired()
+                && working_folder(params).as_ref() == Some(&folder),
+        }
+    }
+}
+
+fn send(outbox: &Outbox, session: &str, kind: &str, payload: Value) -> bool {
+    let frame = json!({"jsonrpc":"2.0", "method":"event",
+        "params":{"type":kind, "session_id":session, "payload":payload}});
+    outbox.send(frame.into()).is_ok()
+}
+
+// Removing the waiting future on interruption also removes its unanswered card.
+struct Waiting<'a> {
+    terminal: &'a AskingTerminal,
+    id: String,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let terminal = self.terminal;
+        let mut clients = terminal.cards.0.lock_or_recover();
+        if let Some(client) = clients.get_mut(&terminal.owner) {
+            client.pending.remove(&self.id);
+            send(
+                &client.outbox,
+                &terminal.session,
+                "approval.closed",
+                json!({"request_id":self.id}),
+            );
+        }
+    }
+}
+
+fn working_folder(params: &Value) -> Option<String> {
+    let here = std::env::current_dir().ok()?;
+    let path = match params.get("workdir") {
+        Some(value) => here.join(resolve_path(value.as_str()?).ok()?),
+        None => here,
+    };
+    path.canonicalize()
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+fn card(params: &Value) -> Option<(String, Value)> {
+    let mut settings = params.as_object()?.clone();
+    let command = settings.remove("command")?;
+    let command = command.as_str()?;
+    let folder = working_folder(params)?;
+    let settings = (!settings.is_empty()).then(|| Value::Object(settings).to_string());
+    // The terminal can rewrite sudo and route input into a password prompt.
+    if command.contains("sudo")
+        || params.get("stdin_data").is_some()
+        || !folder.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        || redact_approval_command(&folder) != folder
+    {
+        return None;
+    }
+    let reason = detect_dangerous_command(command).map_or_else(
+        || "This command needs confirmation.".to_owned(),
+        |f| f.description,
+    );
+    let payload =
+        json!({"command": command, "folder": folder, "settings": settings, "reasons": [reason]});
+    Some((folder, payload))
+}
+
+#[async_trait::async_trait]
+impl ToolHandler for AskingTerminal {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        let (terminal, asked) = (self.clone(), params.clone());
+        execute_waiting(
+            TerminalHandler::new(Arc::clone(&self.backend)),
+            format!("desktop:{}", uuid::Uuid::new_v4()),
+            "desktop",
+            self.generation.clone(),
+            params,
+            notify_with(move |_| {
+                let (terminal, params) = (terminal.clone(), asked.clone());
+                async move { terminal.ask(&params).await }
+            }),
+        )
+        .await
+    }
+
+    fn schema(&self) -> ToolSchema {
+        TerminalHandler::new(Arc::clone(&self.backend)).schema()
+    }
+}

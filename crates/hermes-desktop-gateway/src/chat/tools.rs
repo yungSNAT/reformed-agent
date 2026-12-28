@@ -14,9 +14,8 @@
 //!   agent once it ends.
 //! - Confirmation is selective, as in the CLI: only a command matching the approval patterns
 //!   needs one, and any other command runs at once. One that needs it never runs without a grant:
-//!   the terminal is bound to the session's approvals and refuses such a command. The answer
-//!   (`approval.respond`) and the retry turn are not built yet, so no request is sent, none is
-//!   pending and the model is told that the user could not be asked. A command that runs without
+//!   a local desktop can approve the exact waiting call once. Other connections cannot answer.
+//!   A command that runs without
 //!   a prompt is not behind `read_file`'s guards: it can read any file the account can read,
 //!   credential files included.
 //! - A grant is one-use and bound to the exact parameters (`hermes_tools::gateway_approval`).
@@ -201,7 +200,7 @@ pub(super) fn for_turn(
     stop: &InterruptController,
 ) -> TurnTools {
     let offered = offered(tools, config);
-    // No client can answer a request yet, so telling the model that the user has one would be false.
+    // Without a local listener the existing session binding refuses new requests.
     let notify = notify_with(|_| async { false });
     let mut overrides = ToolOverrides::new();
     hermes_app_runtime::bind_terminal_approval(
@@ -214,6 +213,11 @@ pub(super) fn for_turn(
             notify,
         },
     );
+    if let Some(asking) =
+        super::cards::AskingTerminal::for_turn(turn, session.approvals(), stop, &tools.terminal)
+    {
+        overrides.insert("terminal".to_string(), Arc::new(asking));
+    }
     if let Some(terminal) = overrides.remove("terminal") {
         let stoppable = Stoppable {
             inner: terminal,

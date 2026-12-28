@@ -6,13 +6,13 @@
 //! the sessions database the CLI uses.
 //!
 //! Turns run the configured model with the gateway's tools for the `desktop` platform's
-//! toolsets ([`tools`]): the terminal refuses a command that needs confirmation (only one
-//! matching the approval patterns does), and each call is reported with `tool.start` and
+//! toolsets ([`tools`]): the terminal waits for a local card or refuses when confirmation
+//! is required, and each call is reported with `tool.start` and
 //! `tool.complete`. Besides what its
 //! tools write, a request writes only an attachment under `<working folder>/.hermes/attachments`
 //! and an image (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the
 //! model. The agent expands a prompt's `@file:` references, confined to the working folder, so
-//! the model reads an attachment's text. Answering an approval comes with a later change.
+//! the model reads an attachment's text.
 //!
 //! Every connection that creates, resumes or prompts a session gets its events (see
 //! [`session`]); a prompt sent during a turn waits for it.
@@ -48,6 +48,7 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
+mod cards;
 pub(crate) mod catalog_mcp_rpc;
 #[cfg(test)]
 mod catalog_mcp_rpc_tests;
@@ -334,6 +335,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    cards::METHODS,
     catalog_mcp_rpc::METHODS,
     defaults::METHODS,
     hello_catalog::METHODS,
@@ -503,6 +505,7 @@ pub struct Chat {
     /// Gateway-owned PTY terminal sessions for local native desktop clients.
     pty: pty_manager::PtyManager,
     /// Connections subscribed to `model_catalog.changed` notifications.
+    cards: Arc<cards::Cards>,
     catalog_watchers: hello_catalog::CatalogWatchers,
     /// The code index turns' agents reuse ([`AgentLoop::reuse_code_index`]), so a turn reads
     /// only the files changed since the last instead of the whole working folder. One for the
@@ -585,6 +588,7 @@ impl Chat {
             tools: OnceLock::new(),
             revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             pty: pty_manager::PtyManager::default(),
+            cards: Arc::default(),
             catalog_watchers: hello_catalog::CatalogWatchers::default(),
             code_index: Mutex::default(),
         }
@@ -747,6 +751,7 @@ impl Chat {
     /// Stops streaming to connection `id`, which has closed.
     pub(crate) fn disconnect(&self, id: u64) {
         self.pty.detach_conn(id);
+        self.cards.disconnect(id);
         self.catalog_watchers.detach(id);
         let sessions: Vec<Arc<LiveSession>> = self.lock_sessions().values().cloned().collect();
         for session in sessions {
