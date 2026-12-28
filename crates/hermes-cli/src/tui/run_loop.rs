@@ -54,6 +54,12 @@ fn join_pasted_lines(mut events: Vec<CrosstermEvent>) -> Vec<CrosstermEvent> {
     if text.trim_end_matches('\n').contains('\n') {
         events.retain(|event| pasted_char(event).is_none() && !is_key_release(event));
         events.insert(0, CrosstermEvent::Paste(text));
+    } else {
+        // 1 pasted line that ends in CRLF is 1 Enter.
+        let mut last = None;
+        events.retain(|event| {
+            pasted_char(event).is_none_or(|c| last.replace(c) != Some('\r') || c != '\n')
+        });
     }
     events
 }
@@ -64,8 +70,10 @@ fn pasted_char(event: &CrosstermEvent) -> Option<char> {
     };
     match key.code {
         _ if key.kind == KeyEventKind::Release => None,
-        KeyCode::Enter | KeyCode::Char('\n') if key.modifiers.is_empty() => Some('\n'),
-        KeyCode::Char('\r') if key.modifiers.is_empty() => Some('\r'),
+        // Windows reports a pasted CR as Enter and a pasted LF as Ctrl+Enter.
+        KeyCode::Enter if key.modifiers == KeyModifiers::CONTROL => Some('\n'),
+        KeyCode::Enter | KeyCode::Char('\r') if key.modifiers.is_empty() => Some('\r'),
+        KeyCode::Char('\n') if key.modifiers.is_empty() => Some('\n'),
         KeyCode::Tab if key.modifiers.is_empty() => Some('\t'),
         _ => typed_char(key),
     }

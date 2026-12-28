@@ -13,7 +13,8 @@ fn windows_keys(text: &str) -> Vec<CrosstermEvent> {
     text.chars()
         .flat_map(|c| {
             let (code, modifiers) = match c {
-                '\n' => (KeyCode::Enter, KeyModifiers::NONE),
+                '\r' => (KeyCode::Enter, KeyModifiers::NONE),
+                '\n' => (KeyCode::Enter, KeyModifiers::CONTROL),
                 '\t' => (KeyCode::Tab, KeyModifiers::NONE),
                 '@' => (KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT),
                 c if c.is_uppercase() => (KeyCode::Char(c), KeyModifiers::SHIFT),
@@ -37,7 +38,14 @@ fn lines_pasted_as_keys_become_one_paste() {
     let gap = Some(PASTED_KEY_GAP);
     let paste = |text: &str| CrosstermEvent::Paste(text.to_string());
     for text in ["one\ntwo", "\n\tif A@b:\n\n", "a\nb"] {
-        assert_eq!(read_from(&windows_keys(text), gap), (vec![paste(text)], 0));
+        for line_break in ["\r", "\n", "\r\n"] {
+            let keys = windows_keys(&text.replace('\n', line_break));
+            assert_eq!(
+                read_from(&keys, gap),
+                (vec![paste(text)], 0),
+                "{line_break:?}"
+            );
+        }
     }
     // Raw CR, LF and CRLF characters from a PTY normalise to LF without doubling.
     let key = |c| CrosstermEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
@@ -92,10 +100,16 @@ fn lines_pasted_as_keys_become_one_paste() {
 #[test]
 fn typed_keys_stay_keys() {
     let gap = Some(PASTED_KEY_GAP);
-    for text in ["", "a", "\n", "ab\n", "ab\n\n", "one line"] {
+    for text in ["", "a", "\r", "\n", "ab\r", "ab\r\r", "ab\n\r", "one line"] {
         let keys = windows_keys(text);
         assert_eq!(read_from(&keys, gap), (keys.clone(), 0), "{text:?}");
     }
+    // Only the press of the line feed after a carriage return goes.
+    let mut line = windows_keys("ab\r\n");
+    assert_eq!(line.len(), 8);
+    let read = read_from(&line, gap);
+    line.remove(6);
+    assert_eq!(read, (line, 0));
     // A line break or tab with a modifier, or raw Ctrl+C, is not pasted text.
     for stopper in [
         KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
