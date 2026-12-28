@@ -13,17 +13,17 @@ const stream = "desktop://chat-stream";
 const titles = (get) =>
   Array.from(get("session-list").querySelectorAll(".session-item-title"), (el) => el.textContent);
 
-test("connected startup opens the first session and shows its transcript", async (t) => {
+test("connected startup shows the transcript of the restored chat", async (t) => {
   const one = { ...session("1", "First"), source: "desktop" };
   const two = { ...session("2", ""), preview: "Preview", message_count: 4 };
   const { get, calls, document } = await openDesktop(t, {
     gateway_status: () => connected,
     list_sessions: () => page([one, two, session("3", "")]),
-    load_session_history: ({ sessionId }) =>
-      history(sessionId, [message("a", "<b>literal</b>")]),
+    restore_session: () => history("1", [message("a", "<b>literal</b>")]),
+    load_session_history: ({ sessionId }) => history(sessionId),
   });
   assert.deepEqual(calls("list_sessions"), [{ limit: 50, offset: 0 }]);
-  assert.deepEqual(calls("load_session_history"), [{ sessionId: "1" }]);
+  assert.deepEqual(calls("restore_session"), [{}]);
   assert.deepEqual(titles(get), ["First", "Preview", "3"]);
   const items = document.querySelectorAll(".session-item");
   assert.equal(items[0].getAttribute("aria-current"), "true");
@@ -125,7 +125,7 @@ for (const [what, sends] of [["a message on its way", true], ["typed text", fals
     pending.resolve(page([session("old")]));
     await settle();
     assert.equal(calls("send_message").length, sends ? 1 : 0);
-    assert.deepEqual(calls("load_session_history"), []);
+    assert.deepEqual(calls("restore_session"), []);
     assert.equal(get("workspace-heading").textContent, "New chat");
     assert.equal(get("chat-input").value, sends ? "" : "first thought");
   });
@@ -146,7 +146,7 @@ test("disconnect discards an in-flight initial list and never loads stale histor
   assert.equal(get("chat-stream-badge").textContent, "Not connected");
   get("sessions-refresh-btn").click();
   assert.equal(calls("list_sessions").length, 1);
-  assert.deepEqual(calls("load_session_history"), []);
+  assert.deepEqual(calls("restore_session"), []);
 });
 
 for (const fail of [false, true]) {
