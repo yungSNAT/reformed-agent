@@ -60,6 +60,7 @@ const SAVE_ERROR: &str = "The message was not sent because the app could not wri
 const HELD_ERROR: &str = "Wait for the previous reply to finish, or dismiss its notice, before you send another message.";
 const WAITING: &str = "You can send again when the previous reply finishes.";
 const PAUSED: &str = "The app will check the previous reply when it connects again.";
+const DISMISS: &str = "Choose Dismiss before you send another message.";
 const KEPT: &str = "You cannot send a message whilst this file exists: ";
 
 /// The recovery notice as the window shows it, and whether Dismiss can clear it.
@@ -291,9 +292,13 @@ impl TurnLedger {
                 lines.push(if connected { WAITING } else { PAUSED }.to_owned());
                 false
             }
+            Some(turn) if turn.bytes.is_some() => {
+                lines.push(DISMISS.to_owned());
+                true
+            }
             Some(turn) => {
                 lines.push(format!("{KEPT}{}", turn.target.path.display()));
-                turn.bytes.is_some()
+                false
             }
             None => !lines.is_empty(),
         };
