@@ -110,21 +110,125 @@ impl App {
         self.pending_agent_seed.take()
     }
 
-    fn composer_drafts_path(&self) -> PathBuf {
-        self.state_root.join(COMPOSER_DRAFTS_FILE)
+    /// `text` as the unsent composer text of the active session.
+    pub(crate) fn composer_draft(&self, text: String) -> ComposerDraft {
+        ComposerDraft::new(self.state_root.clone(), &self.session_id, text)
     }
 
-    fn composer_draft_key(&self) -> String {
-        let trimmed = self.session_id.trim();
-        if trimmed.is_empty() {
-            "__new__".to_string()
-        } else {
-            trimmed.to_string()
+    /// Load unsent composer text for the active session.
+    pub fn load_current_composer_draft(&self) -> Result<Option<String>, AgentError> {
+        self.composer_draft(String::new()).saved()
+    }
+
+    /// Persist unsent composer text for the active session.
+    #[cfg(test)]
+    pub(crate) fn persist_current_composer_draft(&self, text: &str) -> Result<(), AgentError> {
+        self.composer_draft(text.to_string()).persist()
+    }
+
+    /// Clear unsent composer text for the active session.
+    #[cfg(test)]
+    pub(crate) fn clear_current_composer_draft(&self) -> Result<(), AgentError> {
+        self.persist_current_composer_draft("")
+    }
+
+    /// Prepare outbound user text, consuming any queued image hint. The picture of an
+    /// `/image <file> <question>` message replaces that hint.
+    pub fn prepare_user_message(&mut self, raw: &str) -> String {
+        let queued = self
+            .pending_image_hint
+            .take()
+            .filter(|value| !value.trim().is_empty());
+        let (path, base) = match crate::commands::split_image_question(raw) {
+            Some((path, question)) => (Some(path.to_string()), question),
+            None => (queued, raw.trim()),
+        };
+        match path {
+            Some(path) => format!("[IMAGE_HINT] path={path}\n{base}"),
+            None => base.to_string(),
         }
     }
 
-    fn load_composer_draft_store(&self) -> Result<ComposerDraftStore, AgentError> {
-        let path = self.composer_drafts_path();
+    /// Drain any queued skin/theme change request.
+    pub fn take_pending_theme_change(&mut self) -> Option<String> {
+        self.pending_theme.take()
+    }
+
+    /// Retrieve current companion pet settings.
+    pub fn pet_settings(&self) -> &PetSettings {
+        &self.pet_settings
+    }
+
+    /// Update and persist companion pet settings.
+    pub fn set_pet_settings(&mut self, settings: PetSettings) -> Result<(), AgentError> {
+        let normalized = settings.normalized();
+        persist_pet_settings(&normalized)?;
+        self.pet_settings = normalized;
+        Ok(())
+    }
+}
+
+impl ComposerDraft {
+    pub(crate) fn new(state_root: PathBuf, session_id: &str, text: String) -> Self {
+        let session_id = match session_id.trim() {
+            "" => "__new__",
+            id => id,
+        };
+        Self {
+            state_root,
+            session_id: session_id.to_string(),
+            text,
+        }
+    }
+
+    /// The saved text of this draft's conversation.
+    pub(crate) fn saved(&self) -> Result<Option<String>, AgentError> {
+        Ok(self
+            .load_store()?
+            .drafts
+            .into_iter()
+            .rev()
+            .find(|draft| draft.session_id == self.session_id && !draft.text.trim().is_empty())
+            .map(|draft| draft.text))
+    }
+
+    /// Whether `other` belongs to the same conversation, and so replaces this one.
+    pub(crate) fn is_of_same_conversation(&self, other: &Self) -> bool {
+        self.session_id == other.session_id && self.state_root == other.state_root
+    }
+
+    /// Saves the draft, or clears the saved one when there is no text. Logs a failure and returns
+    /// whether it worked.
+    pub(crate) fn save(&self) -> bool {
+        self.persist()
+            .inspect_err(|err| tracing::warn!(error = %err, "failed to persist composer draft"))
+            .is_ok()
+    }
+
+    fn persist(&self) -> Result<(), AgentError> {
+        let mut store = self.load_store()?;
+        store
+            .drafts
+            .retain(|draft| draft.session_id != self.session_id);
+        if !self.text.trim().is_empty() {
+            store.drafts.push(ComposerDraftRecord {
+                session_id: self.session_id.clone(),
+                text: self.text.clone(),
+                updated_at: hermes_core::time::now_rfc3339(),
+            });
+        }
+        let extra = store.drafts.len().saturating_sub(MAX_COMPOSER_DRAFTS);
+        store.drafts.drain(..extra);
+        store.version = 1;
+        self.write_store(&store)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.state_root.join(COMPOSER_DRAFTS_FILE)
+    }
+
+    fn load_store(&self) -> Result<ComposerDraftStore, AgentError> {
+        let path = self.path();
         let raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -152,8 +256,8 @@ impl App {
         Ok(store)
     }
 
-    fn write_composer_draft_store(&self, store: &ComposerDraftStore) -> Result<(), AgentError> {
-        let path = self.composer_drafts_path();
+    fn write_store(&self, store: &ComposerDraftStore) -> Result<(), AgentError> {
+        let path = self.path();
         if store.drafts.is_empty() {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
@@ -184,75 +288,6 @@ impl App {
                 err
             ))
         })
-    }
-
-    /// Load unsent composer text for the active session.
-    pub fn load_current_composer_draft(&self) -> Result<Option<String>, AgentError> {
-        let key = self.composer_draft_key();
-        let store = self.load_composer_draft_store()?;
-        Ok(store
-            .drafts
-            .into_iter()
-            .rev()
-            .find(|draft| draft.session_id == key && !draft.text.trim().is_empty())
-            .map(|draft| draft.text))
-    }
-
-    /// Persist unsent composer text for the active session.
-    pub fn persist_current_composer_draft(&self, text: &str) -> Result<(), AgentError> {
-        let key = self.composer_draft_key();
-        let mut store = self.load_composer_draft_store()?;
-        store.drafts.retain(|draft| draft.session_id != key);
-        if !text.trim().is_empty() {
-            store.drafts.push(ComposerDraftRecord {
-                session_id: key,
-                text: text.to_string(),
-                updated_at: hermes_core::time::now_rfc3339(),
-            });
-        }
-        if store.drafts.len() > MAX_COMPOSER_DRAFTS {
-            let keep_from = store.drafts.len() - MAX_COMPOSER_DRAFTS;
-            store.drafts.drain(0..keep_from);
-        }
-        store.version = 1;
-        self.write_composer_draft_store(&store)
-    }
-
-    /// Clear unsent composer text for the active session.
-    pub fn clear_current_composer_draft(&self) -> Result<(), AgentError> {
-        self.persist_current_composer_draft("")
-    }
-
-    /// Prepare outbound user text, consuming any queued image hint.
-    pub fn prepare_user_message(&mut self, raw: &str) -> String {
-        let base = raw.trim();
-        if let Some(path) = self
-            .pending_image_hint
-            .take()
-            .filter(|value| !value.trim().is_empty())
-        {
-            format!("[IMAGE_HINT] path={}\n{}", path, base)
-        } else {
-            base.to_string()
-        }
-    }
-
-    /// Drain any queued skin/theme change request.
-    pub fn take_pending_theme_change(&mut self) -> Option<String> {
-        self.pending_theme.take()
-    }
-
-    /// Retrieve current companion pet settings.
-    pub fn pet_settings(&self) -> &PetSettings {
-        &self.pet_settings
-    }
-
-    /// Update and persist companion pet settings.
-    pub fn set_pet_settings(&mut self, settings: PetSettings) -> Result<(), AgentError> {
-        let normalized = settings.normalized();
-        persist_pet_settings(&normalized)?;
-        self.pet_settings = normalized;
-        Ok(())
     }
 }
 

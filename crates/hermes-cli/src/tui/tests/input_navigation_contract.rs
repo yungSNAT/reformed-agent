@@ -64,6 +64,50 @@ fn keyboard_completions_wrap_and_accept_the_selected_command() {
 }
 
 #[test]
+fn history_search_suggests_for_the_input_it_finds() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::history_search_suggests_for_the_input_it_finds",
+    ) {
+        return;
+    }
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    app.input_history = ["/skin", "ask again"].map(String::from).to_vec();
+    let mut state = TuiState::default();
+    let mut press = |state: &mut TuiState, code, modifiers| {
+        assert!(!state.handle_key(KeyEvent::new(code, modifiers), &mut app));
+    };
+    for ch in "/st".chars() {
+        press(&mut state, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    assert_ne!(state.completions.first().map(String::as_str), Some("/skin"));
+    assert!(!state.completions.is_empty());
+    state.selection_anchor = Some(0);
+
+    press(&mut state, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert!(state.history_search_active);
+    press(&mut state, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert_eq!(state.input, "ask again");
+    assert!(state.completions.is_empty());
+    assert_eq!(state.selection_anchor, None);
+
+    press(&mut state, KeyCode::Char('k'), KeyModifiers::NONE);
+    press(&mut state, KeyCode::Char('i'), KeyModifiers::NONE);
+    assert_eq!(state.input, "/skin");
+    assert_eq!(state.completions.first().map(String::as_str), Some("/skin"));
+
+    press(&mut state, KeyCode::Backspace, KeyModifiers::NONE);
+    assert_eq!(state.input, "ask again");
+    press(&mut state, KeyCode::Char('i'), KeyModifiers::NONE);
+    press(&mut state, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!state.history_search_active);
+    press(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(state.input, "/skin");
+    assert_eq!(state.cursor_position, 5);
+}
+
+#[test]
 fn keyboard_history_scroll_and_multiline_edits_keep_separate_state() {
     if !crate::isolated_test_profile::enter(
         "tui::tests::keyboard_history_scroll_and_multiline_edits_keep_separate_state",

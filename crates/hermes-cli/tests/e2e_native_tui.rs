@@ -1671,6 +1671,21 @@ streaming:
     let (mut child, mut terminal, initial_flags) =
         start_in_pty(sandbox.path(), &["--ignore-rules"], true);
     read_until(&mut terminal, b"\x1b[?1049h").await;
+    // An /image question streams like any other message and keeps its layout. The reply repeats the
+    // hint's path, or the agent asks for a better answer.
+    let image = sandbox.path().join("heron nest.png");
+    std::fs::write(&image, "").unwrap();
+    let image = image.display();
+    let question = "What is this?\n  - keep  this";
+    write!(terminal, "\x1b[200~/image {image} {question}\x1b[201~\r").unwrap();
+    let (mut connection, prompt) = next_request().await;
+    assert_eq!(prompt, format!("[IMAGE_HINT] path={image}\n{question}"));
+    let reply = begin(&format!("TopazEcho for path={image}"));
+    connection.write_all(reply.as_bytes()).await.unwrap();
+    read_until(&mut terminal, b"TopazEcho").await;
+    connection.write_all(end.as_bytes()).await.unwrap();
+    connection.shutdown().await.unwrap();
+
     // A path is not a slash command. The reply names it, or the agent asks for a better answer.
     let first = "/srv/first.log is the first synthetic fixture";
     write!(terminal, "\x1b[200~{first}\x1b[201~\r").unwrap();

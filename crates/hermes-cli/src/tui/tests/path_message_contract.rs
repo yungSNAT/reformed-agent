@@ -4,11 +4,11 @@
 const PATH_MESSAGE: &str = "/home/ana/error.log what does this mean?";
 
 /// `/ops/image` attaches `/tmp/quick.png`.
-fn add_quick_command_with_a_slash(app: &mut App) {
+fn add_quick_command(app: &mut App, name: &str) {
     let mut config = (*app.config).clone();
     let quick = serde_json::json!({"type": "alias", "target": "/image /tmp/quick.png"});
     let quick = serde_json::from_value(quick).unwrap();
-    config.quick_commands.insert("ops/image".to_string(), quick);
+    config.quick_commands.insert(name.to_string(), quick);
     app.config = std::sync::Arc::new(config);
 }
 
@@ -45,7 +45,7 @@ async fn commands_still_run_when_only_their_arguments_hold_slashes() {
     let (mut app, server, _) = queue_app().await;
     let (events, _lane) = mpsc::unbounded_channel::<Event>();
     app.set_stream_handle(Some(events.into()));
-    add_quick_command_with_a_slash(&mut app);
+    add_quick_command(&mut app, "ops/image");
     for (typed, image) in [
         ("/image /tmp/a.png", "/tmp/a.png"),
         ("/image\n/tmp/b.png", "/tmp/b.png"),
@@ -65,6 +65,54 @@ async fn commands_still_run_when_only_their_arguments_hold_slashes() {
 }
 
 #[tokio::test]
+async fn an_image_message_is_a_picture_and_a_question() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::an_image_message_is_a_picture_and_a_question",
+    ) {
+        return;
+    }
+    let (mut app, _server, _) = queue_app().await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name).to_str().unwrap().to_string();
+    let (short, spaced) = (path("heron"), path("heron nest.png"));
+    for file in [&short, &spaced] {
+        std::fs::write(file, "").unwrap();
+    }
+    let question = "/tmp what is this?\n    keep: [the,  layout]";
+    let sent = format!("[IMAGE_HINT] path={spaced}\n{question}");
+    let plain = format!("/image {spaced} {question}");
+    for typed in [&plain, &format!(" /image \"{spaced}\"\n{question} ")] {
+        app.messages.clear();
+        app.set_pending_image_hint("replaced.png".to_string());
+        app.handle_input(typed).await.unwrap();
+        let sent = (hermes_core::MessageRole::User, sent.clone());
+        assert!(conversation(&app).contains(&sent), "{typed}");
+        assert_eq!(app.pending_image_hint(), None, "{typed}");
+    }
+
+    let (missing, parent) = (path("missing.png"), folder.path().display());
+    for typed in [
+        format!("/image {spaced}"),
+        format!("/image {missing} what is this?"),
+        format!("/image {parent} what is this?"),
+        format!("/images {short} what is this?"),
+        "/image clear".to_string(),
+        "/image".to_string(),
+    ] {
+        assert!(commands::is_slash_command(&typed, Some(&app.config)));
+        assert_eq!(app.prepare_user_message(&typed), typed);
+    }
+    app.handle_input(&format!("/image \"{spaced}\""))
+        .await
+        .unwrap();
+    assert_eq!(app.pending_image_hint(), Some(spaced.as_str()));
+
+    assert!(!commands::is_slash_command(&plain, Some(&app.config)));
+    add_quick_command(&mut app, "image");
+    assert!(commands::is_slash_command(&plain, Some(&app.config)));
+}
+
+#[tokio::test]
 async fn an_edited_prompt_may_start_with_a_path() {
     if !crate::isolated_test_profile::enter("tui::tests::an_edited_prompt_may_start_with_a_path") {
         return;
@@ -74,7 +122,7 @@ async fn an_edited_prompt_may_start_with_a_path() {
     app.messages.push(Message::user("two"));
     app.persist_session_snapshot(None).unwrap();
     let mut state = TuiState::default();
-    add_quick_command_with_a_slash(&mut app);
+    add_quick_command(&mut app, "ops/image");
     for (typed, prompts_left) in [("/help", 2), ("/ops/image", 2), (PATH_MESSAGE, 1)] {
         let picked = format!("2:{:016x}", backtrack::history_fingerprint(&app));
         state.backtrack_begin_edit(&app, &picked);

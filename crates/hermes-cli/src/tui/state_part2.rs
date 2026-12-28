@@ -267,19 +267,12 @@ impl TuiState {
             }
             KeyCode::Char(c) if self.history_search_active => {
                 self.history_search_query.push(c);
-                if let Some(found) = app
-                    .input_history
-                    .iter()
-                    .rev()
-                    .find(|h| h.contains(&self.history_search_query))
-                {
-                    self.input = found.clone();
-                    self.cursor_position = self.input.len();
-                }
+                self.show_history_match(app);
                 false
             }
             KeyCode::Backspace if self.history_search_active => {
                 self.history_search_query.pop();
+                self.show_history_match(app);
                 false
             }
             // On single-line inputs without completion menus, Up/Down browse previous prompts.
@@ -335,6 +328,18 @@ impl TuiState {
                 self.refresh_completions_for_app(Some(app));
                 false
             }
+        }
+    }
+
+    /// Puts the newest input that matches the history search in the composer.
+    fn show_history_match(&mut self, app: &App) {
+        let query = &self.history_search_query;
+        let found = app.input_history.iter().rev().find(|h| h.contains(query));
+        if let Some(found) = found.filter(|_| !query.is_empty()) {
+            self.input = found.clone();
+            self.cursor_position = self.input.len();
+            self.selection_anchor = None;
+            self.refresh_completions_for_app(Some(app));
         }
     }
 

@@ -10,7 +10,7 @@ enum Close {
     Shrink,
 }
 
-/// An interface whose last prompt closed just now, with half a message in the composer.
+/// An interface whose last prompt left the screen just now, with half a message in the composer.
 fn closed(how: Close) -> Screen {
     let mut screen = Screen::new(80, 24);
     screen.state.input = "delete the old".to_string();
@@ -21,6 +21,7 @@ fn closed(how: Close) -> Screen {
         Close::WithdrawBeforeAKey => {
             drop(answered);
             screen.press(KeyCode::Enter);
+            screen.draw();
             return screen;
         }
         Close::WithdrawBeforeAFrame => {
@@ -32,9 +33,9 @@ fn closed(how: Close) -> Screen {
         Close::Shrink => {
             screen.now += REST;
             screen.terminal.backend_mut().resize(47, 12);
-            screen.draw();
         }
     }
+    screen.draw();
     assert_eq!(outcome(&mut answered), "refused", "{how:?}");
     screen
 }
@@ -64,6 +65,29 @@ fn the_key_that_closed_a_prompt_does_not_reach_the_composer() {
             let key = TerminalEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
             assert!(screen.send(key).is_some(), "{how:?} {code:?}");
         }
+    }
+}
+
+#[test]
+fn a_key_read_before_the_prompt_left_the_screen_does_not_reach_the_composer() {
+    let mut screen = Screen::new(80, 24);
+    let mut answered = screen.ask_command(COMMAND);
+    screen.draw();
+    screen.press(KeyCode::Enter);
+    assert_eq!(outcome(&mut answered), "refused");
+    // The interface stands still with the prompt in view, so Enter is pressed again.
+    let pressed_again = screen.now + 2 * REST;
+    screen.now += 4 * REST;
+    screen.draw();
+    let left = screen.now;
+    for (read_at, passes) in [
+        (pressed_again, false),
+        (left + REST - MILLI, false),
+        (left + 2 * REST, true),
+    ] {
+        screen.now = read_at;
+        let enter = TerminalEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(screen.send(enter).is_some(), passes, "{read_at:?}");
     }
 }
 

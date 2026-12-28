@@ -244,13 +244,12 @@ fn a_frame_shows_a_waiting_approval_so_that_it_can_be_answered() {
     );
     state.approvals.push(request);
     let mut tab = tab_status::TabStatus::new(std::io::stdout(), |_| None);
-    draw_frame_now(&mut Tui::for_test(), &mut tab, &app, &mut state).unwrap();
-    // No key counts until the prompt has been drawn.
-    let mut now = Instant::now();
+    // No key counts until the prompt, and then the choice, has been shown.
     for code in [KeyCode::Tab, KeyCode::Enter] {
-        now += Duration::from_secs(1);
+        draw_frame_now(&mut Tui::for_test(), &mut tab, &app, &mut state).unwrap();
+        let read_at = Instant::now() + Duration::from_secs(1);
         let key = KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
-        approval_prompt::intercept(TerminalEvent::Key(key), &mut state, now);
+        approval_prompt::intercept(TerminalEvent::Key(key), &mut state, read_at);
     }
     assert_eq!(answered.try_recv(), Ok(true));
 }
@@ -416,7 +415,7 @@ fn composer_draft_restores_unsent_text_and_can_be_cleared() {
         input: draft.to_string(),
         ..TuiState::default()
     };
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     state.input.clear();
     assert!(restore_tui_composer_draft(&app, &mut state));
     assert_eq!(state.input, draft);
@@ -427,7 +426,7 @@ fn composer_draft_restores_unsent_text_and_can_be_cleared() {
     );
 
     state.input.clear();
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     assert!(!restore_tui_composer_draft(&app, &mut state));
     assert!(state.input.is_empty());
 }
@@ -450,8 +449,8 @@ fn composer_draft_keeps_input_and_store_when_saved_data_is_invalid() {
 
     assert!(!restore_tui_composer_draft(&app, &mut state));
     assert_eq!(state.input, "unsent text");
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
-    persist_tui_composer_draft(&app, &TuiState::default());
+    persist_tui_composer_draft(&app, &mut TuiState::default());
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
 }

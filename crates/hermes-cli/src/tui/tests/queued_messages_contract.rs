@@ -161,7 +161,7 @@ async fn ctrl_c_holds_messages_even_when_the_reply_had_just_ended() {
     assert!(events.send(queue_reply(&app, true, false)).is_ok());
     let mut task = Some(tokio::spawn(std::future::ready(())));
 
-    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane, Instant::now()).await;
     assert!(app.running && !state.processing);
     assert!(!queue_send(&mut app, &mut state));
     // An interrupt would drop the redirect that the agent never read.
@@ -204,8 +204,20 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     queue_ctrl(&mut app, &mut state, 'x');
     assert_eq!(state.input, "typing");
     assert!(queue_shows(&state, "2 waiting"));
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
+
+    // Typing alone is saved later, but no later than a stop.
+    state.input = "typing on".to_string();
+    persist_typed_composer_draft(&app, &mut state);
+    assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
+    queued_messages::interrupt(&app, &mut state);
+    assert_eq!(
+        queue_draft(&app).as_deref(),
+        Some("two\n\nthree\n\ntyping on")
+    );
+    app.interrupt_controller.clear_interrupt();
+    state.input = "typing".to_string();
 
     // A search through earlier prompts takes nothing back either.
     state.input.clear();
@@ -313,7 +325,7 @@ async fn a_path_typed_during_a_reply_waits_and_is_then_sent_as_text() {
     }
     let (mut app, _server, mut state) = queue_app().await;
     let path = "/home/ana/error.log why?";
-    add_quick_command_with_a_slash(&mut app);
+    add_quick_command(&mut app, "ops/image");
     queue_enter(&mut app, &mut state, path);
     for command in ["/quit", "/ops/image"] {
         queue_enter(&mut app, &mut state, command);

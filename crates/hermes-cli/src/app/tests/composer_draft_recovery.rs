@@ -5,7 +5,7 @@
 fn composer_drafts_keep_unreadable_or_invalid_data() {
     let tmp = tempfile::tempdir().unwrap();
     let app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
-    let drafts = app.composer_drafts_path();
+    let drafts = app.composer_draft(String::new()).path();
 
     let invalid_utf8 = [0xff];
     std::fs::write(&drafts, invalid_utf8).unwrap();
@@ -31,7 +31,7 @@ fn composer_drafts_keep_unsent_text_before_session_creation() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
     app.session_id = " ".into();
-    let drafts = app.composer_drafts_path();
+    let drafts = app.composer_draft(String::new()).path();
     app.clear_current_composer_draft().unwrap();
     assert!(!drafts.exists());
 
@@ -49,7 +49,7 @@ fn composer_drafts_keep_unsent_text_before_session_creation() {
 fn composer_draft_writes_report_obstructions_and_preserve_existing_data() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
-    let drafts = app.composer_drafts_path();
+    let drafts = app.composer_draft(String::new()).path();
     std::fs::create_dir(&drafts).unwrap();
     let existing = drafts.join("existing.txt");
     std::fs::write(&existing, b"existing text").unwrap();
@@ -63,16 +63,16 @@ fn composer_draft_writes_report_obstructions_and_preserve_existing_data() {
     };
 
     assert!(matches!(
-        app.write_composer_draft_store(&pending),
+        app.composer_draft(String::new()).write_store(&pending),
         Err(AgentError::Io(message)) if message.contains("Failed to write composer drafts")
     ));
     assert!(matches!(
-        app.write_composer_draft_store(&ComposerDraftStore::default()),
+        app.composer_draft(String::new()).write_store(&ComposerDraftStore::default()),
         Err(AgentError::Io(message)) if message.contains("Failed to remove composer drafts")
     ));
     app.state_root = existing.clone();
     assert!(matches!(
-        app.write_composer_draft_store(&pending),
+        app.composer_draft(String::new()).write_store(&pending),
         Err(AgentError::Io(message)) if message.contains("Failed to create composer draft dir")
     ));
     assert_eq!(std::fs::read(existing).unwrap(), b"existing text");

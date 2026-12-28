@@ -129,7 +129,7 @@ async fn a_stop_gives_back_every_redirect_once() {
     let (_events, mut lane) = mpsc::unbounded_channel();
     let mut task = Some(tokio::spawn(std::future::pending()));
 
-    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane, Instant::now()).await;
     assert!(app.running && !state.processing);
     assert_eq!(
         queue_draft(&app).as_deref(),
@@ -223,7 +223,7 @@ async fn settle_command(app: &mut App, command: &str, now: Instant) -> TuiState 
     state.begin_processing_cycle("fixture");
     queue_enter(app, &mut state, "two");
     state.finish_processing_cycle("⏹ interrupted after");
-    let draft_saved = persist_tui_composer_draft(app, &state);
+    let draft_saved = persist_tui_composer_draft(app, &mut state);
     let earlier = queued_messages::Conversation::of(app);
     let result = app.handle_input(command).await;
     finish_slash_command(app, &mut state, result, &earlier, draft_saved, now);
