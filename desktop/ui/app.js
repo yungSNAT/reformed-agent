@@ -1313,12 +1313,17 @@ function setGatewayConnected(connected) {
   appState.gatewayConnected = connected;
 }
 
-// Writes characters that show nothing, or that move the text around them, as codes.
-function visibleText(text) {
-  return text.replace(
-    /[^\P{C}\n]|[^\P{Z} ]/gu,
-    (character) => `\\u{${character.codePointAt(0).toString(16)}}`
-  );
+// Writes characters that show nothing, or that move the text around them, as marked codes. The mark
+// tells them from a text that spells the same code.
+function showExactly(element, text) {
+  const hidden = /([^\P{C}\n]|[^\P{Z} ]|[\p{Default_Ignorable_Code_Point}\u2800])/u;
+  const parts = text.split(hidden).map((part, index) => {
+    if (index % 2 === 0) return part;
+    const code = document.createElement("mark");
+    code.textContent = `\\u{${part.codePointAt(0).toString(16)}}`;
+    return code;
+  });
+  element.replaceChildren(...parts);
 }
 
 function removeApproval(approval) {
@@ -1326,12 +1331,11 @@ function removeApproval(approval) {
   approval.card.remove();
   appState.approvals = appState.approvals.filter((other) => other !== approval);
   if (!hadFocus) return;
-  // Never a button of the next request, so a held Enter key cannot answer it.
+  // Never a button of the next request or the message box. An Enter meant for this request would
+  // answer that one, or send what is in the box.
   const next =
     appState.approvals[0]?.card.querySelector(".approval-details") ??
-    (appState.view === "workspace"
-      ? document.getElementById("chat-input")
-      : document.querySelector('.nav-btn[aria-current="page"]'));
+    document.getElementById("main-content");
   next.focus();
 }
 
@@ -1346,9 +1350,10 @@ function endApprovals(ended = () => true) {
 // Asks about a command that the gateway holds. The request never takes the focus, so typing cannot
 // answer it, and Allow once stays off until the whole command has been on the screen.
 function showApproval(event) {
-  const { session_id: sessionId, request_id: requestId } = event;
+  const { session_id: sessionId, request_id: requestId, replay_epoch: epoch } = event;
   const shown = appState.approvals.some(
-    (other) => other.sessionId === sessionId && other.requestId === requestId
+    (other) =>
+      other.sessionId === sessionId && other.requestId === requestId && other.epoch === epoch
   );
   if (shown) return;
   const template = document.getElementById("approval-template");
@@ -1357,7 +1362,7 @@ function showApproval(event) {
     (part) => card.querySelector(part)
   );
   const [refuseBtn, allowBtn] = card.querySelectorAll("button");
-  const approval = { sessionId, requestId, card, answered: false };
+  const approval = { sessionId, requestId, epoch, card, answered: false };
 
   const chat = appState.sessions.find(({ id }) => id === sessionId);
   for (const [name, text, tag] of [
@@ -1371,23 +1376,25 @@ function showApproval(event) {
     const term = document.createElement("dt");
     term.textContent = name;
     const value = document.createElement(tag);
-    value.textContent = visibleText(text);
+    showExactly(value, text);
     const description = document.createElement("dd");
     description.append(value);
     list.append(term, description);
   }
 
-  let drawn = false;
+  let drawnAt = null;
+  let pressedAt = null;
   let rested = false;
   let read = false;
-  const update = () => {
+  approval.update = () => {
     // It has no height until the requests before it are gone.
-    if (approval.answered || details.clientHeight === 0) return;
-    if (!drawn) {
-      drawn = true;
+    const covered = details.clientHeight === 0 || document.getElementById("link-dialog").open;
+    if (approval.answered || covered) return;
+    if (drawnAt === null) {
+      drawnAt = performance.now();
       setTimeout(() => {
         rested = true;
-        update();
+        approval.update();
       }, APPROVAL_REST);
     }
     // Zoomed screens round these to within a pixel.
@@ -1408,15 +1415,16 @@ function showApproval(event) {
     hintEl.textContent = "Sending your answer.";
     try {
       const { status } = await invokeCommand("answer_approval", { sessionId, requestId, allow });
-      if (status !== "ended" || !allow) {
+      if (status === (allow ? "allowed" : "refused")) {
         removeApproval(approval);
-        announce(
-          { allowed: "Command allowed once.", refused: "Command refused." }[status] ??
-            "This request had already ended."
-        );
+        announce(allow ? "Command allowed once." : "Command refused.");
         return;
       }
-      errorEl.textContent = "This request had already ended, so your answer was not used.";
+      errorEl.textContent =
+        {
+          allowed: "This command had already been allowed, so it may have run.",
+          refused: "This command had already been refused, so it did not run.",
+        }[status] ?? "This request had already ended, so your answer was not used.";
     } catch (err) {
       const outcome = allow
         ? "so the command may have run."
@@ -1434,9 +1442,21 @@ function showApproval(event) {
     if (approval.answered) removeApproval(approval);
     else void answer(false);
   });
-  allowBtn.addEventListener("click", () => void answer(true));
-  details.addEventListener("scroll", update);
-  new ResizeObserver(update).observe(details);
+  for (const press of ["pointerdown", "keydown"]) {
+    allowBtn.addEventListener(press, ({ timeStamp }) => {
+      pressedAt = timeStamp;
+    });
+  }
+  allowBtn.addEventListener("click", ({ detail, timeStamp }) => {
+    // The mouse went down before the button was on.
+    if (detail > 0 && pressedAt === null) return;
+    // A window that stood still gets a press late, when the button is already on.
+    const at = pressedAt ?? timeStamp;
+    pressedAt = null;
+    if (at - drawnAt >= APPROVAL_REST) void answer(true);
+  });
+  details.addEventListener("scroll", approval.update);
+  new ResizeObserver(approval.update).observe(details);
   appState.approvals.push(approval);
   document.getElementById("approval-requests").append(card);
   announce("A command is waiting for your answer.");
@@ -1948,8 +1968,6 @@ function applyConnectOutcome(outcome) {
   }
   appState.gatewayEventEpoch += 1;
   appState.gatewayConnected = true;
-  // Another gateway knows nothing of the requests on screen.
-  endApprovals();
   appState.selectionGen += 1;
   invalidateSessionRequests();
   if (outcome.status && typeof outcome.status === "object") {
@@ -1969,6 +1987,8 @@ function applyConnectOutcome(outcome) {
   const nextEpoch = outcome.replay_epoch ?? "";
   if (!nextEpoch || nextEpoch !== appState.replayEpoch) appState.startedChats = [];
   appState.replayEpoch = nextEpoch;
+  // Another gateway knows nothing of the requests on screen. This one can ask before it is shown.
+  endApprovals(({ epoch }) => !nextEpoch || epoch !== nextEpoch);
   appState.sessions = mergeSessionsDeduplicated(withStartedChats(newest), open);
   appState.sessionsShown = SESSION_PAGE_SIZE;
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
@@ -2529,6 +2549,13 @@ function wireEvents() {
   }
 
   const linkDialog = document.getElementById("link-dialog");
+  linkDialog.addEventListener("close", () => {
+    const [waiting] = appState.approvals;
+    if (!waiting || waiting.answered) return;
+    // A screen reader hears nothing from the page behind this window.
+    announce("A command is waiting for your answer.");
+    waiting.update();
+  });
   document.getElementById("link-open-btn").addEventListener("click", (event) => {
     // The second click of a double-click on a link can land here, before the address is read.
     if (event.detail > 1) return;
