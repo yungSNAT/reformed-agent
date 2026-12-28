@@ -42,6 +42,7 @@ struct Client {
 
 struct Pending {
     session: String,
+    folder: String,
     stop: InterruptController,
     expires: Instant,
     generation: SessionGeneration,
@@ -105,7 +106,8 @@ impl Cards {
         }
         let (confirm, acknowledged) = oneshot::channel();
         let deadline = pending.expires.min(Instant::now() + CONFIRM_TIMEOUT);
-        if pending.answer.send(Answer::Once(Some(confirm))).is_ok()
+        let choice = Answer::Once(Some((confirm, pending.folder)));
+        if pending.answer.send(choice).is_ok()
             && matches!(
                 tokio::time::timeout_at(deadline, acknowledged).await,
                 Ok(Ok(()))
@@ -194,6 +196,7 @@ impl AskingTerminal {
                 id.clone(),
                 Pending {
                     session: self.session.clone(),
+                    folder,
                     stop: self.stop.clone(),
                     expires,
                     generation: self.generation.clone(),
@@ -209,15 +212,16 @@ impl AskingTerminal {
             () = tokio::time::sleep_until(expires) => Answer::Ended,
             reply = response => reply.unwrap_or(Answer::Ended),
         };
-        if matches!(reply, Answer::Once(_))
-            && (working_folder(params).as_ref() != Some(&folder)
+        if let Answer::Once(Some((_, folder))) = &reply {
+            if working_folder(params).as_ref() != Some(folder)
                 || !self.cards.0.lock_or_recover().contains_key(&self.owner)
                 || outbox.is_closed()
                 || self.stop.is_interrupted()
                 || self.generation.is_retired()
-                || Instant::now() >= expires)
-        {
-            return Some(Answer::Ended);
+                || Instant::now() >= expires
+            {
+                return Some(Answer::Ended);
+            }
         }
         Some(reply)
     }

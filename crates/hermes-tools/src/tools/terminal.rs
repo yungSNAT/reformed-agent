@@ -267,11 +267,12 @@ impl TerminalHandler {
             .get(task_id)
             .cloned()
     }
-}
 
-#[async_trait]
-impl ToolHandler for TerminalHandler {
-    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+    pub(crate) async fn execute_in(
+        &self,
+        params: Value,
+        approved_folder: Option<&str>,
+    ) -> Result<String, ToolError> {
         let command = params
             .get("command")
             .and_then(|v| v.as_str())
@@ -303,7 +304,10 @@ impl ToolHandler for TerminalHandler {
             .authorise(&GatedText::terminal(command, &params)?)
             .await?;
 
-        let explicit_workdir = params.get("workdir").and_then(|v| v.as_str());
+        // The grant matches the exact submitted parameters. Only after that
+        // check can we use the directory the desktop showed, never the alias.
+        let explicit_workdir =
+            approved_folder.or_else(|| params.get("workdir").and_then(Value::as_str));
         let task_workdir = explicit_workdir
             .is_none()
             .then(|| {
@@ -360,6 +364,13 @@ impl ToolHandler for TerminalHandler {
             }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
+    }
+}
+
+#[async_trait]
+impl ToolHandler for TerminalHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        self.execute_in(params, None).await
     }
 
     fn schema(&self) -> ToolSchema {

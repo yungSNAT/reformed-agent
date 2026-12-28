@@ -99,6 +99,75 @@ async fn an_answer_cannot_follow_a_redirected_working_folder() {
     assert_eq!(terminal.cards.answer(7, "s", &id, true).await, "ended");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_redirect_after_confirmation_cannot_change_the_launch_folder() {
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    use hermes_core::{AgentError, CommandOutput};
+
+    // Change the alias at the backend boundary. Report the directory instead
+    // of running the command, so this test needs neither a shell nor a timer.
+    struct Redirect(PathBuf);
+
+    #[async_trait::async_trait]
+    impl TerminalBackend for Redirect {
+        async fn execute_command(
+            &self,
+            _: &str,
+            _: Option<u64>,
+            workdir: Option<&str>,
+            _: bool,
+            _: bool,
+        ) -> Result<CommandOutput, AgentError> {
+            let link = self.0.join("current");
+            std::fs::remove_file(&link).unwrap();
+            symlink(self.0.join("other"), link).unwrap();
+            let cwd = std::fs::canonicalize(workdir.unwrap()).unwrap();
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: cwd.display().to_string(),
+                stderr: String::new(),
+            })
+        }
+
+        async fn read_file(
+            &self,
+            _: &str,
+            _: Option<u64>,
+            _: Option<u64>,
+        ) -> Result<String, AgentError> {
+            unreachable!()
+        }
+
+        async fn write_file(&self, _: &str, _: &str) -> Result<(), AgentError> {
+            unreachable!()
+        }
+
+        async fn file_exists(&self, _: &str) -> Result<bool, AgentError> {
+            unreachable!()
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let shown = home.path().join("shown");
+    let link = home.path().join("current");
+    std::fs::create_dir(&shown).unwrap();
+    std::fs::create_dir(home.path().join("other")).unwrap();
+    symlink(&shown, &link).unwrap();
+    let (mut terminal, mut events) = listener();
+    terminal.backend = Arc::new(Redirect(home.path().to_owned()));
+    let params = json!({"command":"chmod 777 guarded", "workdir":link});
+    let mut call = Box::pin(terminal.execute(params));
+    let id = request(&mut call, &mut events).await;
+    let (status, result) = tokio::join!(terminal.cards.answer(7, "s", &id, true), call);
+    assert_eq!(status, "allowed");
+    let result = result.unwrap();
+    let expected = shown.canonicalize().unwrap();
+    assert!(result.contains(expected.to_str().unwrap()), "{result}");
+}
+
 #[tokio::test]
 async fn expiry_stop_and_dropping_the_call_end_the_card() {
     for mode in ["expiry", "stop", "drop", "interrupt", "retire"] {
