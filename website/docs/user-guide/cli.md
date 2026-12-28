@@ -81,6 +81,7 @@ When resuming a previous session (`hermes resume` or `hermes resume <id>`), the 
 | `Enter` | Send message |
 | `Ctrl+J` | New line (multi-line input). `Shift+Enter` adds one too where the terminal [reports it apart from `Enter`](#shiftenter-compatibility). `Alt+Enter` sends the message |
 | `Ctrl+G` | Jump to the latest message and redraw the chat |
+| `Ctrl+X` | With an empty input box, take back the newest [waiting message](#messages-typed-during-a-reply) for editing |
 | `Ctrl+C` | Stop the running reply or tool and keep the chat open. After a 1-second pause with nothing running, exit |
 | `PgUp` / `PgDn`, `Ctrl+↑` / `Ctrl+↓` | Scroll the chat |
 | `Home` / `End` | Go to the oldest or the latest message |
@@ -193,9 +194,70 @@ Most terminals send the same byte for `Enter` and `Shift+Enter`, so `Shift+Enter
 
 - **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Ctrl+C is then ignored until you leave it alone for a second, so a double press does not close the chat. After that, press it again to exit
 - A terminal command that is still running is ended at once, along with the processes it started
-- You can type whilst a reply runs, but `Enter` does not send until the reply ends. The text stays in the input box
+- **A message typed whilst a reply runs** does not interrupt it. The message waits its turn
 
-The `display.busy_input_mode` setting is for the [messaging apps](messaging/index.md). It does not change this chat.
+### Messages Typed During a Reply
+
+Press `Enter` whilst a reply runs and your message joins a queue. The bottom border of the input box shows how many messages wait and the start of the next one.
+
+- When the reply ends normally, the oldest message is sent as the next turn. The others wait for that reply, and so on
+- After `Ctrl+C`, an error or a reply that was cut short, nothing is sent by itself. The border then says 'not sent'. Press `Enter` with an empty input box to send the oldest message. You can also type something else first: once a reply ends normally, the queue moves again
+- If you close the chat, the waiting messages and any text in the input box are kept as 1 unsent draft. It returns to the input box when you resume that session
+- Waiting messages stay with their conversation. After `/new`, `/resume` or another command that changes the session, they are the unsent draft of the earlier one. After `/reset`, `/load` or another command that replaces the conversation but keeps the session, they return to the input box. They also return there if the draft cannot be saved. Nothing is sent. `Enter` and `Esc` then do nothing until you have not typed or pasted for half a second, so a key meant for the command does not send or clear that text
+- `/undo` puts the undone prompt in the input box by itself, with the same half-second wait. The waiting messages keep waiting
+
+With an empty input box, `Ctrl+X` takes back the newest waiting message for editing. Press it, clear the box and press it again to remove more than 1.
+
+To redirect the running reply instead, type `/steer <text>`. The agent reads the text after its next tool call. If the reply ends first, the chat says so and the text becomes the next waiting message. If the agent read the text but the reply then failed, the conversation does not hold it. The chat says so, and the text waits first in line until you press `Enter`. If the reply cannot take it, as in a quorum turn, the status line says so and the text waits.
+
+Other slash commands are refused during a reply and stay in the input box. A message that starts with `/` never joins the queue, so a waiting message cannot run as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type is handled when it ends.
+
+### Busy Input Mode
+
+The `display.busy_input_mode` setting chooses what `Enter` does with plain text during a reply:
+
+| Mode | What happens |
+|------|--------------|
+| `queue` | The message waits its turn. This is also what happens when the setting is missing or unknown |
+| `steer` | The message redirects the running reply, as `/steer <text>` does |
+| `interrupt` | Not available in this interface. It works as `queue`. To interrupt, press `Ctrl+C` and then send your message |
+
+```yaml
+# ~/.reformed-agent/config.yaml
+display:
+  busy_input_mode: steer   # or queue
+```
+
+The messaging gateway reads the same setting, but there a missing or unknown value means `interrupt`. The `HERMES_GATEWAY_BUSY_INPUT_MODE` environment variable overrides the setting in the chat as well as the gateway. In the chat, `/busy` only prints the session status. It does not change this setting.
+
+## Allowing a Risky Command
+
+When the agent wants to run a terminal command that needs your approval, such as `chmod 777` or a recursive delete, a prompt opens over the chat. It shows why the command was flagged, the folder, the whole command and every other setting the call uses. Control characters and invisible characters appear as escapes such as `\u{1b}`.
+
+| Key | Action |
+|-----|--------|
+| `↑` / `↓`, `PgUp` / `PgDn` | Scroll |
+| `Tab`, `←` / `→` | Switch between **Refuse** and **Allow once** |
+| `Enter` | Confirm the marked choice |
+| `Esc` | Refuse |
+| `Ctrl+C` | Refuse every waiting command and stop the turn |
+
+**Refuse** is marked first. You can choose **Allow once** only after every row of the prompt has been on the screen, so scroll to the end of a long command. It allows that one call. The same command asks again next time.
+
+- Keys count only after the prompt has been on the screen and you have not typed for half a second. Wait half a second again between choosing **Allow once** and `Enter`. Any other key goes back to **Refuse**. Pasted text and held keys do not answer it
+- After the last prompt closes, `Enter` and `Esc` do nothing until you leave them alone for half a second. A double press then neither sends nor clears the text in the input box
+- Several commands wait in a queue and are shown one at a time
+- A command is refused if you do not answer within 5 minutes, if you close the chat or if the window is smaller than 48 columns by 12 rows
+
+Some commands are refused without a prompt:
+
+- Commands that the security policy denies, such as wiping a disk or `git push`
+- Commands over 3,000 characters, and commands that contain a backslash, a backtick, a tab, a character outside plain ASCII, a blank line, 3 spaces in a row, HTML-like markup or a credential
+- Risky input to a process that is already running
+- Risky commands in a turn that a slash command started, such as `/retry`
+- Risky commands from a sub-agent
+
+The prompt does not ask for passwords. A command that waits for a `sudo` password cannot get one from it.
 
 ## Tool Progress Display
 

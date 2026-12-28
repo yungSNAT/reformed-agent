@@ -344,6 +344,13 @@ fn render_input(
                 .bg(colors.background)
                 .add_modifier(Modifier::ITALIC),
         )));
+    } else if let Some(waiting) = queued_messages::summary(state) {
+        block = block.title_bottom(Line::styled(
+            waiting,
+            Style::default()
+                .fg(colors.status_bar_warn)
+                .bg(colors.background),
+        ));
     }
 
     let input_text = if state.input.is_empty()

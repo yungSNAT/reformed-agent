@@ -9,10 +9,20 @@ fn handle_session_compat_command(
     let arg_joined = args.join(" ");
     let msg = match cmd {
         "/title" => {
-            if arg_joined.trim().is_empty() {
-                "Usage: /title <name>".to_string()
+            let store = SessionPersistence::new(&app.state_root);
+            let title = arg_joined.trim();
+            if title.is_empty() {
+                match store.get_session_title(&app.session_id)? {
+                    Some(title) => format!("Session title: {title}"),
+                    None => "No session title. Use `/title <name>` to set one.".to_string(),
+                }
+            } else if title.chars().count() > 100 {
+                // Session lists cut longer titles.
+                "That title is too long. Use 100 characters at most.".to_string()
+            } else if store.update_session_title(&app.session_id, title)? {
+                format!("Session title saved: {title}")
             } else {
-                format!("Session title marker set to: {}", arg_joined.trim())
+                "This session is not saved yet. Send a message, then set the title.".to_string()
             }
         }
         "/branch" => "Use `/branch` (native) for list/diff/merge/save controls.".to_string(),

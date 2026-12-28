@@ -250,7 +250,7 @@ and the messaging commands in `crates/hermes-gateway/src/commands.rs`.
 /backup snapshot create|restore <id>  Create or restore a snapshot of Hermes state (CLI)
 /background <prompt> Run prompt in background
 /queue <prompt>      Run as a background job (CLI) or hold until the running turn ends (messaging)
-/steer <prompt>      Add an instruction to later turns (CLI) or to the running turn (messaging)
+/steer <prompt>      Redirect the running turn, or add an instruction to later turns (CLI)
 /agents              Show background jobs and delegation state (CLI)
 /resume [name]       Resume the latest or a named session (CLI)
 /sessions [id]       List saved sessions, or load one

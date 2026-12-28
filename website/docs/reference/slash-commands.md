@@ -34,7 +34,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/context [status\|breakdown\|compress]` | Prints context use. `breakdown` covers the last 20 messages and `compress` runs `/compress`. |
 | `/compress [topic]` (alias: `/compact`) | Compresses earlier turns, with an optional topic to favour. `/compress rules [status\|recommend\|autotune\|apply\|set <user\|project> <key> <value>\|clear <user\|project>]` manages how much of long replies and tool output the screen shows. |
 | `/autocompact [status\|now\|governance [off\|advisory\|enforce]]` (alias: `/autocompress`) | Prints the automatic compression policy, compresses now or sets the governance mode. |
-| `/title <name>` (alias: `/topic`) | Prints the title you give. It does not save it. |
+| `/title [name]` (alias: `/topic`) | Shows or saves the title of this session. The session needs at least 1 saved message. |
 | `/branch [label]` (alias: `/fork`) | Saves a branch checkpoint of the session. `/branch list` and `/branch diff <left> [right]` show saved branches. `/branch merge <source> [target]` replaces the current conversation with the merged messages. |
 | `/timetravel [list\|latest\|goto <snapshot>\|undo [n]\|branch [label]]` (alias: `/tt`) | Lists session snapshots, undoes turns or saves a branch. `latest` and `goto` replace the current conversation with a snapshot. |
 | `/snapshot [list\|save [name]]` (alias: `/snap`) | Lists up to 20 session snapshots or saves one. Any other word is taken as a name to save under. An existing session with that name is overwritten. |
@@ -44,7 +44,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/resume [name]` | Resumes the latest saved session, or the named one, under its own ID. |
 | `/sessions [name\|doctor]` (aliases: `/session`, `/switch`) | Lists saved sessions, resumes one by name or checks the saved files for faults. |
 | `/backup <snapshot\|storage\|export\|import>` | Manages state snapshots, prints storage use and moves profiles to and from files. `/backup snapshot restore <id>` replaces the current state, so run `/backup snapshot create` first. Stop the gateway before you restore and restart Reformed Agent afterwards. `create` keeps only the newest 20 snapshots. |
-| `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. |
+| `/steer [text\|clear]` | Shows, sets or clears an instruction that is added to later turns. Whilst a reply runs, `/steer <text>` redirects that reply instead. |
 | `/experiment [text\|clear]` | Works like `/steer`, but labels the instruction as an experiment. |
 | `/stop` | Sets the interrupt flag. You cannot submit it whilst a turn is running. |
 | `/copy` | Copies the latest reply to the clipboard. Over SSH it goes to the clipboard of the computer you are sitting at, if your terminal allows programs to set it (OSC 52). |
@@ -68,7 +68,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/profile` (alias: `/whoami`) | Prints the profile name, home directory and session ID. |
 | `/fast` | Only prints a note and the current model. |
 | `/voice` | Only prints a note about voice mode. |
-| `/verbose` | Only prints a note about log detail. |
+| `/verbose` | Shows whether detailed logging is on. `reformed -v` turns it on. |
 | `/reasoning [status\|toggle\|on\|off\|full\|clamp\|set <level>]` | Shows or hides reasoning, or sets the effort to `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `auto`. `none` turns reasoning off where the model allows it. With no argument it toggles the display. |
 | `/timestamps [on\|off\|toggle\|status]` (alias: `/ts`) | Turns transcript times on or off and saves the choice. |
 | `/skin [<name>\|set <name>]` (alias: `/skins`) | Opens a picker, or switches the theme for this session. |
@@ -293,7 +293,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 ## Notes
 
 - In chats, commands ignore case. They also accept a bot name at the end, as in `/status@MyBot`.
-- The command line accepts no input whilst a turn is running. Press Ctrl+C to stop the turn and close the screen. If a slash command such as `/retry` or `/moa` started the turn, Ctrl+C takes effect when the turn ends.
+- Whilst a turn is running, the command line queues plain messages and accepts `/steer <text>`, but refuses other commands. Press Ctrl+C to stop the turn. The chat stays open. Ctrl+C also stops a reply that a slash command such as `/retry` or `/moa` started. Other keys are handled after that command ends.
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.
 - A platform can limit commands to the people on its allowlist with `slash_requires_allowlist`.
