@@ -150,14 +150,14 @@ fn only_the_started_prompt_with_a_matching_history_row_is_already_visible() {
             {"status": "queued", "input_id": "third", "text": "again", "prompt_message_id": 2}
         ]
     });
-    let before = parse_session_history("s", snapshot.clone()).unwrap();
+    let before = parse_session_history("s", snapshot.clone()).expect("pending history");
     assert_eq!(before.messages.len(), 3);
     assert_eq!(before.messages[1].id, "user-second");
     snapshot["messages"]
         .as_array_mut()
-        .unwrap()
+        .expect("message list")
         .push(json!({"id": 2, "role": "user", "content": "again"}));
-    let after = parse_session_history("s", snapshot).unwrap();
+    let after = parse_session_history("s", snapshot).expect("saved history");
     assert_eq!(after.messages.len(), 3);
     assert_eq!(after.messages[1].id, "msg-1");
     assert_eq!(after.messages[2].id, "user-third");

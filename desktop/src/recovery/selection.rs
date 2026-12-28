@@ -55,8 +55,8 @@ mod tests {
 
     #[test]
     fn later_selection_wins_and_survives_a_restart_only_in_this_profile() {
-        let home = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().expect("profile directory");
+        let other = tempfile::tempdir().expect("profile directory");
         let profile = Some(home.path());
         let ledger = TurnLedger::default();
         let first = ledger.start_selection();
@@ -74,15 +74,15 @@ mod tests {
 
     #[test]
     fn invalid_ids_and_unreadable_preferences_do_not_replace_a_chat() {
-        let home = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().expect("profile directory");
         let profile = Some(home.path());
         let ledger = TurnLedger::default();
         ledger.remember(profile, ledger.start_selection(), "../bad");
         assert_eq!(TurnLedger::last_session(profile), None);
         let path = home.path().join(FILE);
-        fs::write(&path, "invalid id").unwrap();
+        fs::write(&path, "invalid id").expect("write invalid preference");
         assert_eq!(TurnLedger::last_session(profile), None);
-        fs::write(&path, vec![b'a'; 32_768]).unwrap();
+        fs::write(&path, vec![b'a'; 32_768]).expect("write oversized preference");
         assert_eq!(TurnLedger::last_session(profile), None);
     }
 }

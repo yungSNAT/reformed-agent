@@ -258,18 +258,10 @@ pub async fn send_message<R: Runtime>(
         &submission_id,
         canonical.then(|| client.replay_epoch()),
     )?;
-    let params = if canonical {
-        json!({
-            "session_id": sid,
-            "text": text,
-            "submission_id": submission_id,
-        })
-    } else {
-        json!({
-            "session_id": sid,
-            "text": text,
-        })
-    };
+    let mut params = json!({ "session_id": sid, "text": text });
+    if canonical {
+        params["submission_id"] = json!(submission_id);
+    }
     let mut reply = client.request::<Value>("prompt.submit", params).await;
     ledger.settle_submit(&submission_id, &reply);
     if canonical && matches!(reply, Err(RpcError::Timeout | RpcError::Protocol(_))) {

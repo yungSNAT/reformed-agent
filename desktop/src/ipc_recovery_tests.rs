@@ -194,10 +194,10 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
 
 #[test]
 fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
-    let home = TempDir::new().unwrap();
+    let home = TempDir::new().expect("profile directory");
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
     let webview = attached_app(home.path(), &server);
-    invoke_raw(&webview, "connect_gateway", json!({})).unwrap();
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connect to seeded gateway");
     let sent: SendMessageAck = invoke_ok(
         &webview,
         "send_message",
@@ -208,7 +208,7 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
         let app = attached_app(home.path(), server);
         let result: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
         assert_eq!(result.sessions[0].id, SEEDED_SESSION);
-        result.active_session.unwrap()
+        result.active_session.expect("reopened chat")
     };
     let restored = reopen(&server);
     assert_eq!(restored.session_id, sent.session_id);

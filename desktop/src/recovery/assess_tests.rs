@@ -109,7 +109,7 @@ fn a_restarted_gateway_restores_the_saved_transcript_once_without_rejoining() {
     ]);
     let (outcome, history) = classify(&record(Some("old")), Ok(reply), EPOCH);
     assert_eq!(outcome, interrupted(None));
-    let history = history.unwrap();
+    let history = history.expect("saved interrupted transcript");
     assert!(!history.running);
     assert_eq!(history.messages.len(), 2);
     assert_eq!(history.messages[0].content, "run the tool");
