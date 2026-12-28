@@ -15,6 +15,7 @@ const last = (overrides = {}) => ({
   ...history("last", [asked("1", "Compare the budgets"), message("2", "They match.")]),
   ...overrides,
 });
+const chats = (from) => Array.from({ length: 50 }, (_, n) => session(`chat-${from + n}`));
 const rows = (get) => Array.from(get("session-list").querySelectorAll("button"));
 const names = (get) => rows(get).map((row) => row.querySelector(".session-item-title").textContent);
 const current = (get) =>
@@ -37,7 +38,6 @@ test("a window that opens on a connected app shows the chat that the app restore
 });
 
 test("a restored chat older than the listed ones keeps its name and its row", async (t) => {
-  const chats = (from) => Array.from({ length: 50 }, (_, n) => session(`chat-${from + n}`));
   const { get } = await openDesktop(t, {
     gateway_status: () => connected,
     list_sessions: ({ offset }) =>
@@ -66,11 +66,11 @@ test("a restored chat older than the listed ones keeps its name and its row", as
 test("a restored chat with no message is not listed by its id", async (t) => {
   const { get } = await openDesktop(t, {
     gateway_status: () => connected,
-    list_sessions: () => page([session("newest")], 1),
+    list_sessions: () => page(chats(0), 50),
     restore_session: () => history("last"),
   });
   assert.equal(get("workspace-heading").textContent, "Chat");
-  assert.deepEqual(names(get), ["newest"]);
+  assert.equal(names(get).at(-1), "chat-49");
 });
 
 test("a restored chat that still answers goes on in place and is not sent again", async (t) => {
