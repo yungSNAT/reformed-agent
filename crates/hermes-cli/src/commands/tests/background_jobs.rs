@@ -242,7 +242,8 @@
         let path = background_jobs_dir().unwrap().join("job.json");
         let canceled = r#"{"id":"job","status":"canceled"}"#;
         let started = r#"{"id":"job","status":"running","pid":7}"#;
-        let steps: [(&str, fn(&std::path::Path), &str); 6] = [
+        type Step = fn(&std::path::Path);
+        let steps: [(&str, Step, &str); 6] = [
             (
                 "queued",
                 |path| assert!(claim_queued_background_job(path).unwrap().is_none()),
