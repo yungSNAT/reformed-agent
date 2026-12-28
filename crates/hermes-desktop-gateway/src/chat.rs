@@ -660,6 +660,11 @@ impl Chat {
             for row in rows {
                 admitted = admitted.max(row.sequence);
                 generation = generation.max(row.highest);
+                if let ("unknown", Some(base)) = (row.status.as_str(), row.prompt_base.as_deref()) {
+                    if let Err(error) = self.recover_prompt(store, &row, base) {
+                        tracing::warn!("could not recover a desktop prompt: {error}");
+                    }
+                }
                 let admission = row.canonical.then(|| {
                     let mut admission = Admission::new(
                         self,
@@ -705,6 +710,27 @@ impl Chat {
                 self.drain(&id, session, None);
             }
         }
+    }
+
+    /// Recover only the missing write. A delayed save, a reply or an edit changes the
+    /// digest, even when two consecutive prompts have exactly the same words.
+    fn recover_prompt(&self, store: &Admissions, row: &Row, base: &str) -> Result<(), String> {
+        let sessions = SessionPersistence::new(&self.home);
+        let id = &row.session_id;
+        let Some(prior) = sessions.load_local_session(id).map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        let text = match row.images.as_deref() {
+            Some([]) => row.text.clone(),
+            Some(images) => with_markers(row.text.clone(), images),
+            None => return Err("the prompt attachments could not be read".into()),
+        };
+        if prompt_digest(&prior, &text)? == base {
+            sessions
+                .recover_local_prompt(id, prior, text, row.model.as_deref())
+                .map_err(|e| e.to_string())?;
+        }
+        store.set_prompt_base(&row.admission_id, None)
     }
 
     fn new_session(&self) -> Arc<LiveSession> {
@@ -1363,6 +1389,12 @@ fn with_markers(text: String, images: &[StagedImage]) -> String {
     format!("{text}\n\n{}", markers.join("\n"))
 }
 
+fn prompt_digest(prior: &[Message], text: &str) -> Result<String, String> {
+    serde_json::to_string(&(prior, text))
+        .map(|value| admissions::digest(&value))
+        .map_err(|e| e.to_string())
+}
+
 /// The content the model gets for a prompt's `words` and `images`: the words as a text part,
 /// then each image as a `data:` URL part.
 fn with_images(words: String, images: &[StagedImage]) -> Result<String, String> {
@@ -1596,12 +1628,20 @@ impl Turn {
             .and_then(|saved| saved.map_err(|e| e.to_string()))
     }
 
-    /// Saves `transcript`, which ends with the prompt about to be asked. The turn's end saves it
-    /// again, so a prompt that cannot be saved yet still runs.
-    async fn save_prompt(&self, transcript: Arc<Vec<Message>>, model: String) {
-        if let Err(error) = self.save(transcript, model).await {
-            tracing::warn!("a desktop prompt was not saved before its turn: {error}");
-        }
+    /// If a prompt write failed or is still blocked, leave its place in the independent
+    /// admissions journal before asking the model. The normal save needs no extra write.
+    async fn mark_unsaved_prompt(&self, transcript: Arc<Vec<Message>>) -> Result<(), String> {
+        let Some(store) = self.chat.admissions.get().cloned() else {
+            return Ok(());
+        };
+        let receipt = self.receipt.clone();
+        tokio::task::spawn_blocking(move || {
+            let (prompt, prior) = transcript.split_last().ok_or("missing prompt")?;
+            let base = prompt_digest(prior, prompt.content.as_deref().ok_or("empty prompt")?)?;
+            store.set_prompt_base(&receipt, Some(&base))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     // Keep the prompt and any reply already streamed, even on failure. The
@@ -1662,12 +1702,18 @@ impl Turn {
         session.mark_prompt_row(transcript.len());
         // Share the transcript with the writer until we know whether the turn needs it again.
         let transcript = Arc::new(transcript);
-        let save = self.save_prompt(Arc::clone(&transcript), model.clone());
-        let mut prompt_save = std::pin::pin!(futures::future::maybe_done(save));
-        let _ = tokio::time::timeout(PROMPT_SAVE_WAIT, prompt_save.as_mut()).await;
+        let mut prompt_save = std::pin::pin!(self.save(Arc::clone(&transcript), model.clone()));
+        let saved = tokio::time::timeout(PROMPT_SAVE_WAIT, prompt_save.as_mut()).await;
+        let ready = if matches!(saved, Ok(Ok(()))) {
+            Ok(())
+        } else {
+            self.mark_unsaved_prompt(Arc::clone(&transcript)).await
+        };
         // The model gets the images; the session keeps the prompt's words, also when an image
         // can no longer be read.
-        let content = if sent_images {
+        let content = if let Err(error) = ready {
+            Err(error)
+        } else if sent_images {
             tokio::task::spawn_blocking(move || with_images(text, &images))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -1682,7 +1728,13 @@ impl Turn {
             Err(error) => Err(error),
         };
         // A save still under way ends first: run last, it would cut the reply from the history.
-        prompt_save.await;
+        let saved = match saved {
+            Ok(result) => result,
+            Err(_) => prompt_save.await,
+        };
+        if let Err(error) = saved {
+            tracing::warn!("a desktop prompt was not saved before its turn: {error}");
+        }
         // A partial reply is also saved on failure. Keep the transcript, the
         // admission receipt and the replay cursor together through finish().
         *publication = Some(session.publication.lock().await);

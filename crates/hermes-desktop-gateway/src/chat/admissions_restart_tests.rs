@@ -476,6 +476,67 @@ fn a_prompt_whose_start_and_failure_cannot_be_recorded_runs_after_a_restart() {
     assert_eq!(admission(home.path(), "s-2"), ("failed".into(), Some(2)));
 }
 
+/// The second prompt is identical to the first. Its initial save fails, the model is
+/// asked, then the gateway dies. Neither a late write nor another restart adds a copy.
+#[test]
+fn a_crash_during_an_unsaved_turn_recovers_only_the_missing_prompt() {
+    for late_save in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let sessions = SessionPersistence::new(home.path());
+        let prompts = [Message::user("U1"), Message::user("U1")];
+        let session = runtime().block_on(async {
+            let (model, api) = silent_model();
+            model.set_nonblocking(true).unwrap();
+            let model = tokio::net::TcpListener::from_std(model).unwrap();
+            let chat = gateway(home.path(), &api);
+            let (conn, _events) = canonical(1);
+            let session = create(&chat, &conn).await;
+            sessions
+                .persist_session(&session, &prompts[..1], None, Some("desktop"), None, None)
+                .unwrap();
+            Connection::open(sessions.db_path())
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER no_save BEFORE INSERT ON messages
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )
+                .unwrap();
+            submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+            let _asked = tokio::time::timeout(Duration::from_secs(30), model.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(sessions.load_session(&session).unwrap(), prompts[..1]);
+            session
+        });
+        Connection::open(sessions.db_path())
+            .unwrap()
+            .execute("DROP TRIGGER no_save", [])
+            .unwrap();
+        if late_save {
+            sessions
+                .persist_session(&session, &prompts, None, Some("desktop"), None, None)
+                .unwrap();
+        }
+        for connection in [2, 3] {
+            runtime().block_on(async {
+                let chat = gateway(home.path(), CLOSED);
+                let (conn, _events) = canonical(connection);
+                let resume = json!({"session_id": session});
+                let resumed = chat.call(&conn, "session.resume", resume).await.unwrap();
+                assert_eq!(resumed["pending"][0]["status"], "unknown", "{resumed}");
+                assert_eq!(resumed["running"], false, "{resumed}");
+                assert_eq!(
+                    resumed["messages"].as_array().unwrap().len(),
+                    2,
+                    "{resumed}"
+                );
+                assert_eq!(sessions.load_session(&session).unwrap(), prompts);
+            });
+        }
+    }
+}
+
 /// A prompt is in its session's history before the model is asked, so a gateway that dies
 /// during the turn keeps it, and the next one shows it once and does not run it again.
 #[test]

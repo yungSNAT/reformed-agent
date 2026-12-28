@@ -47,7 +47,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         canonical INTEGER NOT NULL, sequence INTEGER NOT NULL, text TEXT NOT NULL,
         images TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER,
         updated_at INTEGER NOT NULL, digest TEXT NOT NULL, model TEXT, error TEXT,
-        reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0);
+        reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0, prompt_base TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS desktop_admissions_input
         ON desktop_admissions (session_id, input_id);
     CREATE TABLE IF NOT EXISTS desktop_session_policy (
@@ -65,7 +65,7 @@ const COLUMNS: &str = "SELECT admission_id, session_id, input_id, canonical, seq
                        images, status, generation, digest, model, error, \
                        COALESCE((SELECT MAX(generation) FROM desktop_admissions AS turns \
                                  WHERE turns.session_id = desktop_admissions.session_id), 0), \
-                       reasoning_effort, settings_revision \
+                       reasoning_effort, settings_revision, prompt_base \
                        FROM desktop_admissions";
 
 /// How long a settled admission is kept as a receipt, and how many are kept at most. A prompt
@@ -94,6 +94,7 @@ const SET: &str = "UPDATE desktop_admissions SET status = ?2,
         images = CASE WHEN ?5 THEN '[]' ELSE images END,
         model = CASE WHEN ?5 THEN NULL ELSE model END,
         reasoning_effort = CASE WHEN ?5 THEN NULL ELSE reasoning_effort END,
+        prompt_base = NULL,
         error = ?6
     WHERE admission_id = ?1 AND status IN ('queued', 'started')";
 
@@ -155,6 +156,8 @@ pub(super) struct Row {
     pub(super) error: Option<String>,
     /// The highest generation recorded for its session in any state, settled ones included.
     pub(super) highest: u64,
+    /// Digest of the intended transcript when the prompt write was still unconfirmed.
+    pub(super) prompt_base: Option<String>,
 }
 
 /// The SHA-256 of `text`, in hex, as a row keeps it.
@@ -205,8 +208,9 @@ fn schema_ready(db: &Connection) -> rusqlite::Result<bool> {
     let cols = stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(cols.iter().any(|c| c == "reasoning_effort")
-        && cols.iter().any(|c| c == "settings_revision"))
+    Ok(["prompt_base", "reasoning_effort", "settings_revision"]
+        .iter()
+        .all(|name| cols.iter().any(|c| c == name)))
 }
 
 fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
@@ -217,6 +221,7 @@ fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA)?;
     // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
     for ddl in [
+        "ALTER TABLE desktop_admissions ADD COLUMN prompt_base TEXT",
         "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
         "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
     ] {
@@ -516,6 +521,22 @@ impl Admissions {
         }
     }
 
+    /// Only a running turn can leave a recovery marker. Only a restart can consume it.
+    pub(super) fn set_prompt_base(&self, receipt: &str, base: Option<&str>) -> Result<(), String> {
+        let status = if base.is_some() { "started" } else { "unknown" };
+        let changed = self.with(|db| {
+            db.execute(
+                "UPDATE desktop_admissions SET prompt_base = ?2
+                 WHERE admission_id = ?1 AND status = ?3",
+                params![receipt, base, status],
+            )
+        })?;
+        if changed != 1 {
+            return Err("the admission changed during prompt recovery".into());
+        }
+        Ok(())
+    }
+
     /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's) and clear
     /// any prior reasoning-effort override so queued turns never pair a new model with an
     /// incompatible effort level.
@@ -647,6 +668,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         highest: row.get::<_, i64>(12)? as u64,
         reasoning_effort: row.get(13)?,
         settings_revision: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u64,
+        prompt_base: row.get(15)?,
     })
 }
 
@@ -682,6 +704,11 @@ mod tests {
         let conn = Connection::open(&store.db).unwrap();
         assert!(!schema_ready(&conn).unwrap());
         conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("ALTER TABLE desktop_admissions DROP COLUMN prompt_base", [])
+            .unwrap();
+        assert!(!schema_ready(&conn).unwrap());
+        ensure_schema(&conn).unwrap();
+        assert!(schema_ready(&conn).unwrap());
         // Missing the deduplication unique index must fail readiness even when all columns exist.
         conn.execute("DROP INDEX desktop_admissions_input", [])
             .unwrap();
@@ -691,7 +718,7 @@ mod tests {
             "DROP TABLE desktop_admissions;
              CREATE TABLE desktop_admissions (
                  admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
-                 reasoning_effort TEXT
+                 reasoning_effort TEXT, prompt_base TEXT
              );
              CREATE UNIQUE INDEX desktop_admissions_input
                  ON desktop_admissions (session_id, input_id) WHERE input_id IS NOT NULL;",
@@ -703,7 +730,7 @@ mod tests {
             "DROP TABLE desktop_admissions;
              CREATE TABLE desktop_admissions (
                  admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
-                 settings_revision INTEGER NOT NULL DEFAULT 0
+                 settings_revision INTEGER NOT NULL DEFAULT 0, prompt_base TEXT
              );
              CREATE UNIQUE INDEX desktop_admissions_input
                  ON desktop_admissions (session_id, input_id) WHERE input_id IS NOT NULL;",
