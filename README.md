@@ -333,9 +333,11 @@ For an older verified archive with a different root executable, pass
 `--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
 to the PowerShell installer. Both install it as `reformed`. Set
 `HERMES_HOME` before requesting setup with an older binary.
-Docker Compose mounts one existing profile into the gateway. Its dashboard command
-enables the local API before starting that same gateway. Select the profile before
-running `docker compose up`. If an override still declares a separate dashboard,
+Docker Compose mounts one existing profile into the gateway and runs only the
+gateway. It no longer uses the host's network, so
+[check what to change](./website/docs/user-guide/docker.md#compose-no-longer-uses-the-host-network)
+before you upgrade. Select the profile before running `docker compose up`. If an
+override still declares a separate dashboard,
 [remove that service before upgrading](./docs/security/network-egress-isolation.md#upgrading-an-existing-override).
 
 Stop schedulers sharing a job store and upgrade them together. Older versions
@@ -356,7 +358,8 @@ editing it. In `TaskResult`, set `turns_reported`, `tokens_reported` and
 When registering the cron tool, bind the trusted caller with
 `ScheduledCronjobBackend::new(scheduler).with_creator(owner)`. Build `owner`
 from the caller’s identity and allowed tools at registration. An unbound
-backend can still list jobs but refuses to create one.
+backend refuses every action. A local CLI owner manages every job, and any
+other owner manages only the jobs recorded as theirs.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
 and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The

@@ -2,7 +2,8 @@
 
 Reference for Reformed Agent's own operator features: slash commands, orchestration and the optional
 `ultra-feature-*` tools. Hermes Agent does not define them, so they sit outside the parity count.
-New ones are frozen until [the roadmap](roadmap.md#working-rules) reaches its second milestone.
+New commands and tools must meet their acceptance checks and preserve existing behaviour. See the
+[roadmap](roadmap.md#working-rules).
 
 State files are under the Reformed Agent home, `~/.reformed-agent` by default.
 
@@ -13,11 +14,11 @@ State files are under the Reformed Agent home, `~/.reformed-agent` by default.
 | `/commands` | `search <term>` | Lists commands by category. |
 | `/boot` | `quick`, `profile [status\|list\|dev\|standard\|prod\|clear]` | Checks home, config, sign-in, tools and memory, with a fix for each failure. Warnings pass under `dev`, warn under `standard` and fail under `prod`. |
 | `/walkthrough`, `/onboard` | `start [quick\|full]`, `next`, `done <step-id>`, `status`, `insights`, `reset` | Guided first run. Saves progress in `walkthrough/state.json` and events in `walkthrough/events.jsonl`. |
-| `/compress rules` | `status`, `preview`, `set user\|project <key> <value>`, `clear user\|project`, `apply`, `recommend`, `autotune [apply [user\|project]]` | Merges built-in, user and project display limits and applies them to the terminal UI. `recommend` reads the current conversation. |
+| `/compress rules` | `status`, `preview`, `set user\|project <key> <value>`, `clear user\|project`, `apply`, `recommend`, `autotune [apply [user\|project]]` | Merges built-in, user and project display limits and applies them to the terminal UI. `recommend` and `autotune` use the current conversation to preview the same changes and show where they would be saved. `autotune apply` saves the user settings across sessions and projects. Choose `autotune apply project` for this checkout only. |
 | `/integrations` | `status`, `all`, `auth\|providers\|gateway\|memory`, `repair`, `snapshot` | Shows integration health. `repair` prints a plan; `snapshot` writes `logs/integrations-snapshot-<session>-<ts>.json`. |
 | `/triage` | `status`, `list`, `eval <source> <payload>`, `queue <source> <payload>`, `feedback <source> <outcome> <payload>` | Scores an event and chooses `drop`, `notify`, `agent-run` or `escalate`. `eval` only reports. `queue` also acts: `agent-run` starts a background agent and `escalate` adds a task to `/subconscious` for approval. Feedback shifts later scores from that source, and of events that repeat the same text, by at most 3. It is saved in `triage/learning.json`. |
 | `/subconscious` | `status`, `add <prompt>`, `approve <id>`, `reject <id>`, `run [n] [--dry-run] [profile=<name>]`, `profile [status\|list\|strict\|balanced\|dev\|clear]`, `clear` | Queues background tasks in `subconscious/queue.json`. Medium and high-risk tasks wait for `approve`. `run` starts 1 task by default and at most 8. `strict` runs low-risk tasks only, `balanced` (default) blocks high-risk tasks and `dev` allows all. |
-| `/swarm`, `/swarms` | `status`, `plan [concurrent\|sequential\|graph]`, `run [passes] [mode]`, `cancel`, `artifact`, `on\|off\|voters\|models` | For [quorum runs](QUORUM_AGENTS.md), set at least 2 distinct models and run `/swarm on`. If fewer than 2 resolve, the prompt runs normally. Each voter makes 6 passes by default and at most 16. Set the number in `run` or `HERMES_QUORUM_VOTER_PASSES`. A result needs a majority. The mode affects the plan and confirmation only. Voters run one after another. |
+| `/swarm`, `/swarms` | `status`, `plan [concurrent\|sequential\|graph]`, `run [passes] [mode]`, `cancel`, `artifact [global]`, `on\|off\|voters\|models` | For [quorum runs](QUORUM_AGENTS.md), set at least 2 distinct models and run `/swarm on`. If fewer than 2 resolve, the prompt runs normally. Each voter makes 6 passes by default and at most 16. Set the number in `run` or `HERMES_QUORUM_VOTER_PASSES`. A result needs a majority. The mode affects the plan and confirmation only. Voters run one after another. `artifact` and `status` check the newest result named for the current session. If they cannot read it or verify its session ID, they report the problem and hide the path. They never fall back to an older result. `artifact global` can show the latest path across sessions even if the result is unreadable. Check `session_id` before using it. |
 
 A profile set by `/boot` or `/subconscious` lasts until you exit. To keep one, set `HERMES_BOOT_PROFILE` or
 `HERMES_SUBCONSCIOUS_PROFILE`. `profile=` on `/subconscious run` takes priority.
@@ -54,6 +55,28 @@ so check the actual results before review.
 
 `/harness autonomy` lists these actions with sample output, not your saved boards. In a source build with
 `hermes-http`, the dashboard server returns the same list under `result.autonomy` for `{"method":"harness.autonomy","params":{}}`.
+
+## `hermes-http` behind a reverse proxy
+
+A browser page may open a WebSocket only when its `Origin` matches the `Host` the server receives. Many
+proxies replace `Host` with the internal address, so the upgrade answers 403. Do one of these:
+
+- List the address people see in the browser, with its port unless it is the default one:
+  `HERMES_HTTP_ALLOWED_ORIGINS=https://app.example.com`. Separate several origins with commas and
+  include every page that calls the server, because the list replaces the comparison with `Host`.
+- Or have the proxy pass the original `Host` on, for example `proxy_set_header Host $http_host;` in
+  nginx.
+
+With `HERMES_HTTP_ALLOW_UNAUTHENTICATED=1` the check covers every request except `/health` and
+`/metrics`, and `Host` must also be an IP address, `localhost` or the host of a listed origin.
+
+All clients behind the proxy count as one, because forwarded headers are ignored. They share
+`HERMES_HTTP_RATE_LIMIT_PER_MINUTE`, which WebSocket keep-alive pings also spend, and the sign-in limits
+of 5 failures a minute for one user name and 20 in total. Limit sign-in attempts for each client at the
+proxy as well.
+
+Set `HERMES_HTTP_WORKSPACE_ROOT` when a service manager or container starts the server in `/`.
+Workspace calls such as `project.tree` and `harness.autonomy` are refused until it is set.
 
 ## The `ultra-feature-*` tools
 

@@ -81,12 +81,12 @@ jobs:
       - name: Install the pinned Rust toolchain
         if: steps.changes.outputs.rust == 'true'
         run: rustup component add llvm-tools
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         if: steps.changes.outputs.rust == 'true'
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
-      # Restores what main's coverage job in ci-ready.yml saves. The key covers the
+      # Restores what main's coverage-half job in ci-ready.yml saves. The key covers the
       # toolchain, RUSTFLAGS and CARGO_* variables, so keep them equal at this
       # step in both jobs and set the linker only afterwards.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

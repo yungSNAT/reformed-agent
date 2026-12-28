@@ -20,6 +20,7 @@ async fn main() -> Result<(), AgentError> {
     init_telemetry_from_env("hermes-http", "info");
 
     let config = load_config(None).map_err(|e| AgentError::Config(e.to_string()))?;
+    hermes_core::git::hold_current_worktree()?;
     let addr: SocketAddr = std::env::var("HERMES_HTTP_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8787".to_string())
         .parse()

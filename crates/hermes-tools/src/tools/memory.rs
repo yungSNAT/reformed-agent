@@ -12,10 +12,6 @@ use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 use std::sync::Arc;
 
-// ---------------------------------------------------------------------------
-// MemoryBackend trait (extends MemoryProvider for memory-specific ops)
-// ---------------------------------------------------------------------------
-
 /// Backend for persistent memory operations (MEMORY.md and USER.md).
 #[async_trait]
 pub trait MemoryBackend: Send + Sync {
@@ -100,10 +96,6 @@ pub trait MemoryBackend: Send + Sync {
 
 /// Trusted runtime context provider injected by the agent loop (never supplied by the model).
 pub type MemoryContextProvider = Arc<dyn Fn() -> Option<MemoryContext> + Send + Sync>;
-
-// ---------------------------------------------------------------------------
-// MemoryHandler
-// ---------------------------------------------------------------------------
 
 /// Tool for managing persistent memory (MEMORY.md and USER.md).
 pub struct MemoryHandler {

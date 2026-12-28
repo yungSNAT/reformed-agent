@@ -612,7 +612,8 @@ pub async fn handle_cli_acp(
 mod backup_external_restore;
 
 use backup_external_restore::{
-    append_home, collect_memory_provider_external_backup_files, restore_backup_archive,
+    append_file, append_home, collect_memory_provider_external_backup_files,
+    refuse_running_gateway, restore_backup_archive,
 };
 #[cfg(test)]
 use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
@@ -642,41 +643,44 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
     });
     println!("Backing up {} -> {}", hermes_dir.display(), out);
 
-    let archive_out = out.clone();
-    let external_files = tokio::task::spawn_blocking(move || {
-        let out = archive_out;
-        let tar_gz = std::fs::File::create(&out)
-            .map_err(|e| hermes_core::AgentError::Io(format!("Cannot create {}: {}", out, e)))?;
-        let enc = flate2::write::GzEncoder::new(tar_gz, flate2::Compression::default());
+    let target = std::path::absolute(&out)?;
+    let (size, external_count) = tokio::task::spawn_blocking(move || {
+        let parent = target.parent().unwrap_or(&target);
+        if parent
+            .canonicalize()?
+            .starts_with(hermes_dir.canonicalize()?)
+        {
+            return Err(hermes_core::AgentError::Io(
+                "Save the archive outside the home being backed up.".into(),
+            ));
+        }
+        let staged = tempfile::NamedTempFile::new_in(parent)?;
+        let enc = flate2::write::GzEncoder::new(staged, flate2::Compression::default());
         let mut tar = tar::Builder::new(enc);
         append_home(&mut tar, &hermes_dir)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
         let homes = crate::account_homes();
         let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &homes);
         for (file, archive_path) in &external_files {
-            tar.append_path_with_name(file, archive_path)
+            append_file(&mut tar, archive_path, file)
                 .map_err(|e| hermes_core::AgentError::Io(format!("Tar external error: {}", e)))?;
         }
-        // Finish the gzip stream explicitly: dropping the encoder ignores a
-        // failed final write and leaves a truncated archive.
-        tar.into_inner()
+        // Publish only after the last compressed byte has been written successfully.
+        let staged = tar
+            .into_inner()
             .and_then(flate2::write::GzEncoder::finish)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
-        Ok::<_, hermes_core::AgentError>(external_files)
+        let size = staged.as_file().metadata()?.len();
+        staged.as_file().sync_all()?;
+        staged.persist(&target).map_err(|e| e.error)?;
+        Ok((size, external_files.len()))
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
 
-    let size = tokio::fs::metadata(&out)
-        .await
-        .map(|m| m.len())
-        .unwrap_or(0);
     println!("Backup complete: {} ({} KB)", out, size / 1024);
-    if !external_files.is_empty() {
-        println!(
-            "Included {} memory-provider file(s) stored outside HERMES_HOME.",
-            external_files.len()
-        );
+    if external_count != 0 {
+        println!("Included {external_count} memory-provider file(s) stored outside HERMES_HOME.");
     }
     Ok(())
 }
@@ -696,6 +700,7 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let report = tokio::task::spawn_blocking(move || {
+        refuse_running_gateway(&restore_dir)?;
         let file = std::fs::File::open(&archive_path).map_err(|e| {
             hermes_core::AgentError::Io(format!("Cannot open {}: {}", archive_path, e))
         })?;

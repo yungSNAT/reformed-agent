@@ -34,6 +34,8 @@ fn security_with_allowlist(allowed_ips: Option<Vec<IpAddr>>, rate_limit: u32) ->
         metrics_require_auth: false,
         rate_limit_per_minute: rate_limit,
         allowed_ips,
+        allowed_origins: Vec::new(),
+        allow_unauthenticated: true,
         dashboard_auth: DashboardAuthConfig {
             mode: DashboardAuthMode::None,
             oidc: None,

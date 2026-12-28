@@ -187,6 +187,21 @@ fn required_id_trims_and_rejects_blank() {
 }
 
 #[test]
+fn unreadable_store_blocks_subscription_client_setup() {
+    let dir = TempDir::new().unwrap();
+    let options = store_options(&dir);
+    let path = options.store_path.as_deref().unwrap();
+    let raw = r#"{"subscriptions":"#;
+    std::fs::write(path, raw).unwrap();
+    let expected = serde_json::from_str::<Value>(raw).unwrap_err().to_string();
+    assert!(matches!(
+        subscription_client(&options),
+        Err(AgentError::Config(message)) if message == expected
+    ));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+}
+
+#[test]
 fn open_store_uses_given_path() {
     let dir = TempDir::new().unwrap();
     let store = open_store(&store_options(&dir)).unwrap();
