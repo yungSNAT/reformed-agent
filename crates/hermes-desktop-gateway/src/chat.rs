@@ -70,6 +70,7 @@ pub(crate) mod profiles;
 mod project_facts;
 #[cfg(test)]
 mod project_facts_tests;
+mod prompt_recovery;
 mod proposals;
 mod pty_buffer;
 #[cfg(test)]
@@ -710,27 +711,6 @@ impl Chat {
                 self.drain(&id, session, None);
             }
         }
-    }
-
-    /// Recover only the missing write. A delayed save, a reply or an edit changes the
-    /// digest, even when two consecutive prompts have exactly the same words.
-    fn recover_prompt(&self, store: &Admissions, row: &Row, base: &str) -> Result<(), String> {
-        let sessions = SessionPersistence::new(&self.home);
-        let id = &row.session_id;
-        let Some(prior) = sessions.load_local_session(id).map_err(|e| e.to_string())? else {
-            return Ok(());
-        };
-        let text = match row.images.as_deref() {
-            Some([]) => row.text.clone(),
-            Some(images) => with_markers(row.text.clone(), images),
-            None => return Err("the prompt attachments could not be read".into()),
-        };
-        if prompt_digest(&prior, &text)? == base {
-            sessions
-                .recover_local_prompt(id, prior, text, row.model.as_deref())
-                .map_err(|e| e.to_string())?;
-        }
-        store.set_prompt_base(&row.admission_id, None)
     }
 
     fn new_session(&self) -> Arc<LiveSession> {
@@ -1389,12 +1369,6 @@ fn with_markers(text: String, images: &[StagedImage]) -> String {
     format!("{text}\n\n{}", markers.join("\n"))
 }
 
-fn prompt_digest(prior: &[Message], text: &str) -> Result<String, String> {
-    serde_json::to_string(&(prior, text))
-        .map(|value| admissions::digest(&value))
-        .map_err(|e| e.to_string())
-}
-
 /// The content the model gets for a prompt's `words` and `images`: the words as a text part,
 /// then each image as a `data:` URL part.
 fn with_images(words: String, images: &[StagedImage]) -> Result<String, String> {
@@ -1626,22 +1600,6 @@ impl Turn {
             })
             .await
             .and_then(|saved| saved.map_err(|e| e.to_string()))
-    }
-
-    /// If a prompt write failed or is still blocked, leave its place in the independent
-    /// admissions journal before asking the model. The normal save needs no extra write.
-    async fn mark_unsaved_prompt(&self, transcript: Arc<Vec<Message>>) -> Result<(), String> {
-        let Some(store) = self.chat.admissions.get().cloned() else {
-            return Ok(());
-        };
-        let receipt = self.receipt.clone();
-        tokio::task::spawn_blocking(move || {
-            let (prompt, prior) = transcript.split_last().ok_or("missing prompt")?;
-            let base = prompt_digest(prior, prompt.content.as_deref().ok_or("empty prompt")?)?;
-            store.set_prompt_base(&receipt, Some(&base))
-        })
-        .await
-        .map_err(|e| e.to_string())?
     }
 
     // Keep the prompt and any reply already streamed, even on failure. The
