@@ -720,6 +720,9 @@ mod tests {
         assert!(memory_setup_label_is_secret("OpenViking root API key"));
         assert!(!memory_setup_label_is_secret("Mem0 base_url"));
         assert!(!memory_setup_label_is_secret("Deployment shape"));
+        assert!(!memory_setup_label_is_secret(
+            "OpenViking key type (none|user|root)"
+        ));
     }
 
     #[test]
@@ -1542,13 +1545,12 @@ note the fixtures"));
         }
         let result = handle_slash_command(&mut app, "/config", &[]).await.unwrap();
         assert_eq!(result, CommandResult::Handled);
-        let snapshot: serde_json::Value =
-            serde_json::from_str(&latest_ui_assistant_text(&app)).expect("configuration JSON");
+        let reply = latest_ui_assistant_text(&app);
+        let (json, note) = reply.split_once("\n\n").expect("note on masked values");
+        assert!(note.ends_with("show as ***."), "{note}");
+        let snapshot: serde_json::Value = serde_json::from_str(json).expect("configuration JSON");
         assert_eq!(snapshot["model"].as_str(), Some("fixture-model"));
-        assert_eq!(
-            snapshot["system_prompt"].as_str(),
-            Some("Synthetic system prompt.")
-        );
+        assert_eq!(snapshot["system_prompt"].as_str(), Some("***"));
 
         for (args, expected) in [
             (&["get", "model"][..], "model = fixture-model"),

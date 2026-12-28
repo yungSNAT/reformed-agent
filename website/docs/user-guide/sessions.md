@@ -76,7 +76,7 @@ If you've saved a session under a name (see [Session Naming](#session-naming) be
 hermes resume my-project
 ```
 
-The session keeps its own ID, so later turns are saved under that ID and not under the name.
+The copy gets a new session ID, so neither the original session nor the named copy is overwritten. Later turns are saved under the new ID and not under the name. To go on from them, use `hermes resume latest` or the new ID. A session that you renamed with `hermes sessions rename` works the same way.
 
 ### Resume Specific Session
 
@@ -114,7 +114,7 @@ Use the `/save` slash command inside a CLI chat to save a copy of the session un
 /save my-research
 ```
 
-Use a name without spaces, as only the first word is read. An existing session with that name is overwritten.
+Use a name without spaces, as only the first word is read. If the name is in use, nothing is saved. Add `--force` to replace it.
 
 You can also rename existing sessions from the command line:
 
