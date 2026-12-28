@@ -435,7 +435,10 @@ fn sending_is_never_blocked_without_a_visible_reason() {
     ] {
         let (ledger, view) = settle(home.path(), outcome);
         assert!(view.lines[0].contains("A tool may already have run"));
-        assert_eq!(view.lines[1..], [kept_line(home.path())]);
+        assert_eq!(
+            view.lines[1..],
+            ["Choose Dismiss before you send another message."]
+        );
         assert!(view.dismissible && path.exists());
         ledger.dismiss().expect("dismissal removes the record");
         assert!(!path.exists() && !is_held(&ledger));
