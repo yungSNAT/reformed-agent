@@ -853,6 +853,16 @@ select:disabled {
   border-color: var(--color-decision-red);
 }
 
+.migration-lines {
+  max-height: 40vh;
+  margin: var(--space-4) 0 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+}
+
 .motto-card {
   margin: 0 0 var(--space-4) 0;
   padding: var(--space-3) var(--space-4);
@@ -1014,12 +1024,14 @@ select:disabled {
 }
 
 /* Right-to-left letters would otherwise swap the words around them. */
-.approval-details code {
+.approval-details code,
+.migration-lines {
   direction: ltr;
   unicode-bidi: bidi-override;
 }
 
-.approval-details mark {
+.approval-details mark,
+.migration-lines mark {
   outline: 1px dashed currentcolor;
   background: none;
   color: inherit;

@@ -183,6 +183,9 @@ const appState = {
   nextChoice: null,
   chatSettingsGen: 0,
   linkDialogGen: 0,
+  // The plan on screen for a copy from Hermes Agent. A new one, or another folder, replaces it.
+  migrationPlan: null,
+  migrationGen: 0,
   // The commands on screen that wait for the person's answer, oldest first.
   approvals: [],
 };
@@ -2171,6 +2174,93 @@ function handleProviderChange() {
   showProviderResult("");
 }
 
+function showMigration(text, variant = "", lines = []) {
+  const resultEl = document.getElementById("migration-result");
+  resultEl.classList.toggle("is-valid", variant === "is-valid");
+  resultEl.classList.toggle("is-invalid", variant === "is-invalid");
+  resultEl.textContent = text;
+  resultEl.hidden = !text;
+  const linesEl = document.getElementById("migration-lines");
+  showExactly(linesEl, lines.join("\n"));
+  linesEl.hidden = lines.length === 0;
+  document.getElementById("migration-apply-btn").hidden = appState.migrationPlan === null;
+}
+
+function dropMigrationPlan() {
+  appState.migrationPlan = null;
+  appState.migrationGen += 1;
+  showMigration("");
+}
+
+// `work` calls the app. What it learns is shown unless the person has named another folder since.
+async function runMigration(text, work) {
+  // A button that is turned off or hidden loses focus.
+  const focused = document.activeElement;
+  dropMigrationPlan();
+  const generation = appState.migrationGen;
+  const checkBtn = document.getElementById("migration-check-btn");
+  checkBtn.disabled = true;
+  showMigration(text);
+  try {
+    const show = await work();
+    if (generation === appState.migrationGen) show();
+  } catch (err) {
+    if (generation === appState.migrationGen) showMigration(String(err), "is-invalid");
+  } finally {
+    checkBtn.disabled = false;
+    const current = document.activeElement;
+    if (current === document.body || current.hidden) {
+      [focused, document.getElementById("migration-lines"), checkBtn].find((el) => !el.hidden).focus();
+    }
+  }
+}
+
+async function planMigration() {
+  const from = document.getElementById("migration-from").value.trim() || null;
+  await runMigration("Looking. Nothing is copied yet.", async () => {
+    const plan = await invokeCommand("plan_migration", { from });
+    const lines = [`From: ${plan.from}`, `To: ${plan.to}`, "", ...plan.lines];
+    return () => {
+      appState.migrationPlan = plan.failed ? null : plan.plan_id;
+      if (plan.failed) {
+        showMigration(
+          "Nothing can be copied until the fault in the list is fixed.", "is-invalid", lines
+        );
+      } else if (plan.plan_id === null) {
+        showMigration("There is nothing to copy.", "", lines);
+      } else {
+        showMigration(
+          "Nothing has been copied yet. Read the list, then choose Copy now.", "", lines
+        );
+      }
+    };
+  });
+}
+
+async function applyMigration() {
+  const planId = appState.migrationPlan;
+  if (planId === null) return;
+  const fromEl = document.getElementById("migration-from");
+  fromEl.disabled = true;
+  await runMigration("Copying. Keep the app open.", async () => {
+    const { failed, lines } = await invokeCommand("apply_migration", { planId });
+    return () => {
+      if (failed) {
+        showMigration("The copy did not finish. The list says what happened.", "is-invalid", lines);
+        return;
+      }
+      showMigration(
+        "Copied. Hermes Agent was not changed. Sign in to each provider again, and start the " +
+          "scheduled jobs you want, because they arrive paused.",
+        "is-valid",
+        lines
+      );
+      void refreshSessions();
+    };
+  });
+  fromEl.disabled = false;
+}
+
 function openProviderCard() {
   switchView("gateway");
   const providerEl = document.getElementById("provider-select");
@@ -2522,6 +2612,14 @@ function wireEvents() {
   });
 
   document.getElementById("provider-select").addEventListener("change", handleProviderChange);
+  document.getElementById("migration-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void planMigration();
+  });
+  document.getElementById("migration-from").addEventListener("input", dropMigrationPlan);
+  document.getElementById("migration-apply-btn").addEventListener("click", () => {
+    void applyMigration();
+  });
   document.getElementById("provider-form").addEventListener("submit", (event) => {
     void handleProviderCheck(event);
   });
