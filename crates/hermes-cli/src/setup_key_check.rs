@@ -14,6 +14,8 @@ use hermes_provider_runtime::{
     ApiKeyVerificationRequest, ApiKeyVerificationStatus, CloudEscalationPolicy,
 };
 
+use crate::secret_input::read_secret;
+
 /// The provider picked in setup.
 pub struct SetupProvider<'a> {
     pub id: &'a str,
@@ -81,8 +83,10 @@ pub(crate) fn ask_again(
     secret: &str,
 ) -> io::Result<Option<String>> {
     let question = format!("Type a different {secret}, or press Enter to keep this one: ");
-    let answer = ask(input, output, &question)?;
-    Ok(answer.filter(|retyped| !retyped.is_empty() && !is_no(retyped)))
+    write!(output, "{question}")?;
+    output.flush()?;
+    let retyped = read_secret(input).unwrap_or_default();
+    Ok((!retyped.is_empty() && !is_no(&retyped)).then_some(retyped))
 }
 
 /// Asks and returns the trimmed answer, or `None` when the input has ended or cannot be read.

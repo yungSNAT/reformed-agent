@@ -242,36 +242,32 @@ fn a_secret_typed_at_a_console_is_not_shown() {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Console::{
-        GetConsoleMode, ReadConsoleOutputCharacterW, SetStdHandle, WriteConsoleInputW, COORD,
-        ENABLE_ECHO_INPUT, INPUT_RECORD, KEY_EVENT, STD_INPUT_HANDLE,
+        GenerateConsoleCtrlEvent, GetConsoleMode, GetConsoleProcessList,
+        ReadConsoleOutputCharacterW, SetConsoleCtrlHandler, SetStdHandle, WriteConsoleInputW,
+        COORD, CTRL_C_EVENT, ENABLE_ECHO_INPUT, INPUT_RECORD, KEY_EVENT, STD_INPUT_HANDLE,
     };
 
     const NAME: &str = "a_secret_typed_at_a_console_is_not_shown";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     if !in_child(NAME) {
-        // A hidden console of its own keeps the typing away from this one.
+        // A hidden console of its own keeps the typing and Ctrl+C away from this one.
         run_test_in_child(&own_test(NAME), None, |command| {
             command.env(CHILD, NAME).creation_flags(CREATE_NO_WINDOW);
         });
         return;
     }
 
-    let open = |name| {
+    fn open(name: &str) -> std::fs::File {
         std::fs::File::options()
             .read(true)
             .write(true)
             .open(name)
             .unwrap()
-    };
-    let (keyboard, screen) = (open("CONIN$"), open("CONOUT$"));
-    // SAFETY: `keyboard` stays open until the test ends.
-    assert_ne!(
-        unsafe { SetStdHandle(STD_INPUT_HANDLE, keyboard.as_raw_handle()) },
-        0
-    );
-    let type_line = |text: &str| {
+    }
+    fn type_line(keyboard: &std::fs::File, text: &str) {
         for unit in text.encode_utf16().chain([u16::from(b'\r')]) {
             // SAFETY: every field is a plain number or a union of them.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let mut key: INPUT_RECORD = unsafe { std::mem::zeroed() };
             key.EventType = KEY_EVENT as u16;
             key.Event.KeyEvent.bKeyDown = 1;
@@ -280,18 +276,34 @@ fn a_secret_typed_at_a_console_is_not_shown() {
             let mut written = 0;
             // SAFETY: the console is open and the record is initialised.
             let typed =
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe { WriteConsoleInputW(keyboard.as_raw_handle(), &key, 1, &mut written) };
             assert_eq!((typed != 0, written), (true, 1));
         }
-    };
+    }
+    fn shows_typing(keyboard: &std::fs::File) -> bool {
+        let mut mode = 0;
+        // SAFETY: the console is open and `mode` is writable.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let read = unsafe { GetConsoleMode(keyboard.as_raw_handle(), &mut mode) };
+        assert_ne!(read, 0);
+        mode & ENABLE_ECHO_INPUT != 0
+    }
+    /// Keeps the test going after Ctrl+C.
+    unsafe extern "system" fn stay(_event: u32) -> i32 {
+        1
+    }
 
-    type_line("fixture-key");
-    assert_eq!(
-        hermes_cli::secret_input::read_secret_line().unwrap(),
-        "fixture-key"
-    );
+    let (keyboard, screen) = (open("CONIN$"), open("CONOUT$"));
+    // SAFETY: `keyboard` stays open until the test ends.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let set = unsafe { SetStdHandle(STD_INPUT_HANDLE, keyboard.as_raw_handle()) };
+    assert_ne!(set, 0);
+    type_line(&keyboard, "fixture-key");
+    let secret = hermes_cli::secret_input::read_secret_line().unwrap();
+    assert_eq!(secret, "fixture-key");
     // Typing shows again for the next question.
-    type_line("shown-answer");
+    type_line(&keyboard, "shown-answer");
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).unwrap();
     assert_eq!(answer.trim(), "shown-answer");
@@ -299,29 +311,49 @@ fn a_secret_typed_at_a_console_is_not_shown() {
     let mut shown = [0u16; 2000];
     let mut read = 0;
     let top = COORD { X: 0, Y: 0 };
+    let units = shown.len() as u32;
+    let into = shown.as_mut_ptr();
     // SAFETY: the buffer holds as many units as the call may write.
-    assert_ne!(
-        unsafe {
-            ReadConsoleOutputCharacterW(
-                screen.as_raw_handle(),
-                shown.as_mut_ptr(),
-                shown.len() as u32,
-                top,
-                &mut read,
-            )
-        },
-        0
-    );
+    let copied =
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { ReadConsoleOutputCharacterW(screen.as_raw_handle(), into, units, top, &mut read) };
+    assert_ne!(copied, 0);
     let shown = String::from_utf16_lossy(&shown);
     assert!(shown.contains("shown-answer"), "{shown}");
     assert!(!shown.contains("fixture-key"), "{shown}");
-    let mut mode = 0;
-    // SAFETY: the console is open and `mode` is writable.
-    assert_ne!(
-        unsafe { GetConsoleMode(keyboard.as_raw_handle(), &mut mode) },
-        0
-    );
-    assert_ne!(mode & ENABLE_ECHO_INPUT, 0);
+
+    // Ctrl+C at a hidden prompt shows typing again before the program ends.
+    // The child marker can be inherited. Never signal a shared console.
+    let mut pid = 0;
+    // SAFETY: the buffer holds exactly one writable process ID.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    assert_eq!(unsafe { GetConsoleProcessList(&mut pid, 1) }, 1);
+    // SAFETY: clears an inherited ignore flag, then adds a function that outlives the test.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let added = unsafe {
+        SetConsoleCtrlHandler(None, 0);
+        SetConsoleCtrlHandler(Some(stay), 1)
+    };
+    assert_ne!(added, 0);
+    let user = std::thread::spawn(|| {
+        let keyboard = open("CONIN$");
+        let wait_until_typing_is = |shown: bool| {
+            let started = std::time::Instant::now();
+            while shows_typing(&keyboard) != shown {
+                assert!(started.elapsed() < Duration::from_secs(60), "{shown}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_until_typing_is(false);
+        // SAFETY: only this process is attached to the console, and `stay` handles the event.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        assert_ne!(unsafe { GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) }, 0);
+        wait_until_typing_is(true);
+        type_line(&keyboard, "");
+    });
+    let secret = hermes_cli::secret_input::read_secret_line().unwrap();
+    assert_eq!(secret, "");
+    user.join().unwrap();
 }
 
 #[test]

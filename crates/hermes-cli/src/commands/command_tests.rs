@@ -720,6 +720,9 @@ mod tests {
         assert!(memory_setup_label_is_secret("OpenViking root API key"));
         assert!(!memory_setup_label_is_secret("Mem0 base_url"));
         assert!(!memory_setup_label_is_secret("Deployment shape"));
+        assert!(!memory_setup_label_is_secret(
+            "OpenViking key type (none|user|root)"
+        ));
     }
 
     #[test]

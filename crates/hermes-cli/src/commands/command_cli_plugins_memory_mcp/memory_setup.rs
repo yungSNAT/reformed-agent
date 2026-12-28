@@ -787,7 +787,7 @@ fn setup_openviking_provider(yes: bool) -> Result<MemorySetupResult, AgentError>
             "user".to_string()
         }
     });
-    let kt_prompt = "OpenViking API key type (none|user|root)";
+    let kt_prompt = "OpenViking key type (none|user|root)";
     let raw_key_type = prompt_memory_setup_value(kt_prompt, Some(&key_type_default), yes)?;
     let key_type = normalize_openviking_setup_key_type(&raw_key_type, &endpoint, &api_key_default);
     let api_key = if key_type == "none" {
