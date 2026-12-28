@@ -56,8 +56,8 @@ async fn concurrent_requests_are_independent_and_disconnect_refuses_the_rest() {
         assert_eq!(terminal.cards.answer(7, "s", &second, true), "ended");
     };
     let (one, two, ()) = tokio::join!(terminal.ask(&params), terminal.ask(&params), answers);
-    assert!(!one && !two);
-    assert!(!terminal.ask(&params).await);
+    assert_eq!((one, two), (Some(false), Some(false)));
+    assert_eq!(terminal.ask(&params).await, None);
 }
 
 #[cfg(unix)]
@@ -83,7 +83,7 @@ async fn an_answer_cannot_follow_a_redirected_working_folder() {
     std::fs::remove_file(&link).unwrap();
     symlink(&other, &link).unwrap();
     assert_eq!(terminal.cards.answer(7, "s", &id, true), "allowed");
-    assert!(!call.await);
+    assert_eq!(call.await, Some(false));
     assert_eq!(terminal.cards.answer(7, "s", &id, true), "ended");
 }
 
@@ -120,9 +120,37 @@ async fn expiry_stop_and_dropping_the_call_end_the_card() {
             }
         }
         assert_eq!(terminal.cards.answer(7, "s", &id, true), "ended");
-        assert!(!call.await);
+        assert_eq!(call.await, Some(false));
         assert_eq!(event(events.recv().await.unwrap(), "approval.closed"), id);
     }
+}
+
+#[test]
+fn windows_prefixes_are_only_shortened_for_drive_letters_and_shares() {
+    assert_eq!(display_folder(r"\\?\C:\Work"), r"C:\Work");
+    assert_eq!(display_folder(r"\\?\UNC\host\share"), r"\\host\share");
+    assert_eq!(display_folder(r"\\?\Volume{a}\"), r"\\?\Volume{a}\");
+}
+
+#[tokio::test]
+async fn an_unavailable_card_is_not_a_user_refusal() {
+    let (terminal, mut events) = listener();
+    let params = json!({"command":"sudo test"});
+    assert_eq!(terminal.ask(&params).await, None);
+    assert!(events.try_recv().is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_the_desktop_cannot_show_keeps_the_delivery_error() {
+    let (terminal, mut events) = listener();
+    let home = tempfile::tempdir().unwrap();
+    let guarded = crate::chat::tools_approval_tests::Guarded::new(home.path());
+    let params = json!({"command":format!("{} # sudo", guarded.command())});
+    let result = terminal.execute(params).await.unwrap();
+    assert!(result.contains("could not be sent to the user"), "{result}");
+    assert!(guarded.untouched());
+    assert!(events.try_recv().is_err());
 }
 
 #[test]

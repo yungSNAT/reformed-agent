@@ -9,7 +9,7 @@ use hermes_core::{ToolError, ToolHandler};
 use serde_json::Value;
 
 use crate::gateway_approval::{
-    approve, clear, notify_with, GatewayApprovalBinding, Notify, Resolution, SessionGeneration,
+    approve, clear, notify_with, GatewayApprovalBinding, Resolution, SessionGeneration,
 };
 use crate::TerminalHandler;
 
@@ -21,23 +21,30 @@ pub const REFUSED: &str =
 /// The caller supplies a fresh key for each call, including concurrent calls in one turn.
 /// The callback only gets a question after the command policy and display checks pass.
 /// Never accept replacement parameters from an answer.
-pub async fn execute_waiting(
+/// Return None when the question could not be shown, preserving the gateway error.
+pub async fn execute_waiting<Fut>(
     terminal: TerminalHandler,
     session_key: String,
     user: &'static str,
     generation: SessionGeneration,
     params: Value,
-    ask: Notify,
-) -> Result<String, ToolError> {
+    ask: impl Fn() -> Fut + Send + Sync + 'static,
+) -> Result<String, ToolError>
+where
+    Fut: std::future::Future<Output = Option<bool>> + Send + 'static,
+{
     let _entry = PendingEntry(session_key.clone());
     let answer = Arc::new(OnceLock::new());
     let notify = {
         let (key, answer) = (session_key.clone(), Arc::clone(&answer));
-        notify_with(move |prompt| {
-            let asked = ask(prompt);
+        notify_with(move |_| {
+            let asked = ask();
             let (key, answer) = (key.clone(), Arc::clone(&answer));
             async move {
-                let allowed = asked.await && approve(&key, user) == Resolution::Resolved;
+                let Some(choice) = asked.await else {
+                    return false;
+                };
+                let allowed = choice && approve(&key, user) == Resolution::Resolved;
                 let _ = answer.set(allowed);
                 allowed
             }

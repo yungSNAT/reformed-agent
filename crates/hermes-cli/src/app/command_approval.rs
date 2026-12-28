@@ -21,7 +21,7 @@ use hermes_core::traits::tool_call_delegate_depth;
 use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{approval_state_from_env, resolve_authority_from_env};
-use hermes_tools::gateway_approval::{notify_with, SessionGeneration, PENDING_TTL};
+use hermes_tools::gateway_approval::{SessionGeneration, PENDING_TTL};
 use hermes_tools::waiting_command::execute_waiting;
 use hermes_tools::{TerminalHandler, ToolOverrides};
 use serde_json::Value;
@@ -148,10 +148,10 @@ impl CommandApproval {
             USER,
             SessionGeneration::default(),
             params,
-            notify_with(move |_| {
+            move || {
                 let (approval, params) = (approval.clone(), asked.clone());
-                async move { approval.ask(params).await }
-            }),
+                async move { Some(approval.ask(params).await) }
+            },
         )
         .await
     }
