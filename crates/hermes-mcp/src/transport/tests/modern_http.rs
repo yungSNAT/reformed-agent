@@ -56,6 +56,7 @@ async fn modern_http_discovers_and_mirrors_a_nested_parameter_on_a_scoped_stream
 
         let events = concat!(
                 ": ready\r\n\r\n",
+                "id: 1\r\ndata: \r\n\r\n",
                 "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"resultType\":\"complete\"}}\r\n\r\n",
                 "data: {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"synthetic\"}]}}\r\n\r\n"
             );
