@@ -38,12 +38,12 @@ The commands in the next 2 sections are for the terminal chat that `reformed` op
 
 | Command | What it does |
 |---------|--------------|
-| `/snapshot save [name]` | Saves the conversation. An existing session with that name is overwritten. |
+| `/snapshot save [name] [--force]` | Saves the conversation. If the name is in use, nothing is saved. Add `--force` to replace it. |
 | `/snapshot list` | Lists up to 20 saved conversations. |
 | `/rollback latest` | Replaces the current conversation with the newest one saved. |
 | `/rollback load <name>` | Replaces the current conversation with the one you name. |
 
-`/rollback latest` and `/rollback load` keep the current session ID, so the next save overwrites the conversation you were in. Run `/save <name>` first to keep it.
+`/rollback latest` and `/rollback load` open the saved conversation as a copy with a new session ID and save it at once. The conversation you were in and the saved one are not overwritten.
 
 The [slash command reference](../reference/slash-commands.md) lists every command.
 

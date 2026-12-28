@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 impl TuiState {
-    fn open_modal(&mut self, modal: PickerModal) {
+    pub(super) fn open_modal(&mut self, modal: PickerModal) {
+        self.close_modal();
         self.modal = Some(modal);
         self.mode = InputMode::Insert;
     }
 
-    fn close_modal(&mut self) {
+    pub(super) fn close_modal(&mut self) {
         self.modal = None;
+        self.provider_models = None;
+        self.models_usable_from = None;
     }
 
-    fn modal_active(&self) -> bool {
+    pub(super) fn modal_active(&self) -> bool {
         self.modal.is_some()
     }
 
-    fn handle_modal_key(&mut self, key: KeyEvent) -> ModalAction {
+    pub(super) fn handle_modal_key(&mut self, key: KeyEvent) -> ModalAction {
         use crossterm::event::{KeyCode, KeyModifiers};
         let Some(modal) = self.modal.as_mut() else {
             return ModalAction::None;
@@ -343,7 +348,7 @@ impl TuiState {
         }
     }
 
-    fn handle_insert_control_chord(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn handle_insert_control_chord(&mut self, key: KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         if !key.modifiers.contains(KeyModifiers::CONTROL) {
             return false;

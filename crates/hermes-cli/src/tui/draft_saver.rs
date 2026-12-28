@@ -17,12 +17,17 @@ use crate::app::ComposerDraft;
 
 /// How long typed text can wait before it is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
+/// How often a failed save is tried again. Another program can hold the file for a while.
+const MAX_RETRIES: u8 = 20;
 
 #[derive(Default)]
 pub(super) struct DraftSaver {
     /// Typed text that no save has yet, and when the first of it was typed.
     typed: Option<(Instant, ComposerDraft)>,
-    saving: Option<JoinHandle<()>>,
+    /// The save that runs. It gives back a draft that it could not save.
+    saving: Option<JoinHandle<Option<ComposerDraft>>>,
+    /// How often the latest draft was tried again.
+    retries: u8,
 }
 
 impl DraftSaver {
@@ -34,6 +39,7 @@ impl DraftSaver {
             self.save_typed();
         }
         self.typed = Some((since, draft));
+        self.retries = 0;
     }
 
     /// Starts to save typed text that has waited long enough, unless a save still runs.
@@ -41,29 +47,48 @@ impl DraftSaver {
         if matches!(&self.saving, Some(saving) if !saving.is_finished()) {
             return;
         }
+        self.end_save(now);
         let due = |typed: &mut (Instant, _)| now.saturating_duration_since(typed.0) >= SAVE_AFTER;
         if let Some((_, draft)) = self.typed.take_if(due) {
-            self.saving = Some(std::thread::spawn(move || {
-                draft.save();
-            }));
+            self.saving = Some(std::thread::spawn(move || (!draft.save()).then_some(draft)));
         }
     }
 
     /// Saves `draft` now, in place of typed text of the same conversation. Returns whether it is
-    /// saved.
+    /// saved. If not, the caller keeps the text. A later `tick` tries again to clear a draft, as
+    /// text that was sent must not come back.
     pub(super) fn save(&mut self, draft: &ComposerDraft) -> bool {
         self.drop_older(draft);
         self.save_typed();
-        draft.save()
+        self.retries = 0;
+        let saved = draft.save();
+        if !saved && draft.is_empty() {
+            self.try_again(draft.clone(), Instant::now());
+        }
+        saved
     }
 
     /// Saves typed text now. No save runs afterwards.
     pub(super) fn save_typed(&mut self) {
-        if let Some(saving) = self.saving.take() {
-            let _ = saving.join();
-        }
+        self.end_save(Instant::now());
         if let Some((_, draft)) = self.typed.take() {
             draft.save();
+        }
+    }
+
+    /// Waits for a save that runs, and keeps its draft if it failed.
+    fn end_save(&mut self, now: Instant) {
+        let ended = self.saving.take().and_then(|saving| saving.join().ok());
+        if let Some(draft) = ended.flatten() {
+            self.try_again(draft, now);
+        }
+    }
+
+    /// Keeps a draft that is not saved for a later `tick`, unless newer text waits.
+    fn try_again(&mut self, draft: ComposerDraft, now: Instant) {
+        if self.typed.is_none() && self.retries < MAX_RETRIES {
+            self.retries += 1;
+            self.typed = Some((now, draft));
         }
     }
 

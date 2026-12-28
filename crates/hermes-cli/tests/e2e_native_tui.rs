@@ -523,9 +523,14 @@ async fn native_tui_opens_the_same_preset_from_the_provider_list_and_by_name() {
         .write_all(b"\x1b[200~/model list\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Select Provider").await;
+    // The model counts appear without a key. Only changed cells are written, so the text can
+    // end before the "s".
+    read_until(&mut terminal, b"9 model").await;
     // Home selects the exact match even when filtering retained a later row.
     terminal.write_all(b"moa\x1b[H\r").unwrap();
     read_until(&mut terminal, b"moa:default").await;
+    // Enter chooses a model once the list has been there for half a second.
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Model switched to: moa:default").await;
 
@@ -604,13 +609,16 @@ llm_providers:
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
     terminal.write_all(b"q").unwrap();
-    read_until(&mut terminal, b"Model switch cancelled.").await;
+    let cancelled = read_until(&mut terminal, b"Model switch cancelled.").await;
+    // Every cell is painted again, so none of the picker's text stays.
+    assert!(cancelled.windows(4).any(|bytes| bytes == b"\x1b[2J"));
     assert_eq!(std::fs::read(&config).unwrap(), original);
 
     terminal.write_all(open_picker).unwrap();
     read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
     terminal.write_all(b"j").unwrap();
     read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+    sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Persisted default model").await;
     let persisted: serde_yaml::Value =
@@ -1214,7 +1222,7 @@ async fn native_tui_reports_a_failed_save_and_accepts_the_next_command() {
     );
     read_until(&mut terminal, b"\x1b[?1049h").await;
     terminal
-        .write_all(b"\x1b[200~/save fixture-blocked\x1b[201~\r")
+        .write_all(b"\x1b[200~/save fixture-blocked --force\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Failed to write session snapshot").await;
     assert_eq!(

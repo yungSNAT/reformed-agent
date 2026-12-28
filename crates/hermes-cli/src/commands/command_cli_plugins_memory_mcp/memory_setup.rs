@@ -24,9 +24,12 @@ fn prompt_memory_setup_value(
         .flush()
         .map_err(|e| AgentError::Io(format!("flush stdout: {e}")))?;
     let mut input = String::new();
-    std::io::stdin()
-        .read_line(&mut input)
-        .map_err(|e| AgentError::Io(format!("read setup input: {e}")))?;
+    let read = if memory_setup_label_is_secret(label) {
+        crate::secret_input::read_secret_line().map(|secret| input = secret)
+    } else {
+        std::io::stdin().read_line(&mut input).map(|_| ())
+    };
+    read.map_err(|e| AgentError::Io(format!("read setup input: {e}")))?;
     let trimmed = input.trim();
     if trimmed.is_empty() {
         Ok(default.unwrap_or_default().to_string())
@@ -784,7 +787,7 @@ fn setup_openviking_provider(yes: bool) -> Result<MemorySetupResult, AgentError>
             "user".to_string()
         }
     });
-    let kt_prompt = "OpenViking API key type (none|user|root)";
+    let kt_prompt = "OpenViking key type (none|user|root)";
     let raw_key_type = prompt_memory_setup_value(kt_prompt, Some(&key_type_default), yes)?;
     let key_type = normalize_openviking_setup_key_type(&raw_key_type, &endpoint, &api_key_default);
     let api_key = if key_type == "none" {

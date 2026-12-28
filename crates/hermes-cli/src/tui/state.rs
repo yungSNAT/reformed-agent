@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 // ---------------------------------------------------------------------------
 // TuiState — holds the mutable state of the TUI between frames
 // ---------------------------------------------------------------------------
@@ -20,7 +22,7 @@ pub struct TuiState {
     /// Scroll offset from newest transcript content (0 = newest).
     pub scroll_offset: usize,
     /// Keep transcript pinned to newest content unless user scrolls away.
-    auto_follow_transcript: bool,
+    pub(super) auto_follow_transcript: bool,
     /// Whether the agent is currently processing.
     pub processing: bool,
     /// Buffer for streaming agent output.
@@ -52,9 +54,9 @@ pub struct TuiState {
     /// Last known token usage (prompt, completion, total).
     pub last_usage: Option<(u64, u64, u64)>,
     /// Last total-token value emitted into activity lane.
-    last_usage_total_emitted: Option<u64>,
+    pub(super) last_usage_total_emitted: Option<u64>,
     /// Monotonic sequence for activity-timeline rows.
-    timeline_seq: u64,
+    pub(super) timeline_seq: u64,
     /// Sticky prompt hint shown while scrolling history.
     pub sticky_prompt: String,
     /// Number of queued/running background jobs.
@@ -70,50 +72,56 @@ pub struct TuiState {
     /// Transcript density mode.
     pub view_density: ViewDensity,
     /// Active picker modal state.
-    modal: Option<PickerModal>,
+    pub(super) modal: Option<PickerModal>,
     /// Cached transcript render to reduce full rebuild churn.
-    transcript_cache: TranscriptCache,
+    pub(super) transcript_cache: TranscriptCache,
     /// Expand state for tool cards by transcript key.
-    expanded_tool_cards: HashSet<String>,
+    pub(super) expanded_tool_cards: HashSet<String>,
     /// Stable timestamp labels keyed by message fingerprint.
-    message_time_labels: HashMap<u64, String>,
+    pub(super) message_time_labels: HashMap<u64, String>,
     /// Animation frame index for companion pet rendering.
-    pet_frame: usize,
+    pub(super) pet_frame: usize,
     /// When the current processing cycle started.
-    processing_started_at: Option<Instant>,
+    pub(super) processing_started_at: Option<Instant>,
     /// Last time we emitted a progress heartbeat row.
-    last_progress_pulse_at: Option<Instant>,
+    pub(super) last_progress_pulse_at: Option<Instant>,
     /// Count of streaming chunks seen in current cycle.
-    stream_chunk_count: usize,
+    pub(super) stream_chunk_count: usize,
     /// Count of visible streaming chars seen in current cycle.
-    stream_char_count: usize,
+    pub(super) stream_char_count: usize,
     /// Whether first response token has been observed in this cycle.
-    saw_first_token: bool,
+    pub(super) saw_first_token: bool,
     /// Current structured phase name for active processing cycle.
-    processing_phase: String,
+    pub(super) processing_phase: String,
     /// Current structured phase label for active processing cycle.
-    processing_phase_label: String,
+    pub(super) processing_phase_label: String,
     /// Current structured phase progress percentage (0..=100).
-    processing_phase_progress: u8,
+    pub(super) processing_phase_progress: u8,
     /// Whether the current cycle used fallback/remediation paths.
-    processing_degraded: bool,
+    pub(super) processing_degraded: bool,
     /// Degraded lifecycle notes captured during current cycle.
-    degraded_notes: Vec<String>,
+    pub(super) degraded_notes: Vec<String>,
     /// Stream finished, waiting for `AgentRunComplete` to commit transcript.
-    awaiting_run_complete: bool,
+    pub(super) awaiting_run_complete: bool,
     /// The prompt of a running managed turn, which only that turn's copy of the app holds.
-    managed_prompt: Option<String>,
+    pub(super) managed_prompt: Option<String>,
     /// When Ctrl+C last stopped work that ran, or was pressed again just after it.
-    stopped_at: Option<Instant>,
+    pub(super) stopped_at: Option<Instant>,
     /// First Esc of the Esc Esc backtrack gesture seen.
-    backtrack_primed: bool,
+    pub(super) backtrack_primed: bool,
     /// Picked prompt whose edit rewinds the session when sent.
-    backtrack_edit: Option<BacktrackEdit>,
+    pub(super) backtrack_edit: Option<BacktrackEdit>,
     /// Commands that wait for the user to allow or refuse them.
-    approvals: approval_prompt::ApprovalPrompts,
-    draft_saver: draft_saver::DraftSaver,
+    pub(super) approvals: approval_prompt::ApprovalPrompts,
+    pub(super) draft_saver: draft_saver::DraftSaver,
+    /// The lookup of every provider's models, whilst the provider picker waits for it.
+    pub(super) provider_lists: Option<JoinHandle<Vec<ProviderCatalogEntry>>>,
+    /// The lookup of the models that the open model picker waits for, and their provider.
+    pub(super) provider_models: Option<(String, JoinHandle<Vec<String>>)>,
+    /// When Enter counts again after a model picker got its models.
+    pub(super) models_usable_from: Option<Instant>,
     /// Messages typed whilst a reply ran, which wait to be sent.
-    queued: queued_messages::QueuedMessages,
+    pub(super) queued: queued_messages::QueuedMessages,
 }
 
 /// A section of tool output that can be folded/expanded.
@@ -214,36 +222,39 @@ impl Default for TuiState {
             backtrack_edit: None,
             approvals: approval_prompt::ApprovalPrompts::default(),
             draft_saver: draft_saver::DraftSaver::default(),
+            provider_lists: None,
+            provider_models: None,
+            models_usable_from: None,
             queued: queued_messages::QueuedMessages::default(),
         }
     }
 }
 
 impl TuiState {
-    fn scroll_history_up(&mut self, lines: u16) {
+    pub(super) fn scroll_history_up(&mut self, lines: u16) {
         self.scroll_offset = self.scroll_offset.saturating_add(usize::from(lines.max(1)));
         self.auto_follow_transcript = false;
     }
 
-    fn scroll_history_down(&mut self, lines: u16) {
+    pub(super) fn scroll_history_down(&mut self, lines: u16) {
         self.scroll_offset = self.scroll_offset.saturating_sub(usize::from(lines.max(1)));
         if self.scroll_offset == 0 {
             self.auto_follow_transcript = true;
         }
     }
 
-    fn jump_to_latest(&mut self) {
+    pub(super) fn jump_to_latest(&mut self) {
         self.scroll_offset = 0;
         self.auto_follow_transcript = true;
     }
 
-    fn jump_to_oldest(&mut self) {
+    pub(super) fn jump_to_oldest(&mut self) {
         // Render path clamps this to current transcript max hidden rows.
         self.scroll_offset = usize::MAX;
         self.auto_follow_transcript = false;
     }
 
-    fn push_activity(&mut self, text: impl Into<String>) {
+    pub(super) fn push_activity(&mut self, text: impl Into<String>) {
         let trimmed = text.into().trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -258,7 +269,7 @@ impl TuiState {
         }
     }
 
-    fn append_live_thinking(&mut self, chunk: &str) {
+    pub(super) fn append_live_thinking(&mut self, chunk: &str) {
         let chunk = chunk.trim();
         if chunk.is_empty() {
             return;
@@ -285,7 +296,7 @@ impl TuiState {
         }
     }
 
-    fn begin_processing_cycle(&mut self, model: &str) {
+    pub(super) fn begin_processing_cycle(&mut self, model: &str) {
         let _ = hermes_core::credits::yield_current_nous_credits_flash_notice();
         self.processing = true;
         self.awaiting_run_complete = true;
@@ -311,7 +322,7 @@ impl TuiState {
         self.push_activity(format!("⟳ dispatching request to {model}"));
     }
 
-    fn mark_blocking_action(&mut self, label: impl AsRef<str>) {
+    pub(super) fn mark_blocking_action(&mut self, label: impl AsRef<str>) {
         let label = truncate_chars(label.as_ref().trim(), 100);
         if label.is_empty() {
             return;
@@ -323,7 +334,7 @@ impl TuiState {
         self.maybe_emit_progress_pulse();
     }
 
-    fn finish_processing_cycle(&mut self, label: &str) {
+    pub(super) fn finish_processing_cycle(&mut self, label: &str) {
         if !self.processing {
             return;
         }
@@ -361,7 +372,7 @@ impl TuiState {
         self.jump_to_latest();
     }
 
-    fn maybe_emit_progress_pulse(&mut self) {
+    pub(super) fn maybe_emit_progress_pulse(&mut self) {
         if !self.processing {
             return;
         }
@@ -398,13 +409,13 @@ impl TuiState {
         self.last_progress_pulse_at = Some(now);
     }
 
-    fn processing_elapsed(&self) -> Duration {
+    pub(super) fn processing_elapsed(&self) -> Duration {
         self.processing_started_at
             .map(|started| started.elapsed())
             .unwrap_or_default()
     }
 
-    fn processing_stage_label(&self) -> &'static str {
+    pub(super) fn processing_stage_label(&self) -> &'static str {
         if !self.processing {
             return "idle";
         }
@@ -424,7 +435,12 @@ impl TuiState {
         }
     }
 
-    fn update_processing_phase(&mut self, phase: &str, label: &str, progress_pct: Option<u8>) {
+    pub(super) fn update_processing_phase(
+        &mut self,
+        phase: &str,
+        label: &str,
+        progress_pct: Option<u8>,
+    ) {
         if !self.processing {
             return;
         }
@@ -453,7 +469,7 @@ impl TuiState {
         ));
     }
 
-    fn refresh_sticky_prompt(&mut self, app: &App) {
+    pub(super) fn refresh_sticky_prompt(&mut self, app: &App) {
         if self.scroll_offset == 0 {
             self.sticky_prompt.clear();
             return;
@@ -473,10 +489,3 @@ impl TuiState {
         };
     }
 }
-
-include!("state_part2.rs");
-include!("state_part3.rs");
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "state_coverage_gen.rs"]
-mod coverage_gen_tui_state;

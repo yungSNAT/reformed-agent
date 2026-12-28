@@ -709,17 +709,7 @@ async fn telegram_bot_token_from_env_or_prompt() -> Result<String, AgentError> {
     if let Some(t) = non_empty_env("TELEGRAM_BOT_TOKEN") {
         return Ok(t);
     }
-    let line = tokio::task::spawn_blocking(|| {
-        use std::io::{self, Write};
-        print!("Enter Telegram bot token (from @BotFather): ");
-        let _ = io::stdout().flush();
-        let mut buf = String::new();
-        io::stdin().read_line(&mut buf).map(|_| buf)
-    })
-    .await
-    .map_err(|e| AgentError::Io(format!("telegram token prompt: {e}")))?
-    .map_err(|e| AgentError::Io(format!("stdin: {e}")))?;
-    let t = line.trim().to_string();
+    let t = prompt_secret("Enter Telegram bot token (from @BotFather): ").await?;
     if t.is_empty() {
         return Err(AgentError::Config(
             "Telegram bot token cannot be empty (set TELEGRAM_BOT_TOKEN or paste token)".into(),
@@ -758,17 +748,7 @@ async fn weixin_token_from_env_or_prompt(account_id: &str) -> Result<String, Age
     if let Some(v) = load_persisted_weixin_token(account_id) {
         return Ok(v);
     }
-    let line = tokio::task::spawn_blocking(|| {
-        use std::io::{self, Write};
-        print!("Enter Weixin iLink token (WEIXIN_TOKEN): ");
-        let _ = io::stdout().flush();
-        let mut buf = String::new();
-        io::stdin().read_line(&mut buf).map(|_| buf)
-    })
-    .await
-    .map_err(|e| AgentError::Io(format!("weixin token prompt: {e}")))?
-    .map_err(|e| AgentError::Io(format!("stdin: {e}")))?;
-    let v = line.trim().to_string();
+    let v = prompt_secret("Enter Weixin iLink token (WEIXIN_TOKEN): ").await?;
     if v.is_empty() {
         return Err(AgentError::Config(
             "Weixin token cannot be empty (set WEIXIN_TOKEN / saved account file / input manually)"
@@ -807,17 +787,7 @@ async fn qqbot_client_secret_from_env_or_prompt(
     if let Some(v) = non_empty_env("QQ_CLIENT_SECRET").or_else(|| non_empty_trimmed(existing)) {
         return Ok(v);
     }
-    let line = tokio::task::spawn_blocking(|| {
-        use std::io::{self, Write};
-        print!("Enter QQBot client_secret (QQ_CLIENT_SECRET): ");
-        let _ = io::stdout().flush();
-        let mut buf = String::new();
-        io::stdin().read_line(&mut buf).map(|_| buf)
-    })
-    .await
-    .map_err(|e| AgentError::Io(format!("qqbot client_secret prompt: {e}")))?
-    .map_err(|e| AgentError::Io(format!("stdin: {e}")))?;
-    let secret = line.trim().to_string();
+    let secret = prompt_secret("Enter QQBot client_secret (QQ_CLIENT_SECRET): ").await?;
     if secret.is_empty() {
         return Err(AgentError::Config(
             "QQBot client_secret cannot be empty (set QQ_CLIENT_SECRET or input manually)"

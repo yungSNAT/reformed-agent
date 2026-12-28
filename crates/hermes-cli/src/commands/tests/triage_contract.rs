@@ -35,7 +35,10 @@ async fn triage_learns_from_feedback_and_escalates_to_the_approval_queue() {
     assert!(output.contains("source_bias_now=+2"), "{output}");
     let output = command_output(&mut app, "/triage", &["eval", "fixture", "timeout error"]).await;
     assert!(output.contains("severity: 5"), "{output}");
-    assert!(output.contains("decision: agent-run"), "{output}");
+    assert!(
+        output.contains("decision: agent-run\nrequires_approval: true"),
+        "{output}"
+    );
     let output = command_output(
         &mut app,
         "/triage",
@@ -59,12 +62,51 @@ async fn triage_learns_from_feedback_and_escalates_to_the_approval_queue() {
     let [task] = state.tasks.as_slice() else {
         panic!("expected one escalated task");
     };
-    assert!(output.contains(&task.id), "{output}");
+    assert!(
+        output.ends_with(&format!(
+            "queue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run {id} profile=dev`. To discard it, use `/subconscious reject {id}`.",
+            id = task.id
+        )),
+        "{output}"
+    );
+    assert_eq!(task.risk, "high");
     assert_eq!(task.source, "fixture-webhook");
     assert_eq!(task.prompt, "fixture panic and outage");
     assert_eq!(task.status, "pending-approval");
     assert!(task.requires_approval);
     assert!(task.job_id.is_none());
+
+    // A medium score is held too, and risky words in it still count.
+    for (payload, risk) in [
+        ("fixture panic", "medium"),
+        ("fixture panic in prod", "high"),
+    ] {
+        let output = command_output(&mut app, "/triage", &["queue", "sensor", payload]).await;
+        assert!(output.contains("decision: agent-run"), "{output}");
+        let state = load_subconscious_state();
+        let task = state.tasks.last().unwrap();
+        assert_eq!(task.prompt, payload);
+        assert_eq!(task.status, "pending-approval");
+        assert_eq!(task.risk, risk);
+        assert!(task.requires_approval);
+    }
+    // The strict profile starts no held event, so the command names one that does.
+    command_output(&mut app, "/subconscious", &["profile", "strict"]).await;
+    let output = command_output(&mut app, "/triage", &["queue", "sensor", "fixture panic"]).await;
+    let state = load_subconscious_state();
+    assert_eq!(state.tasks.len(), 4);
+    let id = &state.tasks[3].id;
+    assert!(
+        output.contains(&format!("then `/subconscious run {id} profile=balanced`.")),
+        "{output}"
+    );
+    assert!(collect_background_jobs(5).is_empty());
+
+    let rules = command_output(&mut app, "/triage", &["rules"]).await;
+    assert!(
+        rules.contains("agent-run, once you approve it\n"),
+        "{rules}"
+    );
 }
 
 #[tokio::test]
@@ -81,6 +123,13 @@ async fn subconscious_approval_and_dry_run_obey_the_selected_profile() {
     ] {
         let output = command_output(&mut app, "/subconscious", &["add", prompt]).await;
         assert!(output.contains(&format!("status={status} ")), "{output}");
+        let task = load_subconscious_state().tasks.pop().unwrap();
+        let next = if task.requires_approval {
+            "Requires approval: /subconscious approve"
+        } else {
+            "Ready to run: /subconscious run"
+        };
+        assert!(output.ends_with(&format!("{next} {}", task.id)), "{output}");
     }
     let state = load_subconscious_state();
     let [low, high] = state.tasks.as_slice() else {
@@ -330,6 +379,13 @@ async fn subconscious_profile_changes_and_clears_within_the_isolated_session() {
 
     for (args, expected) in [
         (&["profile", "status"][..], "Subconscious profile: balanced"),
+        // An ID without its prefix does not start another task.
+        (
+            &["run", "3f2a91bc"],
+            "Nothing was started: `3f2a91bc` is not a task ID, a number from 1 to 8 or a profile.",
+        ),
+        (&["run", "12345678"], "Nothing was started"),
+        (&["run", "profile=devv"], "Nothing was started"),
         (
             &["profile", "list"],
             "strict: only low-risk non-approval tasks auto-dispatch",

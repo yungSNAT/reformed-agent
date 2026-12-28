@@ -538,6 +538,9 @@ mod tests {
         assert!(empty.contains("No matches for current search query."));
         assert!(empty.contains("Search: missing fixture"));
         assert!(!empty.contains("Fixture Two"));
+
+        modal.items.clear();
+        assert!(!render(&modal).contains("No matches"));
     }
 
     #[test]
@@ -1038,6 +1041,7 @@ mod tests {
     include!("streaming_tests.rs");
     #[cfg(unix)]
     include!("tests/modal_runtime_contract.rs");
+    include!("tests/provider_picker_contract.rs");
     #[cfg(unix)]
     include!("tests/input_navigation_contract.rs");
     #[cfg(unix)]
@@ -2199,5 +2203,76 @@ mod tests {
             other => panic!("expected AgentRunComplete Ok, got {other:?}"),
         }
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod assistant_markdown_render_tests {
+    use super::*;
+
+    #[test]
+    fn bare_code_fences_close_before_following_prose() {
+        if !crate::isolated_test_profile::enter(
+            "tui::assistant_markdown_render_tests::bare_code_fences_close_before_following_prose",
+        ) {
+            return;
+        }
+
+        let theme = Theme::default_theme();
+        let styles = theme.resolved_styles();
+        let colors = theme.colors.to_ratatui_colors();
+        for fence in ["```", "~~~", "````", "~~~~"] {
+            let content = format!("{fence}\nLibrary notes\n{fence}\nFollow the result.");
+            let lines = render_assistant_markdown_lines(&content, &styles, &colors);
+            let text: Vec<_> = lines.iter().map(Line::to_string).collect();
+            assert_eq!(
+                text,
+                [
+                    "    ┌─ code",
+                    "    │ Library notes",
+                    "    └─ end code",
+                    "    Follow the result.",
+                ]
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tool_message_render_tests {
+    use super::*;
+
+    #[test]
+    fn nested_json_result_is_indented_and_empty_fields_are_omitted() {
+        let _guard = crate::test_env_lock::lock();
+        let payload = r#"{"result":" {\"count\":2,\"state\":\"ready\"} ","stderr":"\n "}"#;
+        let lines = format_tool_message_lines(payload);
+        assert_eq!(lines.first().map(String::as_str), Some("[result]"));
+        assert!(lines.iter().any(|line| line == "  \"count\": 2,"));
+        assert!(lines.iter().any(|line| line == "  \"state\": \"ready\""));
+        assert!(!lines.iter().any(|line| line == "[stderr]"));
+
+        let nested = serde_json::json!(r#"["report",2]"#);
+        assert_eq!(value_to_display_text(&nested), "[\n  \"report\",\n  2\n]");
+        let plain = serde_json::json!("  [unfinished report");
+        assert_eq!(value_to_display_text(&plain), "  [unfinished report");
+    }
+
+    #[test]
+    fn standalone_results_retain_their_text() {
+        let _guard = crate::test_env_lock::lock();
+        for (input, expected) in [
+            (" \n", ""),
+            ("queued\nready", "queued\nready"),
+            ("true", "true"),
+            ("42", "42"),
+            (r#""complete""#, r#""complete""#),
+            ("{}", ""),
+        ] {
+            assert_eq!(
+                format_tool_message_lines(input),
+                expected.split('\n').collect::<Vec<_>>()
+            );
+        }
     }
 }

@@ -35,6 +35,22 @@ const REST: Duration = Duration::from_millis(500);
 /// the keyboard must then rest again.
 const KEY_GAP: Duration = Duration::from_millis(100);
 
+/// When a list that has just opened may take Enter.
+pub(crate) fn list_usable_from() -> Instant {
+    Instant::now() + REST
+}
+
+/// Whether an Enter was meant for the command that opened a list, which nobody has read yet.
+/// The pause then starts again, as the key may be held.
+pub(crate) fn enter_is_early(usable_from: &mut Option<Instant>) -> bool {
+    let early =
+        usable_from.is_some_and(|from| from.checked_duration_since(Instant::now()).is_some());
+    if early {
+        *usable_from = Some(list_usable_from());
+    }
+    early
+}
+
 const MAX_COLS: u16 = 100;
 const MIN_COLS: u16 = 48;
 const MIN_ROWS: u16 = 12;

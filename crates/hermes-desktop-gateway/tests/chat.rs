@@ -365,7 +365,8 @@ async fn a_second_turn_carries_the_first() {
 
 #[tokio::test]
 async fn prompt_submit_refuses_bad_requests() {
-    let started = start(vec!["slow"], Duration::from_millis(1500)).await;
+    let started = start(vec!["slow"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let cases = [
@@ -399,6 +400,7 @@ async fn prompt_submit_refuses_bad_requests() {
     assert_eq!(reply["result"]["status"], "streaming");
     let reply = client.submit(31, &session, "two").await;
     assert_eq!(reply["result"]["status"], "queued", "{reply}");
+    drop(held);
     client.turn_events(&session).await;
     client.turn_events(&session).await;
     let reply = client.submit(32, &session, "three").await;
@@ -409,13 +411,15 @@ async fn prompt_submit_refuses_bad_requests() {
 /// both are saved in order.
 #[tokio::test]
 async fn a_prompt_sent_during_a_turn_runs_after_it() {
-    let started = start(vec!["re", "ply"], Duration::from_millis(500)).await;
+    let started = start(vec!["re", "ply"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let reply = client.submit(2, &session, "first").await;
     assert_eq!(reply["result"]["status"], "streaming", "{reply}");
     let reply = client.submit(3, &session, "second").await;
     assert_eq!(reply["result"]["status"], "queued", "{reply}");
+    drop(held);
     let first = client.turn_events(&session).await;
     let second = client.turn_events(&session).await;
     assert!(first.last().unwrap().2 < second[0].2);
@@ -442,7 +446,8 @@ async fn a_prompt_sent_during_a_turn_runs_after_it() {
 /// A session holds at most 16 prompts behind its running turn; the next is refused as busy.
 #[tokio::test]
 async fn a_full_queue_refuses_the_next_prompt() {
-    let started = start(vec!["ok"], Duration::from_millis(3000)).await;
+    let started = start(vec!["ok"], Duration::ZERO).await;
+    let _held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let reply = client.submit(2, &session, "running").await;
@@ -1198,7 +1203,8 @@ async fn an_unreadable_staged_image_fails_the_turn_and_keeps_its_words() {
 /// a turn included.
 #[tokio::test]
 async fn staged_images_go_with_their_own_sessions_next_prompt_once() {
-    let started = start_with(vec!["ok"], Duration::from_millis(1000), None, NATIVE_IMAGES).await;
+    let started = start_with(vec!["ok"], Duration::ZERO, None, NATIVE_IMAGES).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let (a, b) = (client.create().await, client.create().await);
     let attach =
@@ -1210,12 +1216,13 @@ async fn staged_images_go_with_their_own_sessions_next_prompt_once() {
         .call(11, "image.attach_bytes", attach(&b, "b1"))
         .await;
     client.submit(12, &a, "A1").await;
-    // Staged during A's turn, which the model holds for a second.
+    // Keep A's turn running until the next prompt and its image are queued.
     client
         .call(13, "image.attach_bytes", attach(&a, "a2"))
         .await;
     let queued = client.submit(14, &a, "A again").await;
     assert_eq!(queued["result"]["status"], "queued", "{queued}");
+    drop(held);
     client.turn_events(&a).await;
     client.turn_events(&a).await;
     client.submit(15, &a, "A2").await;
