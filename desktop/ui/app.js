@@ -31,6 +31,8 @@ const COPY_FAILED = "Could not copy. Select the text and copy it instead.";
 const COPIED_TIME = 2000;
 // How long, in milliseconds, a command has been on screen before a click can allow it.
 const APPROVAL_REST = 1000;
+// A press this soon after another, in milliseconds, belongs to the same run of clicks.
+const PRESS_GAP = 500;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
@@ -188,6 +190,9 @@ const appState = {
   migrationGen: 0,
   // The commands on screen that wait for the person's answer, oldest first.
   approvals: [],
+  // When the mouse or a finger last went down, and whether that was soon after the time before.
+  pressAt: -Infinity,
+  pressHurried: false,
 };
 let pendingSendSeq = 0;
 
@@ -1457,13 +1462,13 @@ function showApproval(event) {
     });
   }
   allowBtn.addEventListener("click", ({ detail, timeStamp }) => {
-    // The mouse went down before the button was on, or this is one of a run of clicks that may
-    // have been meant for the request before.
-    if (detail > 1 || (detail > 0 && pressedAt === null)) return;
+    // The mouse went down before the button was on, or in a run of clicks that may have been meant
+    // for the request before.
+    const stray = detail > 0 && (pressedAt === null || appState.pressHurried);
     // A window that stood still gets a press late, when the button is already on.
     const at = pressedAt ?? timeStamp;
     pressedAt = null;
-    if (at - drawnAt >= APPROVAL_REST) void answer(true);
+    if (!stray && at - drawnAt >= APPROVAL_REST) void answer(true);
   });
   details.addEventListener("scroll", approval.update);
   new ResizeObserver(approval.update).observe(details);
@@ -2696,6 +2701,11 @@ function wireEvents() {
   });
 
   document.addEventListener("keydown", handleGlobalKeydown);
+  // Browsers differ on whether a click on something new still counts as part of a run.
+  document.addEventListener("pointerdown", ({ timeStamp }) => {
+    appState.pressHurried = timeStamp - appState.pressAt < PRESS_GAP;
+    appState.pressAt = timeStamp;
+  }, true);
 }
 
 function signalFirstFrame() {
