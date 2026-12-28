@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn is_ctrl_c(key: &KeyEvent) -> bool {
+use super::*;
+
+pub(in crate::tui) fn is_ctrl_c(key: &KeyEvent) -> bool {
     matches!(key.code, crossterm::event::KeyCode::Char('\u{3}'))
         || (key
             .modifiers
@@ -12,7 +14,7 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 /// The character a key types, or `None` for a shortcut. Windows reports AltGr,
 /// which types `@`, `{` or `ę` on many keyboards, as Ctrl+Alt. AltGr types no
 /// plain letter or digit, so Ctrl+Alt with one is still a shortcut.
-fn typed_char(key: &KeyEvent) -> Option<char> {
+pub(in crate::tui) fn typed_char(key: &KeyEvent) -> Option<char> {
     use crossterm::event::{KeyCode, KeyModifiers};
     let KeyCode::Char(ch) = key.code else {
         return None;
@@ -26,7 +28,7 @@ fn typed_char(key: &KeyEvent) -> Option<char> {
     typed.then_some(ch)
 }
 
-fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {
+pub(in crate::tui) fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
     let mods = key.modifiers;
 
@@ -53,7 +55,7 @@ fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {
     key.code == KeyCode::Char('m') && mods.contains(KeyModifiers::CONTROL)
 }
 
-fn parse_slash_parts(input: &str) -> Option<(String, Vec<String>)> {
+pub(in crate::tui) fn parse_slash_parts(input: &str) -> Option<(String, Vec<String>)> {
     if !commands::is_slash_command(input, None) {
         return None;
     }
@@ -64,12 +66,12 @@ fn parse_slash_parts(input: &str) -> Option<(String, Vec<String>)> {
 }
 
 #[derive(Debug, Clone)]
-struct InteractiveQuestionRequest {
-    prompt: String,
-    options: Vec<PickerItem>,
+pub(in crate::tui) struct InteractiveQuestionRequest {
+    pub(in crate::tui) prompt: String,
+    pub(in crate::tui) options: Vec<PickerItem>,
 }
 
-fn strip_question_option_marker(line: &str) -> String {
+pub(in crate::tui) fn strip_question_option_marker(line: &str) -> String {
     let trimmed = line.trim();
     if let Some(body) = trimmed.strip_prefix("- ") {
         return body.trim().to_string();
@@ -86,7 +88,7 @@ fn strip_question_option_marker(line: &str) -> String {
     trimmed.to_string()
 }
 
-fn parse_question_option(value: &str) -> PickerItem {
+pub(in crate::tui) fn parse_question_option(value: &str) -> PickerItem {
     let raw = value.trim();
     if let Some((label, detail)) = raw.split_once("::") {
         return PickerItem {
@@ -102,7 +104,7 @@ fn parse_question_option(value: &str) -> PickerItem {
     }
 }
 
-fn parse_interactive_question_request(input: &str) -> Result<InteractiveQuestionRequest, String> {
+pub(in crate::tui) fn parse_interactive_question_request(input: &str) -> Result<InteractiveQuestionRequest, String> {
     let trimmed = input.trim();
     if !(trimmed.starts_with("/ask") || trimmed.starts_with("/question")) {
         return Err("not an interactive question command".to_string());
@@ -190,7 +192,7 @@ fn parse_interactive_question_request(input: &str) -> Result<InteractiveQuestion
 }
 
 /// The variables runs read for `provider`, then the local backends' own.
-fn provider_env_key_hints(provider: &str) -> &'static [&'static str] {
+pub(in crate::tui) fn provider_env_key_hints(provider: &str) -> &'static [&'static str] {
     let provider = provider.trim().to_ascii_lowercase();
     let run_vars = hermes_core::providers::provider_api_key_env_vars(
         &provider,
@@ -217,7 +219,7 @@ fn provider_env_key_hints(provider: &str) -> &'static [&'static str] {
     }
 }
 
-async fn load_token_store_providers() -> HashSet<String> {
+pub(in crate::tui) async fn load_token_store_providers() -> HashSet<String> {
     let path = hermes_config::paths::hermes_home()
         .join("auth")
         .join("tokens.json");
@@ -267,7 +269,7 @@ fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>)
     }
 }
 
-async fn disconnect_provider_credentials(provider: &str) -> (bool, bool) {
+pub(in crate::tui) async fn disconnect_provider_credentials(provider: &str) -> (bool, bool) {
     let normalized = provider.trim().to_ascii_lowercase();
     let path = hermes_config::paths::hermes_home()
         .join("auth")
@@ -287,7 +289,7 @@ async fn disconnect_provider_credentials(provider: &str) -> (bool, bool) {
     (removed_vault, removed_oauth)
 }
 
-fn format_provider_modal_detail(
+pub(in crate::tui) fn format_provider_modal_detail(
     description: &str,
     entry: Option<(usize, &[String])>,
     auth_detail: &str,
@@ -304,7 +306,7 @@ fn format_provider_modal_detail(
     }
 }
 
-async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
+pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
     let providers = crate::model_switch::curated_provider_slugs();
     let entries = crate::model_switch::provider_catalog_entries(&providers).await;
     let token_store_providers = load_token_store_providers().await;
@@ -341,7 +343,7 @@ async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
     state.open_modal(modal);
 }
 
-async fn open_provider_model_modal(state: &mut TuiState, app: &App, provider: &str) {
+pub(in crate::tui) async fn open_provider_model_modal(state: &mut TuiState, app: &App, provider: &str) {
     let models = crate::model_switch::provider_model_ids(provider).await;
     if models.is_empty() {
         state.status_message = format!("No models available for provider `{provider}`");
@@ -376,7 +378,7 @@ async fn open_provider_model_modal(state: &mut TuiState, app: &App, provider: &s
     state.open_modal(modal);
 }
 
-fn open_personality_modal(state: &mut TuiState, app: &App) {
+pub(in crate::tui) fn open_personality_modal(state: &mut TuiState, app: &App) {
     let descriptions = hermes_agent::builtin_personality_descriptions();
     let mut items = Vec::with_capacity(descriptions.len());
     for (name, detail) in descriptions {
@@ -399,7 +401,7 @@ fn open_personality_modal(state: &mut TuiState, app: &App) {
     state.open_modal(modal);
 }
 
-fn open_skin_modal(state: &mut TuiState) {
+pub(in crate::tui) fn open_skin_modal(state: &mut TuiState) {
     let home = hermes_config::hermes_home();
     let skins = crate::skin_engine::available_skins(&home);
     let mut items = Vec::with_capacity(skins.len());
@@ -422,7 +424,7 @@ fn open_skin_modal(state: &mut TuiState) {
     state.open_modal(modal);
 }
 
-fn open_interactive_question_modal(state: &mut TuiState, request: InteractiveQuestionRequest) {
+pub(in crate::tui) fn open_interactive_question_modal(state: &mut TuiState, request: InteractiveQuestionRequest) {
     let mut modal = PickerModal::new(
         PickerKind::InteractiveQuestion {
             prompt: request.prompt,
@@ -435,7 +437,7 @@ fn open_interactive_question_modal(state: &mut TuiState, request: InteractiveQue
     state.open_modal(modal);
 }
 
-async fn process_modal_disconnect(state: &mut TuiState, app: &mut App) -> Result<(), AgentError> {
+pub(in crate::tui) async fn process_modal_disconnect(state: &mut TuiState, app: &mut App) -> Result<(), AgentError> {
     let Some(modal) = state.modal.clone() else {
         return Ok(());
     };
@@ -465,7 +467,7 @@ async fn process_modal_disconnect(state: &mut TuiState, app: &mut App) -> Result
     Ok(())
 }
 
-async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<(), AgentError> {
+pub(in crate::tui) async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<(), AgentError> {
     let Some(modal) = state.modal.clone() else {
         return Ok(());
     };
@@ -538,9 +540,9 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
 }
 
 /// The line the conversation shows for a stopped turn, as `App::run_agent` words it.
-const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
+pub(in crate::tui) const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
 /// What the activity list says of a stopped turn, before its duration.
-const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
+pub(in crate::tui) const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
 
 fn handle_agent_run_complete(
     app: &mut App,
@@ -625,7 +627,7 @@ fn handle_managed_app_run_complete(
     state.awaiting_run_complete = false;
 }
 
-fn finalize_interrupted_tui_session(app: &mut App, state: &mut TuiState, reason: &str) {
+pub(in crate::tui) fn finalize_interrupted_tui_session(app: &mut App, state: &mut TuiState, reason: &str) {
     let partial_assistant = if state.stream_buffer.trim().is_empty() {
         None
     } else {
@@ -640,7 +642,7 @@ fn finalize_interrupted_tui_session(app: &mut App, state: &mut TuiState, reason:
     state.awaiting_run_complete = false;
 }
 
-fn extract_file_like_hints(text: &str, limit: usize) -> Vec<String> {
+pub(in crate::tui) fn extract_file_like_hints(text: &str, limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     for token in text.split_whitespace() {
         if out.len() >= limit {
@@ -672,7 +674,7 @@ fn extract_file_like_hints(text: &str, limit: usize) -> Vec<String> {
     out
 }
 
-fn stream_chunk_has_progress(chunk: &StreamChunk) -> bool {
+pub(in crate::tui) fn stream_chunk_has_progress(chunk: &StreamChunk) -> bool {
     if let Some(delta) = chunk.delta.as_ref() {
         let has_content = delta
             .content
@@ -698,7 +700,7 @@ fn stream_chunk_has_progress(chunk: &StreamChunk) -> bool {
         || chunk.usage.is_some()
 }
 
-fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) -> bool {
+pub(in crate::tui) fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) -> bool {
     match event {
         Event::StreamDelta(delta) => {
             if !delta.is_empty() {
@@ -969,7 +971,3 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
         _ => false,
     }
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "modal_runtime_coverage_gen.rs"]
-mod coverage_gen_tui_rendering_modals_events_modal_runtime;

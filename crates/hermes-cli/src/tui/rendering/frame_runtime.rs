@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 fn env_usize_with_bounds(key: &str, default: usize, min: usize, max: usize) -> usize {
     std::env::var(key)
         .ok()
@@ -9,7 +11,7 @@ fn env_usize_with_bounds(key: &str, default: usize, min: usize, max: usize) -> u
         .unwrap_or(default)
 }
 
-fn max_assistant_render_lines() -> usize {
+pub(super) fn max_assistant_render_lines() -> usize {
     env_usize_with_bounds(
         "HERMES_TUI_MAX_ASSISTANT_RENDER_LINES",
         DEFAULT_MAX_ASSISTANT_RENDER_LINES,
@@ -18,7 +20,7 @@ fn max_assistant_render_lines() -> usize {
     )
 }
 
-fn max_tool_output_lines() -> usize {
+pub(in crate::tui) fn max_tool_output_lines() -> usize {
     env_usize_with_bounds(
         "HERMES_TUI_MAX_TOOL_OUTPUT_LINES",
         DEFAULT_TOOL_OUTPUT_MAX_LINES,
@@ -27,7 +29,7 @@ fn max_tool_output_lines() -> usize {
     )
 }
 
-fn max_tool_output_line_chars() -> usize {
+pub(super) fn max_tool_output_line_chars() -> usize {
     env_usize_with_bounds(
         "HERMES_TUI_MAX_TOOL_OUTPUT_LINE_CHARS",
         DEFAULT_TOOL_OUTPUT_MAX_LINE_CHARS,
@@ -36,7 +38,7 @@ fn max_tool_output_line_chars() -> usize {
     )
 }
 
-fn max_tool_output_total_chars() -> usize {
+pub(super) fn max_tool_output_total_chars() -> usize {
     env_usize_with_bounds(
         "HERMES_TUI_MAX_TOOL_OUTPUT_TOTAL_CHARS",
         DEFAULT_TOOL_OUTPUT_MAX_TOTAL_CHARS,
@@ -45,11 +47,11 @@ fn max_tool_output_total_chars() -> usize {
     )
 }
 
-fn transcript_wrap_width(viewport_width: u16) -> u16 {
+pub(in crate::tui) fn transcript_wrap_width(viewport_width: u16) -> u16 {
     viewport_width.clamp(1, TRANSCRIPT_HARD_WRAP_COLS)
 }
 
-fn stream_lane_budget(processing: bool, chunk_count: usize) -> (usize, Duration) {
+pub(in crate::tui) fn stream_lane_budget(processing: bool, chunk_count: usize) -> (usize, Duration) {
     let profile = std::env::var("HERMES_PERF_AUTOPILOT_PROFILE")
         .ok()
         .map(|v| v.to_ascii_lowercase())
@@ -62,7 +64,7 @@ fn stream_lane_budget(processing: bool, chunk_count: usize) -> (usize, Duration)
     stream_lane_budget_from(mode.as_str(), profile.as_str(), processing, chunk_count)
 }
 
-fn stream_lane_budget_from(
+pub(in crate::tui) fn stream_lane_budget_from(
     mode: &str,
     profile: &str,
     processing: bool,
@@ -103,7 +105,7 @@ fn stream_lane_budget_from(
     (cap, Duration::from_millis(budget_ms))
 }
 
-fn find_anchor_line_index(
+pub(in crate::tui) fn find_anchor_line_index(
     lines: &[Line<'static>],
     anchor_text: &str,
     expected_index: usize,
@@ -215,7 +217,7 @@ pub fn render(frame: &mut Frame, app: &App, state: &mut TuiState, theme: &Theme)
     render_status(frame, app, state, status_area, &colors);
 }
 
-fn draw_frame_now(
+pub(in crate::tui) fn draw_frame_now(
     tui: &mut Tui,
     tab: &mut tab_status::TabStatus<Stdout>,
     app: &App,
@@ -237,14 +239,14 @@ fn draw_frame_now(
     Ok(())
 }
 
-fn stream_event_completes_background_task(event: &Event) -> bool {
+pub(in crate::tui) fn stream_event_completes_background_task(event: &Event) -> bool {
     matches!(
         event,
         Event::AgentRunComplete { .. } | Event::ManagedAppRunComplete { .. }
     )
 }
 
-fn should_render_completions_popup(state: &TuiState) -> bool {
+pub(in crate::tui) fn should_render_completions_popup(state: &TuiState) -> bool {
     state.mode != InputMode::Normal
         && !state.processing
         && state.modal.is_none()
@@ -254,7 +256,7 @@ fn should_render_completions_popup(state: &TuiState) -> bool {
         && !state.completions.is_empty()
 }
 
-fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
+pub(in crate::tui) fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
     match app.load_current_composer_draft() {
         Ok(Some(draft)) if !draft.trim().is_empty() => {
             state.input = draft;
@@ -273,20 +275,20 @@ fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
 
 /// Saves the text that is not sent yet: the waiting messages, then the composer's. Returns whether
 /// it is saved.
-fn persist_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
+pub(in crate::tui) fn persist_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
     let draft = app.composer_draft(queued_messages::unsent_text(state));
     state.draft_saver.save(&draft)
 }
 
 /// As `persist_tui_composer_draft`, for text that is still being typed: it is saved a little later.
-fn persist_typed_composer_draft(app: &App, state: &mut TuiState) {
+pub(in crate::tui) fn persist_typed_composer_draft(app: &App, state: &mut TuiState) {
     let draft = app.composer_draft(queued_messages::unsent_text(state));
     state.draft_saver.typed(draft, Instant::now());
 }
 
 /// Shows how a slash command ended and settles the composer and the waiting messages. `draft_saved`
 /// says whether the draft of the conversation before it, `earlier`, was saved.
-fn finish_slash_command(
+pub(in crate::tui) fn finish_slash_command(
     app: &mut App,
     state: &mut TuiState,
     result: Result<(), AgentError>,
@@ -325,7 +327,7 @@ fn finish_slash_command(
     queued_messages::settle_conversation(app, state, earlier, draft_saved, now);
 }
 
-fn should_route_prompt_via_managed_agent(quorum_armed_once: bool, messages: &[Message]) -> bool {
+pub(in crate::tui) fn should_route_prompt_via_managed_agent(quorum_armed_once: bool, messages: &[Message]) -> bool {
     if quorum_armed_once {
         return true;
     }
@@ -338,7 +340,3 @@ fn should_route_prompt_via_managed_agent(quorum_armed_once: bool, messages: &[Me
                 .starts_with("[QUORUM_MODE] ")
     })
 }
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "frame_runtime_coverage_gen.rs"]
-mod coverage_gen_tui_rendering_frame_runtime;

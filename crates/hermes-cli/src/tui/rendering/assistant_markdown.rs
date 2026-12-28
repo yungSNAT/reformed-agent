@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn render_assistant_markdown_lines(
+use super::*;
+
+pub(in crate::tui) fn render_assistant_markdown_lines(
     content: &str,
     styles: &crate::theme::ResolvedStyles,
     colors: &crate::theme::RatatuiColors,
@@ -214,39 +216,7 @@ fn render_assistant_markdown_lines(
     rendered
 }
 
-#[cfg(all(test, unix))]
-mod assistant_markdown_render_tests {
-    use super::*;
-
-    #[test]
-    fn bare_code_fences_close_before_following_prose() {
-        if !crate::isolated_test_profile::enter(
-            "tui::assistant_markdown_render_tests::bare_code_fences_close_before_following_prose",
-        ) {
-            return;
-        }
-
-        let theme = Theme::default_theme();
-        let styles = theme.resolved_styles();
-        let colors = theme.colors.to_ratatui_colors();
-        for fence in ["```", "~~~", "````", "~~~~"] {
-            let content = format!("{fence}\nLibrary notes\n{fence}\nFollow the result.");
-            let lines = render_assistant_markdown_lines(&content, &styles, &colors);
-            let text: Vec<_> = lines.iter().map(Line::to_string).collect();
-            assert_eq!(
-                text,
-                [
-                    "    ┌─ code",
-                    "    │ Library notes",
-                    "    └─ end code",
-                    "    Follow the result.",
-                ]
-            );
-        }
-    }
-}
-
-fn collapse_render_lines_with_notice(
+pub(in crate::tui) fn collapse_render_lines_with_notice(
     lines: Vec<Line<'static>>,
     max_lines: usize,
     colors: &crate::theme::RatatuiColors,
@@ -276,7 +246,7 @@ fn collapse_render_lines_with_notice(
     out
 }
 
-fn tail_render_lines_with_notice(
+pub(in crate::tui) fn tail_render_lines_with_notice(
     lines: Vec<Line<'static>>,
     max_lines: usize,
     colors: &crate::theme::RatatuiColors,
