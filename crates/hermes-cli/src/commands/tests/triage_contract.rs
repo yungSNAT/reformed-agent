@@ -160,6 +160,9 @@ async fn subconscious_approval_and_dry_run_obey_the_selected_profile() {
             "{output}"
         );
     }
+    let output = command_output(&mut app, "/subconscious", &["run", "1", "--dry-run"]).await;
+    assert!(output.contains("reviewed=1 "), "{output}");
+    assert!(!output.contains(&high.id), "{output}");
     let saved = load_subconscious_state();
     assert!(saved
         .tasks

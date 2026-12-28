@@ -1778,6 +1778,8 @@ mod tests {
             "save fixture auth state"
         );
         let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(events)));
         for (line, expected) in [
             (
                 r#"/billing charge 50 --confirm --idempotency-key="fixture key""#,

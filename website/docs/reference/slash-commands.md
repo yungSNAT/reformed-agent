@@ -15,7 +15,7 @@ Installed skills are also exposed as dynamic slash commands on both surfaces. Th
 
 ## Interactive CLI slash commands
 
-Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-insensitive.
+Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-insensitive. Outside the open terminal app, for example in `chat --query "/status"`, only commands that show information run: `/about`, `/approvals`, `/bundles`, `/commands`, `/config`, `/context`, `/cron`, `/diff`, `/help`, `/log`, `/mcp`, `/memory`, `/platforms`, `/plugins`, `/policy`, `/profile`, `/provider`, `/skills`, `/status`, `/tools`, `/toolsets`, `/usage` and `/version`. Only `/diff` takes options. `/init` and installed skills work too. The other built-in commands, and quick commands that run a program, stop with an error. An alias works if its target does.
 
 ### Session
 
