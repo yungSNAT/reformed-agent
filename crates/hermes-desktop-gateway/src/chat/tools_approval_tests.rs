@@ -91,6 +91,7 @@ async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
     let chat = gateway(home.path(), &model.api);
     let (mut client, mut events) = canonical(1);
     client.origin = Origin::Local;
+    client.host_read = true;
     let (other, _unused) = canonical(2);
     let session = create(&chat, &client).await;
     chat.call(

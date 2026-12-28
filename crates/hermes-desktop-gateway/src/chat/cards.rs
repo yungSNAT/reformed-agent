@@ -40,12 +40,15 @@ struct Pending {
     session: String,
     stop: InterruptController,
     expires: Instant,
+    generation: SessionGeneration,
     answer: oneshot::Sender<bool>,
 }
 
 impl Cards {
     pub(super) fn listen(&self, conn: &Conn) {
-        if conn.canonical && conn.origin == Origin::Local {
+        // A shared token can be presented through a tunnel. Only native clients and
+        // private launches have the host capability issued during the handshake.
+        if conn.canonical && conn.origin == Origin::Local && conn.host_read {
             self.0
                 .lock_or_recover()
                 .entry(conn.id)
@@ -58,6 +61,14 @@ impl Cards {
 
     pub(super) fn disconnect(&self, id: u64) {
         self.0.lock_or_recover().remove(&id);
+    }
+
+    pub(super) fn interrupt(&self, session: &str) {
+        for client in self.0.lock_or_recover().values_mut() {
+            client
+                .pending
+                .retain(|_, pending| pending.session != session);
+        }
     }
 
     fn answer(&self, owner: u64, session: &str, id: &str, allow: bool) -> &'static str {
@@ -74,7 +85,8 @@ impl Cards {
         let Some(pending) = client.pending.remove(id) else {
             return "ended";
         };
-        if pending.stop.is_interrupted()
+        if pending.generation.is_retired()
+            || pending.stop.is_interrupted()
             || client.outbox.is_closed()
             || Instant::now() >= pending.expires
             || pending.answer.send(allow).is_err()
@@ -170,6 +182,7 @@ impl AskingTerminal {
                     session: self.session.clone(),
                     stop: self.stop.clone(),
                     expires,
+                    generation: self.generation.clone(),
                     answer,
                 },
             );

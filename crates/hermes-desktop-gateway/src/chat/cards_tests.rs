@@ -15,6 +15,9 @@ fn listener() -> (
     assert!(cards.0.lock_or_recover().is_empty());
     conn.origin = Origin::Local;
     cards.listen(&conn);
+    assert!(cards.0.lock_or_recover().is_empty());
+    conn.host_read = true;
+    cards.listen(&conn);
     let terminal = AskingTerminal {
         cards,
         owner: conn.id,
@@ -59,7 +62,7 @@ async fn concurrent_requests_are_independent_and_disconnect_refuses_the_rest() {
 
 #[tokio::test]
 async fn expiry_stop_and_dropping_the_call_end_the_card() {
-    for mode in ["expiry", "stop", "drop"] {
+    for mode in ["expiry", "stop", "drop", "interrupt", "retire"] {
         let (terminal, mut events) = listener();
         let params = json!({"command": "test"});
         let mut call = Box::pin(terminal.ask(&params));
@@ -80,6 +83,8 @@ async fn expiry_stop_and_dropping_the_call_end_the_card() {
                     .expires = Instant::now();
             }
             "stop" => terminal.stop.interrupt(None),
+            "interrupt" => terminal.cards.interrupt("s"),
+            "retire" => terminal.generation.retire(),
             _ => {
                 drop(call);
                 assert_eq!(terminal.cards.answer(7, "s", &id, true), "ended");

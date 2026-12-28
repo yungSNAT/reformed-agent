@@ -42,6 +42,8 @@ impl Chat {
         session
             .ok_or_else(|| (SESSION_NOT_FOUND, "session not found".into()))?
             .interrupt();
+        // A reply can arrive before the waiting turn polls its stop signal.
+        self.cards.interrupt(id);
         Ok(json!({"ok": true}))
     }
 }
