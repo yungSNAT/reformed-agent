@@ -136,6 +136,11 @@ async fn messages_wait_for_enter_after_a_reply_that_did_not_end_normally() {
         );
         assert_eq!(queue_draft(&app).as_deref(), Some("two"), "{label}");
 
+        // Enter submits typed text, and the waiting message stays where it is.
+        state.input = "something else".to_string();
+        assert!(can_submit_input(&mut app, &mut state), "{label}");
+        assert!(!queue_send(&mut app, &mut state), "{label}");
+
         queue_enter(&mut app, &mut state, "  ");
         assert!(queue_send(&mut app, &mut state), "{label}");
         assert_eq!(conversation(&app).pop().unwrap().1, "two", "{label}");
