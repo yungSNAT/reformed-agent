@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -55,6 +56,12 @@ enum ClientCommand {
     Close,
 }
 
+// Only a recovered connection needs this shared choice across IPC client clones.
+struct RecoveredSession {
+    id: Box<str>,
+    superseded: AtomicBool,
+}
+
 /// Cloneable handle to an active loopback gateway WebSocket session.
 #[derive(Clone)]
 pub struct RpcClient {
@@ -63,8 +70,7 @@ pub struct RpcClient {
     request_timeout: Duration,
     session_authority: bool,
     replay_epoch: Arc<str>,
-    /// The interrupted chat verified when this connection was established.
-    pub(crate) recovered_session_id: Option<Arc<str>>,
+    recovered: Option<Arc<RecoveredSession>>,
 }
 
 impl RpcClient {
@@ -88,9 +94,27 @@ impl RpcClient {
             request_timeout: config.request_timeout,
             session_authority: ready.session_authority,
             replay_epoch: Arc::from(ready.replay_epoch.as_str()),
-            recovered_session_id: None,
+            recovered: None,
         };
         Ok((client, evt_rx, ready.replay_epoch))
+    }
+
+    pub(crate) fn set_recovery(&mut self, id: &str) {
+        self.recovered = Some(Arc::new(RecoveredSession {
+            id: id.into(),
+            superseded: AtomicBool::new(false),
+        }));
+    }
+
+    pub(crate) fn initial_recovery(&self) -> Option<&str> {
+        let recovered = self.recovered.as_ref()?;
+        (!recovered.superseded.load(Ordering::Acquire)).then_some(&recovered.id)
+    }
+
+    pub(crate) fn note_selection(&self) {
+        if let Some(recovered) = &self.recovered {
+            recovered.superseded.store(true, Ordering::Release);
+        }
     }
 
     /// Returns whether this connection negotiated canonical `session_authority` semantics.
