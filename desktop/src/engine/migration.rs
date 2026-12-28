@@ -22,7 +22,8 @@ use crate::state::{AppState, profile, user_home_dir};
 mod tests;
 
 const MISSING: &str = "No Hermes home was found in that folder.";
-const CHANGED: &str = "The source or destination changed. Check the migration again.";
+const CHANGED: &str =
+    "The files changed after the list was made. Choose ‘See what would be copied’ again.";
 const FAILED: &str = "The migration could not finish. Check the folders and try again.";
 
 #[derive(Default)]
@@ -76,7 +77,7 @@ fn snapshot(from: &Path, to: &Path) -> Result<[u8; 32], String> {
     let from = from.canonicalize().map_err(|_| MISSING)?;
     let to = to.canonicalize().map_err(|_| CHANGED)?;
     let mut record = |root: &Path, name: &str, contents: bool| {
-        stamp(&root.join(name), &mut digest, 0, contents).map_err(|_| CHANGED)
+        stamp(&root.join(name), &mut digest, 0, contents).map_err(|_| FAILED)
     };
     // Existing targets are never replaced. Check metadata without reading either
     // copy. Scripts can also affect conversion of scheduled jobs.
@@ -200,7 +201,7 @@ impl Migration {
             "plan_id":actionable.then_some(&id)});
         if actionable {
             if snapshot(&from, &config.home)? != before {
-                return Err(CHANGED.into());
+                return Err("The files changed. Choose ‘See what would be copied’ again.".into());
             }
             *slot = Some(Plan {
                 id,
@@ -219,7 +220,7 @@ impl Migration {
             .map_err(|_| "Another migration is in progress.")?;
         let plan = slot
             .take_if(|p| p.id == id)
-            .ok_or("Check the migration again before copying.")?;
+            .ok_or("Choose ‘See what would be copied’ again before copying.")?;
         if snapshot(&plan.from, &plan.config.home)? != plan.snapshot {
             return Err(CHANGED.into());
         }

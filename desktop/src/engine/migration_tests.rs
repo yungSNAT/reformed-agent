@@ -84,8 +84,11 @@ fn a_consumed_or_changed_preview_cannot_copy_again() {
     let state = Migration(Mutex::new(Some(plan)));
     assert!(state.apply("wrong").is_err());
     fs::write(from.path().join("SOUL.md"), "new").expect("fixture");
-    assert_eq!(state.apply("one").expect_err("stale"), CHANGED);
-    assert!(state.apply("one").is_err());
+    let changed = state.apply("one").expect_err("stale");
+    assert_eq!(changed, CHANGED);
+    assert!(changed.contains("See what would be copied"));
+    let consumed = state.apply("one").expect_err("consumed");
+    assert!(consumed.contains("See what would be copied"));
     assert!(!to.path().join("SOUL.md").exists());
 }
 
