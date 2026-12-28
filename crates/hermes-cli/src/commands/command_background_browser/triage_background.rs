@@ -460,7 +460,7 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 }
             }
             out.push_str(
-                "\nUsage: /subconscious add <prompt> | approve <id> | reject <id> | run [n] [--dry-run] [profile=<strict|balanced|dev>] | profile [status|list|strict|balanced|dev|clear] | clear",
+                "\nUsage: /subconscious add <prompt> | approve <id> | reject <id> | run [n|id] [--dry-run] [profile=<strict|balanced|dev>] | profile [status|list|strict|balanced|dev|clear] | clear",
             );
             emit_command_output(app, out.trim_end());
         }
@@ -503,16 +503,17 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
             emit_command_output(
                 app,
                 format!(
-                    "Queued subconscious task {}\nstatus={} score={:.2} risk={}\n{}",
+                    "Queued subconscious task {}\nstatus={} score={:.2} risk={}\n{} {}",
                     task.id,
                     task.status,
                     task.score,
                     task.risk,
                     if task.requires_approval {
-                        "Requires approval: /subconscious approve <id>"
+                        "Requires approval: /subconscious approve"
                     } else {
                         "Ready to run: /subconscious run"
-                    }
+                    },
+                    task.id
                 ),
             );
         }
@@ -544,6 +545,7 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         }
         "run" => {
             let mut limit = 1usize;
+            let mut task_id = None;
             let mut dry_run = false;
             let mut profile_override: Option<SubconsciousProfile> = None;
             for token in args.get(1..).unwrap_or(&[]) {
@@ -554,6 +556,10 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 }
                 if let Ok(parsed) = token_l.parse::<usize>() {
                     limit = parsed.clamp(1, 8);
+                    continue;
+                }
+                if token_l.starts_with("sc-") {
+                    task_id = Some(token_l);
                     continue;
                 }
                 if let Some(raw) = token_l.strip_prefix("profile=") {
@@ -574,7 +580,7 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 if reviewed >= limit {
                     break;
                 }
-                if task.status != "pending" {
+                if task.status != "pending" || task_id.as_ref().is_some_and(|id| *id != task.id) {
                     continue;
                 }
                 reviewed += 1;
@@ -664,7 +670,7 @@ fn handle_subconscious_command(app: &mut App, args: &[&str]) -> Result<CommandRe
         }
         _ => emit_command_output(
             app,
-            "Usage: /subconscious [status|add <prompt>|approve <id>|reject <id>|run [n] [--dry-run] [profile=<strict|balanced|dev>]|profile [status|list|strict|balanced|dev|clear]|clear]",
+            "Usage: /subconscious [status|add <prompt>|approve <id>|reject <id>|run [n|id] [--dry-run] [profile=<strict|balanced|dev>]|profile [status|list|strict|balanced|dev|clear]|clear]",
         ),
     }
     Ok(CommandResult::Handled)
@@ -787,10 +793,14 @@ fn handle_trigger_triage_command(
                             updated_at: hermes_core::time::now_rfc3339(),
                         });
                         save_subconscious_state(&state)?;
+                        let profile = match subconscious_profile_env() {
+                            _ if high_risk => " profile=dev",
+                            SubconsciousProfile::Strict => " profile=balanced",
+                            _ => "",
+                        };
                         let _ = write!(
                             out,
-                            "\n\nqueue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run{}`. To discard it, use `/subconscious reject {id}`.",
-                            if high_risk { " profile=dev" } else { "" }
+                            "\n\nqueue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run {id}{profile}`. To discard it, use `/subconscious reject {id}`."
                         );
                     }
                 }
@@ -1110,34 +1120,56 @@ fn handle_background_command(app: &mut App, args: &[&str]) -> Result<CommandResu
     Ok(CommandResult::Handled)
 }
 
-/// Whether `pid` runs as this user. A job always does, so a process this user
-/// may not signal took over the ID of a job that has ended.
-#[cfg(unix)]
-fn process_running(pid: u32) -> bool {
-    // SAFETY: libc::kill with signal 0 only performs existence/permission check.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+/// Whether `pid` is still the process a job started. Systems reuse process IDs,
+/// so the start time must match too, and a record without one never does.
+fn job_process_running(pid: u32, started: Option<u64>) -> bool {
+    started.is_some() && process_start(pid) == started
 }
 
-/// Whether `pid` is a live copy of this program. Windows soon reuses process
-/// IDs, so the one in an old job record may now belong to another program.
+/// When `pid` started, in clock ticks since the system did.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process_start(pid: u32) -> Option<u64> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // The program's name comes before the last bracket and may hold spaces.
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// When `pid` started, in microseconds.
+#[cfg(target_os = "macos")]
+fn process_start(pid: u32) -> Option<u64> {
+    // SAFETY: an all-zero proc_bsdinfo is a valid value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: the call writes at most `size` bytes into `info`.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::pid_t,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (written == size).then_some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+/// When `pid` started, in units of 100 nanoseconds, or `None` once it has ended.
 #[cfg(windows)]
-fn process_running(pid: u32) -> bool {
-    use winsafe::{co, prelude::*, HPROCESS};
+fn process_start(pid: u32) -> Option<u64> {
+    use winsafe::{co, prelude::*, FILETIME, HPROCESS};
 
     let access = co::PROCESS::SYNCHRONIZE | co::PROCESS::QUERY_LIMITED_INFORMATION;
-    let Ok(process) = HPROCESS::OpenProcess(access, false, pid) else {
-        return false;
-    };
-    let program = |path: PathBuf| Some(path.file_name()?.to_ascii_lowercase());
-    let image = process
-        .QueryFullProcessImageName(co::PROCESS_NAME::WIN32)
-        .map(PathBuf::from);
+    let process = HPROCESS::OpenProcess(access, false, pid).ok()?;
+    let mut start = FILETIME::default();
+    let mut unused = [FILETIME::default(); 3];
+    let [exit, kernel, user] = &mut unused;
     process
-        .WaitForSingleObject(Some(0))
-        .is_ok_and(|status| status == co::WAIT::TIMEOUT)
-        && image.is_ok_and(|image| {
-            std::env::current_exe().is_ok_and(|exe| program(image) == program(exe))
-        })
+        .GetProcessTimes(&mut start, exit, kernel, user)
+        .ok()?;
+    let running = process.WaitForSingleObject(Some(0)).ok()? == co::WAIT::TIMEOUT;
+    running.then_some((u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime))
 }
 
 #[cfg(unix)]
@@ -1167,12 +1199,12 @@ fn terminate_pid(pid: u32) -> std::io::Result<()> {
 }
 
 fn terminate_background_job(id_or_prefix: &str) -> Result<String, AgentError> {
-    terminate_background_job_with(id_or_prefix, process_running, terminate_pid)
+    terminate_background_job_with(id_or_prefix, job_process_running, terminate_pid)
 }
 
 fn terminate_background_job_with(
     id_or_prefix: &str,
-    is_running: impl Fn(u32) -> bool,
+    is_running: impl Fn(u32, Option<u64>) -> bool,
     terminate: impl FnOnce(u32) -> std::io::Result<()>,
 ) -> Result<String, AgentError> {
     let Some(job) = resolve_background_job(id_or_prefix) else {
@@ -1186,9 +1218,10 @@ fn terminate_background_job_with(
 
 fn terminate_resolved_background_job(
     job: BackgroundJobRecord,
-    is_running: impl Fn(u32) -> bool,
+    is_running: impl Fn(u32, Option<u64>) -> bool,
     terminate: impl FnOnce(u32) -> std::io::Result<()>,
 ) -> Result<String, AgentError> {
+    let _records = lock_background_job_records();
     let mut map = read_json_map(&job.status_path);
     if map.is_empty() {
         return Err(AgentError::Io(format!(
@@ -1216,17 +1249,18 @@ fn terminate_resolved_background_job(
         .and_then(|v| v.as_u64())
         .and_then(|raw| u32::try_from(raw).ok())
     {
-        let stopped = is_running(pid).then(|| terminate(pid));
+        let started = map.get("pid_started").and_then(|v| v.as_u64());
+        let stopped = is_running(pid, started).then(|| terminate(pid));
         termination_note = match stopped {
             Some(Ok(())) => format!("Told process {pid} to stop."),
             // It may have ended by itself just before it was told to.
-            Some(Err(err)) if is_running(pid) => {
+            Some(Err(err)) if is_running(pid, started) => {
                 return Ok(format!(
                     "Could not stop background job {}: {err}\nIt is still running as process {pid}. Try again, or end that process yourself.",
                     job.id
                 ));
             }
-            _ => format!("Pid {pid} was not running."),
+            _ => format!("Pid {pid} was not running this job."),
         };
     }
 
@@ -1258,9 +1292,20 @@ fn terminate_resolved_background_job(
     ))
 }
 
+/// Held whilst a job's record is read, checked and written, so that no other
+/// step changes it in between. Never held across an await.
+static BACKGROUND_JOB_RECORDS: Mutex<()> = Mutex::new(());
+
+fn lock_background_job_records() -> std::sync::MutexGuard<'static, ()> {
+    BACKGROUND_JOB_RECORDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn claim_queued_background_job(
     status_path: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, AgentError> {
+    let _records = lock_background_job_records();
     let mut queued = read_json_map(status_path);
     if queued.is_empty() {
         return Ok(None);
@@ -1301,6 +1346,7 @@ fn mark_background_job_failed(
     queued: &serde_json::Map<String, serde_json::Value>,
     error: String,
 ) {
+    let _records = lock_background_job_records();
     if !background_job_still_running(status_path) {
         return;
     }
@@ -1342,6 +1388,7 @@ async fn finish_background_job_output(
                 stderr
             );
             let _ = tokio::fs::write(log_path, log).await;
+            let _records = lock_background_job_records();
             if !background_job_still_running(status_path) {
                 return;
             }
@@ -1396,6 +1443,26 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
     });
 }
 
+/// Saves the child's process ID and start time, and returns true, unless the job
+/// was stopped or cleared whilst the child was starting.
+fn record_background_child(
+    status_path: &Path,
+    queued: &serde_json::Map<String, serde_json::Value>,
+    pid: Option<u32>,
+) -> bool {
+    let _records = lock_background_job_records();
+    if !background_job_still_running(status_path) {
+        return false;
+    }
+    if let Some(pid) = pid {
+        let mut running = queued.clone();
+        running.insert("pid".into(), serde_json::json!(pid));
+        running.insert("pid_started".into(), serde_json::json!(process_start(pid)));
+        let _ = write_json_map(status_path, &running);
+    }
+    true
+}
+
 /// Records the child's process ID, waits for the child and saves its result.
 /// A job stopped or cleared whilst its child was starting had no process ID to
 /// stop, so the child is dropped here, which ends it.
@@ -1406,13 +1473,8 @@ async fn run_background_child(
     queued: &serde_json::Map<String, serde_json::Value>,
     started: &str,
 ) {
-    if !background_job_still_running(status_path) {
+    if !record_background_child(status_path, queued, child.id()) {
         return;
-    }
-    if let Some(pid) = child.id() {
-        let mut running = queued.clone();
-        running.insert("pid".into(), serde_json::json!(pid));
-        let _ = write_json_map(status_path, &running);
     }
 
     let out = child.wait_with_output().await;

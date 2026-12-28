@@ -228,7 +228,7 @@ async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
         log_path: jobs_dir.join("empty-job.log"),
         status_path: empty_status,
     };
-    assert!(terminate_resolved_background_job(empty_record, |_| false, |_| Ok(())).is_err());
+    assert!(terminate_resolved_background_job(empty_record, |_, _| false, |_| Ok(())).is_err());
 
     fs::write(
         jobs_dir.join("err-job.json"),
@@ -237,7 +237,7 @@ async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
     .unwrap();
     let msg = terminate_background_job_with(
         "err-job",
-        |_| true,
+        |_, _| true,
         |_| Err(std::io::Error::other("denied")),
     )
     .unwrap();

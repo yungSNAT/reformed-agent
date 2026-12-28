@@ -205,16 +205,21 @@ fn split_specpatch_commands(payload: &str) -> Option<Vec<String>> {
     let mut commands = Vec::new();
     let mut command = String::new();
     let mut quote = None;
+    // Where the command's first quote closes.
+    let mut closed = None;
     let mut chars = payload.chars().peekable();
     while let Some(c) = chars.next() {
         match (quote, c) {
             (None, '|') if chars.next_if_eq(&'|').is_none() => {
-                commands.push(std::mem::take(&mut command));
+                commands.push((std::mem::take(&mut command), closed.take()));
                 continue;
             }
             (None, '|') => command.push('|'),
             (None, '"' | '\'') => quote = Some(c),
-            (Some(open), _) if c == open => quote = None,
+            (Some(open), _) if c == open => {
+                quote = None;
+                closed.get_or_insert(command.len());
+            }
             (None | Some('"'), '\\') => {
                 command.push(c);
                 command.extend(chars.next());
@@ -224,12 +229,14 @@ fn split_specpatch_commands(payload: &str) -> Option<Vec<String>> {
         }
         command.push(c);
     }
-    commands.push(command);
-    let unquoted = |command: &String| {
-        let command = command.trim();
-        match shlex::split(command).as_deref() {
-            Some([only]) if command.starts_with(['"', '\'']) => only.clone(),
-            _ => command.to_string(),
+    commands.push((command, closed));
+    let unquoted = |(command, closed): &(String, Option<usize>)| {
+        let text = command.trim();
+        let whole = text.starts_with(['"', '\''])
+            && closed.is_some_and(|at| at + 1 == command.trim_end().len());
+        match shlex::split(text).as_deref() {
+            Some([only]) if whole => only.clone(),
+            _ => text.to_string(),
         }
     };
     quote.is_none().then(|| {

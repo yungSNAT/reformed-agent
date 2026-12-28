@@ -249,8 +249,8 @@ fn preview(text: &str) -> String {
     truncate_chars(&words.join(" "), PREVIEW_CHARS)
 }
 
-/// What tells one conversation from another. `/reset` and `/load` keep the session id, so the
-/// user's prompts count too.
+/// What tells one conversation from another. `/reset` keeps the session id, so the user's
+/// prompts count too.
 pub(super) struct Conversation {
     pub(super) session_id: String,
     prompts: Vec<Option<String>>,

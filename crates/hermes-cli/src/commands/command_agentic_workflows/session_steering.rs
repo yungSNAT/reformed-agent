@@ -739,6 +739,18 @@ fn branch_checkpoint_name(session_id: &str, label: Option<&str>) -> String {
     )
 }
 
+/// The checkpoint name for `label`, with a number if a saved chat already has it.
+fn unused_checkpoint_name(app: &App, label: Option<&str>) -> String {
+    let name = branch_checkpoint_name(&app.session_id, label);
+    let mut unused = name.clone();
+    let mut number = 2;
+    while saved_chat_exists(app, &unused) {
+        unused = format!("{name}-{number}");
+        number += 1;
+    }
+    unused
+}
+
 fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let sessions_dir = hermes_config::hermes_home().join("sessions");
     let entries = enumerate_saved_sessions(&sessions_dir);
@@ -921,8 +933,8 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
             app.messages = merged_messages;
             app.ui_messages
                 .retain(|msg| msg.insert_at <= app.messages.len());
-            let stem = branch_checkpoint_name(
-                &app.session_id,
+            let stem = unused_checkpoint_name(
+                app,
                 Some(&format!("merge-{}-into-{}", source_entry.0, target_label)),
             );
             let path = app.persist_session_snapshot(Some(&stem))?;
@@ -947,7 +959,7 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     } else {
         Some(args.join(" "))
     };
-    let stem = branch_checkpoint_name(&app.session_id, label.as_deref());
+    let stem = unused_checkpoint_name(app, label.as_deref());
     match app.persist_session_snapshot(Some(&stem)) {
         Ok(path) => emit_command_output(
             app,

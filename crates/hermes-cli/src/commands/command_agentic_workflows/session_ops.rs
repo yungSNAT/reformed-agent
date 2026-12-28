@@ -33,7 +33,7 @@ fn handle_session_compat_command(
 }
 
 fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    let reply = clear_background_jobs(process_running, terminate_pid);
+    let reply = clear_background_jobs(job_process_running, terminate_pid);
     emit_command_output(app, reply);
     Ok(CommandResult::Handled)
 }
@@ -41,12 +41,13 @@ fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError
 /// Removes the saved records of background jobs, stopping those that run, and
 /// returns what to say. A job that could not be stopped keeps its record.
 fn clear_background_jobs(
-    is_running: impl Fn(u32) -> bool,
+    is_running: impl Fn(u32, Option<u64>) -> bool,
     terminate: impl Fn(u32) -> std::io::Result<()>,
 ) -> String {
     let jobs_dir = hermes_config::hermes_home().join("background_jobs");
     let mut removed = 0usize;
     let mut kept = 0usize;
+    let _records = lock_background_job_records();
     if let Ok(read_dir) = std::fs::read_dir(&jobs_dir) {
         for entry in read_dir.flatten() {
             let path = entry.path();
@@ -72,8 +73,10 @@ fn clear_background_jobs(
                         .get("pid")
                         .and_then(|v| v.as_u64())
                         .and_then(|raw| u32::try_from(raw).ok());
+                    let started = map.get("pid_started").and_then(|v| v.as_u64());
                     if let Some(pid) = pid {
-                        if is_running(pid) && terminate(pid).is_err() && is_running(pid) {
+                        let runs = || is_running(pid, started);
+                        if runs() && terminate(pid).is_err() && runs() {
                             kept += 1;
                             continue;
                         }

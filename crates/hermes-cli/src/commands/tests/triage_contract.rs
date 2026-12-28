@@ -64,7 +64,7 @@ async fn triage_learns_from_feedback_and_escalates_to_the_approval_queue() {
     };
     assert!(
         output.ends_with(&format!(
-            "queue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run profile=dev`. To discard it, use `/subconscious reject {id}`.",
+            "queue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run {id} profile=dev`. To discard it, use `/subconscious reject {id}`.",
             id = task.id
         )),
         "{output}"
@@ -90,7 +90,16 @@ async fn triage_learns_from_feedback_and_escalates_to_the_approval_queue() {
         assert_eq!(task.risk, risk);
         assert!(task.requires_approval);
     }
-    assert_eq!(load_subconscious_state().tasks.len(), 3);
+    // The strict profile starts no held event, so the command names one that does.
+    command_output(&mut app, "/subconscious", &["profile", "strict"]).await;
+    let output = command_output(&mut app, "/triage", &["queue", "sensor", "fixture panic"]).await;
+    let state = load_subconscious_state();
+    assert_eq!(state.tasks.len(), 4);
+    let id = &state.tasks[3].id;
+    assert!(
+        output.contains(&format!("then `/subconscious run {id} profile=balanced`.")),
+        "{output}"
+    );
     assert!(collect_background_jobs(5).is_empty());
 
     let rules = command_output(&mut app, "/triage", &["rules"]).await;
@@ -114,6 +123,13 @@ async fn subconscious_approval_and_dry_run_obey_the_selected_profile() {
     ] {
         let output = command_output(&mut app, "/subconscious", &["add", prompt]).await;
         assert!(output.contains(&format!("status={status} ")), "{output}");
+        let task = load_subconscious_state().tasks.pop().unwrap();
+        let next = if task.requires_approval {
+            "Requires approval: /subconscious approve"
+        } else {
+            "Ready to run: /subconscious run"
+        };
+        assert!(output.ends_with(&format!("{next} {}", task.id)), "{output}");
     }
     let state = load_subconscious_state();
     let [low, high] = state.tasks.as_slice() else {

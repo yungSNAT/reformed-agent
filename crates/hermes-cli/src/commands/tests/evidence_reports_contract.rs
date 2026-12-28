@@ -286,6 +286,9 @@ fn specpatch_splits_only_at_bars_between_commands() {
         (r"echo '\' | b", &[r"echo '\'", "b"]),
         (r#""a b" c | "d""#, &[r#""a b" c"#, "d"]),
         ("a b", &["a b"]),
+        // Quotes around only part of a command stay on it.
+        (r#""a b">c | "d e"&&f"#, &[r#""a b">c"#, r#""d e"&&f"#]),
+        (r#""a b"'c' | d="e f""#, &[r#""a b"'c'"#, r#"d="e f""#]),
     ] {
         assert_eq!(split_specpatch_commands(line).unwrap(), expected, "{line}");
     }

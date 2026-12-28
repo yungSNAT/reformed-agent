@@ -532,10 +532,7 @@ fn save_session_as(
 ) -> Result<CommandResult, AgentError> {
     let force = args.contains(&"--force");
     let name = args.iter().copied().find(|arg| *arg != "--force");
-    let taken = name.filter(|name| {
-        let file = format!("{name}.json");
-        !force && app.state_root.join("sessions").join(file).exists()
-    });
+    let taken = name.filter(|name| !force && saved_chat_exists(app, name));
     let reply = match taken {
         Some(name) => format!(
             "A saved chat named '{name}' already exists, so nothing was saved. Use another name, or replace it with `{command} {name} --force`."
@@ -544,6 +541,11 @@ fn save_session_as(
     };
     emit_command_output(app, reply);
     Ok(CommandResult::Handled)
+}
+
+fn saved_chat_exists(app: &App, name: &str) -> bool {
+    let file = format!("{name}.json");
+    app.state_root.join("sessions").join(file).exists()
 }
 
 fn enumerate_saved_sessions(sessions_dir: &Path) -> Vec<(String, PathBuf, SystemTime)> {
@@ -754,6 +756,44 @@ fn summarize_branch_diff(
     out.trim_end().to_string()
 }
 
+/// Replaces the conversation with `messages` from `<name>.json`, which holds
+/// the chat `held` and used `model`.
+///
+/// Saves go to the session ID. Only a file named after the ID it holds is that
+/// chat's own copy, so any other gets a new ID: under the one it holds it would
+/// replace the chat it was copied from. The new ID is saved at once, so that
+/// drafts, titles and edits find it.
+pub fn continue_saved_chat(
+    app: &mut App,
+    name: &str,
+    held: Option<&str>,
+    messages: Vec<hermes_core::Message>,
+    model: Option<&str>,
+) {
+    let id = held
+        .map(str::trim)
+        .filter(|held| held.eq_ignore_ascii_case(name))
+        .map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            crate::app::resumed_session_id,
+        );
+    let is_new = !id.eq_ignore_ascii_case(name);
+    if id != app.session_id {
+        app.discard_current_session_if_empty();
+    }
+    app.messages = messages;
+    // Before the model, which is also recorded under the session ID.
+    app.resume_session_id(id);
+    if let Some(model) = model.filter(|model| !model.eq_ignore_ascii_case(&app.current_model)) {
+        app.switch_model(model);
+    }
+    if is_new {
+        if let Err(err) = app.persist_session_snapshot(None) {
+            tracing::warn!("loaded session not saved yet: {err}");
+        }
+    }
+}
+
 fn load_session_from_path(
     app: &mut App,
     session_name: &str,
@@ -770,45 +810,30 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.messages = crate::app::messages_from_rows(messages);
     app.ui_messages.clear();
 
     let session_info = data.get("session_info");
-    // Saves go to the session ID. Only a file named after the ID it holds is
-    // that chat's own copy, so any other gets a new ID: under the current one
-    // it would replace the chat on screen, and under the one it holds, the
-    // chat it was copied from.
-    let own_id = session_info
-        .and_then(|s| s.get("session_id"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|id| resume_mode && id.eq_ignore_ascii_case(session_name));
-    app.resume_session_id(own_id.map_or_else(
-        || uuid::Uuid::new_v4().to_string(),
-        crate::app::resumed_session_id,
-    ));
-
-    let mut model_note = String::new();
-    if let Some(restored_model) = session_info
-        .and_then(|s| s.get("model"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !restored_model.eq_ignore_ascii_case(&app.current_model) {
-            let previous = app.current_model.clone();
-            app.switch_model(restored_model);
-            model_note = format!("\nModel restored: {} -> {}", previous, app.current_model);
-        }
-    }
-
-    if let Some(personality) = session_info
-        .and_then(|s| s.get("personality"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let saved = |field: &str| {
+        session_info
+            .and_then(|s| s.get(field))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(personality) = saved("personality") {
         app.current_personality = Some(personality.to_string());
+    }
+    let previous = app.current_model.clone();
+    continue_saved_chat(
+        app,
+        session_name,
+        saved("session_id").filter(|_| resume_mode),
+        crate::app::messages_from_rows(messages),
+        saved("model"),
+    );
+    let mut model_note = String::new();
+    if app.current_model != previous {
+        model_note = format!("\nModel restored: {} -> {}", previous, app.current_model);
     }
 
     let verb = if resume_mode { "Resumed" } else { "Loaded" };
