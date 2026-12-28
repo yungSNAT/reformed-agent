@@ -722,6 +722,9 @@ impl App {
         stream_enabled: bool,
         include_tools: bool,
     ) -> Result<hermes_core::AgentResult, AgentError> {
+        // `/init` and skills sent as a query follow the same tool setting as a plain query.
+        let include_tools = include_tools
+            && hermes_app_runtime::query_mode_tools_enabled(self.stream_handle.is_none(), false);
         self.check_tool_snapshot_sync(include_tools)?;
         self.agent.set_session_spent_usd(self.session_cost_usd);
         let result = self
