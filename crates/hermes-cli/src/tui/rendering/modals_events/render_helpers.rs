@@ -185,7 +185,8 @@ pub(in crate::tui) fn render_picker_modal(
     };
 
     let (start, end) = modal.visible_window();
-    let items: Vec<Line<'static>> = if modal.filtered_indices.is_empty() {
+    let items: Vec<Line<'static>> = if modal.filtered_indices.is_empty() && !modal.items.is_empty()
+    {
         vec![Line::from(vec![Span::styled(
             "No matches for current search query.",
             Style::default()

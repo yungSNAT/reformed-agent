@@ -241,6 +241,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     'main_loop: while app.running {
         // Here, as the frame tick can wait for as long as other events keep coming.
         state.draft_saver.tick(Instant::now());
+        needs_redraw |= show_provider_lists(&mut state).await;
+        needs_redraw |= show_provider_models(&mut state, &app).await;
         app.command_approval
             .ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
@@ -731,7 +733,7 @@ pub(super) async fn try_handle_tui_slash_command(
         }
         if let [arg] = args.as_slice() {
             if let Some(provider) = model_command_provider(arg) {
-                open_provider_model_modal(state, app, &provider).await;
+                open_provider_model_modal(state, &provider);
                 state.status_message = format!("Choose {provider} model");
                 return true;
             }

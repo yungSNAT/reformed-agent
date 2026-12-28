@@ -232,6 +232,12 @@ pub(in crate::tui) fn draw_frame_now(
         state.modal.as_ref().map(|modal| &modal.kind),
     );
     let active_theme = tui.theme().clone();
+    if crate::checklist::take_drawn_over() {
+        // `clear` would ask the terminal for its cursor position and compete with the key reader.
+        let size = tui.terminal.size();
+        size.and_then(|size| tui.terminal.resize(size.into()))
+            .map_err(|e| AgentError::Config(e.to_string()))?;
+    }
     tui.terminal
         .draw(|f| {
             render(f, app, state, &active_theme);
