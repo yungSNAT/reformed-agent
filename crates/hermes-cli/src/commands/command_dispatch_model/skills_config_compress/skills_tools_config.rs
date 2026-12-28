@@ -378,13 +378,12 @@ fn handle_tools_toggle_command(app: &mut App, args: &[&str]) -> Result<CommandRe
 fn handle_config_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     if args.is_empty() {
         // Show full config
-        let shown = match crate::config_view::masked_json(&app.config) {
-            Ok((json, false)) => json,
-            Ok((json, true)) => format!(
-                "{json}\n\nSecret values, and values that Reformed does not recognise, show as ***."
-            ),
-            Err(e) => format!("<serialization error: {e}>"),
-        };
+        let (mut shown, masked) = crate::config_view::masked_json(&app.config)?;
+        if masked {
+            shown.push_str(
+                "\n\nSecret values, and values that Reformed does not recognise, show as ***.",
+            );
+        }
         emit_command_output(app, shown);
     } else {
         match args[0] {
