@@ -538,7 +538,7 @@ impl ToolHandler for TextToSpeechHandler {
         let spec = json!([
             ["text", {"type": "string", "description": "Text to convert to speech"}],
             ["voice", {"type": "string", "description": "Voice to use (provider-specific)"}],
-            ["provider", {"type": "string", "description": "TTS provider to use", "enum": ["elevenlabs", "openai", "minimax", "piper"], "default": "openai"}],
+            ["provider", {"type": "string", "description": "Omit to use the configured provider. Use 'openai' only with a managed or compatible gateway.", "enum": ["elevenlabs", "openai", "minimax", "piper"]}],
             ["output_path", {"type": "string", "description": "Optional output file path. Defaults to a temporary audio file."}],
             ["speed", {"type": "number", "description": "Optional provider-specific speech speed multiplier."}]
         ]);

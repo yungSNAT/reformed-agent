@@ -1034,7 +1034,8 @@ impl TtsBackend for MultiTtsBackend {
                 )))
             }
             other => Err(ToolError::InvalidParams(format!(
-                "Unknown TTS provider: '{other}'. Use 'elevenlabs', 'minimax' or 'piper'.",
+                "Unknown TTS provider: '{other}'. Use 'elevenlabs', 'minimax', 'piper' \
+                 or 'openai' (gateways only).",
             ))),
         }
     }
@@ -1314,7 +1315,7 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("Unknown TTS provider: 'bogus'"));
         assert!(message.contains("elevenlabs"));
-        assert!(!message.contains("openai"), "{message}");
+        assert!(message.contains("'openai' (gateways only)"), "{message}");
     }
 
     #[tokio::test]
