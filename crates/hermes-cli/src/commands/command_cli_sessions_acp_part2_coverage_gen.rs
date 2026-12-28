@@ -206,10 +206,10 @@ async fn mutations(home: &Path) {
     let mut args = options("rename");
     args.id = Some("before".into());
     args.name = Some("nonexistent-parent/after".into());
-    assert!(matches!(
-        handle_cli_sessions(args).await,
-        Err(hermes_core::AgentError::Io(_))
-    ));
+    assert_config_error(
+        handle_cli_sessions(args).await.unwrap_err(),
+        "Nothing was renamed",
+    );
     assert!(before.is_file());
 
     let mut args = options("rename");

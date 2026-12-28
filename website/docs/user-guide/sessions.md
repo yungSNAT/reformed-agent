@@ -154,7 +154,7 @@ Saved sessions (3 total; 2 canonical; 1 artifacts):
   • my-project (30718 bytes, 40 msgs, artifact)
 ```
 
-`session` marks a session saved under its own ID, `artifact` a session saved under another name and `invalid` a file that Hermes cannot read.
+`session` marks a session saved under its own ID, or under another name when no other file holds the same conversation, as after a rename. `artifact` marks any other named copy and `invalid` a file that Hermes cannot read.
 
 `hermes sessions browse` also shows when each session was last saved:
 
@@ -195,6 +195,8 @@ This also deletes conversations held through the gateway, which are stored only 
 
 If a conversation was compressed, its older turns are deleted with it, unless another session also continues from them.
 
+Deleting a renamed session or a copy made with `/save` removes that file but keeps the messages stored under the original ID, because the file does not show which of the 2 it is. The command then prints the `hermes sessions delete --id` command that removes the original conversation too.
+
 ### Rename a Session
 
 ```bash
@@ -202,7 +204,7 @@ If a conversation was compressed, its older turns are deleted with it, unless an
 hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name debugging-auth-flow
 ```
 
-Give the full current name or ID. An existing session with the new name is overwritten.
+Give the current name or ID, or the start of it. The new name must be a plain file name without `/`, `\` or `:`. If another session already has that name, in any mix of capitals, nothing is renamed.
 
 ### Prune Old Sessions
 

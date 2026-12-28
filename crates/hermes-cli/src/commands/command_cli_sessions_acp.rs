@@ -1169,6 +1169,7 @@ pub async fn handle_cli_sessions(
             }
             let mut entries: Vec<(String, u64, std::time::SystemTime, bool, bool, usize)> =
                 Vec::new();
+            let mut chats = Vec::new();
             if let Ok(rd) = read_dir_entries(&sessions_dir).await {
                 for entry in rd {
                     let path = entry.path();
@@ -1184,17 +1185,23 @@ pub async fn handle_cli_sessions(
                             .and_then(|m| m.modified())
                             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                         let integrity = inspect_snapshot_integrity(&path);
-                        let canonical = is_canonical_snapshot_name(&stem, &integrity);
+                        chats.push((stem.clone(), integrity.session_id));
                         entries.push((
                             stem,
                             size,
                             modified,
-                            canonical,
+                            false, // Set below, once every file is known.
                             integrity.valid,
                             integrity.message_count,
                         ));
                     }
                 }
+            }
+            for (entry, session) in entries
+                .iter_mut()
+                .zip(session_names::shown_as_sessions(&chats))
+            {
+                entry.3 = session;
             }
             entries.sort_by(|a, b| {
                 b.3.cmp(&a.3)
@@ -1306,8 +1313,9 @@ pub async fn handle_cli_sessions(
                 )
             })?;
             let store = SessionPersistence::new(&home);
-            let resolved_id = match resolve_unique_session_snapshot(&sessions_dir, &session_id)? {
-                Some(snapshot) => snapshot.id,
+            let snapshot = resolve_unique_session_snapshot(&sessions_dir, &session_id)?;
+            let resolved_id = match &snapshot {
+                Some(snapshot) => snapshot.id.clone(),
                 // Conversations held through the gateway have no snapshot, only rows in sessions.db.
                 None if store.has_session(&session_id)? => session_id,
                 None => {
@@ -1332,6 +1340,11 @@ pub async fn handle_cli_sessions(
             let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?
                 .unwrap_or(resolved_id);
             println!("Deleted session '{}'.", deleted);
+            if let Some(snapshot) = &snapshot {
+                for note in session_names::kept_messages(&store, snapshot)? {
+                    println!("{note}");
+                }
+            }
         }
         "stats" => {
             if !sessions_dir.exists() {
@@ -1455,16 +1468,7 @@ pub async fn handle_cli_sessions(
                         .into(),
                 )
             })?;
-            let old_path = sessions_dir.join(format!("{}.json", session_id));
-            let new_path = sessions_dir.join(format!("{}.json", new_name));
-            if !old_path.exists() {
-                println!("Session '{}' not found.", session_id);
-                return Ok(());
-            }
-            tokio::fs::rename(&old_path, &new_path)
-                .await
-                .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-            println!("Session renamed: {} -> {}", session_id, new_name);
+            session_names::rename(&home, &session_id, &new_name)?;
         }
         "browse" => {
             if !sessions_dir.exists() {
@@ -2430,6 +2434,8 @@ include!("command_cli_sessions_acp/acp_backup.rs");
 
 #[path = "command_cli_sessions_acp/openclaw_shell.rs"]
 mod openclaw_shell;
+#[path = "command_cli_sessions_acp/session_names.rs"]
+mod session_names;
 use openclaw_shell::{clean_openclaw_shell_refs, find_openclaw_shell_refs};
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
