@@ -708,7 +708,7 @@
 
         let result = handle_image_command(&mut app, &[" "]).expect("blank image path");
         assert_eq!(result, CommandResult::Handled);
-        assert!(latest_ui_assistant_text(&app).contains("Usage: /image <path> | /image clear"));
+        assert!(latest_ui_assistant_text(&app).contains("Usage: /image <path> [question] | /image clear"));
         assert_eq!(app.pending_image_hint(), Some(missing));
 
         let existing = tmp.path().join("fixture image.png");

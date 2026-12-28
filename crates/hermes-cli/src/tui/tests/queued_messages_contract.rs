@@ -313,7 +313,7 @@ async fn a_path_typed_during_a_reply_waits_and_is_then_sent_as_text() {
     }
     let (mut app, _server, mut state) = queue_app().await;
     let path = "/home/ana/error.log why?";
-    add_quick_command_with_a_slash(&mut app);
+    add_quick_command(&mut app, "ops/image");
     queue_enter(&mut app, &mut state, path);
     for command in ["/quit", "/ops/image"] {
         queue_enter(&mut app, &mut state, command);

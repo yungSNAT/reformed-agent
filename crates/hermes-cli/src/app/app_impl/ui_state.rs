@@ -223,17 +223,20 @@ impl App {
         self.persist_current_composer_draft("")
     }
 
-    /// Prepare outbound user text, consuming any queued image hint.
+    /// Prepare outbound user text, consuming any queued image hint. The picture of an
+    /// `/image <file> <question>` message replaces that hint.
     pub fn prepare_user_message(&mut self, raw: &str) -> String {
-        let base = raw.trim();
-        if let Some(path) = self
+        let queued = self
             .pending_image_hint
             .take()
-            .filter(|value| !value.trim().is_empty())
-        {
-            format!("[IMAGE_HINT] path={}\n{}", path, base)
-        } else {
-            base.to_string()
+            .filter(|value| !value.trim().is_empty());
+        let (path, base) = match crate::commands::split_image_question(raw) {
+            Some((path, question)) => (Some(path.to_string()), question),
+            None => (queued, raw.trim()),
+        };
+        match path {
+            Some(path) => format!("[IMAGE_HINT] path={path}\n{base}"),
+            None => base.to_string(),
         }
     }
 

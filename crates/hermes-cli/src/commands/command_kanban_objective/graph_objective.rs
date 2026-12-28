@@ -254,6 +254,25 @@ async fn handle_graph_command(app: &mut App, args: &[&str]) -> Result<CommandRes
     Ok(CommandResult::Handled)
 }
 
+/// The path and the question of an `/image <file> <question>` message. `None` when the first line
+/// names no file or nothing follows the path, which leaves the text to the `/image` command.
+pub(crate) fn split_image_question(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim().strip_prefix("/image")?;
+    let rest = rest.strip_prefix(char::is_whitespace)?.trim_start();
+    let line = rest.lines().next()?;
+    let spaces = line.char_indices().filter(|(_, c)| c.is_whitespace());
+    // A path may hold spaces, so the longest run of words that names a file wins.
+    std::iter::once(line.len())
+        .chain(spaces.map(|(at, _)| at).rev())
+        .map(|at| (unquoted_path(&rest[..at]), rest[at..].trim_start()))
+        .find(|(path, _)| Path::new(path).is_file())
+        .filter(|(_, question)| !question.is_empty())
+}
+
+fn unquoted_path(text: &str) -> &str {
+    text.trim().trim_matches(['"', '\''])
+}
+
 fn handle_image_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     if args.is_empty() {
         let status = app
@@ -265,7 +284,7 @@ fn handle_image_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
                 )
             })
             .unwrap_or_else(|| {
-                "No pending image hint.\nUsage: /image <path> | /image clear".to_string()
+                "No pending image hint.\nUsage: /image <path> [question] | /image clear".to_string()
             });
         emit_command_output(app, status);
         return Ok(CommandResult::Handled);
@@ -277,9 +296,9 @@ fn handle_image_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
         return Ok(CommandResult::Handled);
     }
 
-    let path = args.join(" ").trim().to_string();
+    let path = unquoted_path(&args.join(" ")).to_string();
     if path.is_empty() {
-        emit_command_output(app, "Usage: /image <path> | /image clear");
+        emit_command_output(app, "Usage: /image <path> [question] | /image clear");
         return Ok(CommandResult::Handled);
     }
     let exists = Path::new(&path).exists();

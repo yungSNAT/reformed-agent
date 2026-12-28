@@ -11,17 +11,17 @@ Hermes can look at a picture, such as a screenshot or a diagram, and answer ques
 
 ## In the `hermes` chat
 
-Type `/image` and the full path of the file, without quotation marks, and press Enter:
+Type `/image`, the full path of the file and your question, and press Enter:
 
 ```text
-/image /home/you/Pictures/error.png
+/image /home/you/Pictures/error.png What does this error mean?
 ```
 
-Then type your question as a new message and press Enter. Hermes puts the path in front of your question, and the agent can open the file with its [`vision_analyze` tool](#the-vision_analyze-tool).
+You can also leave the question out, press Enter and type it as your next message. Hermes puts the path in front of your question, and the agent can open the file with its [`vision_analyze` tool](#the-vision_analyze-tool).
 
 Hermes holds 1 path at a time. Another `/image <path>` replaces it, `/image` on its own shows it and `/image clear` removes it. The [slash commands reference](/reference/slash-commands) lists the other commands.
 
-You can also write a question that includes the file's path or a web address, such as `What does /home/you/error.png show?`. Do not start the message with `/`, because the chat reads that as a command.
+You can also write a question that includes the file's path or a web address, such as `What does /home/you/error.png show?`. A message may start with a path such as `/home/you/error.png`, but the chat reads a first word with only 1 `/`, such as `/error.png`, as a command.
 
 The desktop app cannot attach pictures yet.
 
