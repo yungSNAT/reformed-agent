@@ -667,7 +667,7 @@ async fn run_authenticated_setup(
 
 /// Opens a terminal for a child's input and returns the end the test types into.
 #[cfg(unix)]
-fn terminal_input() -> (std::fs::File, Stdio) {
+fn terminal_input() -> (std::fs::File, std::os::fd::OwnedFd) {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::ptr::null_mut;
 
@@ -686,7 +686,7 @@ fn terminal_input() -> (std::fs::File, Stdio) {
     // SAFETY: openpty succeeded, so both descriptors are open and owned only here.
     let (typing, terminal) =
         unsafe { (OwnedFd::from_raw_fd(typing), OwnedFd::from_raw_fd(terminal)) };
-    (typing.into(), terminal.into())
+    (typing.into(), terminal)
 }
 
 /// Runs quick setup with a terminal for input. Nothing can reach a real provider.
@@ -768,14 +768,14 @@ async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
     assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
 }
 
-/// Starts the program with a terminal for input. Nothing can reach a real service.
+/// Starts the program with `terminal` for input. Nothing can reach a real service.
 #[cfg(unix)]
 fn start_at_a_terminal(
     home: &Path,
     proxy: &MockServer,
     args: &[&str],
-) -> (std::fs::File, tokio::process::Child, ChildStdout) {
-    let (typing, terminal) = terminal_input();
+    terminal: std::os::fd::OwnedFd,
+) -> (tokio::process::Child, ChildStdout) {
     let mut child = isolated_hermes::isolated_hermes(home)
         .env("HTTPS_PROXY", proxy.uri())
         .args(args)
@@ -785,7 +785,7 @@ fn start_at_a_terminal(
         .spawn()
         .unwrap();
     let output = child.stdout.take().unwrap();
-    (typing, child, output)
+    (child, output)
 }
 
 /// Reads until `output` ends with `text`.
@@ -807,7 +807,9 @@ async fn a_token_is_not_shown_as_it_is_typed_at_a_terminal() {
     let sandbox = tempfile::tempdir().unwrap();
     let proxy = MockServer::start().await;
     let login = ["auth", "login", "telegram"];
-    let (mut typing, _child, mut output) = start_at_a_terminal(sandbox.path(), &proxy, &login);
+    let (mut typing, terminal) = terminal_input();
+    let ours = terminal.try_clone().unwrap();
+    let (mut child, mut output) = start_at_a_terminal(sandbox.path(), &proxy, &login, ours);
     for (question, typed, reply) in [
         (
             "(from @BotFather): (hidden) ",
@@ -817,7 +819,7 @@ async fn a_token_is_not_shown_as_it_is_typed_at_a_terminal() {
         ("Test this token with Telegram now?", "y", ""),
         (
             "keep this one: (hidden) ",
-            "fixture-second-token",
+            "\x1afixture-second-token",
             "20 characters read\n",
         ),
         ("keep this one: (hidden) ", "", "\n"),
@@ -827,7 +829,12 @@ async fn a_token_is_not_shown_as_it_is_typed_at_a_terminal() {
         assert_eq!(read_until(&mut output, reply).await, reply);
     }
 
-    // The terminal showed the other answers, before and after a hidden one.
+    let ended = tokio::time::timeout(Duration::from_secs(30), child.wait()).await;
+    assert!(ended.unwrap().unwrap().success());
+    let modes = rustix::termios::tcgetattr(&terminal).unwrap().local_modes;
+    assert!(modes.contains(rustix::termios::LocalModes::ECHO));
+
+    // The terminal showed the only visible answer, and shows what is typed next.
     writeln!(typing, "z").unwrap();
     let mut shown = [0; 6];
     typing.read_exact(&mut shown).unwrap();
@@ -839,11 +846,13 @@ async fn a_token_is_not_shown_as_it_is_typed_at_a_terminal() {
 async fn setup_and_the_vault_hide_a_key_typed_at_a_terminal() {
     let sandbox = tempfile::tempdir().unwrap();
     let proxy = MockServer::start().await;
-    let (_typing, _child, mut output) =
-        start_at_a_terminal(sandbox.path(), &proxy, &["secrets", "set", "openai"]);
+    let vault = ["secrets", "set", "openai"];
+    let (_typing, terminal) = terminal_input();
+    let (_child, mut output) = start_at_a_terminal(sandbox.path(), &proxy, &vault, terminal);
     read_until(&mut output, "'openai': (hidden) ").await;
 
-    let (typing, _child, output) = start_at_a_terminal(sandbox.path(), &proxy, &["setup"]);
+    let (typing, terminal) = terminal_input();
+    let (_child, output) = start_at_a_terminal(sandbox.path(), &proxy, &["setup"], terminal);
     let mut typing = tokio::fs::File::from_std(typing);
     let mut menu = BufReader::new(output).lines();
     select(&mut menu, &mut typing, "Quick setup").await;

@@ -23,7 +23,8 @@ pub fn read_secret_line() -> io::Result<String> {
 
 /// Reads like [`read_secret_line`] for a caller that has locked standard input.
 pub(crate) fn read_secret(stdin: &mut impl BufRead) -> io::Result<String> {
-    let hidden = HiddenTyping::start();
+    // Unit tests pass their own input and must leave the terminal they run in alone.
+    let hidden = (!cfg!(test)).then(HiddenTyping::start).flatten();
     // Git Bash can give a Windows program pipes, which it cannot stop from showing the keys.
     let shown = io::stdin().is_terminal().then_some("(shown as you type) ");
     let note = hidden.as_ref().map_or(shown, |_| Some("(hidden) "));
@@ -32,6 +33,10 @@ pub(crate) fn read_secret(stdin: &mut impl BufRead) -> io::Result<String> {
 
     let mut line = String::new();
     let read = stdin.read_line(&mut line);
+    if hidden.is_some() {
+        // A stray Ctrl+Z would otherwise be saved, unseen, as part of the key.
+        line.retain(|c| !c.is_control());
+    }
     let secret = line.trim();
     if hidden.is_some() {
         drop(hidden);

@@ -28,8 +28,9 @@ impl HiddenTyping {
         // SAFETY: the handler is a function that lives as long as the program.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { SetConsoleCtrlHandler(Some(show_typing_then_end), 1) };
-        set_mode(before & !ENABLE_ECHO_INPUT);
-        Some(Self)
+        // A console opened for reading only, as by `< CON`, refuses the change.
+        let hidden = Self;
+        set_mode(before & !ENABLE_ECHO_INPUT).then_some(hidden)
     }
 }
 
@@ -48,8 +49,8 @@ unsafe extern "system" fn show_typing_then_end(_event: u32) -> i32 {
     0
 }
 
-fn set_mode(mode: u32) {
+fn set_mode(mode: u32) -> bool {
     // SAFETY: the call takes numbers only, and a handle that is not a console is refused.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), mode) };
+    unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), mode) != 0 }
 }
