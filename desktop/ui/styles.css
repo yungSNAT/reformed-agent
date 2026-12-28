@@ -1013,6 +1013,18 @@ select:disabled {
   font-family: var(--font-mono);
 }
 
+/* Right-to-left letters would otherwise swap the words around them. */
+.approval-details code {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+.approval-details mark {
+  outline: 1px dashed currentcolor;
+  background: none;
+  color: inherit;
+}
+
 .approval-request .field-hint,
 .approval-request .field-error {
   margin: var(--space-2) 0 var(--space-3);

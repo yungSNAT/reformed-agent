@@ -19,8 +19,9 @@ const request = (overrides = {}) => ({
 });
 
 // jsdom has no layout, so a test gives the height of the box and of what is in it.
-async function open(t, answer = () => ({ status: "allowed" }), box = { clientHeight: 100, scrollHeight: 100 }) {
+async function open(t, answer = ({ allow }) => ({ status: allow ? "allowed" : "refused" }), box = { clientHeight: 100, scrollHeight: 100 }) {
   const timers = [];
+  let now = 1000;
   const desktop = await openDesktop(t, {
     answer_approval: answer,
     list_sessions: () => ({ sessions: [session("a", "Budgets"), session("b", "Travel")], next_offset: null }),
@@ -28,6 +29,8 @@ async function open(t, answer = () => ({ status: "allowed" }), box = { clientHei
   }, {
     before(window) {
       window.setTimeout = (callback, delay) => timers.push([callback, delay]);
+      window.performance.now = () => now;
+      Object.defineProperty(window.Event.prototype, "timeStamp", { get() { return this.madeAt ?? now; } });
       for (const name of ["clientHeight", "scrollHeight"]) {
         Object.defineProperty(window.Element.prototype, name, {
           get() { return this.className === "approval-details" ? box[name] : 0; },
@@ -50,6 +53,7 @@ async function open(t, answer = () => ({ status: "allowed" }), box = { clientHei
   const rest = () => {
     for (const [callback, delay] of timers.splice(0)) {
       assert.equal(delay, 500);
+      now += delay;
       callback();
     }
     assert.deepEqual(timers, []);
@@ -87,7 +91,7 @@ test("a risky command is shown in full with Refuse first, and only Allow once ru
   assert.deepEqual(calls("answer_approval"), [{ sessionId: "a", requestId: "1", allow: true }]);
   assert.deepEqual(cards(), []);
   assert.equal(get("sr-live").textContent, "Command allowed once.");
-  assert.equal(document.activeElement, get("chat-input"));
+  assert.equal(document.activeElement, get("main-content"));
 });
 
 test("Refuse works at once and never allows", async (t) => {
@@ -116,7 +120,10 @@ test("a command cannot be allowed as it appears or before its end has been on sc
   assert.match(card().hint.textContent, /^Scroll to the end/);
   card().allow.click();
   const { details } = card();
-  details.scrollTop = 200;
+  details.scrollTop = 198;
+  details.dispatchEvent(new details.ownerDocument.defaultView.Event("scroll"));
+  assert.equal(card().allow.disabled, true);
+  details.scrollTop = 199;
   details.dispatchEvent(new details.ownerDocument.defaultView.Event("scroll"));
   assert.equal(card().allow.disabled, false);
   assert.match(card().hint.textContent, /^Allow once runs this command one time/);
@@ -129,6 +136,83 @@ test("a command cannot be allowed as it appears or before its end has been on sc
   // The second one has just appeared, perhaps under the pointer.
   assert.equal(card(1).allow.disabled, true);
   assert.deepEqual(calls("answer_approval"), []);
+});
+
+test("a request rests from when it can be seen, not from when it came", async (t) => {
+  const { ask, box, calls, card, get, resize, rest } = await open(t);
+  // One that waits behind another has no height.
+  box.clientHeight = 0;
+  ask();
+  rest();
+  box.clientHeight = 100;
+  resize(card().details);
+  assert.equal(card().allow.disabled, true);
+  rest();
+  assert.equal(card().allow.disabled, false);
+
+  // The window about a link covers the page, and a screen reader hears nothing from behind it.
+  card().refuse.click();
+  await settle();
+  const link = get("link-dialog");
+  link.showModal();
+  ask({ request_id: "2" });
+  rest();
+  get("sr-live").textContent = "";
+  link.close();
+  assert.equal(get("sr-live").textContent, "A command is waiting for your answer.");
+  assert.equal(card().allow.disabled, true);
+  rest();
+  assert.equal(card().allow.disabled, false);
+  assert.equal(calls("answer_approval").length, 1);
+});
+
+for (const kind of ["pointerdown", "keydown", null]) {
+  test(`Allow once counts a press from when it was made (${kind ?? "no key or pointer"})`, async (t) => {
+    const { ask, calls, card, rest } = await open(t);
+    ask();
+    const { allow } = card();
+    const { Event, MouseEvent, performance } = allow.ownerDocument.defaultView;
+    const shownAt = performance.now();
+    // The window stood still, so the button is on before it gets to the press.
+    rest();
+    const press = (after) => {
+      const made = { madeAt: shownAt + after };
+      if (kind) allow.dispatchEvent(Object.assign(new Event(kind), made));
+      const click = new MouseEvent("click", { detail: kind === "pointerdown" ? 1 : 0 });
+      allow.dispatchEvent(Object.assign(click, kind ? {} : made));
+    };
+    press(499);
+    assert.deepEqual(calls("answer_approval"), []);
+    press(500);
+    await settle();
+    assert.deepEqual(calls("answer_approval"), [{ sessionId: "a", requestId: "1", allow: true }]);
+  });
+}
+
+test("a mouse button that went down before Allow once was on does not allow", async (t) => {
+  const { ask, calls, card, rest } = await open(t);
+  ask();
+  rest();
+  const { allow } = card();
+  // A button that is off reports no press, only the click when the mouse button comes up.
+  allow.dispatchEvent(new (allow.ownerDocument.defaultView.MouseEvent)("click", { detail: 1 }));
+  assert.deepEqual(calls("answer_approval"), []);
+});
+
+test("an early press does not spoil a later click that has none", async (t) => {
+  const { ask, calls, card, rest } = await open(t);
+  ask();
+  const { allow } = card();
+  const { Event, performance } = allow.ownerDocument.defaultView;
+  const early = Object.assign(new Event("keydown"), { madeAt: performance.now() });
+  rest();
+  allow.dispatchEvent(early);
+  allow.click();
+  assert.deepEqual(calls("answer_approval"), []);
+  // A screen reader can click without a key or pointer.
+  allow.click();
+  await settle();
+  assert.equal(calls("answer_approval").length, 1);
 });
 
 for (const [what, end] of [
@@ -174,26 +258,39 @@ test("the oldest request goes first, and one that ends leaves the keyboard where
 
 test("a request stays on every page and goes when the connection does", async (t) => {
   const { ask, card, cards, document, emit } = await open(t);
-  const about = document.querySelector('.nav-btn[data-view="about"]');
-  about.click();
+  document.querySelector('.nav-btn[data-view="about"]').click();
   ask({ session_id: "new" });
   assert.match(card().details.textContent, /A chat that is not in the list/);
   assert.equal(cards()[0].closest("[hidden]"), null);
   card().refuse.focus();
   emit(stream, { kind: "gateway_disconnected", reason: "closed" });
   assert.deepEqual(cards(), []);
-  assert.equal(document.activeElement, about);
+  // Not in the message box, where an Enter meant for the request would send a draft.
+  assert.equal(document.activeElement.id, "main-content");
 });
 
-test("a new connection does not keep the requests of the one before", async (t) => {
-  const { ask, cards, emit } = await open(t);
-  ask();
-  emit(attached, outcome());
+test("a new connection keeps its own requests and none of the one before", async (t) => {
+  const { ask, card, cards, emit, get } = await open(t, () => ({ status: "ended" }));
+  ask({ replay_epoch: "old" });
+  // It can ask before the page hears that it is connected.
+  ask({ replay_epoch: "new", command: "rm -r other" });
+  ask({ replay_epoch: "new", command: "rm -r other" });
+  assert.equal(cards().length, 2);
+  emit(attached, outcome({ replay_epoch: "new" }));
+  assert.equal(cards().length, 1);
+  assert.match(card().details.textContent, /rm -r other/);
+  // Without an epoch nothing says whose requests they are.
+  ask({ replay_epoch: "" });
+  emit(attached, outcome({ replay_epoch: "" }));
   assert.deepEqual(cards(), []);
+  get("sr-live").textContent = "";
+  get("link-dialog").showModal();
+  get("link-dialog").close();
+  assert.equal(get("sr-live").textContent, "");
 });
 
 test("an answer that came too late says that it was not used", async (t) => {
-  const { ask, card, cards, document, emit, get, rest } = await open(t, () => ({ status: "ended" }));
+  const { ask, card, cards, document, emit, rest } = await open(t, () => ({ status: "ended" }));
   ask();
   rest();
   card().allow.focus();
@@ -208,21 +305,45 @@ test("an answer that came too late says that it was not used", async (t) => {
   assert.equal(cards().length, 1);
   dismiss.click();
   assert.deepEqual(cards(), []);
-
-  // A refusal that came too late changed nothing either way.
-  ask({ request_id: "2" });
-  card().refuse.click();
-  await settle();
-  assert.deepEqual(cards(), []);
-  assert.equal(get("sr-live").textContent, "This request had already ended.");
 });
+
+for (const [answer, status, says] of [
+  ["refuse", "ended", "This request had already ended, so your answer was not used."],
+  ["refuse", "allowed", "This command had already been allowed, so it may have run."],
+  ["allow", "refused", "This command had already been refused, so it did not run."],
+]) {
+  test(`an answer to ${answer} stays on screen when the request was ${status}`, async (t) => {
+    const { ask, card, cards, get, rest } = await open(t, () => ({ status }));
+    ask();
+    rest();
+    card()[answer].click();
+    await settle();
+    assert.deepEqual([card().error.hidden, card().error.textContent], [false, says]);
+    // It has its answer, so nothing waits when the window about a link closes.
+    get("sr-live").textContent = "";
+    get("link-dialog").showModal();
+    get("link-dialog").close();
+    assert.equal(get("sr-live").textContent, "");
+    card().refuse.click();
+    assert.deepEqual(cards(), []);
+  });
+}
 
 test("text that shows nothing or moves other text is written as codes", async (t) => {
   const { ask, card } = await open(t);
   ask({ command: "echo\u202e a\u00a0b\t\u{1f600}\nls  -l" });
-  assert.equal(
-    card().details.querySelectorAll("dd")[3].textContent, "echo\\u{202e} a\\u{a0}b\\u{9}\u{1f600}\nls  -l",
-  );
+  const values = () => Array.from(card().details.querySelectorAll("dd"));
+  assert.equal(values()[3].textContent, "echo\\u{202e} a\\u{a0}b\\u{9}\u{1f600}\nls  -l");
+  card().refuse.click();
+  await settle();
+  // Letters that show nothing are not control characters. A mark tells a code from the same text.
+  const text = "a\u3164\u115f\uffa0\u2800\u034f\ufe0f\u{e0100}\\u{202e}";
+  ask({ request_id: "2", command: text, folder: text, reasons: [text], settings: text });
+  const codes = ["3164", "115f", "ffa0", "2800", "34f", "fe0f", "e0100"].map((code) => `\\u{${code}}`);
+  for (const value of values().slice(1)) {
+    assert.equal(value.textContent, `a${codes.join("")}\\u{202e}`);
+    assert.deepEqual(Array.from(value.querySelectorAll("mark"), (mark) => mark.textContent), codes);
+  }
 });
 
 for (const [name, says] of [
