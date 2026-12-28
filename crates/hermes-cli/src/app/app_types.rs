@@ -33,6 +33,7 @@ struct ComposerDraftStore {
 }
 
 /// Text of the composer that is not sent yet, for the conversation it was typed in.
+#[derive(Clone)]
 pub(crate) struct ComposerDraft {
     state_root: PathBuf,
     session_id: String,

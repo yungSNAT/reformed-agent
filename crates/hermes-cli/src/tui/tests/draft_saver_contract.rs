@@ -31,8 +31,17 @@ impl Drafts {
     /// Ticks once `after` has passed since the start, and waits for a save that this starts.
     fn tick(&mut self, after: Duration) -> bool {
         self.saver.tick(self.start + after);
-        let saving = self.saver.saving.take();
-        saving.map(|saving| saving.join().unwrap()).is_some()
+        while matches!(&self.saver.saving, Some(saving) if !saving.is_finished()) {
+            std::thread::sleep(MILLI);
+        }
+        self.saver.saving.is_some()
+    }
+
+    /// Makes every save fail until the folder is removed.
+    fn block(&self) -> std::path::PathBuf {
+        let file = self.home.path().join("composer-drafts.json");
+        std::fs::create_dir(&file).unwrap();
+        file
     }
 
     fn saved(&self, conversation: &str) -> Option<String> {
@@ -79,7 +88,7 @@ fn a_save_that_runs_ends_before_the_next_one() {
     let slow = drafts.draft("a", "slow");
     drafts.saver.saving = Some(std::thread::spawn(move || {
         wait.recv().unwrap();
-        slow.save();
+        (!slow.save()).then_some(slow)
     }));
     // Typing does not wait for it.
     drafts.typed("a", "newer", Duration::ZERO);
@@ -116,9 +125,66 @@ fn typed_text_outlives_the_interface() {
 }
 
 #[test]
+fn a_save_that_failed_is_tried_again() {
+    let mut drafts = Drafts::new();
+    let blocked = drafts.block();
+    drafts.typed("a", "text", Duration::ZERO);
+    assert!(drafts.tick(SAVE_AFTER));
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(!drafts.tick(2 * SAVE_AFTER), "the wait starts again");
+    assert!(drafts.tick(3 * SAVE_AFTER));
+    assert_eq!(drafts.saved("a").as_deref(), Some("text"));
+    assert!(!drafts.tick(9 * SAVE_AFTER), "it is saved");
+}
+
+#[test]
+fn newer_text_replaces_a_draft_that_was_not_saved() {
+    let mut drafts = Drafts::new();
+    let blocked = drafts.block();
+    drafts.typed("a", "older", Duration::ZERO);
+    assert!(drafts.tick(SAVE_AFTER));
+    drafts.typed("a", "newer", SAVE_AFTER);
+    std::fs::remove_dir(&blocked).unwrap();
+    assert!(drafts.tick(2 * SAVE_AFTER));
+    assert_eq!(drafts.saved("a").as_deref(), Some("newer"));
+    assert!(!drafts.tick(9 * SAVE_AFTER), "the older text is gone");
+}
+
+#[test]
+fn sent_text_goes_even_if_the_file_was_held() {
+    let mut drafts = Drafts::new();
+    let sent = drafts.draft("a", "sent");
+    assert!(drafts.saver.save(&sent));
+    let file = drafts.home.path().join("composer-drafts.json");
+    let held = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let blocked = drafts.block();
+    let cleared = drafts.draft("a", "");
+    assert!(!drafts.saver.save(&cleared));
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(&file, held).unwrap();
+    assert_eq!(drafts.saved("a").as_deref(), Some("sent"));
+    assert!(drafts.tick(Duration::from_secs(60)));
+    assert_eq!(drafts.saved("a"), None);
+}
+
+#[test]
+fn a_save_that_keeps_failing_is_given_up() {
+    let mut drafts = Drafts::new();
+    drafts.block();
+    // Each new text gets every try, and a failed one waits before the next.
+    for text in ["one", "two"] {
+        drafts.typed("a", text, Duration::ZERO);
+        let saves = (1..100).filter(|&n| drafts.tick(n * SAVE_AFTER)).count();
+        assert_eq!(saves, 1 + usize::from(MAX_RETRIES), "{text}");
+    }
+}
+
+#[test]
 fn a_draft_that_cannot_be_saved_is_reported() {
     let mut drafts = Drafts::new();
     std::fs::write(drafts.home.path().join("composer-drafts.json"), "{").unwrap();
     let draft = drafts.draft("a", "text");
     assert!(!drafts.saver.save(&draft));
+    assert!(drafts.saver.typed.is_none(), "the caller keeps the text");
 }

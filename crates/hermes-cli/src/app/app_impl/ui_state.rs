@@ -192,6 +192,11 @@ impl ComposerDraft {
             .map(|draft| draft.text))
     }
 
+    /// Whether this clears the saved text.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
     /// Whether `other` belongs to the same conversation, and so replaces this one.
     pub(crate) fn is_of_same_conversation(&self, other: &Self) -> bool {
         self.session_id == other.session_id && self.state_root == other.state_root
