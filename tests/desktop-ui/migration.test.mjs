@@ -119,13 +119,15 @@ for (const [what, reply, says] of [
   ["is refused", () => Promise.reject("The Hermes Agent home has changed. Look again."), "The Hermes Agent home has changed. Look again."],
 ]) {
   test(`a copy that ${what} says so and needs a new plan`, async (t) => {
-    const { apply, calls, check, document, from, lines, look, result } = await open(t, { apply_migration: reply });
+    const { apply, calls, check, document, from, lines, look, result, scrolled } =
+      await open(t, { apply_migration: reply });
     await look();
     apply.focus();
     apply.click();
     assert.deepEqual([from.disabled, result.textContent], [true, "Copying. Keep the app open."]);
     await settle();
     assert.equal(result.textContent, says);
+    assert.deepEqual(scrolled.at(-1), ["migration-result", says, "nearest"]);
     assert.ok(result.classList.contains("is-invalid"));
     assert.deepEqual([apply.hidden, from.disabled], [true, false]);
     assert.equal(document.activeElement, lines.hidden ? check : lines);
