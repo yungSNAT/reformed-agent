@@ -136,17 +136,21 @@ async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
     );
     assert!(answer(&client, &session, "always").await.is_err());
     assert!(answer(&client, &session, "session").await.is_err());
-    assert!(chat
-        .call(
-            &client,
-            "approval.respond",
-            json!({
-                "session_id":session, "request_id":id, "choice":"once", "workdir":"other"
-            })
-        )
-        .await
-        .is_err());
-    assert!(file.untouched());
+    for (key, value) in [
+        ("workdir", json!("other")),
+        ("all", json!(true)),
+        ("all", json!(false)),
+        ("reason", json!("unused")),
+    ] {
+        let mut params = json!({"session_id":session, "request_id":id, "choice":"once"});
+        params[key] = value;
+        let error = chat
+            .call(&client, "approval.respond", params)
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, INVALID_PARAMS, "{key}");
+        assert!(file.untouched());
+    }
     assert_eq!(
         answer(&client, &session, "once").await.unwrap()["status"],
         "allowed"

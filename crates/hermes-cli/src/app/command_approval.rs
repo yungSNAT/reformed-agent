@@ -22,7 +22,7 @@ use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{approval_state_from_env, resolve_authority_from_env};
 use hermes_tools::gateway_approval::{SessionGeneration, PENDING_TTL};
-use hermes_tools::waiting_command::execute_waiting;
+use hermes_tools::waiting_command::{execute_waiting, Answer};
 use hermes_tools::{TerminalHandler, ToolOverrides};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -150,7 +150,13 @@ impl CommandApproval {
             params,
             move || {
                 let (approval, params) = (approval.clone(), asked.clone());
-                async move { Some(approval.ask(params).await) }
+                async move {
+                    Some(if approval.ask(params).await {
+                        Answer::Once(None)
+                    } else {
+                        Answer::Deny
+                    })
+                }
             },
         )
         .await

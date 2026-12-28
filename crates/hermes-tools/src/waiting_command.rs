@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use hermes_core::{ToolError, ToolHandler};
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use crate::gateway_approval::{
     approve, clear, notify_with, GatewayApprovalBinding, Resolution, SessionGeneration,
@@ -17,6 +18,42 @@ use crate::TerminalHandler;
 pub const REFUSED: &str =
     "The user did not allow this command and it was not executed. Do NOT retry, \
     rephrase, or achieve the same outcome via a different command.";
+
+const ENDED: &str = "The approval request ended without a valid answer. The command was not executed. Do NOT retry.";
+
+/// A one-use decision about the original call. A desktop reply needs confirmation
+/// that the grant was still valid, not just that the click reached the gateway.
+pub enum Answer {
+    /// The user declined.
+    Deny,
+    /// Confirm the grant to a waiting client, if there is one.
+    Once(Option<oneshot::Sender<()>>),
+    /// The request was withdrawn, timed out or lost its original context.
+    Ended,
+}
+
+impl Answer {
+    fn resolve(self, key: &str, user: &str) -> Result<(), &'static str> {
+        match self {
+            Self::Deny => Err(REFUSED),
+            Self::Ended => Err(ENDED),
+            Self::Once(confirmation) => {
+                if approve(key, user) != Resolution::Resolved {
+                    return Err(if confirmation.is_some() {
+                        ENDED
+                    } else {
+                        REFUSED
+                    });
+                }
+                // A lost reply withdraws the grant before the terminal can consume it.
+                if let Some(tx) = confirmation {
+                    tx.send(()).map_err(|()| ENDED)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
 
 /// The caller supplies a fresh key for each call, including concurrent calls in one turn.
 /// The callback only gets a question after the command policy and display checks pass.
@@ -31,7 +68,7 @@ pub async fn execute_waiting<Fut>(
     ask: impl Fn() -> Fut + Send + Sync + 'static,
 ) -> Result<String, ToolError>
 where
-    Fut: std::future::Future<Output = Option<bool>> + Send + 'static,
+    Fut: std::future::Future<Output = Option<Answer>> + Send + 'static,
 {
     let _entry = PendingEntry(session_key.clone());
     let answer = Arc::new(OnceLock::new());
@@ -44,9 +81,9 @@ where
                 let Some(choice) = asked.await else {
                     return false;
                 };
-                let allowed = choice && approve(&key, user) == Resolution::Resolved;
-                let _ = answer.set(allowed);
-                allowed
+                let decision = choice.resolve(&key, user);
+                let _ = answer.set(decision);
+                decision.is_ok()
             }
         })
     };
@@ -59,8 +96,8 @@ where
     let unasked = terminal.execute(params.clone()).await;
     match answer.get() {
         None => unasked,
-        Some(true) => terminal.execute(params).await,
-        Some(false) => Ok(REFUSED.to_string()),
+        Some(Ok(())) => terminal.execute(params).await,
+        Some(Err(reason)) => Ok((*reason).to_owned()),
     }
 }
 
@@ -70,5 +107,19 @@ struct PendingEntry(String);
 impl Drop for PendingEntry {
     fn drop(&mut self) {
         clear(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_grant_cannot_confirm_an_answer() {
+        let key = "test:waiting-command-no-request";
+        let (tx, mut rx) = oneshot::channel();
+        assert_eq!(Answer::Once(Some(tx)).resolve(key, "desktop"), Err(ENDED));
+        assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_eq!(Answer::Once(None).resolve(key, "terminal"), Err(REFUSED));
     }
 }
