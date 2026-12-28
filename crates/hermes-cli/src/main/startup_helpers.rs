@@ -162,9 +162,6 @@ async fn run_oneshot_oauth_login_repair(
     .await
 }
 
-fn query_is_local_slash_command(query: &str) -> bool {
-    query.trim_start().starts_with('/')
-}
 
 fn env_truthy(key: &str) -> bool {
     std::env::var(key)
@@ -196,7 +193,7 @@ fn runs_before_oneshot(command: &CliCommand) -> bool {
 }
 
 fn oneshot_should_use_app_runtime(query: &str) -> bool {
-    !query_is_local_slash_command(query)
+    !hermes_cli::commands::is_slash_command(query, None)
         && (env_truthy("HERMES_ONESHOT_APP_RUNTIME") || env_truthy("HERMES_QUORUM_AUTO_ARM"))
 }
 
@@ -238,7 +235,8 @@ fn refuse_query_options(cli: &Cli, why: &str) {
 }
 
 async fn handle_local_slash_query(cli: Cli, query: &str) -> Result<bool, AgentError> {
-    if !query_is_local_slash_command(query) {
+    let config = load_config(cli.config_dir.as_deref()).ok();
+    if !hermes_cli::commands::is_slash_command(query, config.as_ref()) {
         return Ok(false);
     }
     // `/init` and skill commands can start the model loop there, which reads neither flag.

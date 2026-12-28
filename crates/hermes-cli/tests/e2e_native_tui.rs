@@ -1671,12 +1671,13 @@ streaming:
     let (mut child, mut terminal, initial_flags) =
         start_in_pty(sandbox.path(), &["--ignore-rules"], true);
     read_until(&mut terminal, b"\x1b[?1049h").await;
-    let first = "Read the first synthetic fixture";
+    // A path is not a slash command. The reply names it, or the agent asks for a better answer.
+    let first = "/srv/first.log is the first synthetic fixture";
     write!(terminal, "\x1b[200~{first}\x1b[201~\r").unwrap();
     let (mut connection, prompt) = next_request().await;
     assert_eq!(prompt, first);
     connection
-        .write_all(begin("QuartzEcho").as_bytes())
+        .write_all(begin("QuartzEcho for /srv/first.log").as_bytes())
         .await
         .unwrap();
     read_until(&mut terminal, b"QuartzEcho").await;

@@ -1049,6 +1049,7 @@ mod tests {
 
     include!("tests/queued_messages_contract.rs");
     include!("tests/queued_messages_settle_contract.rs");
+    include!("tests/path_message_contract.rs");
 
     #[test]
     fn test_animated_processing_bar_width_and_motion() {

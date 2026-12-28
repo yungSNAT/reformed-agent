@@ -247,7 +247,7 @@ fn should_render_completions_popup(state: &TuiState) -> bool {
     state.mode != InputMode::Normal
         && !state.processing
         && state.modal.is_none()
-        && state.input.starts_with('/')
+        && commands::is_slash_command(&state.input, None)
         && !state.input.contains('\n')
         && !state.history_search_active
         && !state.completions.is_empty()

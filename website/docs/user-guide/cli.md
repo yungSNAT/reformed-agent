@@ -210,7 +210,7 @@ With an empty input box, `Ctrl+X` takes back the newest waiting message for edit
 
 To redirect the running reply instead, type `/steer <text>`. The agent reads the text after its next tool call. If the reply ends first, the chat says so and the text becomes the next waiting message. If the agent read the text but the reply then failed, the conversation does not hold it. The chat says so, and the text waits first in line until you press `Enter`. If the reply cannot take it, as in a quorum turn, the status line says so and the text waits.
 
-Other slash commands are refused during a reply and stay in the input box. A message that starts with `/` never joins the queue, so a waiting message cannot run as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type is handled when it ends.
+Other slash commands are refused during a reply and stay in the input box. A slash command never joins the queue, so a waiting message cannot run as a command, but a message that starts with a file path, such as `/etc/hosts`, can wait. For a folder at the top level, type `/tmp/`, because `/tmp` reads as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type is handled when it ends.
 
 ### Busy Input Mode
 

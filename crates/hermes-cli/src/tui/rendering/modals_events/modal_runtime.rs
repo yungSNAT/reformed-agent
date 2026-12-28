@@ -54,11 +54,10 @@ fn is_submit_shortcut(key: &KeyEvent, _input: &str) -> bool {
 }
 
 fn parse_slash_parts(input: &str) -> Option<(String, Vec<String>)> {
-    let trimmed = input.trim();
-    if !trimmed.starts_with('/') {
+    if !commands::is_slash_command(input, None) {
         return None;
     }
-    let mut iter = trimmed.split_whitespace();
+    let mut iter = input.split_whitespace();
     let cmd = iter.next()?.to_string();
     let args = iter.map(ToString::to_string).collect::<Vec<_>>();
     Some((cmd, args))
