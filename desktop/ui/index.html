@@ -343,6 +343,43 @@
         </div>
 
         <div class="card">
+          <h2 id="migration-heading">Copy from Hermes Agent</h2>
+          <p class="lead">
+            Copies its settings, saved keys, memory, skills, scheduled jobs and chats into this profile.
+            Hermes Agent stays as it is, and nothing already here is replaced. Chats are copied only
+            when this profile has none.
+          </p>
+          <form id="migration-form" aria-labelledby="migration-heading">
+            <div class="field-group">
+              <label for="migration-from">Hermes Agent folder</label>
+              <input
+                id="migration-from"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="migration-from-hint"
+              />
+              <p id="migration-from-hint" class="field-hint">Leave this empty to use its usual folder.</p>
+            </div>
+            <div class="action-row">
+              <button type="submit" id="migration-check-btn" class="btn-secondary">
+                See what would be copied
+              </button>
+              <button type="button" id="migration-apply-btn" class="btn-primary" hidden>Copy now</button>
+            </div>
+            <div id="migration-result" class="validation-result" role="status" hidden></div>
+            <pre
+              id="migration-lines"
+              class="migration-lines"
+              role="group"
+              aria-label="What is copied"
+              tabindex="0"
+              hidden
+            ></pre>
+          </form>
+        </div>
+
+        <div class="card">
           <h2>Gateway status</h2>
           <p class="lead">
             The gateway is the program that runs your chats. It sends your messages to the model
