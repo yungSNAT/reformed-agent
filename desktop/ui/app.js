@@ -30,7 +30,7 @@ const COPY_FAILED = "Could not copy. Select the text and copy it instead.";
 // How long, in milliseconds, a copy button says that it copied.
 const COPIED_TIME = 2000;
 // How long, in milliseconds, a command has been on screen before a click can allow it.
-const APPROVAL_REST = 500;
+const APPROVAL_REST = 1000;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
@@ -1329,7 +1329,13 @@ function showExactly(element, text) {
 function removeApproval(approval) {
   const hadFocus = approval.card.contains(document.activeElement);
   approval.card.remove();
+  const [first] = appState.approvals;
   appState.approvals = appState.approvals.filter((other) => other !== approval);
+  if (first === approval && appState.approvals.length > 0) {
+    // It takes the place of the last one, so it must not look as if that one is still there.
+    appState.approvals[0].card.querySelector("h2").textContent =
+      "Another command is waiting. Allow it to run once?";
+  }
   if (!hadFocus) return;
   // Never a button of the next request or the message box. An Enter meant for this request would
   // answer that one, or send what is in the box.
@@ -1448,8 +1454,9 @@ function showApproval(event) {
     });
   }
   allowBtn.addEventListener("click", ({ detail, timeStamp }) => {
-    // The mouse went down before the button was on.
-    if (detail > 0 && pressedAt === null) return;
+    // The mouse went down before the button was on, or this is one of a run of clicks that may
+    // have been meant for the request before.
+    if (detail > 1 || (detail > 0 && pressedAt === null)) return;
     // A window that stood still gets a press late, when the button is already on.
     const at = pressedAt ?? timeStamp;
     pressedAt = null;
