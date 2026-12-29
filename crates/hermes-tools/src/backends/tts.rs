@@ -931,7 +931,9 @@ impl MultiTtsBackend {
             })
         }) {
             return Err(ToolError::ExecutionFailed(
-                "OpenAI is retiring tts-1 on 6 January 2027. Set tts.provider to elevenlabs, minimax or piper.".into(),
+                "OpenAI is retiring tts-1 on 6 January 2027. Set tts.use_gateway to false and \
+                 tts.provider to elevenlabs, minimax or piper."
+                    .into(),
             ));
         }
         Ok(format!("{base}/audio/speech"))
@@ -1077,8 +1079,11 @@ mod tests {
 
         for host in ["api.openai.com", "AU.API.OPENAI.COM."] {
             cfg.gateway_origin = format!("https://{host}/v1/");
-            let error = MultiTtsBackend::openai_audio_managed_endpoint(&cfg).unwrap_err();
-            assert!(error.to_string().contains("tts.provider"), "{error}");
+            let error = MultiTtsBackend::openai_audio_managed_endpoint(&cfg)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("tts.use_gateway to false"), "{error}");
+            assert!(error.contains("tts.provider"), "{error}");
         }
     }
 
