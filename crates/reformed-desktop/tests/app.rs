@@ -41,6 +41,15 @@ fn the_window_asks_to_close_on_the_first_frame_when_told_to() {
 }
 
 #[test]
+fn the_window_uses_the_packaged_icon() {
+    let expected =
+        eframe::icon_data::from_png_bytes(include_bytes!("../../../packaging/desktop/icon.png"))
+            .unwrap();
+    assert_eq!((expected.width, expected.height), (256, 256));
+    assert_eq!(native_options().viewport.icon.as_deref(), Some(&expected));
+}
+
+#[test]
 fn the_window_is_titled_and_sized_and_linux_forces_x11() {
     let options = native_options();
     assert_eq!(options.viewport.title.as_deref(), Some(ui::TITLE));

@@ -151,8 +151,12 @@ pub fn native_options() -> eframe::NativeOptions {
             .with_title(ui::TITLE)
             .with_inner_size([720.0, 480.0])
             .with_min_inner_size([360.0, 240.0])
-            // No icon of our own yet; an empty one keeps the toolkit's off the window.
-            .with_icon(std::sync::Arc::new(egui::IconData::default())),
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../packaging/desktop/icon.png"
+                ))
+                .unwrap_or_default(),
+            ),
         // winit prefers Wayland whenever WAYLAND_DISPLAY is set, and a
         // dependency links the Wayland back end in; this app runs on X11
         // (XWayland on a Wayland desktop) until native Wayland is tested.
