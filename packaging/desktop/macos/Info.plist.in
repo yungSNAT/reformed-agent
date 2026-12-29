@@ -8,6 +8,8 @@
   <string>Reformed Agent Desktop</string>
   <key>CFBundleExecutable</key>
   <string>reformed-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
   <key>CFBundleIdentifier</key>
   <string>dev.yungsnat.reformed-desktop</string>
   <key>CFBundleInfoDictionaryVersion</key>

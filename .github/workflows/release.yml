@@ -514,7 +514,16 @@ jobs:
           }
           # The explicit target scopes the static CRT to the shipped binaries.
           $target = 'x86_64-pc-windows-msvc'
-          cargo build --locked --release --target $target -p reformed-desktop --bin reformed-desktop -p hermes-cli --bin reformed
+          $kits = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' -Name KitsRoot10
+          $rc = Get-ChildItem -Path "$kits\bin\*\x64\rc.exe" |
+            Sort-Object { $_.Directory.Parent.Name -as [version] } -Descending | Select-Object -First 1
+          if (!$rc) { throw 'Windows SDK resource compiler not found' }
+          $resource = Join-Path $env:RUNNER_TEMP 'desktop-icon.res'
+          & $rc.FullName /nologo /i packaging\desktop\windows /fo $resource packaging\desktop\windows\icon.rc
+          if ($LASTEXITCODE -ne 0) { throw "Icon compilation failed ($LASTEXITCODE)" }
+          cargo rustc --locked --release --target $target -p reformed-desktop --bin reformed-desktop -- -C "link-arg=$resource"
+          if ($LASTEXITCODE -ne 0) { throw "Windows desktop build failed ($LASTEXITCODE)" }
+          cargo build --locked --release --target $target -p hermes-cli --bin reformed
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
           $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
           $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
@@ -538,6 +547,7 @@ jobs:
             Copy-Item -LiteralPath $exe -Destination stage-win
           }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
+          Copy-Item -LiteralPath packaging\desktop\windows\icon.ico -Destination stage-win
           & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
             -arch x64 `
             -d "Version=$ver" `
@@ -552,6 +562,19 @@ jobs:
           foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
             if (-not (Test-Path (Join-Path $installDir $f))) { throw "Missing installed file: $f" }
           }
+          $menu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Reformed Agent Desktop'
+          $startLink = Join-Path $menu 'Reformed Agent Desktop.lnk'
+          $desktopLink = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Reformed Agent Desktop.lnk'
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($link in $startLink, $desktopLink) {
+            if (!(Test-Path -LiteralPath $link)) { throw "Missing installed shortcut: $link" }
+            $advertised = $installer.ShortcutTarget($link)
+            $exe = $installer.ComponentPath($advertised.StringData(1), $advertised.StringData(3))
+            if ($exe -ne (Join-Path $installDir 'reformed-desktop.exe')) { throw "Unexpected shortcut target: $exe" }
+            $icon = $shell.CreateShortcut($link).IconLocation -replace ',\s*-?\d+$', ''
+            if (!$icon -or !(Test-Path -LiteralPath $icon -PathType Leaf)) { throw "Missing shortcut icon: $link" }
+          }
           $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'desktop-smoke-home'
           $deskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version
           if ($LASTEXITCODE -ne 0 -or $deskVer -notmatch [regex]::Escape($ver)) { throw "Unexpected desktop version: $deskVer" }
@@ -561,6 +584,9 @@ jobs:
           if ($u.ExitCode -ne 0) { throw "msiexec uninstall failed ($($u.ExitCode))" }
           foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
             if (Test-Path (Join-Path $installDir $f)) { throw "Uninstall left $f behind" }
+          }
+          foreach ($entry in $startLink, $desktopLink, $menu) {
+            if (Test-Path -LiteralPath $entry) { throw "Uninstall left $entry behind" }
           }
       - name: Package and smoke macOS DMG (hdiutil)
         if: matrix.platform == 'macos'
@@ -578,6 +604,7 @@ jobs:
           cp target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
           cp target/release/reformed "${app}/Contents/MacOS/reformed"
           cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md "${app}/Contents/Resources/"
+          cp packaging/desktop/macos/icon.icns "${app}/Contents/Resources/"
           chmod 0755 "${app}/Contents/MacOS/reformed-desktop" "${app}/Contents/MacOS/reformed"
           sed "s/@VERSION@/${ver}/g" packaging/desktop/macos/Info.plist.in > "${app}/Contents/Info.plist"
           plutil -lint "${app}/Contents/Info.plist"
@@ -590,6 +617,8 @@ jobs:
           trap 'hdiutil detach "${mnt}" -quiet || true' EXIT
           mounted_app="${mnt}/Reformed Agent Desktop.app"
           plutil -lint "${mounted_app}/Contents/Info.plist"
+          plutil -extract CFBundleIconFile raw -o - "${mounted_app}/Contents/Info.plist" | grep -Fx icon.icns
+          cmp packaging/desktop/macos/icon.icns "${mounted_app}/Contents/Resources/icon.icns"
           for bin in reformed-desktop reformed; do
             lipo -archs "${mounted_app}/Contents/MacOS/${bin}" | grep -Fw arm64
           done
@@ -643,6 +672,7 @@ jobs:
           # Smoke extract and execute AppRun + bundled engine without FUSE.
           mkdir -p smoke-extract
           (cd smoke-extract && "../dist/${ARTIFACT}" --appimage-extract >/dev/null)
+          cmp packaging/desktop/linux/reformed-desktop.svg smoke-extract/squashfs-root/reformed-desktop.svg
           # Keep the Ubuntu 24.04 ceiling even if the packaging runner changes.
           set -o pipefail
           for bin in reformed-desktop reformed; do
