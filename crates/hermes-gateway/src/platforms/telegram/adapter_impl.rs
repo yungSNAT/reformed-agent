@@ -5,13 +5,13 @@ use super::*;
 
 #[path = "adapter_impl/core.rs"]
 mod core_part;
+pub(super) mod draft_stream;
 mod files_admin;
 mod http_helpers;
 mod image_approval;
-include!("adapter_impl/media_delivery.rs");
+mod media_delivery;
 mod message_parsing;
-include!("adapter_impl/message_routing.rs");
-pub(super) mod draft_stream;
+mod message_routing;
 mod polling;
 mod rich_text;
 mod text_delivery;
