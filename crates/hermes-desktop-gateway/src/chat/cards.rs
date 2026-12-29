@@ -5,6 +5,7 @@
 //! They are never saved, replayed, or answered through a replacement connection.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -261,6 +262,13 @@ fn working_folder(params: &Value) -> Option<String> {
         Some(value) => here.join(resolve_path(value.as_str()?).ok()?),
         None => here,
     };
+    let folder = real_path(&path)?;
+    #[cfg(windows)]
+    let folder = ordinary_name(&folder, |name| real_path(name.as_ref()))?;
+    Some(folder)
+}
+
+fn real_path(path: &Path) -> Option<String> {
     path.canonicalize()
         .ok()?
         .into_os_string()
@@ -268,20 +276,17 @@ fn working_folder(params: &Value) -> Option<String> {
         .ok()
 }
 
+/// `cmd.exe` cannot start in a `\\?\` path or on a network share. It moves to the Windows folder
+/// and runs the command there, so only a folder on a drive gets a card. Without the prefix some
+/// names, such as one that ends in a dot, mean another folder, so `resolve` must lead back here.
 #[cfg(any(windows, test))]
-fn display_folder(path: &str) -> String {
-    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{share}");
-    }
-    if let Some(drive) = path.strip_prefix(r"\\?\") {
-        if matches!(
-            drive.as_bytes(),
-            [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]
-        ) {
-            return drive.to_owned();
-        }
-    }
-    path.to_owned()
+fn ordinary_name(folder: &str, resolve: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let name = folder.strip_prefix(r"\\?\")?;
+    let on_a_drive = matches!(
+        name.as_bytes(),
+        [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]
+    );
+    (on_a_drive && resolve(name)? == folder).then(|| name.to_owned())
 }
 
 fn card(params: &Value) -> Option<(String, Value)> {
@@ -302,12 +307,8 @@ fn card(params: &Value) -> Option<(String, Value)> {
         || "This command needs confirmation.".to_owned(),
         |f| f.description,
     );
-    #[cfg(windows)]
-    let shown = display_folder(&folder);
-    #[cfg(not(windows))]
-    let shown = &folder;
     let payload =
-        json!({"command": command, "folder": shown, "settings": settings, "reasons": [reason]});
+        json!({"command": command, "folder": folder, "settings": settings, "reasons": [reason]});
     Some((folder, payload))
 }
 

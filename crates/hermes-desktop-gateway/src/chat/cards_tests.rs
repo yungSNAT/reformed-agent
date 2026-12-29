@@ -250,10 +250,40 @@ async fn stopping_or_disconnecting_after_the_click_prevents_confirmation() {
 }
 
 #[test]
-fn windows_prefixes_are_only_shortened_for_drive_letters_and_shares() {
-    assert_eq!(display_folder(r"\\?\C:\Work"), r"C:\Work");
-    assert_eq!(display_folder(r"\\?\UNC\host\share"), r"\\host\share");
-    assert_eq!(display_folder(r"\\?\Volume{a}\"), r"\\?\Volume{a}\");
+fn only_a_folder_on_a_drive_has_an_ordinary_windows_name() {
+    let work = r"\\?\C:\Work";
+    let same = |name: &str| Some(format!(r"\\?\{name}"));
+    assert_eq!(ordinary_name(work, same).as_deref(), Some(r"C:\Work"));
+    for folder in [r"\\?\UNC\host\share", r"\\?\Volume{a}\", r"C:\Work"] {
+        assert_eq!(ordinary_name(folder, same), None);
+    }
+    assert_eq!(ordinary_name(r"\\?\C:\Work.", |_| Some(work.into())), None);
+    assert_eq!(ordinary_name(work, |_| None), None);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_approved_windows_command_starts_in_the_folder_shown() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().to_str().unwrap().replace('\\', "/");
+    let (terminal, mut events) = listener();
+    // The first command needs an answer. The second prints where `cmd.exe` really runs.
+    let params = json!({"command":"chmod 777 absent; cmd.exe //c cd", "workdir":folder});
+    let shown = working_folder(&params).unwrap();
+    assert!(!shown.starts_with(r"\\"), "{shown}");
+    assert_eq!(card(&params).unwrap().1["folder"], shown.as_str());
+    let mut call = Box::pin(terminal.execute(params));
+    let id = request(&mut call, &mut events).await;
+    let (status, result) = tokio::join!(terminal.cards.answer(7, "s", &id, true), call);
+    assert_eq!(status, "allowed");
+    let result = result.unwrap();
+    assert!(result.contains(&shown), "{result}");
+
+    // Windows drops the last dot of an ordinary name, so this folder has none to show.
+    let dotted = format!(r"\\?\{shown}\dotted.");
+    std::fs::create_dir(&dotted).unwrap();
+    assert_eq!(working_folder(&json!({"workdir":dotted})), None);
+    std::fs::remove_dir(&dotted).unwrap();
 }
 
 #[tokio::test]
