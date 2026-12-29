@@ -94,6 +94,13 @@ fn name_fault(source: &SessionSnapshotEntry, name: &str) -> Option<&'static str>
     if !is_safe_segment(name) {
         return Some("it must be a plain file name that Windows also accepts");
     }
+    if name.eq_ignore_ascii_case("latest") {
+        return Some("`resume` uses that name for the most recent chat");
+    }
+    // `resume` takes such a name for a file, which can be another chat.
+    if name.to_ascii_lowercase().ends_with(".json") {
+        return Some("leave out `.json`, which is added to the name");
+    }
     (crate::app::is_oneshot_session_id(name) && !is_own(source, name))
         .then_some("that form is reserved for one-shot runs")
 }

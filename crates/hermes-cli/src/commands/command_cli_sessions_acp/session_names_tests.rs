@@ -119,6 +119,8 @@ async fn a_rename_takes_only_a_plain_unreserved_name() {
         ("nul", "plain file name"),
         ("Con.old", "plain file name"),
         (one_shot, "reserved for one-shot runs"),
+        ("Latest", "most recent chat"),
+        ("notes.JSON", "leave out `.json`"),
     ] {
         let refused = sessions("rename", "first", Some(name))
             .await

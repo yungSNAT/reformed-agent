@@ -204,7 +204,7 @@ Deleting a conversation by its ID keeps any renamed session or named copy of it.
 hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name debugging-auth-flow
 ```
 
-Give the name that `hermes sessions list` shows, or the start of it. The new name must be a plain file name that Windows also accepts: without `/ \ : < > " | ? *`, not ending in a full stop, and not a reserved name such as `con` or `nul`. If another session already has that name, in any mix of capitals, nothing is renamed. A conversation stored only in the database has no file, so it cannot be renamed.
+Give the name that `hermes sessions list` shows, or the start of it. The new name must be a plain file name that Windows also accepts: without `/ \ : < > " | ? *`, not ending in a full stop, and not a reserved name such as `con` or `nul`. It cannot be `latest`, which `resume` uses for the most recent session, or end in `.json`. If another session already has that name, in any mix of capitals, nothing is renamed. A conversation stored only in the database has no file, so it cannot be renamed.
 
 ### Prune Old Sessions
 
