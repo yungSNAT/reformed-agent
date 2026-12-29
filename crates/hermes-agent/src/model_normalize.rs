@@ -154,7 +154,7 @@ pub fn normalize_for_deepseek(model: &str) -> String {
     }
     match bare.to_ascii_lowercase().as_str() {
         "deepseek-chat" | "deepseek-reasoner" => "deepseek-flash".to_string(),
-        name => name.to_string(),
+        _ => bare.to_string(),
     }
 }
 
@@ -360,7 +360,7 @@ mod tests {
         ] {
             assert_eq!(
                 normalize_for_deepseek(model),
-                model.split('/').next_back().unwrap().to_ascii_lowercase()
+                model.split('/').next_back().unwrap()
             );
         }
         for model in [

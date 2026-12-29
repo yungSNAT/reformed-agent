@@ -2107,14 +2107,21 @@ mod tests {
     /// old content back over the write.
     #[test]
     fn write_file_racing_a_patch_is_not_lost() {
-        const FILES: usize = 48;
+        const RACES: usize = 48;
+        const PATCH_FIRST: usize = RACES;
+        const WRITE_FIRST: usize = RACES + 1;
+        const FILES: usize = RACES + 2;
         let tmp = tempfile::tempdir().unwrap();
         let write = Arc::new(WriteFileHandler::new(Arc::new(DiskBackend)));
         let patch = Arc::new(PatchHandler::new(Arc::new(
             crate::backends::file::LocalPatchBackend::new(),
         )));
         let lost: Vec<usize> = crate::test_env::with_env(
-            &[("TERMINAL_ENV", None), ("TERMINAL_BACKEND", None)],
+            &[
+                ("TERMINAL_ENV", None),
+                ("TERMINAL_BACKEND", None),
+                ("HERMES_DISABLE_FILE_STATE_GUARD", None),
+            ],
             || {
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(4)
@@ -2123,6 +2130,7 @@ mod tests {
                     .unwrap()
                     .block_on(async {
                         let mut calls = tokio::task::JoinSet::new();
+                        let mut landed = std::collections::HashMap::new();
                         for i in 0..FILES {
                             let path = tmp.path().join(format!("{i}.txt"));
                             std::fs::write(&path, "old line;\nkeep A\n").unwrap();
@@ -2130,34 +2138,49 @@ mod tests {
                             read_whole(Arc::new(DiskBackend), &path).await;
                             let params = json!({"path": path, "old_string": "old line;", "new_string": "patched;"});
                             let patch = patch.clone();
-                            calls.spawn(async move {
+                            let apply_patch = async move {
                                 patch.execute(params).await.unwrap();
-                                None
-                            });
-                            // The write keeps the patched line, so a write that lands first
-                            // keeps its second line under the patch; one the patch beats is
-                            // refused as stale, leaving the patched file.
+                            };
                             let params = json!({"path": path, "content": "old line;\nkeep B\n"});
                             let write = write.clone();
-                            calls.spawn(async move {
+                            let overwrite = async move {
                                 match write.execute(params).await {
-                                    Ok(_) => Some((i, true)),
+                                    Ok(_) => true,
                                     Err(e) => {
                                         assert!(
                                             e.to_string().contains("Refusing to overwrite"),
                                             "{e}"
                                         );
-                                        Some((i, false))
+                                        false
                                     }
                                 }
-                            });
+                            };
+                            // All races can finish in the same order. Check both orders too.
+                            match i {
+                                PATCH_FIRST => {
+                                    apply_patch.await;
+                                    landed.insert(i, overwrite.await);
+                                }
+                                WRITE_FIRST => {
+                                    landed.insert(i, overwrite.await);
+                                    apply_patch.await;
+                                }
+                                _ => {
+                                    calls.spawn(async move {
+                                        apply_patch.await;
+                                        None
+                                    });
+                                    calls.spawn(async move { Some((i, overwrite.await)) });
+                                }
+                            }
                         }
-                        let mut landed = std::collections::HashMap::new();
                         while let Some(result) = calls.join_next().await {
                             if let Some((i, wrote)) = result.unwrap() {
                                 landed.insert(i, wrote);
                             }
                         }
+                        assert!(!landed[&PATCH_FIRST], "a stale write replaced the patch");
+                        assert!(landed[&WRITE_FIRST], "a fresh write was refused");
 
                         (0..FILES)
                             .filter(|i| {

@@ -20,6 +20,7 @@ use super::Supervisor;
 use super::stopped;
 use crate::attach::OTHER_VERSION;
 use crate::attach::PERMANENT;
+use crate::attach::claimed;
 use crate::engine::Attached;
 use crate::engine::Clock;
 use crate::engine::Config;
@@ -56,7 +57,15 @@ impl Supervisor {
         on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
     ) -> Self {
         Self::spawn(on_change, move |inbox, _, shared| {
-            attach_loop(home.as_deref(), &resolve, &*clock, inbox, shared, None);
+            attach_loop(
+                home.as_deref(),
+                &resolve,
+                &*clock,
+                inbox,
+                shared,
+                None,
+                None,
+            );
         })
     }
 
@@ -78,24 +87,37 @@ impl Supervisor {
             if matches!(inbox.try_recv(), Ok(Event::Stop)) {
                 return;
             }
-            match initial {
-                Ok(first) => {
-                    let home = Some(config.home.as_path());
-                    attach_loop(home, &resolve, &*clock, inbox, shared, Some(first));
-                }
-                Err(ensure::Failure::Stop) => {}
-                // A private gateway cannot start beside one that holds the lock, so keep trying.
-                Err(ensure::Failure::Fallback(_))
-                    if check_admissions_lock(&resolve_config_home(&config.home)).is_err() =>
-                {
-                    let home = Some(config.home.as_path());
-                    attach_loop(home, &resolve, &*clock, inbox, shared, None);
-                }
-                Err(ensure::Failure::Fallback(reason)) => {
+            let home = Some(config.home.as_path());
+            let start_private = |reason: &str| {
+                if !matches!(inbox.try_recv(), Ok(Event::Stop)) {
                     fallback(reason);
                     super::supervise(&config, &*clock, inbox, events, shared);
                 }
+            };
+            let reason = match initial {
+                Ok(first) => {
+                    attach_loop(home, &resolve, &*clock, inbox, shared, Some(first), None);
+                    return;
+                }
+                Err(ensure::Failure::Stop) => return,
+                Err(ensure::Failure::Starting) => None,
+                Err(ensure::Failure::Fallback(reason)) => Some(reason),
+            };
+            let profile = resolve_config_home(&config.home);
+            let claimed = has_profile(&profile);
+            if let Some(reason) = reason
+                && !claimed
+            {
+                start_private(reason);
+                return;
             }
+            let reason = reason.unwrap_or("The shared gateway did not finish starting.");
+            let startup = Startup {
+                profile,
+                claimed,
+                fallback: Box::new(|| start_private(reason)),
+            };
+            attach_loop(home, &resolve, &*clock, inbox, shared, None, Some(startup));
         })
     }
 }
@@ -104,6 +126,9 @@ impl Supervisor {
     /// Starts a private gateway. When another gateway already holds the lock that a private one
     /// needs and `resolve` can verify it, this window joins that gateway instead and calls
     /// `joined` first. It refuses to join a gateway of another version, and says so.
+    ///
+    /// A shared gateway has the profile before it takes that lock and after it lets go of it. A
+    /// private one must not take the lock in between, so this waits until the other is ready or gone.
     pub(crate) fn private_or_join(
         config: Config,
         resolve: Resolve,
@@ -112,21 +137,44 @@ impl Supervisor {
         joined: Box<dyn FnOnce() + Send>,
     ) -> Self {
         Self::spawn(on_change, move |inbox, events, shared| {
-            let held = check_admissions_lock(&resolve_config_home(&config.home)).is_err();
-            let running = if held { find(&resolve) } else { None };
-            let Some(first) = running else {
-                super::supervise(&config, &*clock, inbox, events, shared);
-                return;
-            };
+            let home = resolve_config_home(&config.home);
+            let held = || check_admissions_lock(&home).is_err();
+            let mut policy = Policy::default();
+            let mut refusal = None;
+            while !held() && claimed(&home) {
+                match resolve() {
+                    Ok(_) => break,
+                    Err(reason) if reason.starts_with(PERMANENT) => {
+                        refusal = Some(Err(reason));
+                        break;
+                    }
+                    Err(_) => {}
+                }
+                let Decision::Retry(delay) = policy.after_exit(Duration::ZERO) else {
+                    shared.set(stopped(&format!(
+                        "The shared gateway did not finish starting. {}",
+                        way_out(Some(&home))
+                    )));
+                    return;
+                };
+                if matches!(clock.wait(inbox, delay), Some(Event::Stop)) {
+                    return;
+                }
+            }
+            let running = refusal.or_else(|| if held() { find(&resolve) } else { None });
             // Stop can arrive whilst the running gateway is being verified.
             if matches!(inbox.try_recv(), Ok(Event::Stop)) {
                 return;
             }
+            let Some(first) = running else {
+                super::supervise(&config, &*clock, inbox, events, shared);
+                return;
+            };
             if first.is_ok() {
                 joined();
             }
             let home = Some(config.home.as_path());
-            attach_loop(home, &resolve, &*clock, inbox, shared, Some(first));
+            attach_loop(home, &resolve, &*clock, inbox, shared, Some(first), None);
         })
     }
 }
@@ -143,14 +191,29 @@ fn find(resolve: &Resolve) -> Option<Result<Peer, String>> {
     }
 }
 
-/// What to do once the loop has stopped. A gateway that still holds the profile keeps the app
-/// from starting its own, so it has to stop first.
+fn has_profile(home: &Path) -> bool {
+    check_admissions_lock(home).is_err() || claimed(home)
+}
+
+/// What to do once the loop has stopped. A gateway that still has the profile keeps the app from
+/// starting its own, so it has to stop first.
 fn way_out(home: Option<&Path>) -> &'static str {
-    if home.is_some_and(|home| check_admissions_lock(&resolve_config_home(home)).is_err()) {
+    if home
+        .map(resolve_config_home)
+        .as_deref()
+        .is_some_and(has_profile)
+    {
         "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."
     } else {
         "Close and reopen the app to try again."
     }
+}
+
+/// Only a background start may switch to a private gateway before the first attachment.
+struct Startup<'a> {
+    profile: PathBuf,
+    claimed: bool,
+    fallback: Box<dyn FnOnce() + 'a>,
 }
 
 fn attach_loop(
@@ -160,11 +223,15 @@ fn attach_loop(
     inbox: &Receiver<Event>,
     shared: &Shared,
     mut first: Option<Result<Peer, String>>,
+    mut startup: Option<Startup<'_>>,
 ) {
     let mut policy = Policy::default();
     for run in 1_u64.. {
         shared.set(EngineState::Starting);
         let peer = first.take().unwrap_or_else(|| resolve());
+        if peer.is_ok() {
+            startup = None;
+        }
         let (reason, uptime) = match attempt(peer, run, inbox, shared, clock) {
             Attempt::Stop(reason) => {
                 shared.set(stopped(&reason));
@@ -176,7 +243,19 @@ fn attach_loop(
             }
             Attempt::Retry(reason, uptime) => (reason, uptime),
         };
-        match policy.after_exit(uptime) {
+        let decision = policy.after_exit(uptime);
+        if let Some(mut start) = startup {
+            // A gateway can report starting before it takes the profile. Give it the normal
+            // retries, but stop waiting as soon as a claim we have seen goes away.
+            if has_profile(&start.profile) {
+                start.claimed = true;
+            } else if start.claimed || matches!(decision, Decision::GiveUp { .. }) {
+                (start.fallback)();
+                return;
+            }
+            startup = Some(start);
+        }
+        match decision {
             Decision::GiveUp { failures } => {
                 shared.set(stopped(&format!(
                     "Could not connect to the shared gateway after {failures} attempts. Last problem: {reason}. {}",

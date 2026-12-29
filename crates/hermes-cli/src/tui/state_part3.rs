@@ -1,37 +1,25 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 impl TuiState {
-    /// Update auto-completion suggestions based on current input.
     #[cfg(test)]
-    fn update_completions(&mut self) {
-        self.update_completions_for_app(None);
+    pub(super) fn update_completions(&mut self) {
+        self.refresh_completions();
     }
 
-    fn update_completions_for_app(&mut self, app: Option<&App>) {
-        if self.input.starts_with('/') {
-            self.completions = match app {
-                Some(app) => commands::autocomplete_contextual_for_app(&self.input, app),
-                None => commands::autocomplete_contextual(&self.input),
-            };
-            self.completion_index = None;
-        } else {
-            self.completions.clear();
-            self.completion_index = None;
-        }
-    }
-
-    fn refresh_completions(&mut self) {
+    pub(super) fn refresh_completions(&mut self) {
         self.refresh_completions_for_app(None);
     }
 
-    fn refresh_completions_for_app(&mut self, app: Option<&App>) {
-        if self.input.starts_with('/') {
-            self.update_completions_for_app(app);
-        } else {
-            self.completions.clear();
-            self.completion_index = None;
-        }
+    /// Update auto-completion suggestions based on current input. Only a slash command has any.
+    pub(super) fn refresh_completions_for_app(&mut self, app: Option<&App>) {
+        self.completions = match app {
+            Some(app) => commands::autocomplete_contextual_for_app(&self.input, app),
+            None => commands::autocomplete_contextual(&self.input),
+        };
+        self.completion_index = None;
     }
 
     fn clamp_char_boundary(input: &str, cursor_byte: usize) -> usize {
@@ -42,7 +30,7 @@ impl TuiState {
         clamped
     }
 
-    fn cursor_row_col(input: &str, cursor_byte: usize) -> (usize, usize) {
+    pub(super) fn cursor_row_col(input: &str, cursor_byte: usize) -> (usize, usize) {
         let clamped = Self::clamp_char_boundary(input, cursor_byte);
         let before = &input[..clamped];
         let row = before.bytes().filter(|b| *b == b'\n').count();
@@ -51,7 +39,7 @@ impl TuiState {
         (row, col)
     }
 
-    fn row_col_to_byte_offset(input: &str, row: usize, col: usize) -> usize {
+    pub(super) fn row_col_to_byte_offset(input: &str, row: usize, col: usize) -> usize {
         let mut current_row = 0usize;
         let mut line_start = 0usize;
         for (idx, ch) in input.char_indices() {
@@ -80,7 +68,7 @@ impl TuiState {
         byte.min(line_end)
     }
 
-    fn apply_timestamps_command(&mut self, args: &[String]) -> (String, Option<bool>) {
+    pub(super) fn apply_timestamps_command(&mut self, args: &[String]) -> (String, Option<bool>) {
         let mode = args.first().map(|value| value.trim().to_ascii_lowercase());
         let persist = match mode.as_deref() {
             None | Some("") | Some("toggle") => {
@@ -109,7 +97,7 @@ impl TuiState {
         (self.status_message.clone(), persist)
     }
 
-    fn input_line_text(&self) -> Vec<Line<'static>> {
+    pub(super) fn input_line_text(&self) -> Vec<Line<'static>> {
         if self.input.is_empty() {
             vec![Line::from(String::new())]
         } else {
@@ -180,7 +168,7 @@ impl TuiState {
         self.cursor_position = Self::row_col_to_byte_offset(&self.input, row, usize::MAX);
     }
 
-    fn apply_editor_input(&mut self, key: KeyEvent) {
+    pub(super) fn apply_editor_input(&mut self, key: KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
         if let Some(ch) = typed_char(&key) {
             self.insert_char_at_cursor(ch);
@@ -203,13 +191,13 @@ impl TuiState {
         }
     }
 
-    fn insert_newline_at_cursor(&mut self) {
+    pub(super) fn insert_newline_at_cursor(&mut self) {
         let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
         self.input.insert(at, '\n');
         self.cursor_position = at.saturating_add(1);
     }
 
-    fn insert_paste_at_cursor(&mut self, pasted: &str) {
+    pub(super) fn insert_paste_at_cursor(&mut self, pasted: &str) {
         let normalized = pasted.replace("\r\n", "\n").replace('\r', "\n");
         if normalized.is_empty() {
             return;
@@ -221,7 +209,7 @@ impl TuiState {
         self.refresh_completions();
     }
 
-    fn move_cursor_word_left(&mut self) {
+    pub(super) fn move_cursor_word_left(&mut self) {
         if self.cursor_position == 0 || self.input.is_empty() {
             self.cursor_position = 0;
             return;
@@ -242,7 +230,7 @@ impl TuiState {
         self.cursor_position = chars.get(idx).map(|(b, _)| *b).unwrap_or(0);
     }
 
-    fn move_cursor_word_right(&mut self) {
+    pub(super) fn move_cursor_word_right(&mut self) {
         if self.input.is_empty() {
             self.cursor_position = 0;
             return;
@@ -265,7 +253,7 @@ impl TuiState {
         };
     }
 
-    fn move_completion_selection(&mut self, delta: isize) {
+    pub(super) fn move_completion_selection(&mut self, delta: isize) {
         if self.completions.is_empty() {
             self.completion_index = None;
             return;
@@ -280,7 +268,7 @@ impl TuiState {
         self.completion_index = Some(next as usize);
     }
 
-    fn accept_completion(&mut self) {
+    pub(super) fn accept_completion(&mut self) {
         let chosen = self
             .completion_index
             .and_then(|idx| self.completions.get(idx))

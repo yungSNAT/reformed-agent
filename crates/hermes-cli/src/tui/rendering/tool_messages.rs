@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn value_to_display_text(value: &serde_json::Value) -> String {
+use super::*;
+
+pub(in crate::tui) fn value_to_display_text(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(raw) => {
             let trimmed = raw.trim();
@@ -60,7 +62,7 @@ fn finalize_tool_message_lines(raw_lines: Vec<String>) -> Vec<String> {
     out
 }
 
-fn format_tool_message_lines(content: &str) -> Vec<String> {
+pub(in crate::tui) fn format_tool_message_lines(content: &str) -> Vec<String> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
@@ -190,43 +192,4 @@ fn tool_policy_remediation_from_payload(
         }
     }
     Some(rows)
-}
-
-#[cfg(test)]
-mod tool_message_render_tests {
-    use super::*;
-
-    #[test]
-    fn nested_json_result_is_indented_and_empty_fields_are_omitted() {
-        let _guard = crate::test_env_lock::lock();
-        let payload = r#"{"result":" {\"count\":2,\"state\":\"ready\"} ","stderr":"\n "}"#;
-        let lines = format_tool_message_lines(payload);
-        assert_eq!(lines.first().map(String::as_str), Some("[result]"));
-        assert!(lines.iter().any(|line| line == "  \"count\": 2,"));
-        assert!(lines.iter().any(|line| line == "  \"state\": \"ready\""));
-        assert!(!lines.iter().any(|line| line == "[stderr]"));
-
-        let nested = serde_json::json!(r#"["report",2]"#);
-        assert_eq!(value_to_display_text(&nested), "[\n  \"report\",\n  2\n]");
-        let plain = serde_json::json!("  [unfinished report");
-        assert_eq!(value_to_display_text(&plain), "  [unfinished report");
-    }
-
-    #[test]
-    fn standalone_results_retain_their_text() {
-        let _guard = crate::test_env_lock::lock();
-        for (input, expected) in [
-            (" \n", ""),
-            ("queued\nready", "queued\nready"),
-            ("true", "true"),
-            ("42", "42"),
-            (r#""complete""#, r#""complete""#),
-            ("{}", ""),
-        ] {
-            assert_eq!(
-                format_tool_message_lines(input),
-                expected.split('\n').collect::<Vec<_>>()
-            );
-        }
-    }
 }

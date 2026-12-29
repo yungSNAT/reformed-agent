@@ -169,7 +169,6 @@ async fn steering_snapshot_rollback_branch_and_sethome_edge_paths() {
     let home = std::path::PathBuf::from(sandbox);
     let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
     let mut app = App::new(cli).await.unwrap();
-    std::sync::Arc::make_mut(&mut app.config).platforms.clear();
 
     // set_session_steer with non-system message + /steer empty (none and active)
     app.messages.push(hermes_core::Message::user("hello"));
@@ -177,11 +176,9 @@ async fn steering_snapshot_rollback_branch_and_sethome_edge_paths() {
     assert!(handle_steer_command(&mut app, &["focus", "now"]).is_ok());
     assert!(handle_steer_command(&mut app, &[]).is_ok());
 
-    // /btw empty & whitespace, /handoff with no platforms, /subgoal whitespace
+    // /btw empty & whitespace, /subgoal whitespace
     assert!(handle_btw_command(&mut app, &[]).is_ok());
     assert!(handle_btw_command(&mut app, &["  "]).is_ok());
-    assert!(handle_handoff_command(&mut app, &[]).is_ok());
-    assert!(handle_handoff_command(&mut app, &["slack"]).is_ok());
     assert!(handle_subgoal_command(&mut app, &["  "]).is_ok());
 
     // /sethome clear error when marker is a directory

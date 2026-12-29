@@ -222,6 +222,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
+    const startNewSession = () => {
+      patchUiState({ status: 'forging session…' })
+      newSession()
+      scheduleStartupPrompt()
+    }
+
     // Opt-in: when `display.tui_auto_resume_recent` is true, look up
     // the most recent human-facing session and resume it instead of
     // forging a brand-new one.  Mirrors classic CLI's `hermes -c` /
@@ -231,9 +237,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     rpc<ConfigFullResponse>('config.get', { key: 'full' })
       .then(cfg => {
         if (!cfg?.config?.display?.tui_auto_resume_recent) {
-          patchUiState({ status: 'forging session…' })
-          newSession()
-          scheduleStartupPrompt()
+          startNewSession()
 
           return
         }
@@ -249,15 +253,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
             return
           }
 
-          patchUiState({ status: 'forging session…' })
-          newSession()
-          scheduleStartupPrompt()
+          startNewSession()
         })
       })
       .catch(() => {
-        patchUiState({ status: 'forging session…' })
-        newSession()
-        scheduleStartupPrompt()
+        startNewSession()
       })
   }
 

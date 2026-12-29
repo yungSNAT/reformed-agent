@@ -78,7 +78,16 @@ async fn merged_branches_keep_the_tool_calls_of_both() {
         command_output(&mut app, "/save", &[name]).await;
     }
 
-    let merged = command_output(&mut app, "/branch", &["merge", "two", "one"]).await;
+    app.ui_messages.clear();
+    for insert_at in [7, 8] {
+        app.push_ui_user("on-screen note");
+        app.ui_messages.last_mut().unwrap().insert_at = insert_at;
+    }
+
+    // Not `command_output`, which clears the notes first.
+    let merge = handle_slash_command(&mut app, "/branch", &["merge", "two", "one"]).await;
+    assert_eq!(merge.unwrap(), CommandResult::Handled);
+    let merged = latest_ui_assistant_text(&app);
 
     assert!(merged.contains("appended_unique_messages: 3"), "{merged}");
     assert!(merged.contains("merged_total_messages: 7"), "{merged}");
@@ -88,4 +97,8 @@ async fn merged_branches_keep_the_tool_calls_of_both() {
         turn("call-2", "Second").to_vec(),
     ];
     assert_eq!(app.messages, expected.concat());
+    // Only the note past the end of the merged conversation goes.
+    let notes = app.ui_messages.iter();
+    let kept = notes.filter(|note| note.message.content.as_deref() == Some("on-screen note"));
+    assert_eq!(kept.map(|note| note.insert_at).collect::<Vec<_>>(), [7]);
 }

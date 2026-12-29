@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Instant;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -30,10 +31,17 @@ type StatusFn<'a> = Option<&'a dyn Fn(&HashSet<usize>) -> String>;
 /// concurrent consumers on the same crossterm input stream.
 static EMBEDDED_PICKER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static TERMINAL_INPUT: Mutex<()> = Mutex::new(());
+/// Set once an embedded picker has drawn over the TUI, which must then repaint every cell.
+static DRAWN_OVER: AtomicBool = AtomicBool::new(false);
 
 /// Return whether an embedded picker is currently active.
 pub fn embedded_picker_active() -> bool {
     EMBEDDED_PICKER_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Whether a picker has drawn over the TUI since the last call.
+pub(crate) fn take_drawn_over() -> bool {
+    DRAWN_OVER.swap(false, Ordering::SeqCst)
 }
 
 fn lock_terminal_input() -> MutexGuard<'static, ()> {
@@ -70,6 +78,7 @@ impl EmbeddedPickerGuard {
 
 impl Drop for EmbeddedPickerGuard {
     fn drop(&mut self) {
+        DRAWN_OVER.store(true, Ordering::SeqCst);
         EMBEDDED_PICKER_ACTIVE.store(false, Ordering::SeqCst);
     }
 }
@@ -312,6 +321,11 @@ fn step_checklist_key(
     None
 }
 
+/// Drops an Enter that came too early to be meant for this list.
+fn without_early_enter(key: Option<KeyCode>, usable_from: &mut Option<Instant>) -> Option<KeyCode> {
+    key.filter(|key| *key != KeyCode::Enter || !crate::tui::enter_is_early(usable_from))
+}
+
 fn step_select_key(
     code: Option<KeyCode>,
     item_count: usize,
@@ -509,6 +523,7 @@ fn curses_select_inner(
     let mut scroll_offset: usize = 0;
     let colors = skin_colors();
     let mut stdout = io::stdout();
+    let mut usable_from = None;
 
     if manage_terminal {
         enable_raw_mode()?;
@@ -549,9 +564,12 @@ fn curses_select_inner(
         render_note(&mut stdout, &colors, &footer)?;
 
         stdout.flush()?;
+        if !manage_terminal {
+            usable_from.get_or_insert_with(crate::tui::list_usable_from);
+        }
 
         if let Some(done) = step_select_key(
-            event::read().ok().and_then(pressed_key),
+            without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from),
             items.len(),
             &mut cursor_pos,
             initial_index,

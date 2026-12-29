@@ -367,20 +367,15 @@ impl GenericProvider {
         effective_model: &str,
         profile: Option<&str>,
         extra_body: Option<&Value>,
-        request_extra_body: Option<&Value>,
+        model_override: Option<&str>,
     ) -> Vec<Value> {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
-        // The model on the wire once `chat_request_body` merges `request_extra_body`.
-        let mut wire = serde_json::json!({ "model": effective_model });
-        Self::merge_extra_body_fields(&mut wire, request_extra_body);
-        Self::restore_model_over_dynamic_alias(&mut wire, effective_model);
-        let wire_model = wire["model"].as_str().unwrap_or(effective_model);
+        let wire_model = model_override.unwrap_or(effective_model);
         let keep_signature = strict_tool_call::consumes_thought_signature(wire_model);
         let mut out = Vec::with_capacity(messages.len());
-        let keep_empty_reasoning =
-            provider_profiles::echoes_empty_reasoning(profile, effective_model);
-        let needs_reasoning = effective_model
+        let keep_empty_reasoning = provider_profiles::echoes_empty_reasoning(profile, wire_model);
+        let needs_reasoning = wire_model
             .rsplit('/')
             .next()
             .is_some_and(provider_profiles::is_deepseek_thinking_model);
@@ -492,14 +487,22 @@ impl GenericProvider {
         let profile = self.profile_for_extra_body(extra_body);
         let native_gemini = provider_profiles::is_native_gemini_base_url(&self.base_url);
         let strict_tool_sanitize = Self::should_sanitize_tool_calls(extra_body);
-        let request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
+        let mut request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
+        if let Some(extra) = request_extra_body.as_mut() {
+            Self::restore_model_over_dynamic_alias(extra, effective_model);
+        }
+        let model_override = request_extra_body
+            .as_ref()
+            .and_then(|extra| extra.get("model"))
+            .and_then(Value::as_str);
+        let wire_model = model_override.unwrap_or(effective_model);
         let mut api_messages = Self::sanitize_messages_for_api(
             messages,
             strict_tool_sanitize,
             effective_model,
             profile,
             extra_body,
-            request_extra_body.as_ref(),
+            model_override,
         );
         think_scrubber::drop_refused_reasoning(&self.base_url, &mut api_messages);
         let mut api_messages = Value::Array(api_messages);
@@ -514,7 +517,7 @@ impl GenericProvider {
         Self::apply_sampling_fields(&mut body, profile, max_tokens, temperature);
         if !tools.is_empty() {
             body["tools"] =
-                format_tools_for_openai_api_with_model(tools, effective_model, &self.base_url);
+                format_tools_for_openai_api_with_model(tools, wire_model, &self.base_url);
         }
         Self::merge_extra_body_fields(&mut body, request_extra_body.as_ref());
         self.apply_runtime_hints(&mut body, request_extra_body.as_ref());
@@ -522,13 +525,12 @@ impl GenericProvider {
             provider_profiles::apply_profile_to_body(
                 profile,
                 &mut body,
-                effective_model,
+                wire_model,
                 &self.base_url,
                 extra_body,
             );
         }
-        self.apply_opencode_go_reasoning_controls(&mut body, effective_model);
-        Self::restore_model_over_dynamic_alias(&mut body, effective_model);
+        self.apply_opencode_go_reasoning_controls(&mut body, wire_model);
         body
     }
 

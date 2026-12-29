@@ -88,3 +88,77 @@ async fn deepseek_calls_replace_only_the_retired_names() {
             .await;
     }
 }
+
+#[test]
+fn tool_schema_follows_wire_model_override() {
+    let provider = GenericProvider::new("http://127.0.0.1:8080/v1", "local-no-key", "local");
+    let mut params = hermes_core::JsonSchema::new("object");
+    params.properties.get_or_insert_default().insert(
+        "q".to_string(),
+        serde_json::json!({"type": "string", "nullable": true}),
+    );
+    let tools = [ToolSchema::new("search", "Search", params)];
+    for (effective_model, sent, nullable) in [
+        ("other", "kimi-k2.6", None),
+        ("kimi-k2.6", "other", Some(Value::Bool(true))),
+    ] {
+        let body = provider.chat_request_body(ChatRequestParams {
+            messages: &[Message::user("Search")],
+            tools: &tools,
+            max_tokens: None,
+            temperature: None,
+            effective_model,
+            extra_body: Some(&serde_json::json!({"model": sent})),
+            stream: false,
+        });
+        assert_eq!(body["model"], sent);
+        let query = &body["tools"][0]["function"]["parameters"]["properties"]["q"];
+        assert_eq!(query["type"], "string");
+        assert_eq!(query.get("nullable"), nullable.as_ref());
+    }
+}
+
+/// DeepSeek reasoning padding follows the model sent on the wire when `extra_body.model` overrides it.
+#[tokio::test]
+async fn deepseek_reasoning_padding_uses_wire_model_override() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    let provider =
+        GenericProvider::new(server.uri(), "k", "built-model").with_provider_profile("deepseek");
+    let mut empty = Message::assistant("empty reasoning");
+    empty.reasoning_content = Some(String::new());
+    let messages = [Message::assistant("prior reply"), empty];
+    for (effective, override_model, expects_padding) in [
+        ("deepseek-v3.2", "deepseek-flash", true),
+        ("deepseek-flash", "deepseek-v3.2", false),
+    ] {
+        let extra = serde_json::json!({ "model": override_model });
+        let _ = provider
+            .chat_completion(&messages, &[], None, None, Some(effective), Some(&extra))
+            .await;
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = requests.last().unwrap().body_json().unwrap();
+        assert_eq!(body["model"], override_model);
+        assert_eq!(
+            body.get("thinking"),
+            expects_padding.then_some(&serde_json::json!({ "type": "enabled" }))
+        );
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent.len(), messages.len());
+        for message in sent {
+            assert_eq!(
+                message.get("reasoning_content").and_then(Value::as_str),
+                expects_padding.then_some(" "),
+                "{effective} -> {override_model}: {body}"
+            );
+        }
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+    }
+}

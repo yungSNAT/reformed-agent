@@ -1310,7 +1310,7 @@ async fn run_secrets(
             let provider = normalize_secret_provider(&provider_input);
             let secret = match value {
                 Some(v) => v.trim().to_string(),
-                None => prompt_line(format!("Enter secret for provider '{provider}': ")).await?,
+                None => prompt_secret(format!("Enter secret for provider '{provider}': ")).await?,
             };
             if secret.is_empty() {
                 return Err(AgentError::Config("Secret cannot be empty.".into()));

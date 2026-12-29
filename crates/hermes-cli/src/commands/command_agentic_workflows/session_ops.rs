@@ -1,40 +1,44 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn handle_session_compat_command(
-    app: &mut App,
-    cmd: &str,
-    args: &[&str],
-) -> Result<CommandResult, AgentError> {
-    let arg_joined = args.join(" ");
-    let msg = match cmd {
-        "/title" => {
-            let store = SessionPersistence::new(&app.state_root);
-            let title = arg_joined.trim();
-            if title.is_empty() {
-                match store.get_session_title(&app.session_id)? {
-                    Some(title) => format!("Session title: {title}"),
-                    None => "No session title. Use `/title <name>` to set one.".to_string(),
-                }
-            } else if title.chars().count() > 100 {
-                // Session lists cut longer titles.
-                "That title is too long. Use 100 characters at most.".to_string()
-            } else if store.update_session_title(&app.session_id, title)? {
-                format!("Session title saved: {title}")
-            } else {
-                "This session is not saved yet. Send a message, then set the title.".to_string()
-            }
+/// `/title [name]`: shows or saves the title of this session.
+fn handle_title_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    let store = SessionPersistence::new(&app.state_root);
+    let title = args.join(" ");
+    let title = title.trim();
+    let reply = if title.is_empty() {
+        match store.get_session_title(&app.session_id)? {
+            Some(title) => format!("Session title: {title}"),
+            None => "No session title. Use `/title <name>` to set one.".to_string(),
         }
-        "/branch" => "Use `/branch` (native) for list/diff/merge/save controls.".to_string(),
-        _ => "Compatibility command acknowledged.".to_string(),
+    } else if title.chars().count() > 100 {
+        // Session lists cut longer titles.
+        "That title is too long. Use 100 characters at most.".to_string()
+    } else if store.update_session_title(&app.session_id, title)? {
+        format!("Session title saved: {title}")
+    } else {
+        "This session is not saved yet. Send a message, then set the title.".to_string()
     };
-    emit_command_output(app, msg);
+    emit_command_output(app, reply);
     Ok(CommandResult::Handled)
 }
 
 fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError> {
+    let reply = clear_background_jobs(job_process_running, terminate_pid);
+    emit_command_output(app, reply);
+    Ok(CommandResult::Handled)
+}
+
+/// Removes the saved records of background jobs, stopping those that run, and
+/// returns what to say. A job that could not be stopped keeps its record.
+fn clear_background_jobs(
+    is_running: impl Fn(u32, Option<u64>) -> bool,
+    terminate: impl Fn(u32) -> std::io::Result<()>,
+) -> String {
     let jobs_dir = hermes_config::hermes_home().join("background_jobs");
     let mut removed = 0usize;
+    let mut kept = 0usize;
+    let _records = lock_background_job_records();
     if let Ok(read_dir) = std::fs::read_dir(&jobs_dir) {
         for entry in read_dir.flatten() {
             let path = entry.path();
@@ -60,9 +64,12 @@ fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError
                         .get("pid")
                         .and_then(|v| v.as_u64())
                         .and_then(|raw| u32::try_from(raw).ok());
+                    let started = map.get("pid_started").and_then(|v| v.as_u64());
                     if let Some(pid) = pid {
-                        if process_running(pid) {
-                            let _ = terminate_pid(pid);
+                        let runs = || is_running(pid, started);
+                        if runs() && terminate(pid).is_err() && runs() {
+                            kept += 1;
+                            continue;
                         }
                     }
                 }
@@ -72,11 +79,14 @@ fn handle_clear_queue_command(app: &mut App) -> Result<CommandResult, AgentError
             }
         }
     }
-    emit_command_output(
-        app,
-        format!("Cleared {} queued/background status file(s).", removed),
-    );
-    Ok(CommandResult::Handled)
+    let mut reply = format!("Cleared {} queued/background status file(s).", removed);
+    if kept > 0 {
+        let _ = write!(
+            reply,
+            "\nKept {kept} running job(s) that could not be stopped. Use `/background list` to find them and `/background stop <job-id>` to try again."
+        );
+    }
+    reply
 }
 
 fn handle_insights_command(app: &mut App) -> Result<CommandResult, AgentError> {
@@ -121,7 +131,7 @@ fn handle_platforms_command(app: &mut App) -> Result<CommandResult, AgentError> 
 
 fn render_platform_command_list(app: &App) -> String {
     if app.config.platforms.is_empty() {
-        return "Gateway platforms\nConnected: local CLI\nConfigured adapters: (none)\nFailed/paused: unavailable in local CLI mode".to_string();
+        return "Gateway platforms\nConnected: local CLI\nConfigured adapters: (none)\nFailed/paused: not shown here".to_string();
     }
 
     let mut entries: Vec<_> = app.config.platforms.iter().collect();
@@ -152,7 +162,7 @@ fn render_platform_command_list(app: &App) -> String {
             name, platform.enabled, token_state, webhook_state
         );
     }
-    out.push_str("Failed/paused: unavailable in local CLI mode; run /platform from the gateway chat to control retry queues.");
+    out.push_str("Failed/paused: not shown here");
     out
 }
 
@@ -163,27 +173,11 @@ fn handle_platform_command(app: &mut App, args: &[&str]) -> Result<CommandResult
             let output = render_platform_command_list(app);
             emit_command_output(app, output);
         }
-        "pause" | "resume" => {
-            let Some(target) = args.get(1).copied().map(str::trim).filter(|v| !v.is_empty()) else {
-                emit_command_output(app, format!("Usage: /platform {} <name>", action));
-                return Ok(CommandResult::Handled);
-            };
-            if !app.config.platforms.contains_key(target) {
-                emit_command_output(app, format!("Unknown platform: {}", target));
-                return Ok(CommandResult::Handled);
-            }
-            emit_command_output(
-                app,
-                format!(
-                    "Platform {} for '{}' is handled by the running gateway process. Run `/platform {} {}` from a gateway chat, or restart the gateway after config changes.",
-                    action, target, action, target
-                ),
-            );
-        }
-        _ => emit_command_output(
+        "pause" | "resume" => emit_command_output(
             app,
-            "Usage: /platform <list|pause|resume> [name]\n  /platform list - show platform status\n  /platform pause <name> - stop retrying a failing gateway platform\n  /platform resume <name> - re-queue a paused gateway platform",
+            "Platforms cannot be paused or resumed. To stop or start one, set `enabled` for it under `platforms` in config.yaml, then restart the gateway.",
         ),
+        _ => emit_command_output(app, "Usage: /platform [list]"),
     }
     Ok(CommandResult::Handled)
 }
@@ -423,7 +417,7 @@ fn handle_log_command(app: &mut App) -> Result<CommandResult, AgentError> {
         for entry in read_dir.flatten() {
             let path = entry.path();
             if path.is_file() {
-                files.push(path);
+                files.push((entry.metadata().and_then(|meta| meta.modified()).ok(), path));
             }
         }
     }
@@ -434,7 +428,7 @@ fn handle_log_command(app: &mut App) -> Result<CommandResult, AgentError> {
         return Ok(CommandResult::Handled);
     }
     let mut out = format!("Recent log files in {}:\n", logs_dir.display());
-    for path in files.into_iter().take(12) {
+    for (_, path) in files.into_iter().take(12) {
         let _ = writeln!(
             out,
             "  - {}",
@@ -623,11 +617,9 @@ where
 }
 
 fn handle_redraw_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    app.push_ui_assistant("↻ Repaint pulse requested.");
-    emit_command_output(
-        app,
-        "Repaint pulse sent.\nIf the screen still looks stale: press Ctrl+L (lane toggle) or resize the terminal once.",
-    );
+    // A theme change draws the whole screen again.
+    app.request_theme_change(&crate::skin_engine::active_skin_name());
+    emit_command_output(app, "Drawing the screen again.");
     Ok(CommandResult::Handled)
 }
 
@@ -725,7 +717,7 @@ async fn handle_gquota_command(app: &mut App, _args: &[&str]) -> Result<CommandR
         .and_then(|v| v.get("expires_at_ms"))
         .and_then(|v| v.as_i64());
     let mut out = String::new();
-    let _ = writeln!(out, "Gemini quota/auth diagnostics");
+    let _ = writeln!(out, "Gemini sign-in check");
     let _ = writeln!(out, "  - active provider: {}", provider);
     let _ = writeln!(
         out,
@@ -755,7 +747,7 @@ async fn handle_gquota_command(app: &mut App, _args: &[&str]) -> Result<CommandR
     }
     let _ = writeln!(
         out,
-        "  - live quota API: unavailable in local CLI; check provider dashboard for hard usage limits."
+        "  - quota: not shown here; see your Google account for what you have left."
     );
     emit_command_output(app, out.trim_end());
     Ok(CommandResult::Handled)
@@ -898,14 +890,6 @@ fn handle_copy_command_with(
 
     let report = crate::terminal_clipboard::report(copy(&text), text.chars().count());
     emit_command_output(app, report);
-    Ok(CommandResult::Handled)
-}
-
-fn handle_statusbar_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    emit_command_output(
-        app,
-        "Status bar is always enabled in the current TUI renderer.",
-    );
     Ok(CommandResult::Handled)
 }
 

@@ -278,6 +278,20 @@ When enabled, the bot sends status messages as it works:
 📄 web_extract...
 ```
 
+## Status Notices
+
+The bot also reports routine steps, such as `Preflight compression check` or a retried request. To hide them in every chat, or on 1 platform only:
+
+```yaml
+display:
+  status_notices: false      # default: true
+  platforms:
+    discord:
+      status_notices: true   # keep them on Discord
+```
+
+Restart the gateway after you change this. It also hides warnings that a long chat is running out of room. Problems, such as a reply that was cut off, still appear.
+
 ## Background Sessions
 
 Run a prompt in a separate background session so the agent works on it independently while your main chat stays responsive:

@@ -104,9 +104,11 @@ async fn interrupt_app(replies: Vec<wiremock::ResponseTemplate>) -> (App, wiremo
         ),
     )
     .unwrap();
-    let app = App::new(crate::cli::Cli::try_parse_from(["hermes"]).unwrap())
+    let mut app = App::new(crate::cli::Cli::try_parse_from(["hermes"]).unwrap())
         .await
         .unwrap();
+    let (events, _) = mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(events)));
     (app, server)
 }
 
@@ -275,12 +277,12 @@ async fn ctrl_c_during_a_later_reply_keeps_the_tool_round_and_only_a_later_press
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane, Instant::now()).await;
     assert!(app.running && task.is_none() && !state.processing);
     assert!(state.status_message.is_empty());
     // A double press, or a held key.
     for _ in 0..2 {
-        handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+        handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane, Instant::now()).await;
         assert!(app.running);
         assert!(state.status_message.contains("press Ctrl+C to exit"));
     }
@@ -303,9 +305,13 @@ async fn ctrl_c_during_a_later_reply_keeps_the_tool_round_and_only_a_later_press
     );
 
     assert!(state.stopped_at.is_none(), "a new turn ends the wait");
-    state.stopped_at = Instant::now().checked_sub(STOP_COOLDOWN);
-    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
-    assert!(!app.running);
+    // A press counts from when it was read, however late it is handled.
+    let stopped = Instant::now().checked_sub(2 * STOP_COOLDOWN).unwrap();
+    for (pause, runs) in [(STOP_COOLDOWN / 2, true), (STOP_COOLDOWN, false)] {
+        state.stopped_at = Some(stopped);
+        handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane, stopped + pause).await;
+        assert_eq!(app.running, runs, "{pause:?}");
+    }
 }
 
 #[tokio::test]
@@ -448,13 +454,14 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
     let stop = InterruptController::new();
     let (sender, mut input) = mpsc::unbounded_channel();
     let key = |code, modifiers| TerminalEvent::Key(KeyEvent::new(code, modifiers));
+    let read_at = Instant::now();
     for event in [
         key(KeyCode::Char('a'), KeyModifiers::NONE),
         key(KeyCode::Char('c'), KeyModifiers::CONTROL),
         TerminalEvent::Paste("b".to_string()),
         key(KeyCode::Char('c'), KeyModifiers::CONTROL),
     ] {
-        assert!(sender.send(event).is_ok());
+        assert!(sender.send((event, read_at)).is_ok());
     }
     let command = async {
         stop.interrupted().await;
@@ -469,18 +476,18 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
     .await
     .expect("Ctrl+C reaches the command");
     assert_eq!(done, "stopped");
-    assert!(sender.send(key(KeyCode::Char('c'), KeyModifiers::NONE)).is_ok());
+    assert!(sender.send((key(KeyCode::Char('c'), KeyModifiers::NONE), read_at)).is_ok());
     assert!(matches!(
         next_terminal_event(&mut held, &mut input).await,
-        Some(TerminalEvent::Key(KeyEvent { code: KeyCode::Char('a'), .. }))
+        Some((TerminalEvent::Key(KeyEvent { code: KeyCode::Char('a'), .. }), at)) if at == read_at
     ));
     assert!(matches!(
         next_terminal_event(&mut held, &mut input).await,
-        Some(TerminalEvent::Paste(text)) if text == "b"
+        Some((TerminalEvent::Paste(text), _)) if text == "b"
     ));
     assert!(matches!(
         next_terminal_event(&mut held, &mut input).await,
-        Some(TerminalEvent::Key(KeyEvent { code: KeyCode::Char('c'), .. }))
+        Some((TerminalEvent::Key(KeyEvent { code: KeyCode::Char('c'), .. }), _))
     ));
     assert!(held.is_empty());
     assert!(input.try_recv().is_err(), "the second press has done its work");
@@ -489,7 +496,8 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
     // A press the command never saw was still meant for it.
     for (presses, expected) in [(0, false), (1, true)] {
         for _ in 0..presses {
-            assert!(sender.send(key(KeyCode::Char('c'), KeyModifiers::CONTROL)).is_ok());
+            let ctrl_c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+            assert!(sender.send((ctrl_c, read_at)).is_ok());
         }
         let mut stopped_at = None;
         let ready = std::future::ready(());
@@ -498,6 +506,14 @@ async fn ctrl_c_during_a_slash_command_stops_it_and_keeps_other_input() {
         assert!(held.is_empty());
         assert!(input.try_recv().is_err());
     }
+
+    // Any other key waits for the interface.
+    assert!(sender.send((key(KeyCode::Char('a'), KeyModifiers::NONE), read_at)).is_ok());
+    let mut stopped_at = None;
+    let ready = std::future::ready(());
+    run_command_until_stopped(ready, &stop, &mut input, &mut held, &mut stopped_at).await;
+    assert!(stopped_at.is_none());
+    assert_eq!(held.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

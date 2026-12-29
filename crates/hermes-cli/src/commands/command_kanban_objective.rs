@@ -1160,16 +1160,16 @@ fn handle_lsp_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
         "refresh" => {
             emit_command_output(
                 app,
-                "Code index refresh is automatic while the agent executes tool calls. Queue a focused analysis with `/plan <task>` if you want a deliberate repo-map rebuild now.",
+                "There is nothing to refresh by hand. When the code index is on, it is brought up to date at the start of each turn.",
             );
         }
         "help" => {
             emit_command_output(
                 app,
-                "Usage: /lsp [status|refresh]\n  status   show code-index + LSP context configuration\n  refresh  explain how to trigger a fresh index pass",
+                "Usage: /lsp [status]\n  status   show code-index + LSP context configuration",
             );
         }
-        _ => emit_command_output(app, "Usage: /lsp [status|refresh]"),
+        _ => emit_command_output(app, "Usage: /lsp [status]"),
     }
     Ok(CommandResult::Handled)
 }

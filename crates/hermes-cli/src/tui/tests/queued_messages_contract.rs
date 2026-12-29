@@ -161,7 +161,7 @@ async fn ctrl_c_holds_messages_even_when_the_reply_had_just_ended() {
     assert!(events.send(queue_reply(&app, true, false)).is_ok());
     let mut task = Some(tokio::spawn(std::future::ready(())));
 
-    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane).await;
+    handle_ctrl_c(&mut app, &mut state, &mut task, &mut lane, Instant::now()).await;
     assert!(app.running && !state.processing);
     assert!(!queue_send(&mut app, &mut state));
     // An interrupt would drop the redirect that the agent never read.
@@ -204,8 +204,20 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     queue_ctrl(&mut app, &mut state, 'x');
     assert_eq!(state.input, "typing");
     assert!(queue_shows(&state, "2 waiting"));
-    persist_tui_composer_draft(&app, &state);
+    persist_tui_composer_draft(&app, &mut state);
     assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
+
+    // Typing alone is saved later, but no later than a stop.
+    state.input = "typing on".to_string();
+    persist_typed_composer_draft(&app, &mut state);
+    assert_eq!(queue_draft(&app).as_deref(), Some("two\n\nthree\n\ntyping"));
+    queued_messages::interrupt(&app, &mut state);
+    assert_eq!(
+        queue_draft(&app).as_deref(),
+        Some("two\n\nthree\n\ntyping on")
+    );
+    app.interrupt_controller.clear_interrupt();
+    state.input = "typing".to_string();
 
     // A search through earlier prompts takes nothing back either.
     state.input.clear();
@@ -301,6 +313,46 @@ async fn commands_are_refused_during_a_reply_and_never_queued() {
         assert!(state.status_message.contains("Still processing"), "{typed}");
         assert_eq!(queued_messages::summary(&state), None, "{typed}");
         assert_eq!(app.interrupt_controller.take_steer(), None, "{typed}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_typed_during_a_reply_waits_and_is_then_sent_as_text() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::a_path_typed_during_a_reply_waits_and_is_then_sent_as_text",
+    ) {
+        return;
+    }
+    let (mut app, _server, mut state) = queue_app().await;
+    let path = "/home/ana/error.log why?";
+    add_quick_command(&mut app, "ops/image");
+    queue_enter(&mut app, &mut state, path);
+    for command in ["/quit", "/ops/image"] {
+        queue_enter(&mut app, &mut state, command);
+        assert!(state.status_message.contains("Still processing"), "{command}");
+    }
+    assert!(queue_shows(&state, "1 waiting: /home/ana"));
+
+    // A managed turn reads its prompt as typed input, where a command would run.
+    for managed in [false, true] {
+        app.quorum_armed_once = managed;
+        let end = queue_reply(&app, true, false);
+        process_stream_lane_event(&mut app, &mut state, end);
+        let (events, mut lane) = mpsc::unbounded_channel();
+        let task = queued_messages::send_next(&mut app, &mut state, events);
+        assert_eq!(state.managed_prompt.is_some(), managed);
+        task.expect("a turn runs").await.unwrap();
+        while state.processing {
+            let event = lane.recv().await.expect("the turn reports its end");
+            process_stream_lane_event(&mut app, &mut state, event);
+        }
+        assert!(app.running && !queue_said(&app, "Unknown command"));
+        let sent = (hermes_core::MessageRole::User, path.to_string());
+        assert!(conversation(&app).contains(&sent), "managed: {managed}");
+
+        app.messages = vec![Message::user("one")];
+        state.begin_processing_cycle("fixture");
+        queue_enter(&mut app, &mut state, path);
     }
 }
 

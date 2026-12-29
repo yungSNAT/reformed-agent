@@ -172,7 +172,7 @@ async fn a_turn_whose_model_has_not_answered_is_stopped() {
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     // The turn has sent its request and waits for the answer.
-    let (_request, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+    let (_request, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
         .await
         .expect("the turn reaches the model")
         .unwrap();

@@ -82,8 +82,11 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 .iter()
                 .position(|p| p.eq_ignore_ascii_case(current_provider))
                 .unwrap_or(0);
-            let provider_pick =
-                run_model_picker_select(app, "Select provider", &providers, default_provider_index);
+            let provider_pick = crate::curses_select_embedded(
+                "Select provider",
+                &providers,
+                default_provider_index,
+            );
             if !provider_pick.confirmed || provider_pick.index >= providers.len() {
                 emit_command_output(
                     app,

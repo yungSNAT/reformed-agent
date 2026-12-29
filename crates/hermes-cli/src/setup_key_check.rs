@@ -14,6 +14,8 @@ use hermes_provider_runtime::{
     ApiKeyVerificationRequest, ApiKeyVerificationStatus, CloudEscalationPolicy,
 };
 
+use crate::secret_input::read_secret;
+
 /// The provider picked in setup.
 pub struct SetupProvider<'a> {
     pub id: &'a str,
@@ -81,8 +83,10 @@ pub(crate) fn ask_again(
     secret: &str,
 ) -> io::Result<Option<String>> {
     let question = format!("Type a different {secret}, or press Enter to keep this one: ");
-    let answer = ask(input, output, &question)?;
-    Ok(answer.filter(|retyped| !retyped.is_empty() && !is_no(retyped)))
+    write!(output, "{question}")?;
+    output.flush()?;
+    let retyped = read_secret(input).unwrap_or_default();
+    Ok((!retyped.is_empty() && !is_no(&retyped)).then_some(retyped))
 }
 
 /// Asks and returns the trimmed answer, or `None` when the input has ended or cannot be read.
@@ -213,13 +217,16 @@ mod tests {
             // Nothing listens here, so a test that ignores the saved address fails.
             base_url: Some("http://127.0.0.1:1/v1"),
         };
-        let (mut input, mut output) = (answers, Vec::new());
+        let mut input = answers;
+        // The questions must end with the input: a loop fills this and fails, and never hangs.
+        let mut output = io::Cursor::new([0; 2048]);
         let first = FIRST.to_string();
         let (kept, tested_at) =
             offer_key_check(&mut input, &mut output, &config_path, &provider, first)
                 .await
                 .unwrap();
-        let output = String::from_utf8(output).unwrap();
+        let written = usize::try_from(output.position()).unwrap();
+        let output = String::from_utf8(output.get_ref()[..written].to_vec()).unwrap();
         assert_eq!(tested_at.is_some(), output.contains(" the key."));
         assert!(!output.contains(FIRST), "{output}");
         assert!(!output.contains(SECOND), "{output}");

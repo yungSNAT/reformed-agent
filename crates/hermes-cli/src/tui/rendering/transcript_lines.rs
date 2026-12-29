@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::*;
+
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
 #[allow(clippy::too_many_arguments)]
-fn append_transcript_message_lines(
+pub(in crate::tui) fn append_transcript_message_lines(
     lines: &mut Vec<Line<'static>>,
     msg: &hermes_core::Message,
     msg_idx: usize,
@@ -168,7 +170,7 @@ fn append_transcript_message_lines(
     }
 }
 
-fn build_transcript_lines(
+pub(in crate::tui) fn build_transcript_lines(
     messages: &[hermes_core::Message],
     state: &mut TuiState,
     styles: &crate::theme::ResolvedStyles,

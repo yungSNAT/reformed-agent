@@ -423,25 +423,10 @@ export default class Ink {
     }
 
     // Main screen: start fresh to prevent clobbering terminal content
-    this.frontFrame = emptyFrame(
-      this.frontFrame.viewport.height,
-      this.frontFrame.viewport.width,
-      this.stylePool,
-      this.charPool,
-      this.hyperlinkPool
-    )
-    this.backFrame = emptyFrame(
-      this.backFrame.viewport.height,
-      this.backFrame.viewport.width,
-      this.stylePool,
-      this.charPool,
-      this.hyperlinkPool
-    )
-    this.log.reset()
     // Physical cursor position is unknown after the shell took over during
     // suspend. Clear displayCursor so the next frame's cursor preamble
     // doesn't emit a relative move from a stale park position.
-    this.displayCursor = null
+    this.repaint()
   }
 
   // Dims captured sync — closes the stale-dim window the original

@@ -3,38 +3,43 @@
 
 use super::*;
 
-fn rule(path: &str, head: &[u8]) -> Option<String> {
-    classify(path, head)
-}
-
 #[test]
 fn extensions_name_their_language_in_any_case_and_wrapper() {
-    assert_eq!(rule("a/tool.py", b"").as_deref(), Some("Python source"));
-    assert_eq!(rule("x/APP.TSX", b"").as_deref(), Some("TypeScript source"));
-    assert_eq!(rule("tool.py.in", b"").as_deref(), Some("Python source"));
-    assert_eq!(rule("tool.SH.txt", b"").as_deref(), Some("shell source"));
-    assert_eq!(rule("main.rs", b""), None);
-    assert_eq!(rule("notes.md", b""), None);
-    assert_eq!(rule("Dockerfile", b""), None);
-    assert_eq!(rule("data.txt", b""), None);
-    assert_eq!(rule("a.in", b""), None);
-    assert_eq!(rule("a.rs.in", b""), None);
-    assert_eq!(rule(".bashrc", b""), None);
+    assert_eq!(classify("a/tool.py", b"").as_deref(), Some("Python source"));
+    assert_eq!(
+        classify("x/APP.TSX", b"").as_deref(),
+        Some("TypeScript source")
+    );
+    assert_eq!(
+        classify("tool.py.in", b"").as_deref(),
+        Some("Python source")
+    );
+    assert_eq!(
+        classify("tool.SH.txt", b"").as_deref(),
+        Some("shell source")
+    );
+    assert_eq!(classify("main.rs", b""), None);
+    assert_eq!(classify("notes.md", b""), None);
+    assert_eq!(classify("Dockerfile", b""), None);
+    assert_eq!(classify("data.txt", b""), None);
+    assert_eq!(classify("a.in", b""), None);
+    assert_eq!(classify("a.rs.in", b""), None);
+    assert_eq!(classify(".bashrc", b""), None);
 }
 
 #[test]
 fn manifests_and_lockfiles_name_their_ecosystem() {
     let npm = Some("a manifest, lockfile or build file (npm)");
-    assert_eq!(rule("web/package.json", b"").as_deref(), npm);
-    assert_eq!(rule("web/Package-Lock.JSON", b"").as_deref(), npm);
+    assert_eq!(classify("web/package.json", b"").as_deref(), npm);
+    assert_eq!(classify("web/Package-Lock.JSON", b"").as_deref(), npm);
     let python = Some("a manifest, lockfile or build file (Python)");
-    assert_eq!(rule("requirements-dev.txt", b"").as_deref(), python);
-    assert_eq!(rule("ci-requirements.txt", b"").as_deref(), python);
-    assert_eq!(rule("Requirements/base.txt", b"").as_deref(), python);
-    assert_eq!(rule("docs/requirements/notes.md", b""), None);
-    assert_eq!(rule("notes.txt", b""), None);
+    assert_eq!(classify("requirements-dev.txt", b"").as_deref(), python);
+    assert_eq!(classify("ci-requirements.txt", b"").as_deref(), python);
+    assert_eq!(classify("Requirements/base.txt", b"").as_deref(), python);
+    assert_eq!(classify("docs/requirements/notes.md", b""), None);
+    assert_eq!(classify("notes.txt", b""), None);
     assert_eq!(
-        rule(".gitmodules", b"").as_deref(),
+        classify(".gitmodules", b"").as_deref(),
         Some("a manifest, lockfile or build file (submodule)")
     );
 }
@@ -42,13 +47,13 @@ fn manifests_and_lockfiles_name_their_ecosystem() {
 #[test]
 fn any_hash_bang_first_line_is_a_script() {
     let script = Some("a script (`#!` first line)");
-    assert_eq!(rule("run", b"#!/bin/sh\n").as_deref(), script);
-    assert_eq!(rule("run", b"\xef\xbb\xbf#!/x").as_deref(), script);
-    assert_eq!(rule("run", b"#![deny(warnings)]"), None);
-    assert_eq!(rule("run", b"# not a script"), None);
-    assert_eq!(rule("run", b""), None);
+    assert_eq!(classify("run", b"#!/bin/sh\n").as_deref(), script);
+    assert_eq!(classify("run", b"\xef\xbb\xbf#!/x").as_deref(), script);
+    assert_eq!(classify("run", b"#![deny(warnings)]"), None);
+    assert_eq!(classify("run", b"# not a script"), None);
+    assert_eq!(classify("run", b""), None);
     assert_eq!(
-        rule("x.rs", b"#!/usr/bin/env -S cargo +nightly -Zscript\n"),
+        classify("x.rs", b"#!/usr/bin/env -S cargo +nightly -Zscript\n"),
         None
     );
 }
@@ -75,7 +80,7 @@ fn build_files_and_packed_code_are_named() {
         "a.awk",
         "a.mdx",
     ] {
-        assert!(rule(name, b"").is_some(), "{name}");
+        assert!(classify(name, b"").is_some(), "{name}");
     }
 }
 

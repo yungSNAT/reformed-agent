@@ -63,9 +63,19 @@ The parity gates compare against the upstream revision recorded in `docs/parity/
 
 If your change touches parity governance artifacts, regenerate and commit the affected files under `docs/parity/`.
 
+## Parallel checks on drafts
+
+When a draft from this repository changes Rust files under `crates/`, Sonar normally measures Linux coverage in 2 parallel jobs. Both must pass before CI joins their reports. Forks and changes to the coverage scripts, Sonar reader or desktop WebView keep the single job.
+
+To start platform checks and mutation tests early, add `<!-- ci:parallel -->` to the pull request description before opening a draft or pushing its final commit. On branches in this repository, Arm Linux, Windows and macOS tests, gateway tests and the 6 target builds can then run alongside x86-64 Linux. Editing the description alone does not start a run.
+
+Keep the marker in place and wait for the draft jobs to pass before marking the pull request ready. CI verifies the pull request number, base, head, merge tree, completed jobs and coverage files. Missing or changed evidence triggers fresh checks. Mutation tests also require the same workflow, installer and diff, with a pass for every planned shard. Ready uploads the platform coverage to Codecov.
+
+For a manual Mutants pre-check on a parallel draft, pass the pull request number as `pr` and the exact `base` and `head` commit hashes. If the draft lacks a complete mutation run, CI can reuse a matching manual pass. Leave `pr` blank for ordinary pre-checks.
+
 ## Mutation testing
 
-Every pull request gets a `mutants` check once it is ready for review (drafts skip until then). For Rust changed under `crates/`, it runs `cargo mutants --in-diff` over the changed lines only, in one shard for each 10 mutants, up to 8 shards, with more only above 512 mutants (at most 32), and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It fails on any missed mutant or timeout, if the baseline tests fail, if the tool errors or if a shard stops at its 340-minute limit before testing every mutant (reported as incomplete, not missed). Rust changed under `desktop/`, the desktop app's own workspace, is mutated the same way in one further job, with its own exclusions in `desktop/.cargo/mutants.toml`. A change with more than 2048 mutants fails at once, before any shard runs; split it or add exclusions in `.cargo/mutants.toml`. Mutants that do not build (unviable) pass. Fix a missed mutant by adding a test that fails when that code changes. If no test can tell a mutant from the original, exclude it by name with `exclude_re` in `.cargo/mutants.toml` and say why in the pull request. To run the same check locally, with `cargo-mutants` 27.1.0 installed (exit code 0 passes):
+Every pull request gets a `mutants` check once it is ready for review. Drafts skip it unless you opt in above. For Rust changed under `crates/`, it runs `cargo mutants --in-diff` over the changed lines only, in one shard for each 10 mutants, up to 8 shards, with more only above 512 mutants (at most 32), and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It fails on any missed mutant or timeout, if the baseline tests fail, if the tool errors or if a shard stops at its 340-minute limit before testing every mutant (reported as incomplete, not missed). Rust changed under `desktop/`, the desktop app's own workspace, is mutated the same way in one further job, with its own exclusions in `desktop/.cargo/mutants.toml`. A change with more than 2048 mutants fails at once, before any shard runs; split it or add exclusions in `.cargo/mutants.toml`. Mutants that do not build (unviable) pass. Fix a missed mutant by adding a test that fails when that code changes. If no test can tell a mutant from the original, exclude it by name with `exclude_re` in `.cargo/mutants.toml` and say why in the pull request. To run the same check locally, with `cargo-mutants` 27.1.0 installed (exit code 0 passes):
 
 ```bash
 git diff origin/main...HEAD -- 'crates/*.rs' > /tmp/pr.diff

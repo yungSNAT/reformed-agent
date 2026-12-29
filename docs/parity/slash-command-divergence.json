@@ -1,18 +1,28 @@
 {
   "allowed_missing_upstream_commands": [
     "/discard",
+    "/footer",
+    "/handoff",
+    "/indicator",
     "/login",
     "/loop",
     "/palette",
     "/pause",
-    "/wake"
+    "/statusbar",
+    "/wake",
+    "/yolo"
   ],
   "reasons": {
     "/discard": "Not ported at the v0.23.5 re-pin. Upstream: 'Drop a turn lost when Hermes restarted so this chat's queue runs again'.",
+    "/footer": "The status bar is always shown here, so there is nothing to change. `/battery` shows or hides the battery level in it.",
+    "/handoff": "Nothing in this tree picks up a handoff request, so the command could not do what it said.",
+    "/indicator": "The status bar is always shown here, so there is nothing to change. `/battery` shows or hides the battery level in it.",
     "/login": "Not ported at the v0.23.5 re-pin. Upstream: 'Sign in with a Nous account (keeps your connectors)'. This tree signs in with `hermes auth nous` and reopens the portal login when a Nous token expires (crates/hermes-cli/src/app/app_impl/auth_context.rs).",
     "/loop": "Not ported at the v0.23.5 re-pin. Upstream: 'Re-run a prompt on a recurring interval in this session'.",
     "/palette": "Not ported at the v0.23.5 re-pin. Upstream: 'Open the fuzzy command palette (also Ctrl+P)'.",
     "/pause": "Not ported at the v0.23.5 re-pin. Upstream: 'Pause new work globally (emergency stop); '/pause off' resumes'.",
-    "/wake": "Not ported at the v0.23.5 re-pin. Upstream: 'Toggle the 'Hey Hermes' wake word listener'."
+    "/statusbar": "The status bar is always shown here, so there is nothing to change. `/battery` shows or hides the battery level in it.",
+    "/wake": "Not ported at the v0.23.5 re-pin. Upstream: 'Toggle the 'Hey Hermes' wake word listener'.",
+    "/yolo": "This tree changes approvals with `/approvals`, so there is no separate toggle."
   }
 }

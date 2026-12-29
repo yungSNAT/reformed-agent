@@ -1325,6 +1325,16 @@ function setGatewayConnected(connected) {
   appState.gatewayConnected = connected;
 }
 
+// Drops what was still loading and redraws the page, however the app learnt that the gateway is
+// gone. Work that must stop with the connection belongs here.
+function dropGatewayWork() {
+  appState.selectionGen += 1;
+  invalidateSessionRequests();
+  updateStreamingControls(false);
+  renderSessionSidebar();
+  renderTranscript();
+}
+
 // Writes characters that show nothing, or that move the text around them, as marked codes. The mark
 // tells them from a text that spells the same code.
 function showExactly(element, text) {
@@ -1528,11 +1538,7 @@ function handleStreamEvent(event) {
       // The gateway may have received the message, so do not offer it for sending again.
       if (appState.pendingSend) appState.pendingSend.message.status = "failed";
       appState.pendingSend = null;
-      appState.selectionGen += 1;
-      invalidateSessionRequests();
-      updateStreamingControls(false);
-      renderSessionSidebar();
-      renderTranscript();
+      dropGatewayWork();
       // A status event says why, and whether the app connects again by itself.
       break;
     }
@@ -2039,11 +2045,7 @@ function handleGatewayStatusEvent(status) {
   const badge = gatewayBadgeForState(status.state);
   setBadge(statusBadge, badge.text, badge.variant);
   if (!isConnected) {
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateStreamingControls(false);
-    renderSessionSidebar();
-    renderTranscript();
+    dropGatewayWork();
     void refreshRecoveryNotice();
   }
   const explained = !document.getElementById("gateway-notice").hidden;
@@ -2062,11 +2064,7 @@ function handleGatewayConnectedEvent(outcome) {
 async function reconcileGatewayStatus() {
   const statusBadge = document.getElementById("header-status");
   if (!appState.tauriAvailable) {
-    appState.gatewayConnected = false;
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateStreamingControls(false);
-    renderSessionSidebar();
+    dropGatewayWork();
     return;
   }
   const epochBeforeStatus = appState.gatewayEventEpoch;
@@ -2081,27 +2079,20 @@ async function reconcileGatewayStatus() {
     if (isConnected) {
       setBadge(statusBadge, "Connected", "badge-ok");
       updateStreamingControls(appState.streaming);
+      renderSessionSidebar();
     } else {
-      appState.selectionGen += 1;
-      invalidateSessionRequests();
-      updateStreamingControls(false);
+      dropGatewayWork();
       const badge = gatewayBadgeForState(liveStatus.state);
       setBadge(statusBadge, badge.text, badge.variant);
-      renderTranscript();
     }
-    renderSessionSidebar();
     return liveStatus.state;
   } catch {
     if (appState.gatewayEventEpoch !== epochBeforeStatus) {
       return;
     }
     setGatewayConnected(false);
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateStreamingControls(false);
+    dropGatewayWork();
     setBadge(statusBadge, "Disconnected", "badge-error");
-    renderSessionSidebar();
-    renderTranscript();
   }
 }
 
@@ -2418,8 +2409,9 @@ function setGatewayNotice(reason, nextStep) {
   }
   reasonEl.textContent = text;
   nextStepEl.textContent = nextStep;
+  nextStepEl.hidden = !nextStep;
   notice.hidden = !text;
-  if (text) announce(`${text} ${nextStep}`);
+  if (text) announce(`${text} ${nextStep}`.trim());
   // The notice moves what is below it, so keep the text being typed on screen.
   if (focused.matches("input, textarea") && box.bottom > 0 && box.top < window.innerHeight) {
     focused.scrollIntoView({ block: "nearest" });
@@ -2431,7 +2423,9 @@ function updateGatewayCard(status) {
     setGatewayNotice("", "");
   } else {
     const reopen = status.state === "stopped" && !status.can_reattach;
-    setGatewayNotice(status.detail, reopen ? REOPEN_APP : CHOOSE_CONNECT);
+    // A shared gateway's reason ends with its own step, which works even when that gateway is gone.
+    const said = status.detail?.includes("reopen the app");
+    setGatewayNotice(status.detail, said ? "" : reopen ? REOPEN_APP : CHOOSE_CONNECT);
   }
   if (status.background_error) {
     const notice = document.getElementById("background-error");

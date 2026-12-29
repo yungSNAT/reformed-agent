@@ -571,6 +571,22 @@ async fn run_script(
     (run_in_mode(&agent, streaming).await, provider)
 }
 
+type Statuses = Arc<Mutex<Vec<(String, String)>>>;
+
+/// Keeps the type and text of each status notice the agent sends.
+fn record_statuses(agent: AgentLoop) -> (AgentLoop, Statuses) {
+    let statuses = Statuses::default();
+    let seen = statuses.clone();
+    let agent = agent.with_callbacks(AgentCallbacks {
+        status_callback: Some(Arc::new(move |event_type, message| {
+            let status = (event_type.to_string(), message.to_string());
+            seen.lock().unwrap().push(status);
+        })),
+        ..AgentCallbacks::default()
+    });
+    (agent, statuses)
+}
+
 async fn run_in_mode(agent: &AgentLoop, streaming: bool) -> AgentResult {
     let messages = vec![Message::user("hi")];
     let result = if streaming {
@@ -684,14 +700,7 @@ async fn a_reply_still_cut_after_3_more_requests_is_kept_and_marked() {
         let script = ["One, ", "two, ", "three, ", "four, ", "never asked for"];
         let provider = Arc::new(ScriptedDualProvider::new(script.map(cut_reply).into()));
         let (agent, _tmp) = make_agent(provider.clone(), false);
-        let statuses = Arc::new(Mutex::new(Vec::new()));
-        let seen = statuses.clone();
-        let agent = agent.with_callbacks(AgentCallbacks {
-            status_callback: Some(Arc::new(move |_, message| {
-                seen.lock().unwrap().push(message.to_string());
-            })),
-            ..AgentCallbacks::default()
-        });
+        let (agent, statuses) = record_statuses(agent);
         let result = run_in_mode(&agent, streaming).await;
         assert_marked_cut(&result);
         assert_one_reply(&result, "One, two, three, four, ");
@@ -699,10 +708,11 @@ async fn a_reply_still_cut_after_3_more_requests_is_kept_and_marked() {
         assert_eq!(checked_requests(&provider), 4);
         let statuses = statuses.lock().unwrap();
         for status in [
-            "Reply cut off, asking for the rest (3/3)",
-            AgentResult::CUT_REPLY_NOTICE,
+            ("lifecycle", "Reply cut off, asking for the rest (3/3)"),
+            ("error", AgentResult::CUT_REPLY_NOTICE),
         ] {
-            assert!(statuses.iter().any(|s| s == status), "{statuses:?}");
+            let status = (status.0.to_string(), status.1.to_string());
+            assert!(statuses.contains(&status), "{statuses:?}");
         }
     }
 }
@@ -852,7 +862,18 @@ async fn a_failed_request_for_the_rest_keeps_the_text() {
             cut_reply("Part one"),
             reply_ending(" part two", SCRIPTED_FAILURE),
         ];
-        let (result, provider) = run_script(script, streaming).await;
+        let provider = Arc::new(ScriptedDualProvider::new(script));
+        let (agent, _tmp) = make_agent(provider.clone(), false);
+        let (agent, statuses) = record_statuses(agent);
+        let result = run_in_mode(&agent, streaming).await;
+        assert!(statuses
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(event_type, message)| {
+                event_type == "error"
+                    && message.starts_with("Could not get the rest of the reply: ")
+            }));
         assert_marked_cut(&result);
         assert_one_reply(&result, kept);
         assert_eq!(total_tokens(&result), Some(15));

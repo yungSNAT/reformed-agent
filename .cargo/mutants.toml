@@ -6,6 +6,7 @@ all_features = true
 # Mutation testing runs on Linux (ubuntu-latest); Windows-only modules are not
 # compiled or executed there and would otherwise produce false-negative misses.
 exclude_globs = [
+    "crates/hermes-cli/src/secret_input/windows.rs",
     "crates/hermes-config/src/managed_policy/windows.rs",
     "crates/hermes-config/src/pinned_dir/windows.rs",
     "crates/hermes-config/src/windows_app.rs",
@@ -89,4 +90,6 @@ exclude_re = [
     # does not auto-skip): replacing a helper that returns () with () drops its own
     # assertions without affecting production code.
     "auth_coverage_gen\\.rs:.*replace check_(openai_discovery|anthropic_discovery|nous_discovery_and_resolution) with \\(\\)$",
+    # Another helper in a file of that kind: CONTROL and ALT share no bits, so `^` equals `|`.
+    "run_loop_coverage_gen\\.rs:.*replace \\| with \\^ in windows_keys$",
 ]

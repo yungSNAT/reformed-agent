@@ -203,14 +203,14 @@ Press `Enter` whilst a reply runs and your message joins a queue. The bottom bor
 - When the reply ends normally, the oldest message is sent as the next turn. The others wait for that reply, and so on
 - After `Ctrl+C`, an error or a reply that was cut short, nothing is sent by itself. The border then says 'not sent'. Press `Enter` with an empty input box to send the oldest message. You can also type something else first: once a reply ends normally, the queue moves again
 - If you close the chat, the waiting messages and any text in the input box are kept as 1 unsent draft. It returns to the input box when you resume that session
-- Waiting messages stay with their conversation. After `/new`, `/resume` or another command that changes the session, they are the unsent draft of the earlier one. After `/reset`, `/load` or another command that replaces the conversation but keeps the session, they return to the input box. They also return there if the draft cannot be saved. Nothing is sent. `Enter` and `Esc` then do nothing until you have not typed or pasted for half a second, so a key meant for the command does not send or clear that text
+- Waiting messages stay with their conversation. After `/new`, `/load`, `/resume` or another command that changes the session, they are the unsent draft of the earlier one. After `/reset` or another command that replaces the conversation but keeps the session, they return to the input box. They also return there if the draft cannot be saved. Nothing is sent. `Enter` and `Esc` then do nothing until you have not typed or pasted for half a second, so a key meant for the command does not send or clear that text
 - `/undo` puts the undone prompt in the input box by itself, with the same half-second wait. The waiting messages keep waiting
 
 With an empty input box, `Ctrl+X` takes back the newest waiting message for editing. Press it, clear the box and press it again to remove more than 1.
 
 To redirect the running reply instead, type `/steer <text>`. The agent reads the text after its next tool call. If the reply ends first, the chat says so and the text becomes the next waiting message. If the agent read the text but the reply then failed, the conversation does not hold it. The chat says so, and the text waits first in line until you press `Enter`. If the reply cannot take it, as in a quorum turn, the status line says so and the text waits.
 
-Other slash commands are refused during a reply and stay in the input box. A message that starts with `/` never joins the queue, so a waiting message cannot run as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type is handled when it ends.
+Other slash commands are refused during a reply and stay in the input box. A slash command never joins the queue, so a waiting message cannot run as a command, but a message that starts with a file path, such as `/etc/hosts`, can wait. For a folder at the top level, type `/tmp/`, because `/tmp` reads as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type is handled when it ends.
 
 ### Busy Input Mode
 

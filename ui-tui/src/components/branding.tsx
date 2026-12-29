@@ -56,8 +56,6 @@ export function Banner({ t }: { t: Theme }) {
   )
 }
 
-// ── Collapsible helpers ──────────────────────────────────────────────
-
 function CollapseToggle({
   count,
   open,
@@ -89,8 +87,6 @@ function CollapseToggle({
   )
 }
 
-// ── SessionPanel ─────────────────────────────────────────────────────
-
 const SKILLS_MAX = 8
 const TOOLSETS_MAX = 8
 
@@ -103,7 +99,6 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
   const lineBudget = Math.max(12, w - 2)
   const strip = (s: string) => (s.endsWith('_tools') ? s.slice(0, -6) : s)
 
-  // ── Local collapse state for each section ──
   const [toolsOpen, setToolsOpen] = useState(true)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [systemOpen, setSystemOpen] = useState(false)
@@ -127,7 +122,25 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
     return line
   }
 
-  // ── Collapsible skills section ──
+  const renderEntries = (entries: [string, string[]][], limit: number, noun: string) => {
+    const shown = entries.slice(0, limit)
+    const overflow = entries.length - limit
+
+    return (
+      <>
+        {shown.map(([k, vs]) => (
+          <Text key={k} wrap="truncate">
+            <Text color={t.color.muted}>{strip(k)}: </Text>
+            <Text color={t.color.text}>{truncLine(strip(k) + ': ', vs)}</Text>
+          </Text>
+        ))}
+        {overflow > 0 && (
+          <Text color={t.color.muted}>(and {overflow} more {noun}…)</Text>
+        )}
+      </>
+    )
+  }
+
   const skillEntries = Object.entries(info.skills).sort()
   const skillsTotal = flat(info.skills).length
   const skillsCatCount = skillEntries.length
@@ -137,48 +150,14 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
       return <InlineLoader label="scanning skills" t={t} />
     }
 
-    const shown = skillEntries.slice(0, SKILLS_MAX)
-    const overflow = skillEntries.length - SKILLS_MAX
-
-    return (
-      <>
-        {shown.map(([k, vs]) => (
-          <Text key={k} wrap="truncate">
-            <Text color={t.color.muted}>{strip(k)}: </Text>
-            <Text color={t.color.text}>{truncLine(strip(k) + ': ', vs)}</Text>
-          </Text>
-        ))}
-        {overflow > 0 && (
-          <Text color={t.color.muted}>(and {overflow} more categories…)</Text>
-        )}
-      </>
-    )
+    return renderEntries(skillEntries, SKILLS_MAX, 'categories')
   }
 
-  // ── Collapsible tools section ──
   const toolEntries = Object.entries(info.tools).sort()
   const toolsTotal = flat(info.tools).length
 
-  const toolsBody = () => {
-    const shown = toolEntries.slice(0, TOOLSETS_MAX)
-    const overflow = toolEntries.length - TOOLSETS_MAX
+  const toolsBody = () => renderEntries(toolEntries, TOOLSETS_MAX, 'toolsets')
 
-    return (
-      <>
-        {shown.map(([k, vs]) => (
-          <Text key={k} wrap="truncate">
-            <Text color={t.color.muted}>{strip(k)}: </Text>
-            <Text color={t.color.text}>{truncLine(strip(k) + ': ', vs)}</Text>
-          </Text>
-        ))}
-        {overflow > 0 && (
-          <Text color={t.color.muted}>(and {overflow} more toolsets…)</Text>
-        )}
-      </>
-    )
-  }
-
-  // ── Collapsible MCP section ──
   const mcpBody = () => (
     <>
       {(info.mcp_servers ?? []).map(s => (
@@ -198,7 +177,6 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
     </>
   )
 
-  // ── System prompt body ──
   const sysPromptLen = (info.system_prompt ?? '').length
 
   const systemBody = () => {
@@ -246,7 +224,6 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
           </Text>
         </Box>
 
-        {/* ── Tools (expanded by default) ── */}
         <Box flexDirection="column" marginTop={1}>
           <CollapseToggle
             onToggle={() => setToolsOpen(v => !v)}
@@ -257,7 +234,6 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
           {toolsOpen && toolsBody()}
         </Box>
 
-        {/* ── Skills (collapsed by default) ── */}
         <Box flexDirection="column" marginTop={1}>
           <CollapseToggle
             count={skillsTotal}
@@ -270,7 +246,6 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
           {skillsOpen && skillsBody()}
         </Box>
 
-        {/* ── System Prompt (collapsed by default) ── */}
         {sysPromptLen > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <CollapseToggle
@@ -284,7 +259,6 @@ export function SessionPanel({ info, sid, t }: SessionPanelProps) {
           </Box>
         )}
 
-        {/* ── MCP Servers (collapsed by default) ── */}
         {info.mcp_servers && info.mcp_servers.length > 0 && (
           <Box flexDirection="column" marginTop={1}>
             <CollapseToggle

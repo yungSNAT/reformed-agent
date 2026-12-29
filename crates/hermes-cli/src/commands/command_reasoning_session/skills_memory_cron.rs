@@ -558,6 +558,9 @@ fn reload_env_and_config(app: &mut App) -> Result<(), AgentError> {
     hermes_config::loader::load_dotenv();
     match hermes_config::load_config(app.state_root.to_str()) {
         Ok(cfg) => {
+            if cfg.personality != app.config.personality {
+                app.current_personality.clone_from(&cfg.personality);
+            }
             app.config = Arc::new(cfg);
             crate::runtime_tool_wiring::rescope_cli_mcp_gateway(&app.config, &app.tool_registry);
             let refresh = app.refresh_agent_tool_snapshot();
@@ -577,22 +580,29 @@ fn reload_env_and_config(app: &mut App) -> Result<(), AgentError> {
     Ok(())
 }
 
-fn handle_cron_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    let cron_data = hermes_config::cron_dir();
-    let jobs_file = cron_data.join("jobs.json");
-    let count = std::fs::read_to_string(&jobs_file)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.as_array().map(|arr| arr.len()))
-        .unwrap_or(0);
-    emit_command_output(
-        app,
-        format!(
-            "Cron scheduler data dir: {}\nPersisted jobs: {}\nUse `reformed cron list` for full job table.",
-            cron_data.display(),
-            count
-        ),
-    );
+async fn handle_cron_command(app: &mut App) -> Result<CommandResult, AgentError> {
+    let mut jobs = app.cron_scheduler.list_jobs().await;
+    jobs.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut out = if jobs.is_empty() {
+        "No scheduled jobs.\n".to_string()
+    } else {
+        format!("Scheduled jobs ({}):\n", jobs.len())
+    };
+    for job in &jobs {
+        let next = job
+            .next_run
+            .map_or_else(|| "none".to_string(), hermes_core::time::rfc3339);
+        let _ = writeln!(
+            out,
+            "  {}  [{}]  {:?}  next run: {next}  {}",
+            job.id,
+            job.schedule,
+            job.status,
+            truncate_chars(job.name.as_deref().unwrap_or(&job.prompt), 48)
+        );
+    }
+    out.push_str("To add, change, pause or remove a job, use `reformed cron` in a shell.");
+    emit_command_output(app, out);
     Ok(CommandResult::Handled)
 }
 
@@ -759,7 +769,7 @@ async fn handle_suggestions_command(
             emit_command_output(
                 app,
                 format!(
-                    "Scheduled '{}' ({}).\nJob: {}\nManage it with /cron.",
+                    "Scheduled '{}' ({}).\nJob: {}\nTo see it, use `/cron`. To change or remove it, use `reformed cron` in a shell.",
                     suggestion.job_spec.name, suggestion.job_spec.schedule, job_id
                 ),
             );
@@ -959,7 +969,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
         emit_command_output(
             app,
             format!(
-                "Agents doctor\n{}\n- delegation state: `/agents status`\n- spawn tree UI: `/agents` (TUI overlay)",
+                "Agents doctor\n{}\n- delegation state: `/agents status`",
                 audit
             ),
         );
@@ -1051,7 +1061,7 @@ async fn schedule_filled_blueprint(
     emit_command_output(
         app,
         format!(
-            "Scheduled `{}` from blueprint `{}`.\nJob: {}\nSchedule: {}\nDeliver: {}\nManage it with `reformed cron list` or `/cron`.",
+            "Scheduled `{}` from blueprint `{}`.\nJob: {}\nSchedule: {}\nDeliver: {}\nTo see it, use `/cron`. To change or remove it, use `reformed cron` in a shell.",
             spec.title, spec.key, job_id, spec.schedule, spec.deliver
         ),
     );

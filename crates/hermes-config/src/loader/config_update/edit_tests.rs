@@ -208,9 +208,10 @@ fn editing_one_platform_keeps_other_root_blocks_in_place() {
 fn enabling_slack_or_ntfy_is_not_mistaken_for_an_override() {
     let home = tempdir().unwrap();
     let existing = home.path().join("config.yaml");
-    let raw = "platforms: {ntfy: {topic: x}, slack: {enabled: false, extra: {future: 1}}}\n";
+    let raw =
+        "platforms: {ntfy: {topic: x, extra: {}}, slack: {enabled: false, extra: {future: 1}}}\n";
     fs::write(&existing, raw).unwrap();
-    for path in [home.path().join("fresh/config.yaml"), existing] {
+    for path in [home.path().join("fresh/config.yaml"), existing.clone()] {
         let (mut settings, edit) = UserConfigEdit::open(&path).unwrap();
         for name in ["slack", "ntfy"] {
             settings.platforms.entry(name.into()).or_default().enabled = true;
@@ -220,6 +221,14 @@ fn enabling_slack_or_ntfy_is_not_mistaken_for_an_override() {
         assert!(after.platforms["slack"].enabled && after.platforms["ntfy"].enabled);
         let saved = fs::read_to_string(&path).unwrap();
         assert!(!saved.contains("_enabled_explicit"), "{saved}");
+    }
+    let before: Value = serde_yaml::from_str(raw).unwrap();
+    let saved: Value = serde_yaml::from_str(&fs::read_to_string(existing).unwrap()).unwrap();
+    for name in ["slack", "ntfy"] {
+        assert_eq!(
+            saved["platforms"][name]["extra"],
+            before["platforms"][name]["extra"]
+        );
     }
 }
 

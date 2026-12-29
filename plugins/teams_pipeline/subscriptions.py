@@ -31,13 +31,6 @@ def _parse_bool(value: Any, *, default: bool = False) -> bool:
     return default
 
 
-def _parse_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 

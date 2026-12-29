@@ -20,6 +20,8 @@ const REFUSED: &str = "The shared gateway did not confirm that it was ready.";
 #[derive(Debug)]
 pub(super) enum Failure {
     Stop,
+    /// The shared gateway is still starting, and takes the profile's lock only when it is ready.
+    Starting,
     Fallback(&'static str),
 }
 
@@ -38,7 +40,8 @@ fn run(config: &Config, inbox: &Receiver<Event>, deadline: Duration) -> Result<(
     match capture::run(command, inbox, MAX_VERDICT, deadline) {
         Ok(Reply::Stop) => Err(Failure::Stop),
         Ok(Reply::Timeout) => Err(Failure::Fallback(TIMEOUT)),
-        Ok(Reply::Output(bytes)) if ready(&bytes) => Ok(()),
+        Ok(Reply::Output(bytes)) if reports(&bytes, "ready") => Ok(()),
+        Ok(Reply::Refused(bytes)) if reports(&bytes, "starting") => Err(Failure::Starting),
         Ok(_) => Err(Failure::Fallback(REFUSED)),
         Err(_) => Err(Failure::Fallback(
             "The app could not start the shared gateway.",
@@ -46,10 +49,10 @@ fn run(config: &Config, inbox: &Receiver<Event>, deadline: Duration) -> Result<(
     }
 }
 
-fn ready(bytes: &[u8]) -> bool {
+fn reports(bytes: &[u8], state: &str) -> bool {
     bytes.len() <= MAX_VERDICT as usize
         && serde_json::from_slice::<serde_json::Value>(bytes)
-            .is_ok_and(|value| value["state"] == "ready")
+            .is_ok_and(|value| value["state"] == state)
 }
 
 #[cfg(test)]

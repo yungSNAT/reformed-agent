@@ -104,7 +104,7 @@ async fn compat_commands_and_session_insights_report_to_stdout() {
         "compat_commands_and_session_insights_report_to_stdout",
         &[],
         |home, output| {
-            assert_eq!(output.len(), 8);
+            assert_eq!(output.len(), 3);
             let session = output[0]
                 .strip_prefix(
                     "Session insights:\n  - Total messages: 4\n  - User messages: 2\n  - Hermes messages: 1\n  - Session: ",
@@ -112,17 +112,7 @@ async fn compat_commands_and_session_insights_report_to_stdout() {
                 .expect("insights should report the correct role counts");
             assert!(!session.is_empty());
             assert_eq!(
-                &output[1..5],
-                &[
-                    "No session title. Use `/title <name>` to set one.",
-                    "This session is not saved yet. Send a message, then set the title.",
-                    "Use `/branch` (native) for list/diff/merge/save controls.",
-                    "Compatibility command acknowledged.",
-                ]
-            );
-
-            assert_eq!(
-                output[5],
+                output[1],
                 format!(
                     concat!(
                         "Session snapshot format\n",
@@ -135,11 +125,7 @@ async fn compat_commands_and_session_insights_report_to_stdout() {
                     home.display()
                 )
             );
-            assert!(output[6].contains("Repaint pulse sent.\n"));
-            assert_eq!(
-                output[7],
-                "Status bar is always enabled in the current TUI renderer."
-            );
+            assert_eq!(output[2], "Drawing the screen again.");
         },
     ) else {
         return;
@@ -153,17 +139,12 @@ async fn compat_commands_and_session_insights_report_to_stdout() {
     add_message(&mut app, hermes_core::MessageRole::User, "follow-up");
 
     handled(handle_insights_command(&mut app));
-    for (command, args) in [
-        ("/title", &["  "][..]),
-        ("/title", &["  coverage", "session  "][..]),
-        ("/branch", &[][..]),
-        ("/other", &[][..]),
-    ] {
-        handled(handle_session_compat_command(&mut app, command, args));
-    }
     handled(handle_dump_format_command(&mut app));
     handled(handle_redraw_command(&mut app));
-    handled(handle_statusbar_command(&mut app));
+    assert_eq!(
+        app.take_pending_theme_change(),
+        Some(crate::skin_engine::active_skin_name())
+    );
 }
 
 #[tokio::test]
@@ -182,11 +163,11 @@ async fn platform_lists_are_sorted_and_do_not_show_credential_values() {
                 &[
                     "No explicit gateway platform adapters configured (running in local CLI mode).",
                     "Configured gateway platforms:\n  - alpha\n  - zeta",
-                    "Usage: /platform pause <name>",
-                    "Unknown platform: beta",
+                    "Platforms cannot be paused or resumed. To stop or start one, set `enabled` for it under `platforms` in config.yaml, then restart the gateway.",
+                    "Platforms cannot be paused or resumed. To stop or start one, set `enabled` for it under `platforms` in config.yaml, then restart the gateway.",
                 ]
             );
-            assert!(output[4].starts_with("Usage: /platform <list|pause|resume> [name]\n"));
+            assert_eq!(output[4], "Usage: /platform [list]");
         },
     ) else {
         return;
@@ -197,7 +178,7 @@ async fn platform_lists_are_sorted_and_do_not_show_credential_values() {
     handled(handle_platforms_command(&mut app));
     assert_eq!(
         render_platform_command_list(&app),
-        "Gateway platforms\nConnected: local CLI\nConfigured adapters: (none)\nFailed/paused: unavailable in local CLI mode"
+        "Gateway platforms\nConnected: local CLI\nConfigured adapters: (none)\nFailed/paused: not shown here"
     );
 
     let platforms = &mut Arc::make_mut(&mut app.config).platforms;
@@ -217,7 +198,7 @@ async fn platform_lists_are_sorted_and_do_not_show_credential_values() {
             "Gateway platforms\nConnected: local CLI\nConfigured adapters:\n",
             "  - alpha: enabled=true token=missing webhook=configured\n",
             "  - zeta: enabled=false token=configured webhook=missing\n",
-            "Failed/paused: unavailable in local CLI mode; run /platform from the gateway chat to control retry queues."
+            "Failed/paused: not shown here"
         )
     );
 
@@ -321,23 +302,18 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
 
     let jobs = home.join("background_jobs");
     fs::create_dir_all(&jobs).expect("create jobs directory");
-    #[cfg(unix)]
-    let mut child = std::process::Command::new("sleep")
-        .arg("60")
-        .stdin(std::process::Stdio::null())
+    // Ends with success at the end of its input, unless it is told to stop.
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort" } else { "cat" })
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn live child process");
-    #[cfg(windows)]
-    let mut child = std::process::Command::new("ping")
-        .args(["-n", "60", "127.0.0.1"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn live child process");
-    let live_job = format!(r#"{{"status":"running","pid":{}}}"#, child.id());
+    // The job that had this process ID started at another time.
+    let live_job = format!(
+        r#"{{"status":"running","pid":{},"pid_started":1}}"#,
+        child.id()
+    );
     let removable = [
         ("queued.json", r#"{"status":"queued"}"#.to_string()),
         ("running.json", r#"{"status":"running"}"#.to_string()),
@@ -363,8 +339,9 @@ async fn clear_queue_only_removes_recognized_json_status_files() {
     }
 
     handled(handle_clear_queue_command(&mut app));
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child.stdin.take());
+    let ended = child.wait().expect("wait for the live child process");
+    assert!(ended.success(), "another program was stopped: {ended}");
     for (name, _) in &removable {
         assert!(!jobs.join(name).exists(), "{name} was not cleared");
     }

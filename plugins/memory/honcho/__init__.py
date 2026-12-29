@@ -4,8 +4,7 @@
 """Honcho memory plugin — MemoryProvider for Honcho AI-native memory.
 
 Provides cross-session user modeling with dialectic Q&A, semantic search,
-peer cards, and persistent conclusions via the Honcho SDK. Honcho provides AI-native cross-session user
-modeling with dialectic Q&A, semantic search, peer cards, and conclusions.
+peer cards, and persistent conclusions via the Honcho SDK.
 
 The 4 tools (profile, search, context, conclude) are exposed through
 the MemoryProvider interface.
@@ -1162,10 +1161,8 @@ class HonchoMemoryProvider(MemoryProvider):
     ) -> None:
         """Mirror built-in user profile writes as Honcho conclusions.
 
-        ``metadata`` is accepted for compatibility with the write-origin
-        work landed in main (commit 6a957a74); it's not yet threaded into
-        the Honcho conclusion payload.  Left as a follow-up so this PR
-        stays focused on the 7-PR consolidation and its review follow-ups.
+        ``metadata`` is accepted for write-origin compatibility but omitted
+        from the Honcho conclusion payload.
         """
         if action != "add" or target != "user" or not content:
             return

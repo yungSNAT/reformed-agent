@@ -30,7 +30,7 @@ impl AgentLoop {
         if cut {
             result.finished_naturally = false;
             result.reply_cut_off = true;
-            self.emit_status("lifecycle", AgentResult::CUT_REPLY_NOTICE);
+            self.emit_status("error", AgentResult::CUT_REPLY_NOTICE);
         }
         Some(result)
     }

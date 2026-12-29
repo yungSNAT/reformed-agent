@@ -128,6 +128,9 @@ async fn buffered_legacy_messages_report_encoding_and_json_errors() {
             transport.receive().await,
             Err(McpError::Protocol { code: -32700, message }) if message.starts_with(expected)
         ));
+        // The next event, here a shorter one, is still read.
+        transport.legacy_bytes.extend_from_slice(b"data: {\"id\":1}\n\n");
+        assert_eq!(transport.receive().await.unwrap()["id"], 1, "{expected}");
     }
 }
 
@@ -331,7 +334,31 @@ async fn an_older_server_is_found_after_a_404_and_its_endpoint_kept_in_origin() 
 
 #[tokio::test]
 async fn an_sse_reply_left_open_returns_at_its_response() {
+    let result = r#"{"jsonrpc":"2.0","id":7,"result":{}}"#;
+    for (content_type, reply) in [
+        ("text/event-stream", format!("data: {result}")),
+        (
+            "Text/Event-Stream; charset=utf-8",
+            format!("data: {result}"),
+        ),
+        // The 2025-11-25 specification asks servers to open with an empty event.
+        (
+            "text/event-stream",
+            format!("id: 1\ndata: \n\ndata: {result}"),
+        ),
+        ("text/event-stream", format!("data: [{result}]")),
+    ] {
+        reply_left_open_returns_at_its_response(content_type, &reply).await;
+    }
+}
+
+async fn reply_left_open_returns_at_its_response(content_type: &str, reply: &str) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let case = format!("{content_type}: {reply}");
+    let progress = r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#;
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\r\ndata: {progress}\n\n{reply}\n\n"
+    );
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", server.local_addr().unwrap());
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
@@ -339,17 +366,7 @@ async fn an_sse_reply_left_open_returns_at_its_response() {
         let (mut stream, _) = server.accept().await.expect("accept");
         let mut buf = vec![0; 8192];
         let _ = stream.read(&mut buf).await;
-        let events = concat!(
-            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n",
-            "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n",
-        );
-        stream
-            .write_all(
-                format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{events}")
-                    .as_bytes(),
-            )
-            .await
-            .expect("write");
+        stream.write_all(answer.as_bytes()).await.expect("write");
         // The stream stays open until the test finishes.
         let _ = done_rx.await;
     });
@@ -359,8 +376,8 @@ async fn an_sse_reply_left_open_returns_at_its_response() {
         transport.send(serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"})),
     )
     .await
-    .expect("send waited for the stream to close")
-    .expect("sse reply");
+    .unwrap_or_else(|_| panic!("send waited for the stream to close: {case}"))
+    .unwrap_or_else(|error| panic!("{case}: {error}"));
     assert_eq!(
         transport.receive().await.unwrap()["method"],
         "notifications/progress"

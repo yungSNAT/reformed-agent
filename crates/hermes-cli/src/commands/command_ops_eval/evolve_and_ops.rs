@@ -1032,7 +1032,7 @@ async fn handle_ops_cockpit_command(
 
 async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     if args.is_empty() || args[0].eq_ignore_ascii_case("status") {
-        let yolo = !app.config.approval.require_approval;
+        let approvals = hermes_tools::approval::approval_state_from_env();
         let policy_mode = std::env::var("HERMES_TOOL_POLICY_MODE")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -1073,12 +1073,12 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                personality:  {}\n\
              \n\
              Controls:\n\
-               yolo:         {}\n\
+               approvals:    {} (change with `/approvals`)\n\
                mouse:        {}\n\
                statusbar:    ON\n\
                reasoning:    `/ops reasoning status` + `/ops reasoning set ...`\n\
                raw:          toggle via `/ops raw`\n\
-               verbose:      toggle via `/ops verbose`\n\
+               verbose:      shown by `/ops verbose`\n\
              \n\
              Policy/Gates:\n\
                tool_policy:  mode={} preset={}\n\
@@ -1096,7 +1096,6 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                /ops mode [status|list|strict|standard|dev]\n\
                /ops personality [list|name]\n\
                /ops mouse [on|off|toggle]\n\
-               /ops yolo\n\
                /ops reasoning [status|on|off|toggle|set <level>]\n\
                /ops raw [on|off|toggle|once|trace ...]\n\
                /ops verbose\n\
@@ -1114,7 +1113,11 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
             app.session_id,
             app.current_model,
             app.current_personality.as_deref().unwrap_or("(none)"),
-            if yolo { "ON" } else { "OFF" },
+            if approvals.bypass_active {
+                "off, so dangerous commands run without approval"
+            } else {
+                "on, so dangerous commands need approval"
+            },
             if app.mouse_enabled() { "ON" } else { "OFF" },
             policy_mode,
             policy_preset,
@@ -1156,11 +1159,9 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                  - /ops mode [status|list|strict|standard|dev]\n\
                  - /ops personality [list|name]\n\
                  - /ops mouse [on|off|toggle]\n\
-                 - /ops yolo\n\
                  - /ops reasoning [status|on|off|toggle|set <level>]\n\
                  - /ops raw [on|off|toggle|once|trace ...]\n\
                  - /ops verbose\n\
-                 - /ops statusbar\n\
                  - /ops dashboard [status|on|off|url] [host] [port]\n\
                  - /ops skills-tier [status|trusted|balanced|open]\n\
                  - /ops tool-profile [status|list|off|balanced|focus]\n\
@@ -1178,11 +1179,9 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
         "mode" => handle_policy_command(app, &args[1..]),
         "personality" => handle_personality_command(app, &args[1..]),
         "mouse" => handle_mouse_command(app, &args[1..]),
-        "yolo" => handle_yolo_command(app),
         "reasoning" => handle_reasoning_command(app, &args[1..]),
         "raw" => handle_raw_command(app, &args[1..]),
         "verbose" => handle_verbose_command(app),
-        "statusbar" => handle_statusbar_command(app),
         "dashboard" => handle_dashboard_command(app, &args[1..]).await,
         "skills-tier" => handle_ops_skills_tier_command(app, &args[1..]),
         "tool-profile" | "toolprofile" | "tool_profile" => {
