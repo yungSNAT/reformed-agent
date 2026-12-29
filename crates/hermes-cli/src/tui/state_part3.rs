@@ -123,16 +123,6 @@ impl TuiState {
         self.cursor_position = self.symbols_at_cursor().1;
     }
 
-    fn move_cursor_vertical(&mut self, delta: isize) {
-        let (row, col) = Self::cursor_row_col(&self.input, self.cursor_position);
-        let next_row = if delta.is_negative() {
-            row.saturating_sub(delta.unsigned_abs())
-        } else {
-            row.saturating_add(delta as usize)
-        };
-        self.cursor_position = Self::row_col_to_byte_offset(&self.input, next_row, col);
-    }
-
     fn delete_before_cursor(&mut self) {
         let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
         self.cursor_position = self.symbols_at_cursor().0;
@@ -218,8 +208,11 @@ impl TuiState {
             KeyCode::Delete => self.delete_after_cursor(),
             KeyCode::Left => self.move_cursor_left(),
             KeyCode::Right => self.move_cursor_right(),
-            KeyCode::Up => self.move_cursor_vertical(-1),
-            KeyCode::Down => self.move_cursor_vertical(1),
+            KeyCode::Up | KeyCode::Down => {
+                if let Some(at) = self.cursor_in_next_row(key.code == KeyCode::Down) {
+                    self.cursor_position = at;
+                }
+            }
             KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.move_cursor_to_line_start();
             }

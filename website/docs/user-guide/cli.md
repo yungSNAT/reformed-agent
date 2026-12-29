@@ -82,7 +82,7 @@ When resuming a previous session (`hermes resume` or `hermes resume <id>`), the 
 |-----|--------|
 | `Enter` | Send message |
 | `Ctrl+J` | New line (multi-line input). `Shift+Enter` adds one too where the terminal [reports it apart from `Enter`](#shiftenter-compatibility). `Alt+Enter` sends the message |
-| `↑` / `↓` | On the first or last line of the input box, go back or forward through your earlier prompts. Unsent text is kept: it returns after the newest prompt, or when you send an earlier one |
+| `↑` / `↓` | On the first or last row of the input box, go back or forward through your earlier prompts. Unsent text is kept: it returns after the newest prompt, or when you send an earlier one |
 | `Ctrl+Z` / `Ctrl+Y` | Undo or redo an edit in the input box, or bring back a message that you just sent. Undo starts afresh when the session changes, when an unsent draft returns and when a message joins the queue or is taken back from it |
 | `Ctrl+A` / `Ctrl+E` | Go to the start or end of the line. With an empty input box, `Ctrl+E` expands or collapses the tool cards |
 | `Alt+B` / `Alt+F` | Go back or forward 1 word. `←` and `→` do the same with `Alt` or `Ctrl` |

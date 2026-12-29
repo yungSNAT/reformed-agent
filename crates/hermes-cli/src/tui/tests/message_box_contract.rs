@@ -110,12 +110,15 @@ fn arrows_and_deletes_take_whole_symbols() {
         let left = box_press(&mut state, &mut app, KeyCode::Delete, NO_KEY);
         assert_eq!(left, at_end("x"));
 
-        // Up and Down do not stop inside a symbol either.
+        // Up and Down keep the column on the screen and do not stop inside a symbol either. The
+        // cursor starts in column 2, which is halfway through a symbol of 2 columns.
+        let narrow = ["a", "e\u{301}"].contains(&symbol);
+        let (above, below) = if narrow { (second, 3) } else { (first, 2) };
         let mut state = box_with(&format!("{text}\nabc"), text.len() + 3);
         box_press(&mut state, &mut app, KeyCode::Up, NO_KEY);
-        assert_eq!(state.cursor_position, second, "{symbol}");
+        assert_eq!(state.cursor_position, above, "{symbol}");
         box_press(&mut state, &mut app, KeyCode::Down, NO_KEY);
-        assert_eq!(state.cursor_position, text.len() + 3, "{symbol}");
+        assert_eq!(state.cursor_position, text.len() + below, "{symbol}");
     }
 }
 
@@ -306,7 +309,7 @@ fn long_lines_break_between_words_and_inside_long_ones() {
         ("a b\nabc d", 4, vec!["a b", "abc ", "d"]),
         ("e\u{301}e\u{301}e", 2, vec!["e\u{301}e\u{301}", "e"]),
         ("界a", 1, vec!["界", "a"]),
-        ("ab\r\nc", 3, vec!["ab\r", "c"]),
+        ("ab\r\nc", 3, vec!["ab", "c"]),
         ("❤\u{fe0f}❤\u{fe0f}x", 4, vec!["❤\u{fe0f}❤\u{fe0f}", "x"]),
         ("❤\u{fe0f}❤\u{fe0f}", 3, vec!["❤\u{fe0f}", "❤\u{fe0f}"]),
         ("👩\u{200d}💻ab", 4, vec!["👩\u{200d}💻ab"]),
@@ -391,6 +394,67 @@ fn the_message_box_grows_with_wrapped_lines_up_to_10_rows() {
         assert_eq!(box_top, Some(top), "{input:?}");
         let hearts = cells.iter().filter(|cell| cell.symbol().contains('❤'));
         assert_eq!(hearts.count(), input.matches('❤').count());
+    }
+}
+
+#[test]
+fn the_cursor_moves_up_and_down_by_row() {
+    let words = "hello brave new world";
+    for (input, cursor, down, expected) in [
+        (words, 21, false, Some(15)),
+        (words, 15, false, Some(9)),
+        (words, 9, false, Some(3)),
+        (words, 3, false, None),
+        (words, 3, true, Some(9)),
+        (words, 15, true, Some(19)),
+        (words, 19, true, None),
+        ("ab\n界界", 9, false, Some(2)),
+        ("ab\n界界", 1, true, Some(3)),
+        ("ab\n界界", 2, true, Some(6)),
+        ("abcd\nx", 4, true, Some(6)),
+        ("ab\r\ncdef", 8, false, Some(2)),
+    ] {
+        let mut state = box_with(input, cursor);
+        state.input_width = 6;
+        assert_eq!(state.cursor_in_next_row(down), expected, "{input:?} at {cursor}");
+    }
+}
+
+#[test]
+fn a_wrapped_line_is_crossed_row_by_row_before_older_prompts_show() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::a_wrapped_line_is_crossed_row_by_row_before_older_prompts_show",
+    ) {
+        return;
+    }
+    // A sent command whose name starts the names of others, so it has completions.
+    let sent = "/codex review the last commit and fix what it finds";
+    let mut app = app_after(&["old", sent]);
+    let draft = "a".repeat(60);
+    let mut state = box_with(&draft, 60);
+    let backend = ratatui::backend::TestBackend::new(30, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| render(frame, &app, &mut state, &Theme::default_theme()))
+        .unwrap();
+    // The rows hold 27, 27 and 6 columns of the draft, and 23, 23 and 5 of the command.
+    for (code, modifiers, expected) in [
+        (KeyCode::Up, NO_KEY, (draft.as_str(), 33)),
+        (KeyCode::Down, NO_KEY, (&draft, 60)),
+        (KeyCode::Up, NO_KEY, (&draft, 33)),
+        (KeyCode::Up, NO_KEY, (&draft, 6)),
+        (KeyCode::Up, CMD, (&draft, 6)),
+        (KeyCode::Up, NO_KEY, (sent, 51)),
+        (KeyCode::Up, NO_KEY, (sent, 28)),
+        (KeyCode::Up, NO_KEY, (sent, 5)),
+        (KeyCode::Up, NO_KEY, ("old", 3)),
+        (KeyCode::Down, NO_KEY, (sent, 51)),
+        (KeyCode::Down, CMD, (sent, 51)),
+        (KeyCode::Down, NO_KEY, (&draft, 60)),
+    ] {
+        let shown = box_press(&mut state, &mut app, code, modifiers);
+        assert_eq!((shown.0.as_str(), shown.1), expected, "{code:?}");
+        assert!(state.completions.is_empty(), "{code:?} opened completions");
     }
 }
 

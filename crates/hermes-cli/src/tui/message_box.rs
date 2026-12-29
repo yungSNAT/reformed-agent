@@ -123,7 +123,7 @@ pub(super) fn input_rows(input: &str, width: usize) -> Vec<std::ops::Range<usize
     for (at, symbol) in input.grapheme_indices(true) {
         let end = at + symbol.len();
         if symbol.ends_with('\n') {
-            rows.push(row..end - 1);
+            rows.push(row..at);
             row = end;
             columns = 0;
             word = (row, 0);
@@ -170,6 +170,29 @@ impl TuiState {
             .unwrap_or(0);
         let before = &self.input[rows[row].start..cursor];
         (row, before.graphemes(true).map(symbol_width).sum())
+    }
+
+    /// Where the cursor goes 1 row down or up in the box, as near to its column as that row allows.
+    /// The last row has none below it, and the first has none above.
+    pub(super) fn cursor_in_next_row(&self, down: bool) -> Option<usize> {
+        let (row, column) = self.input_cursor(self.input_width);
+        let next = if down { row + 1 } else { row.checked_sub(1)? };
+        let mut rows = input_rows(&self.input, self.input_width)
+            .into_iter()
+            .skip(next);
+        let row = rows.next()?;
+        // The end of a row that wraps is the start of the one below it.
+        let wraps = rows.next().is_some_and(|below| below.start == row.end);
+        let mut last = row.start;
+        let mut columns = 0;
+        for (at, symbol) in self.input[row.clone()].grapheme_indices(true) {
+            last = row.start + at;
+            columns += symbol_width(symbol);
+            if columns > column {
+                return Some(last);
+            }
+        }
+        Some(if wraps { last } else { row.end })
     }
 
     pub(super) fn box_text(&self) -> BoxText {
@@ -344,7 +367,7 @@ impl TuiState {
         self.set_aside.recalled = Some((index, prompt.into()));
     }
 
-    /// Up on the first line: shows the prompt before this one.
+    /// Up on the first row: shows the prompt before this one.
     pub(super) fn show_older_prompt(&mut self, app: &mut App) {
         let recalled = self.set_aside.recalled.as_ref();
         app.history_index = recalled.map_or(app.input_history.len(), |(index, _)| *index);
@@ -353,7 +376,7 @@ impl TuiState {
         }
     }
 
-    /// Down on the last line: shows the prompt after this one. After the newest prompt come the
+    /// Down on the last row: shows the prompt after this one. After the newest prompt come the
     /// texts that were set aside, in turn.
     pub(super) fn show_newer_prompt(&mut self, app: &mut App) {
         let picked = self.backtrack_edit.is_some();

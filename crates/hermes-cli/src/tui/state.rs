@@ -24,6 +24,8 @@ pub struct TuiState {
     pub(super) set_aside: message_box::SetAside,
     /// The next Esc clears the box.
     pub(super) clear_primed: bool,
+    /// The columns for text in the box when it was last drawn. No line wraps before that.
+    pub(super) input_width: usize,
     /// Auto-completion suggestions (populated in Command mode).
     pub completions: Vec<String>,
     /// Currently selected completion index (if any).
@@ -187,6 +189,7 @@ impl Default for TuiState {
             redo: Vec::new(),
             set_aside: message_box::SetAside::default(),
             clear_primed: false,
+            input_width: usize::MAX,
             completions: Vec::new(),
             completion_index: None,
             scroll_offset: 0,

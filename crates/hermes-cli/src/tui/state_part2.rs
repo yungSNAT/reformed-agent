@@ -200,10 +200,6 @@ impl TuiState {
             }
         }
 
-        let cursor = Self::clamp_char_boundary(&self.input, self.cursor_position);
-        let on_first_line = !self.input[..cursor].contains('\n');
-        let on_last_line = !self.input[cursor..].contains('\n');
-
         match key.code {
             // Scroll transcript without leaving insert mode.
             KeyCode::PageUp => {
@@ -282,12 +278,12 @@ impl TuiState {
                 self.history_search_active = true;
                 false
             }
-            // Up on the first line and Down on the last browse previous prompts.
-            KeyCode::Up if on_first_line && !completion_nav_active && mods.is_empty() => {
+            // Up on the first row and Down on the last browse previous prompts.
+            KeyCode::Up if mods.is_empty() && self.cursor_in_next_row(false).is_none() => {
                 self.show_older_prompt(app);
                 false
             }
-            KeyCode::Down if on_last_line && !completion_nav_active && mods.is_empty() => {
+            KeyCode::Down if mods.is_empty() && self.cursor_in_next_row(true).is_none() => {
                 self.show_newer_prompt(app);
                 false
             }
@@ -318,7 +314,10 @@ impl TuiState {
             _ => {
                 self.apply_editor_input(key);
                 self.selection_anchor = None;
-                self.refresh_completions_for_app(Some(app));
+                // Completions that open after a move by row would take the next Up or Down.
+                if !matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                    self.refresh_completions_for_app(Some(app));
+                }
                 false
             }
         }
