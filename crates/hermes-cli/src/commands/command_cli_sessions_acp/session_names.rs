@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use tempfile::TempPath;
+
 use super::{
     list_session_snapshot_entries, resolve_unique_session_snapshot, AgentError, SessionPersistence,
     SessionSnapshotEntry,
@@ -33,9 +35,28 @@ pub(super) fn rename(home: &Path, query: &str, new_name: &str) -> Result<(), Age
             "Nothing was renamed: '{new_name}' cannot be the new name because {reason}."
         )));
     }
-    std::fs::rename(&source.path, sessions_dir.join(format!("{new_name}.json")))?;
+    let target = sessions_dir.join(format!("{new_name}.json"));
+    if source.id.to_lowercase() == new_name.to_lowercase() {
+        // Where case is ignored, the target is the chat itself.
+        std::fs::rename(&source.path, target)?;
+    } else {
+        move_to_free_name(&source.path, &target)?;
+    }
     println!("Session renamed: {} -> {new_name}", source.id);
     Ok(())
+}
+
+/// Moves the chat at `from` to `to`. Fails, and moves nothing, when a save has written `to` since
+/// the name was checked.
+fn move_to_free_name(from: &Path, to: &Path) -> Result<(), AgentError> {
+    let mut chat = TempPath::try_from_path(from)?;
+    // Unlike a temporary file, the chat must outlive a failed move.
+    chat.disable_cleanup(true);
+    chat.persist_noclobber(to).map_err(|failed| {
+        // On Windows a failed move leaves the file marked as temporary; `keep` clears that.
+        let _ = failed.path.keep();
+        AgentError::Io(format!("Nothing was renamed: {}", failed.error))
+    })
 }
 
 /// Why `name` cannot name a saved chat on any system, as `/save` refuses it.
@@ -54,9 +75,28 @@ fn is_taken(home: &Path, source: &SessionSnapshotEntry, name: &str) -> Result<bo
     let has_file = list_session_snapshot_entries(&home.join("sessions"))?
         .iter()
         .any(|entry| entry.path != source.path && entry.id.to_lowercase() == wanted);
-    let own = source.id.to_lowercase() == wanted
-        || source.linked_ids.iter().flatten().any(|id| id == name);
-    Ok(has_file || (!own && SessionPersistence::new(home).has_session(name)?))
+    if has_file || source.id.to_lowercase() == wanted {
+        return Ok(has_file);
+    }
+    let is_own = |id: &String| source.linked_ids.iter().flatten().any(|own| own == id);
+    Ok(!stored_ids(home, name)?.iter().all(is_own))
+}
+
+/// The IDs in the chat store that are `name`, ignoring the case of ASCII letters.
+fn stored_ids(home: &Path, name: &str) -> Result<Vec<String>, AgentError> {
+    let store = SessionPersistence::new(home);
+    // Creates the tables of an older or empty store, so the query below finds them.
+    store.has_session(name)?;
+    if !store.db_path().exists() {
+        return Ok(Vec::new());
+    }
+    let read = || -> rusqlite::Result<Vec<String>> {
+        rusqlite::Connection::open(store.db_path())?
+            .prepare("SELECT id FROM sessions WHERE id = ?1 COLLATE NOCASE")?
+            .query_map([name], |row| row.get(0))?
+            .collect()
+    };
+    read().map_err(|e| AgentError::Io(format!("Failed to look up session: {e}")))
 }
 
 /// For each file name and the chat ID in that file, whether `sessions list` shows a session and

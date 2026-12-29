@@ -175,6 +175,41 @@ async fn a_rename_takes_a_prefix_and_can_change_only_the_case() {
 }
 
 #[tokio::test]
+async fn a_rename_refuses_the_name_of_a_chat_that_has_only_rows_in_any_case() {
+    if !entered("a_rename_refuses_the_name_of_a_chat_that_has_only_rows_in_any_case") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    save_file(&home, "first", "first");
+    save_rows(&home, "Notes");
+
+    for name in ["Notes", "NOTES"] {
+        let refused = sessions("rename", "first", Some(name))
+            .await
+            .expect_err(name)
+            .to_string();
+        assert!(refused.contains("another chat already has"), "{refused}");
+    }
+    assert_eq!(file_names(&home), ["first.json"]);
+}
+
+#[test]
+fn a_chat_saved_after_the_name_check_is_not_replaced() {
+    let home = tempfile::tempdir().expect("create a home");
+    let first = save_file(home.path(), "first", "first");
+    let notes = save_file(home.path(), "notes", "second");
+    let before = [&first, &notes].map(|path| fs::read(path).expect("read a chat"));
+
+    let refused = move_to_free_name(&first, &notes)
+        .expect_err("the name was taken in the meantime")
+        .to_string();
+
+    assert!(refused.contains("Nothing was renamed"), "{refused}");
+    let after = [&first, &notes].map(|path| fs::read(path).expect("read a chat"));
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
 async fn a_renamed_chat_can_take_its_first_name_back() {
     if !entered("a_renamed_chat_can_take_its_first_name_back") {
         return;
