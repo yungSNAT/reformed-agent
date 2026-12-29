@@ -90,7 +90,7 @@ test("a running reply shows its notice only in other chats", async (t) => {
 test("a late recovery read cannot restore a dismissed notice", async (t) => {
   const delayed = Promise.withResolvers();
   let stale = false;
-  const { calls, emit, get } = await openDesktop(t, {
+  const { calls, document, emit, get } = await openDesktop(t, {
     list_sessions: list,
     recovery_notice: () => stale ? delayed.promise : { lines: ["Done"], dismissible: true },
     dismiss_recovery: () => ({ lines: [], dismissible: false }),
@@ -102,10 +102,12 @@ test("a late recovery read cannot restore a dismissed notice", async (t) => {
   stale = true;
   emit(stream, completed());
   assert.equal(calls("recovery_notice").length, reads + 1);
+  get("recovery-dismiss-btn").focus();
   get("recovery-dismiss-btn").click();
   await settle();
   assert.equal(calls("dismiss_recovery").length, 1);
   assert.equal(get("recovery-notice").hidden, true);
+  assert.equal(document.activeElement, get("main-content"));
   delayed.resolve({ lines: ["Done"], dismissible: true });
   await settle();
   assert.equal(get("recovery-notice").hidden, true);
@@ -262,6 +264,27 @@ test("deltas without a start accumulate and show a persistence warning on comple
   assert.equal(get("chat-transcript").querySelector("code").textContent, "safe");
   assert.match(get("chat-transcript").querySelector(".role-system").textContent, /This reply was not saved\. Copy it now if you want to keep it\./);
   assert.match(get("sr-live").textContent, /^This reply was not saved\./);
+});
+
+test("a screen reader is given a reply once, when it has ended", async (t) => {
+  const { emit, get, window } = await openDesktop(t, { list_sessions: list });
+  attach(emit);
+  let badges = 0;
+  new window.MutationObserver((changes) => { badges += changes.length; })
+    .observe(get("chat-stream-badge"), { childList: true });
+  const live = () => Array.from(
+    get("chat-transcript").querySelector(".role-assistant").children, (el) => el.getAttribute("aria-live"),
+  );
+  for (const delta of ["The", " quick", " fox"]) {
+    emit(stream, event("message_delta", { delta, blocks: [] }));
+    await settle();
+    assert.deepEqual(live(), ["off", "off"]);
+  }
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  assert.equal(badges, 1);
+  emit(stream, completed({ content: "The quick fox" }));
+  await settle();
+  assert.deepEqual(live(), [null, null]);
 });
 
 test("completion keeps a specific warning and a failed reply visible", async (t) => {

@@ -280,7 +280,8 @@ function copyButton(label, text) {
 
 function setBadge(el, text, variant) {
   if (!el) return;
-  el.textContent = text;
+  // Writing the same words again could make a screen reader repeat them.
+  if (el.textContent !== text) el.textContent = text;
   el.classList.remove("badge-neutral", "badge-ok", "badge-error", "badge-external");
   el.classList.add(variant);
 }
@@ -440,7 +441,10 @@ function renderTableBlock(block) {
     tbody.appendChild(tr);
   }
   table.appendChild(tbody);
-  return table;
+  const scroller = document.createElement("div");
+  scroller.className = "table-scroll";
+  scroller.append(table);
+  return scroller;
 }
 
 function renderBlock(block) {
@@ -524,6 +528,13 @@ function formatOnboardingReason(reason) {
   }
 }
 
+// What is hidden loses the focus, so the page itself takes it.
+function hideNotice(el, hidden) {
+  const held = hidden && el.contains(document.activeElement);
+  el.hidden = hidden;
+  if (held) document.getElementById("main-content").focus({ preventScroll: true });
+}
+
 function renderOnboardingBanner(status) {
   appState.onboardingEpoch += 1;
   appState.onboarding = status;
@@ -533,7 +544,7 @@ function renderOnboardingBanner(status) {
   if (reasonEl) {
     reasonEl.textContent = formatOnboardingReason(status.reason);
   }
-  banner.hidden = !status.visible;
+  hideNotice(banner, !status.visible);
 }
 
 // Rust builds the notice's lines and says whether Dismiss can clear it; both commands return it.
@@ -550,8 +561,8 @@ async function refreshRecoveryNotice(command = "recovery_notice") {
   });
   // Whilst the open chat is replying, its badge already says to wait.
   const ownReply = appState.streaming && !view.dismissible && view.lines.length === 1;
-  section.hidden = view.lines.length === 0 || ownReply;
-  dismissBtn.hidden = !view.dismissible;
+  hideNotice(section, view.lines.length === 0 || ownReply);
+  hideNotice(dismissBtn, !view.dismissible);
 }
 
 async function dismissOnboardingBanner() {
@@ -626,6 +637,7 @@ function setSessionsLoading(loading) {
   if (loadingEl) {
     loadingEl.hidden = !loading;
   }
+  document.getElementById("sessions-empty").hidden = loading || appState.sessions.length > 0;
 }
 
 function invalidateSessionRequests() {
@@ -732,7 +744,7 @@ function renderSessionSidebar() {
   // Writing the same words again could make a screen reader repeat them.
   if (statusEl.textContent !== status) statusEl.textContent = status;
   findEl.hidden = appState.sessions.length === 0;
-  if (emptyEl) emptyEl.hidden = !findEl.hidden;
+  if (emptyEl) emptyEl.hidden = !findEl.hidden || appState.sessionsRefreshing;
 
   // The row that has the focus is replaced, so give the focus to the same chat's new row.
   const focusedId = listEl.contains(document.activeElement)
@@ -1133,6 +1145,8 @@ function renderTranscript(toEnd = false) {
         p.textContent = msg.content || "";
         body.appendChild(p);
       }
+      // A screen reader reads the reply once it has ended, not again with each piece.
+      if (!canCopy) for (const part of [head, body]) part.setAttribute("aria-live", "off");
 
       if (article.isConnected) {
         article.children[0].replaceWith(head);
@@ -1690,7 +1704,7 @@ async function handleSelectSession(sessionId, returning = false) {
   const requestGen = ++appState.selectionGen;
   appState.openingGen = requestGen;
   updateStreamingControls(appState.streaming);
-  announce("Opening chat.");
+  if (sessionId !== null) announce("Opening chat.");
   const errorEl = document.getElementById("chat-error");
   if (errorEl) {
     errorEl.hidden = true;
@@ -1706,11 +1720,15 @@ async function handleSelectSession(sessionId, returning = false) {
     appState.openingGen = null;
     if (sessionId === null && (!history || keepsNewChat())) {
       updateStreamingControls(false);
-      announce("New chat started.");
       return;
     }
-    if (returning) keepUnsentMessages(history);
+    if (returning || history.session_id === appState.activeSessionId) keepUnsentMessages(history);
+    else setAsideUnsentMessages();
     applySessionHistory(history, !returning);
+    // In a narrow window the chat is below the list.
+    if (sessionId !== null && !returning) {
+      document.querySelector(".chat-pane").scrollIntoView({ block: "nearest" });
+    }
     announce("Chat opened.");
   } catch (err) {
     if (requestGen !== appState.selectionGen) {
@@ -1748,6 +1766,15 @@ function keepUnsentMessages({ messages }) {
     if (status !== "failed") continue;
     if (copies.get(content) > 0) count(content, -1);
     else messages.push({ id, role, content, status });
+  }
+}
+
+// Another chat takes the screen, so what may not have been sent moves to the list below it.
+function setAsideUnsentMessages() {
+  for (const msg of appState.messages) {
+    if (msg.role !== "user" || msg.status !== "failed") continue;
+    msg.setAside = true;
+    showUnsentMessage(appState.activeSessionId, msg.content, UNCONFIRMED);
   }
 }
 
@@ -1920,7 +1947,7 @@ async function handleSendMessage(event) {
     const kept =
       optimisticMsg.status === "failed" &&
       appState.messages.some(({ id }) => id === optimisticMsg.id);
-    if (!stillHere && !kept) {
+    if (!stillHere && !kept && !optimisticMsg.setAside) {
       appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
       renderTranscript();
       showUnsentMessage(targetSessionId, text, sentTo ? UNCONFIRMED : String(err));
@@ -2024,6 +2051,7 @@ function applyConnectOutcome(outcome) {
   if (!stay) {
     // An earlier chat's problem does not belong to this one.
     document.getElementById("chat-error").hidden = true;
+    setAsideUnsentMessages();
     applySessionHistory(outcome.active_session || null);
   } else {
     renderSessionSidebar();
@@ -2107,7 +2135,13 @@ async function handleConnectGateway(explicitUrl) {
   const connectBtn = document.getElementById("gateway-connect-btn");
   const url = typeof explicitUrl === "string" ? explicitUrl : inputEl ? inputEl.value.trim() : "";
 
+  const pressed = document.activeElement === connectBtn;
   if (connectBtn) connectBtn.disabled = true;
+  if (resultEl && explicitUrl === undefined) {
+    resultEl.hidden = false;
+    resultEl.classList.remove("is-valid", "is-invalid");
+    resultEl.textContent = "Connecting...";
+  }
   try {
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
@@ -2133,6 +2167,8 @@ async function handleConnectGateway(explicitUrl) {
     }
   } finally {
     if (connectBtn) connectBtn.disabled = false;
+    // A button that is turned off loses the focus.
+    if (pressed && document.activeElement === document.body) connectBtn.focus();
   }
 }
 
@@ -2573,6 +2609,7 @@ function wireEvents() {
   if (newChatBtn) {
     newChatBtn.addEventListener("click", () => {
       appState.selectionGen += 1;
+      setAsideUnsentMessages();
       startNewChat();
       const chatInput = document.getElementById("chat-input");
       if (chatInput) chatInput.focus();

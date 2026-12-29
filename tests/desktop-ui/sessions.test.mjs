@@ -170,6 +170,40 @@ for (const fail of [false, true]) {
   });
 }
 
+test("a chat that a person chooses comes into view, and one that reopens itself does not", async (t) => {
+  const { emit, get, scrolled } = await openDesktop(t, {
+    list_sessions: () => page([session("a")]),
+    load_session_history: ({ sessionId }) => history(sessionId, [message("m", "First answer")]),
+  });
+  emit(attached, outcome({ ...page([session("a")]), active_session: history("a") }));
+  await settle();
+  emit(stream, { kind: "gateway_disconnected", reason: "closed" });
+  emit(attached, outcome(page([session("a")])));
+  await settle();
+  const panes = () => scrolled.filter(([, text]) => text.includes("First answer"));
+  assert.match(get("chat-transcript").textContent, /First answer/);
+  assert.deepEqual(panes(), []);
+  get("session-list").querySelector("button").click();
+  await settle();
+  assert.deepEqual(panes().map(([, , block]) => block), ["nearest"]);
+});
+
+test("a list that loads moves no rows and does not say that it is empty", async (t) => {
+  const first = Promise.withResolvers();
+  const { get, window } = await openDesktop(t, {
+    gateway_status: () => connected,
+    list_sessions: () => first.promise,
+    restore_session: () => null,
+  });
+  const [loading, empty] = [get("sessions-loading"), get("sessions-empty")];
+  const { DOCUMENT_POSITION_FOLLOWING: follows } = window.Node;
+  assert.equal(get("session-list").compareDocumentPosition(loading), follows);
+  assert.deepEqual([loading.hidden, empty.hidden], [false, true]);
+  first.resolve(page([]));
+  await settle();
+  assert.deepEqual([loading.hidden, empty.hidden], [true, false]);
+});
+
 test("history failure leaves the selected session visible", async (t) => {
   const { get, emit } = await openDesktop(t, {
     load_session_history() { throw new Error("session unavailable"); },
