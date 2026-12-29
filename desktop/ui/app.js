@@ -112,6 +112,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   sessions: SessionSummary[];
  *   startedChats: SessionSummary[];
  *   replyingChats: Set<string>;
+ *   endedReplies: Set<string>;
  *   replayEpoch: string;
  *   sessionsNextOffset: number | null;
  *   sessionsLoadingMore: boolean;
@@ -156,6 +157,8 @@ const appState = {
   // The chats in `sessions` that the gateway does not list, because their first reply still runs.
   startedChats: [],
   replyingChats: new Set(),
+  // Chats whose reply ended since one began to open, as its history may be older than that.
+  endedReplies: new Set(),
   // Names the gateway process, which forgets those chats when it ends.
   replayEpoch: "",
   sessionsNextOffset: null,
@@ -1139,7 +1142,7 @@ function renderTranscript(toEnd = false) {
     // Each piece of a running reply redraws it, which would drop a click on a button in it.
     const canCopy = msg.status !== "streaming" || !appState.streaming;
     const drawn = [msg.status, msg.content, canCopy];
-    if (!sameParts(drawn, msg.drawn)) {
+    if (!article.isConnected || !sameParts(drawn, msg.drawn)) {
       msg.drawn = drawn;
       article.className =
         msg.status === "failed"
@@ -1173,8 +1176,10 @@ function renderTranscript(toEnd = false) {
       if (!canCopy || reread) for (const part of [head, body]) part.setAttribute("aria-live", "off");
 
       if (article.isConnected) {
+        const focused = article.children[0].contains(document.activeElement);
         article.children[0].replaceWith(head);
         article.children[1].replaceWith(body);
+        if (focused) head.querySelector("button")?.focus({ preventScroll: true });
       } else {
         article.replaceChildren(head, body);
         transcriptEl.insertBefore(article, transcriptEl.children[index] ?? null);
@@ -1258,7 +1263,6 @@ function getOrCreateAssistantMessage(messageId, initialStatus) {
   const prompt = appState.messages.find(
     (m) => m.status === "queued" && m.admission_id === messageId
   );
-  if (prompt) prompt.status = "complete";
   const created = {
     id: messageId,
     role: "assistant",
@@ -1266,8 +1270,24 @@ function getOrCreateAssistantMessage(messageId, initialStatus) {
     blocks: [],
     status: initialStatus,
   };
-  addAboveWaiting(created);
+  if (prompt) {
+    prompt.status = "complete";
+    appState.messages.splice(appState.messages.indexOf(prompt) + 1, 0, created);
+  } else {
+    addAboveWaiting(created);
+  }
   return created;
+}
+
+// Another program was replying when this message was sent, so it belongs below that reply and
+// above its own.
+function moveBelowOtherReply(message, ownReply) {
+  const moved = appState.messages.filter((msg) => msg !== message);
+  moved.splice(ownReply ? moved.indexOf(ownReply) : moved.length, 0, message);
+  if (sameParts(moved, appState.messages)) return;
+  appState.messages = moved;
+  // It is drawn again in its new place.
+  message.el.remove();
 }
 
 function claimPendingSend(sendContext) {
@@ -1557,6 +1577,7 @@ function handleStreamEvent(event) {
         setReplying(event.session_id, event.kind !== "message_complete");
       }
       if (event.kind === "message_complete" && event.session_id) {
+        appState.endedReplies.add(event.session_id);
         appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
         endApprovals(({ sessionId }) => sessionId === event.session_id);
       }
@@ -1738,6 +1759,7 @@ async function handleSelectSession(sessionId, returning = false) {
   const requestGen = ++appState.selectionGen;
   appState.openingGen = requestGen;
   updateStreamingControls(appState.streaming);
+  appState.endedReplies.clear();
   if (sessionId !== null) announce("Opening chat.");
   const errorEl = document.getElementById("chat-error");
   if (errorEl) {
@@ -1745,9 +1767,16 @@ async function handleSelectSession(sessionId, returning = false) {
     errorEl.textContent = "";
   }
   try {
-    const history = sessionId === null
+    let history = sessionId === null
       ? await invokeCommand("restore_session", {})
       : await invokeCommand("load_session_history", { sessionId });
+    while (
+      requestGen === appState.selectionGen &&
+      history?.running &&
+      appState.endedReplies.delete(history.session_id)
+    ) {
+      history = await invokeCommand("load_session_history", { sessionId: history.session_id });
+    }
     if (requestGen !== appState.selectionGen) {
       return;
     }
@@ -1796,17 +1825,23 @@ function keepUnsentMessages({ messages }) {
   for (const { content, status } of mine) {
     if (status !== "failed") count(content, -1);
   }
-  for (const { id, role, content, status } of mine) {
-    if (status !== "failed") continue;
-    if (copies.get(content) > 0) count(content, -1);
-    else messages.push({ id, role, content, status });
+  for (const msg of mine) {
+    if (msg.status !== "failed") continue;
+    if (copies.get(msg.content) > 0) {
+      count(msg.content, -1);
+      continue;
+    }
+    // The gateway no longer has it, even if it accepted it before.
+    delete msg.admission_id;
+    messages.push(msg);
   }
 }
 
 // Another chat takes the screen, so what may not have been sent moves to the list below it.
 function setAsideUnsentMessages() {
   for (const msg of appState.messages) {
-    if (msg.role !== "user" || msg.status !== "failed") continue;
+    // One that waited for its turn did arrive, and the gateway keeps it.
+    if (msg.role !== "user" || msg.status !== "failed" || msg.admission_id) continue;
     msg.setAside = true;
     showUnsentMessage(appState.activeSessionId, msg.content, UNCONFIRMED);
   }
@@ -1962,15 +1997,17 @@ async function handleSendMessage(event) {
         ack.status === "terminal" ||
         sendContext.completed ||
         Boolean(ackedReply && ackedReply.status && ackedReply.status !== "streaming");
-      if (!alreadyDone) {
-        // Another program is replying in this chat. The reply to this message starts after that.
-        if (ack.status === "queued" && !ackedReply) {
-          optimisticMsg.status = "queued";
-          optimisticMsg.admission_id = ack.admission_id;
-          announce("Your message is waiting for its turn.");
-        }
-        updateStreamingControls(true);
+      // Without an admission, nothing would say that the reply to this message has started.
+      const behind = ack.status === "queued" && Boolean(ack.admission_id);
+      if (behind) moveBelowOtherReply(optimisticMsg, ackedReply);
+      const waits = behind && !ackedReply;
+      if (waits) {
+        optimisticMsg.status = "queued";
+        optimisticMsg.admission_id = ack.admission_id;
+        announce("Your message is waiting for its turn.");
       }
+      // The reply that ended during the send can be the other program's.
+      if (waits || !alreadyDone) updateStreamingControls(true);
       renderSessionSidebar();
       renderTranscript();
       if (targetSessionId === null) void loadChatSettings();
@@ -2093,7 +2130,11 @@ function applyConnectOutcome(outcome) {
     // An earlier chat's problem does not belong to this one.
     document.getElementById("chat-error").hidden = true;
     setAsideUnsentMessages();
-    applySessionHistory(outcome.active_session || null);
+    const active = outcome.active_session || null;
+    applySessionHistory(active);
+    if (active?.running && appState.endedReplies.has(active.session_id)) {
+      void handleSelectSession(active.session_id, true);
+    }
   } else {
     renderSessionSidebar();
     updateStreamingControls(false);

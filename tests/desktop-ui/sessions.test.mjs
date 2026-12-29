@@ -864,3 +864,40 @@ test("the list marks every chat that still replies", async (t) => {
   emit(attached, outcome(chats));
   assert.deepEqual(marked(), [], "a new connection knows only what it hears");
 });
+
+for (const [when, open] of [
+  ["it opens", async ({ get, emit, ended }, chats) => {
+    emit(attached, outcome(chats));
+    get("session-list").querySelector("button").click();
+    ended();
+  }],
+  ["the app connects", async ({ emit, ended }, chats) => {
+    ended();
+    emit(attached, outcome({ ...chats, active_session: running("a", "Hello") }));
+  }],
+]) {
+  test(`a chat whose reply ends whilst ${when} is not marked as replying`, async (t) => {
+    const chats = page([session("a"), session("b")]);
+    const answers = [];
+    const desktop = await openDesktop(t, {
+      list_sessions: () => chats,
+      load_session_history: () => {
+        answers.push(Promise.withResolvers());
+        return answers.at(-1).promise;
+      },
+    });
+    const { calls, get } = desktop;
+    const ended = () => desktop.emit(stream, {
+      kind: "message_complete", session_id: "a", message_id: "r", status: "complete", content: "Hi",
+    });
+    await open({ ...desktop, ended }, chats);
+    if (when === "it opens") answers.shift().resolve(running("a", "Hello"));
+    await settle();
+    answers.shift().resolve({ ...running("a", "Hello"), running: false });
+    await settle();
+    assert.equal(get("session-list").querySelectorAll(".badge").length, 0);
+    assert.equal(get("chat-stream-badge").textContent, "Connected");
+    assert.equal(calls("load_session_history").length, when === "it opens" ? 2 : 1);
+    assert.equal(answers.length, 0);
+  });
+}

@@ -564,3 +564,103 @@ for (const held of [true, false]) {
     assert.deepEqual(articles(get), [["Mine", status]]);
   });
 }
+
+const theirs = (kind, data) => event(kind, { message_id: "other", ...data });
+const send = (get, text) => {
+  get("chat-input").value = text;
+  get("chat-send-btn").click();
+};
+
+test("a queued message that has no reply to wait for says nothing and keeps its place", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, admission_id: null, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  await settle();
+  emit(stream, completed({ message_id: "other", content: "Theirs" }));
+  emit(stream, completed({ message_id: "later", content: "My reply" }));
+  await settle();
+  assert.deepEqual(articles(get), [["Theirs", ""], ["Mine", ""], ["My reply", ""]]);
+});
+
+test("a message goes below another program's reply that shows up whilst it is sent", async (t) => {
+  let sending;
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => (sending = Promise.withResolvers()).promise,
+  });
+  attach(emit);
+  send(get, "Mine");
+  emit(stream, theirs("message_start"));
+  emit(stream, completed({ message_id: "other", content: "Theirs", status: "failed", error: "It broke" }));
+  sending.resolve({ ...ack, status: "queued" });
+  await settle();
+  const before = [["Theirs", "Failed"], ["It broke", ""]];
+  assert.deepEqual(articles(get), [...before, ["Mine", "Waiting for its turn"]]);
+  assert.equal(get("chat-stop-btn").hidden || get("chat-stop-btn").disabled, false);
+  emit(stream, completed({ content: "My reply" }));
+  await settle();
+  assert.deepEqual(articles(get), [...before, ["Mine", ""], ["My reply", ""]]);
+
+  // Its own reply can start before the answer to sending, too.
+  send(get, "Again");
+  emit(stream, theirs("message_start", { message_id: "other2" }));
+  emit(stream, completed({ message_id: "other2", content: "Theirs too" }));
+  emit(stream, event("message_start", { message_id: "reply2" }));
+  sending.resolve({ ...ack, submission_id: "sub2", admission_id: "reply2", status: "queued" });
+  await settle();
+  assert.deepEqual(articles(get).slice(-3), [["Theirs too", ""], ["Again", ""], ["", "Replying"]]);
+});
+
+test("a reply goes directly below its message, above a later one that was not sent", async (t) => {
+  let sending;
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => (sending = Promise.withResolvers()).promise,
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  sending.resolve({ ...ack, status: "queued" });
+  await settle();
+  send(get, "Second");
+  get("chat-input").value = "typing on";
+  sending.reject("The gateway refused it");
+  await settle();
+  emit(stream, event("message_start"));
+  const order = articles(get).map(([text]) => text);
+  assert.deepEqual(order, ["Theirs", "Mine", "", "Second"]);
+});
+
+test("the focus stays on a waiting message's button when its reply starts", async (t) => {
+  const { document, emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  await settle();
+  const button = () => get("chat-transcript").children[1].querySelector("button");
+  button().focus();
+  emit(stream, event("message_start"));
+  assert.equal(articles(get)[1][1], "");
+  assert.equal(document.activeElement, button());
+});
+
+test("a message that the gateway accepted is not offered for sending again", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  await settle();
+  emit(stream, { kind: "gateway_disconnected" });
+  get("new-chat-btn").click();
+  assert.equal(get("unsent-messages").children.length, 0);
+});

@@ -518,3 +518,14 @@ test("a failed Connect does not lose the chat either", async (t) => {
     assert.equal(get("workspace-heading").textContent, "Older chat");
   }
 });
+
+test("a message whose sending fails after its chat was left is kept once", async (t) => {
+  const { get, loads, reconnect, sending } = await loseMessage(t);
+  loads.push(history("older", [message("a", "First answer")]));
+  await reconnect();
+  assert.match(get("chat-transcript").textContent, /May not have been sent.*on its way/);
+  get("new-chat-btn").click();
+  sending.reject("The connection to the gateway closed.");
+  await settle();
+  assert.equal(get("unsent-messages").children.length, 1);
+});
