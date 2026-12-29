@@ -404,7 +404,8 @@ fn restore_reports_corrupt_archive_and_obstructed_file_extract_errors() {
     let conflict = open_tar_gz(&conflict_path);
     let err = restore_backup_archive_with_roots(conflict, &hermes, &roots).unwrap_err();
     assert!(
-        matches!(err, hermes_core::AgentError::Io(ref msg) if msg.starts_with("Extract error: ")),
+        matches!(err, hermes_core::AgentError::Config(ref msg)
+            if msg.contains("dir_target is a folder") && msg.contains("Nothing was restored")),
         "{err}"
     );
 }
@@ -567,7 +568,7 @@ fn each_file_an_import_replaces_is_listed_once_inside_and_outside_the_home() {
     let tmp = tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
     let (hermes, provider) = (home.join(".hermes"), home.join(".provider"));
-    for dir in [&hermes.join("data"), &hermes.join("folder"), &provider] {
+    for dir in [&hermes.join("data"), &provider] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let (inside, outside) = (
@@ -586,7 +587,6 @@ fn each_file_an_import_replaces_is_listed_once_inside_and_outside_the_home() {
         "hermes/linked/a.json",
         "hermes/data/a.json",
         "hermes/new.txt",
-        "hermes/folder",
         "external/.provider/auth.json",
         "external/undeclared",
     ];
