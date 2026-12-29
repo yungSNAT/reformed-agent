@@ -230,6 +230,7 @@ fn a_wrapped_reply_keeps_each_style_on_its_own_text() {
 #[test]
 fn code_in_more_languages_is_coloured() {
     for (lang, keyword) in [
+        ("py", "elif"),
         ("go", "func"),
         ("SQL", "select"),
         ("yaml", "true"),

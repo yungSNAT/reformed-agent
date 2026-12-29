@@ -591,7 +591,6 @@ pub(in crate::tui) fn keyword_set_for_lang(lang: &str) -> &'static [&'static str
             "function", "const", "let", "var", "if", "else", "for", "while", "return", "class",
             "import", "export", "await", "async", "switch", "case", "break", "new",
         ],
-        "json" => &[],
         "bash" | "sh" | "shell" | "zsh" => &[
             "if", "then", "else", "fi", "for", "do", "done", "case", "esac", "function", "echo",
             "export",
