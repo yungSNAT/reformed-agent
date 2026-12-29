@@ -203,7 +203,7 @@ impl ToolHandler for CronjobHandler {
             "schedule".into(),
             json!({
                 "type": "string",
-                "description": "Cron schedule expression (e.g. '0 9 * * *' for 9am daily)"
+                "description": "Cron schedule expression in UTC (e.g. '0 9 * * *' for 09:00 UTC daily). Convert a local time to UTC first."
             }),
         );
         props.insert(
