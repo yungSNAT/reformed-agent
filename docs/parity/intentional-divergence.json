@@ -8,7 +8,7 @@
       "owner": "yungSNAT",
       "ticket": 1836,
       "last_reviewed": "2026-12-29",
-      "review_date": "2027-01-05",
+      "review_date": "2027-02-10",
       "rationale": "Upstream sends speech requests to OpenAI by default on its OpenAI route. OpenAI retires the models served by /v1/audio/speech on 6 January 2027. The proposed replacement uses a different protocol. Report the alternatives before sending text or credentials. Keep the openai provider for managed and compatible gateways.",
       "path_prefixes": [
         "speech/synthesis/openai_compatible.py",
@@ -397,8 +397,8 @@
       "summary": "Upstream's DeepInfra image and video generation plugins are not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-12-12",
-      "review_date": "2027-01-11",
+      "last_reviewed": "2026-12-29",
+      "review_date": "2027-02-10",
       "rationale": "DeepInfra chat is available. The Rust media tools still lack a DeepInfra backend. Retain the exception until image and video model support can be tested.",
       "path_prefixes": [
         "plugins/image_gen/deepinfra/",
@@ -412,8 +412,8 @@
       "summary": "Upstream's model-written memory retrieval query is not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-12-12",
-      "review_date": "2027-01-11",
+      "last_reviewed": "2026-12-29",
+      "review_date": "2027-02-10",
       "rationale": "Upstream's plugins/memory/query_rewrite.py has an auxiliary model rewrite the latest user message into a memory search query. Rust still searches with the original message. Retain this exception pending an opt-in auxiliary.memory_query_rewrite setting and retrieval tests.",
       "path_prefixes": [
         "plugins/memory/query_rewrite.py"
@@ -426,9 +426,9 @@
       "summary": "Upstream's per-source profile routing for one gateway is not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-12-12",
-      "review_date": "2027-01-11",
-      "rationale": "Upstream's gateway/profile_routing.py picks a profile per platform, server, channel or thread; upstream removed its design note, docs/profile-routing.md, at v0.23.2. The Rust gateway still serves one profile per run. Keep that boundary until per-source state and delivery isolation are tested.",
+      "last_reviewed": "2026-12-29",
+      "review_date": "2027-02-10",
+      "rationale": "Upstream's gateway/profile_routing.py picks a profile per platform, server, channel or thread; upstream removed its design note, docs/profile-routing.md, at v0.23.2. The Rust gateway can start one process per profile and check gateway.profile_routes, but it does not send a chat to another profile yet. Keep that boundary until per-source state and delivery isolation are tested.",
       "path_prefixes": [
         "gateway/profile_routing.py"
       ]

@@ -20,6 +20,7 @@ on:
       - scripts/install.ps1
       - scripts/smoke-release-artifact.sh
       - scripts/smoke-linux-package.sh
+      - scripts/verify-dmg.sh
       - scripts/generate-homebrew-formula.sh
       - scripts/mcpb-launcher.sh
       - desktop/icons/**
@@ -56,6 +57,8 @@ jobs:
           fetch-depth: 0
       - name: Self-test the package version mapping
         run: bash scripts/smoke-linux-package.sh --self-test
+      - name: Test disk image verification
+        run: bash scripts/verify-dmg.sh --self-test
       - name: Read the workspace version
         id: version
         run: |
@@ -792,7 +795,7 @@ jobs:
           plutil -lint "${app}/Contents/Info.plist"
           ln -s /Applications dmg-root/Applications
           hdiutil create -volname "Reformed Agent Desktop" -srcfolder dmg-root -ov -format UDZO "dist/${ARTIFACT}"
-          hdiutil verify "dist/${ARTIFACT}"
+          bash scripts/verify-dmg.sh "dist/${ARTIFACT}"
           mnt="${RUNNER_TEMP}/dmg-smoke"
           mkdir -p "${mnt}"
           hdiutil attach -readonly -nobrowse -mountpoint "${mnt}" "dist/${ARTIFACT}"
