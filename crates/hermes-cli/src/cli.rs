@@ -1166,7 +1166,7 @@ pub struct StorageArgs {
 pub struct ImportArgs {
     /// Path to backup archive.
     pub path: String,
-    /// Import into a home that already has settings, keys or chats without asking.
+    /// Replace files the home already has without asking.
     #[arg(short = 'y', long, visible_alias = "force")]
     pub yes: bool,
 }

@@ -1,86 +1,42 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! What `reformed import` asks and copies before it writes into a home already in use.
+//! What `reformed import` asks and copies before it replaces files.
 
-use std::ffi::OsStr;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
-
-use super::backup_external_restore::{
-    append_file, backup_collect_regular_files, is_left_out, within_restore_limits,
-};
+use super::backup_external_restore::{append_file, within_restore_limits};
 use super::worktree_command::shell_word;
-use super::{backup_command, prompt_session_confirmation, AgentError, App, SessionPersistence};
+use super::{backup_command, prompt_session_confirmation, AgentError};
 
 /// How the name of each copy made before an import starts. `/backup snapshot` handles only the
 /// folders in `state-snapshots`, so it leaves these files alone.
 pub(super) const COPY_PREFIX: &str = "before-import-";
-
-/// Files with keys that neither `holds_data` nor `state_entries` names. `auth/provenance.key` is not
-/// one: a launch can create it.
-const KEY_FILES: [&str; 4] = [
-    "auth/pool.json",
-    "auth/google_oauth.json",
-    "mcp_auth.json",
-    "hub_token",
-];
-
-/// Whether `home` holds a person's settings, keys or chats. What one launch leaves does not count:
-/// lock files, the gateway's own state, an empty chat and a chat database without chats.
-fn holds_state(home: &Path) -> bool {
-    let files = |folder: &str| backup_collect_regular_files(&home.join(folder));
-    let is_empty_chat = |file: &Path| {
-        file.file_stem()
-            .and_then(OsStr::to_str)
-            .is_some_and(|id| App::snapshot_file_is_empty_session(file, id))
-    };
-    hermes_config::paths::holds_data(home).unwrap_or(true)
-        || backup_command::state_entries()
-            .iter()
-            .filter(|rel| !is_left_out(Path::new(rel), false))
-            .map(|rel| home.join(rel))
-            .any(|file| file.is_file() && !has_no_chats(home, &file))
-        || KEY_FILES.iter().any(|file| home.join(file).is_file())
-        || files("sessions").iter().any(|file| !is_empty_chat(file))
-        || files("cron")
-            .iter()
-            .any(|file| file.extension() == Some(OsStr::new("json")))
-}
-
-/// Whether `file` is the chat database of `home` and lists no chats. Opened read-write, as closing
-/// a read-only connection can leave log files beside the database.
-fn has_no_chats(home: &Path, file: &Path) -> bool {
-    file == SessionPersistence::new(home).db_path()
-        && Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .and_then(|db| db.query_row("SELECT count(*) FROM sessions", [], |row| row.get(0)))
-            .is_ok_and(|chats: i64| chats == 0)
-}
 
 /// Puts `question` to the user. No terminal to ask on counts as no.
 pub(super) fn ask(question: &str) -> bool {
     io::stdin().is_terminal() && prompt_session_confirmation(question, false)
 }
 
-/// Asks before an import into a home in use, unless `yes`. An answer of no is an error.
+/// Asks before an import replaces `count` files, unless `yes`. An answer of no is an error.
 pub(super) fn confirm(
     home: &Path,
+    count: usize,
     yes: bool,
     ask: impl FnOnce(&str) -> bool,
 ) -> Result<(), AgentError> {
+    let copies = home.join(backup_command::SNAPSHOTS);
+    let copies = copies.display();
     let question = format!(
-        "{} already has settings, keys or chats, which this import can replace. Continue?",
-        home.display()
+        "This import replaces {count} file(s), after copying them to {copies}. Continue?"
     );
-    if yes || !holds_state(home) || ask(&question) {
+    if yes || ask(&question) {
         return Ok(());
     }
     Err(AgentError::Config(format!(
-        "Import cancelled and nothing was changed: {} already has settings, keys or chats. \
-         Add --yes to import without being asked.",
-        home.display()
+        "Import cancelled before it replaced anything. It would replace {count} file(s), after \
+         copying them to {copies}. Add --yes to import without being asked."
     )))
 }
 
@@ -91,7 +47,7 @@ pub(super) fn keep_replaced(
     replaced: &[(PathBuf, PathBuf)],
 ) -> Result<String, AgentError> {
     let (copy, importable) = write_copy(home, replaced)
-        .map_err(|e| AgentError::Io(format!("Import stopped before it changed anything: {e}")))?;
+        .map_err(|e| AgentError::Io(format!("Import stopped before it replaced anything: {e}")))?;
     let copy = copy.display();
     let put_back = if importable {
         // Names the home, so that the command cannot write to another one.
@@ -120,7 +76,11 @@ fn write_copy(home: &Path, replaced: &[(PathBuf, PathBuf)]) -> io::Result<(PathB
     let mut tar = tar::Builder::new(encoder);
     for (member, file) in replaced {
         append_file(&mut tar, member, file).map_err(|e| {
-            io::Error::other(format!("{} could not be copied: {e}", file.display()))
+            io::Error::other(format!(
+                "{} could not be copied: {e}. Fix the cause and import again. If the file is \
+                 damaged, move it somewhere safe first.",
+                file.display()
+            ))
         })?;
     }
     let staged = tar.into_inner()?.finish()?;

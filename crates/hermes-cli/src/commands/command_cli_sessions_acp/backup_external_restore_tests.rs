@@ -630,8 +630,8 @@ fn an_import_stops_when_a_gateway_or_chat_starts_whilst_files_are_copied() {
     };
     drop(chat());
     let archive = tmp.path().join("database.tar.gz");
-    let member = ("hermes/sessions.db", tar::EntryType::Regular, &b"new"[..]);
-    write_tar_gz(&archive, &[member]);
+    let member = |name| (name, tar::EntryType::Regular, &b"new"[..]);
+    write_tar_gz(&archive, &["hermes/sessions.db", "hermes/new.txt"].map(member));
     let import_whilst = |starts: &mut dyn FnMut()| {
         restore_backup_archive(open_tar_gz(&archive), &hermes, &[], |_| {
             starts();
@@ -653,5 +653,22 @@ fn an_import_stops_when_a_gateway_or_chat_starts_whilst_files_are_copied() {
     });
     assert!(refused.contains("open in another process"), "{refused}");
     drop(open);
+
+    // A chat that saves and closes leaves no file beside the database. The row adds pages, so the
+    // length changes even when both writes share 1 timestamp.
+    let refused = import_whilst(&mut || {
+        chat()
+            .execute_batch("INSERT INTO chats VALUES (zeroblob(8192));")
+            .unwrap();
+    });
+    assert!(refused.contains("changed whilst"), "{refused}");
+
+    let note = hermes.join("new.txt");
+    let refused = import_whilst(&mut || std::fs::write(&note, "live").unwrap());
+    assert!(refused.contains("changed whilst"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "live");
+    let refused = import_whilst(&mut || std::fs::remove_file(&note).unwrap());
+    assert!(refused.contains("changed whilst"), "{refused}");
+    assert!(!note.exists());
     assert!(live_files::is_database_file(&database).unwrap());
 }

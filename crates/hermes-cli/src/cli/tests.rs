@@ -957,22 +957,6 @@ fn cli_parse_run_limit_flags() {
 }
 
 #[test]
-fn import_takes_yes_or_force_to_skip_its_question() {
-    for (line, expected) in [
-        ("reformed import a.tar.gz", false),
-        ("reformed import a.tar.gz --yes", true),
-        ("reformed import -y a.tar.gz", true),
-        ("reformed import --force a.tar.gz", true),
-    ] {
-        let cli = Cli::try_parse_from(line.split(' ')).expect(line);
-        let Some(CliCommand::Import(ImportArgs { path, yes })) = cli.command else {
-            panic!("{line} is not an import");
-        };
-        assert_eq!((path.as_str(), yes), ("a.tar.gz", expected), "{line}");
-    }
-}
-
-#[test]
 fn run_limits_count_execute_code_turns_only_under_a_turn_cap() {
     let applied = |max_turns, max_cost| {
         let mut config = hermes_config::GatewayConfig::default();

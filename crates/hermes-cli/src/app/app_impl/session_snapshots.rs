@@ -10,7 +10,7 @@ impl App {
         }
     }
 
-    pub(crate) fn snapshot_file_is_empty_session(path: &Path, session_id: &str) -> bool {
+    fn snapshot_file_is_empty_session(path: &Path, session_id: &str) -> bool {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return false;
         };

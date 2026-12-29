@@ -201,12 +201,27 @@ fn check_and_restore(
     let (archive, files) = checked_backup(archive, limits)?;
     // A gateway can start whilst a large archive is being checked.
     refuse_running_gateway(hermes_dir)?;
+    let stamp = |files: &[(PathBuf, PathBuf)]| -> std::io::Result<Vec<_>> {
+        files
+            .iter()
+            .map(|(_, file)| std::fs::metadata(file).and_then(|m| Ok((m.len(), m.modified()?))))
+            .collect()
+    };
     let replaced = settle_replaced_databases(&files, hermes_dir, external_roots)?;
     if !replaced.is_empty() {
+        let before = stamp(&replaced)?;
         keep(&replaced)?;
-        // It can also start, or a chat can open a database, whilst the files are being copied.
+        // A gateway or chat can start, or save, whilst `keep` asks and copies.
         refuse_running_gateway(hermes_dir)?;
-        settle_replaced_databases(&files, hermes_dir, external_roots)?;
+        let now = settle_replaced_databases(&files, hermes_dir, external_roots)?;
+        if now != replaced || stamp(&now).ok() != Some(before) {
+            return Err(hermes_core::AgentError::Config(
+                "The files this import replaces changed whilst it was getting ready. Nothing was \
+                 replaced, so you can delete any copy it just made. Close every session using \
+                 this home and import again."
+                    .into(),
+            ));
+        }
     }
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }
@@ -302,7 +317,7 @@ fn restore_checked_backup(
 }
 
 /// Restores `archive` into `hermes_dir`. When it would replace files, first gives `keep` each of
-/// them with its member name, and writes nothing if that fails.
+/// them with its member name, and writes nothing if that fails or the files change meanwhile.
 pub(super) fn restore_backup_archive(
     archive: tar::Archive<BackupReader>,
     hermes_dir: &Path,

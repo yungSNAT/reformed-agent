@@ -687,8 +687,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
     Ok(())
 }
 
-/// Handle `hermes import <path>`. `yes` skips the question asked before an import into a home
-/// that already has settings, keys or chats.
+/// Handle `hermes import <path>`. `yes` skips the question asked before files are replaced.
 pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_core::AgentError> {
     let src = std::path::Path::new(&path);
     if !src.exists() {
@@ -700,7 +699,6 @@ pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_cor
     println!("Importing configuration from: {}", path);
 
     let hermes_dir = hermes_config::hermes_home();
-    import_guard::confirm(&hermes_dir, yes, import_guard::ask)?;
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let report = tokio::task::spawn_blocking(move || {
@@ -712,6 +710,7 @@ pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_cor
         let archive = tar::Archive::new(dec);
         let homes = crate::account_homes();
         restore_backup_archive(archive, &restore_dir, &homes, |replaced| {
+            import_guard::confirm(&restore_dir, replaced.len(), yes, import_guard::ask)?;
             println!("{}", import_guard::keep_replaced(&restore_dir, replaced)?);
             Ok(())
         })

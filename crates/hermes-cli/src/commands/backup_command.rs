@@ -75,7 +75,7 @@ const OTHER_STORES: &[&str] = &[
 /// What a snapshot holds, relative to the home with `/` separators: each store this tree keeps
 /// there, named through its owning crate where that crate exports the path. Folders are copied
 /// whole, less `workspaces/` and `attachments/`, which can be large and are regenerable.
-pub(super) fn state_entries() -> Vec<String> {
+fn state_entries() -> Vec<String> {
     // Each of these joins one name to the home.
     let named = [
         hermes_config::config_path(),

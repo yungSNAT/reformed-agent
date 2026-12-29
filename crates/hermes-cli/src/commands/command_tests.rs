@@ -362,7 +362,7 @@ mod tests {
             .any(|entry| entry == "external/.openviking/link.json"));
 
         std::fs::remove_dir_all(&openviking_dir).expect("remove external");
-        handle_cli_import(archive.to_string_lossy().to_string(), false)
+        handle_cli_import(archive.to_string_lossy().to_string(), true)
             .await
             .expect("import");
 

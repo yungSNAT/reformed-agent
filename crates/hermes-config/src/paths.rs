@@ -302,8 +302,7 @@ const HOME_DATA_MARKERS: [&str; 7] = [
     "profiles",
 ];
 
-/// Whether `home` holds a user's data: any of `HOME_DATA_MARKERS`.
-pub fn holds_data(home: &Path) -> Result<bool, String> {
+fn holds_data(home: &Path) -> Result<bool, String> {
     use std::io::ErrorKind;
 
     for marker in HOME_DATA_MARKERS {

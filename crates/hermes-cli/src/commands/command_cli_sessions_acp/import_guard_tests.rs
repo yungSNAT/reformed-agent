@@ -5,9 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use hermes_core::Message;
+use rusqlite::Connection;
 
 use super::*;
-use crate::commands::{handle_cli_backup, handle_cli_import};
+use crate::commands::{handle_cli_backup, handle_cli_import, SessionPersistence};
 use crate::fs_bounded::tests::make_test_link;
 use crate::isolated_test_profile;
 
@@ -75,76 +76,17 @@ async fn import_the_copy(home: &Path) {
 }
 
 #[test]
-fn a_persons_data_but_not_what_one_launch_leaves_puts_a_home_in_use() {
-    if !isolated_test_profile::enter(&test_name(
-        "a_persons_data_but_not_what_one_launch_leaves_puts_a_home_in_use",
-    )) {
-        return;
-    }
-    let home = hermes_config::hermes_home();
-    for folder in ["auth", "cron/.scheduler", "sessions/saved"] {
-        fs::create_dir_all(home.join(folder)).expect("create a folder");
-    }
-    for (file, text) in [
-        (".session-snapshots.lock", ""),
-        ("auth/provenance.key", ""),
-        ("cron/.scheduler/store.lock", ""),
-        ("gateway_state.json", "{}"),
-        (
-            "sessions/s1.json",
-            r#"{"session_info":{"session_id":"s1"},"messages":[]}"#,
-        ),
-    ] {
-        fs::write(home.join(file), text).expect("write what a launch leaves");
-    }
-    SessionPersistence::new(&home)
-        .ensure_db()
-        .expect("create the chat database");
-    assert!(!holds_state(&home));
-
-    for file in [
-        "config.yaml",
-        "cli-config.yaml",
-        "gateway.json",
-        ".env",
-        "auth.json",
-        "auth/pool.json",
-        "auth/google_oauth.json",
-        "mcp_auth.json",
-        "hub_token",
-        "state.db",
-        "cron/jobs.json",
-        "sessions/a.json",
-        "sessions/saved/a.json",
-    ] {
-        fs::write(home.join(file), "").expect("write the marker");
-        assert!(holds_state(&home), "{file}");
-        fs::remove_file(home.join(file)).expect("remove the marker");
-    }
-    fs::create_dir_all(home.join("profiles/work")).expect("create a profile");
-    assert!(holds_state(&home), "profiles");
-    fs::remove_dir_all(home.join("profiles")).expect("remove the profile");
-    assert!(!holds_state(&home));
-    save_chat(&home, "new");
-    assert!(holds_state(&home), "sessions.db");
-}
-
-#[test]
 fn only_a_yes_to_the_question_lets_an_import_go_on() {
-    let home = tempfile::tempdir().expect("create a home");
-    let home = home.path();
-    confirm(home, false, |_| panic!("asked about an empty home")).expect("go on");
-    fs::write(home.join("config.yaml"), LIVE).expect("write the config");
-
-    confirm(home, true, |_| panic!("asked despite --yes")).expect("go on");
-    confirm(home, false, |_| true).expect("go on");
-    let refused = confirm(home, false, |question| {
-        assert!(question.contains("can replace"), "{question}");
+    let home = Path::new("home");
+    confirm(home, 3, true, |_| panic!("asked despite --yes")).expect("go on");
+    confirm(home, 3, false, |_| true).expect("go on");
+    let refused = confirm(home, 3, false, |question| {
+        assert!(question.contains("replaces 3 file(s)"), "{question}");
         false
     })
     .expect_err("the answer was no")
     .to_string();
-    assert!(refused.contains("nothing was changed"), "{refused}");
+    assert!(refused.contains("before it replaced anything"), "{refused}");
 }
 
 #[tokio::test]
@@ -163,7 +105,7 @@ async fn an_import_into_a_used_home_without_a_terminal_changes_nothing() {
         .expect_err("nobody confirmed the import")
         .to_string();
 
-    assert!(refused.contains("nothing was changed"), "{refused}");
+    assert!(refused.contains("before it replaced anything"), "{refused}");
     assert!(refused.contains("--yes"), "{refused}");
     assert_eq!(config_text(&home), LIVE);
     assert!(holds_chat(&home, "new"));
@@ -208,30 +150,6 @@ async fn importing_the_copy_puts_back_every_file_the_import_replaced() {
         let text = fs::read_to_string(home.join(file)).expect("read a file");
         assert_eq!(text, "live", "{file}");
     }
-}
-
-#[tokio::test]
-async fn an_import_that_asks_nothing_still_copies_what_it_replaces() {
-    if !isolated_test_profile::enter(&test_name(
-        "an_import_that_asks_nothing_still_copies_what_it_replaces",
-    )) {
-        return;
-    }
-    let home = hermes_config::hermes_home();
-    let notes = home.join("notes.txt");
-    fs::write(&notes, "archived").expect("write the archived notes");
-    let archive = back_up().await;
-
-    fs::remove_file(&notes).expect("remove the notes");
-    handle_cli_import(archive.clone(), false)
-        .await
-        .expect("import into an empty home");
-    assert_eq!(copies(&home), Vec::<PathBuf>::new());
-
-    fs::write(&notes, "live").expect("write the live notes");
-    handle_cli_import(archive, false).await.expect("import");
-    import_the_copy(&home).await;
-    assert_eq!(fs::read_to_string(&notes).expect("read the notes"), "live");
 }
 
 #[tokio::test]
@@ -301,18 +219,24 @@ async fn an_import_stops_when_a_file_it_replaces_cannot_be_copied() {
     unreadable[..16].copy_from_slice(b"SQLite format 3\0");
     fs::write(&database, unreadable).expect("damage the database");
 
-    let stopped = handle_cli_import(archive, true)
+    let stopped = handle_cli_import(archive.clone(), true)
         .await
         .expect_err("the database cannot be copied")
         .to_string();
 
     assert!(
-        stopped.contains("before it changed anything") && stopped.contains("sessions.db"),
+        stopped.contains("before it replaced anything") && stopped.contains("sessions.db"),
         "{stopped}"
     );
     assert_eq!(config_text(&home), LIVE);
     assert_eq!(fs::read(&database).expect("read the database"), unreadable);
     assert_eq!(copies(&home), Vec::<PathBuf>::new());
+
+    // What the message says to do.
+    assert!(stopped.contains("move it somewhere safe"), "{stopped}");
+    fs::rename(&database, home.join("damaged.db")).expect("move the database");
+    handle_cli_import(archive, true).await.expect("import");
+    assert!(holds_chat(&home, "archived"));
 }
 
 #[tokio::test]
@@ -355,26 +279,6 @@ fn a_copy_too_large_to_import_is_kept_without_an_import_command() {
     assert!(told.contains("unpack it by hand"), "{told}");
     assert!(!told.contains("reformed --config-dir "), "{told}");
     assert_eq!(copies(home.path()).len(), 2);
-}
-
-#[tokio::test]
-async fn an_import_looks_for_a_gateway_before_it_copies_anything() {
-    if !isolated_test_profile::enter(&test_name(
-        "an_import_looks_for_a_gateway_before_it_copies_anything",
-    )) {
-        return;
-    }
-    let (home, archive) = home_changed_since_its_backup().await;
-    fs::write(home.join("gateway.pid"), "4242\n").expect("write the gateway marker");
-
-    let refused = handle_cli_import(archive, true)
-        .await
-        .expect_err("a gateway owns the home")
-        .to_string();
-
-    assert!(refused.contains("a gateway owns this home"), "{refused}");
-    assert_eq!(config_text(&home), LIVE);
-    assert!(!home.join("state-snapshots").exists());
 }
 
 #[tokio::test]

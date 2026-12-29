@@ -342,6 +342,7 @@ async fn an_import_is_refused_whilst_a_gateway_owns_the_home_or_a_profile() {
         std::fs::write(home.join(owner), "4242\n").unwrap();
         let refused = import().await.expect_err(owner).to_string();
         assert!(refused.contains("a gateway owns this home"), "{refused}");
+        assert!(!home.join("state-snapshots").exists());
         std::fs::remove_file(home.join(owner)).unwrap();
         assert_eq!(
             std::fs::read_to_string(home.join("config.yaml")).unwrap(),

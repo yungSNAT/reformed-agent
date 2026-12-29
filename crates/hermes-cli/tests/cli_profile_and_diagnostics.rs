@@ -500,7 +500,7 @@ base_url: https://ops:supersecret@api.example.com/v1
 }
 
 #[tokio::test]
-async fn import_asks_only_when_the_home_is_in_use() {
+async fn import_asks_only_when_it_replaces_files() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();
     let home = root.join("hermes");
@@ -511,7 +511,7 @@ async fn import_asks_only_when_the_home_is_in_use() {
     fs::write(&config, "model: live\n").unwrap();
 
     let refused = command(root, &["import", "backup.tar.gz"], 1).await;
-    assert!(refused.contains("nothing was changed"), "{refused}");
+    assert!(refused.contains("before it replaced anything"), "{refused}");
     assert_eq!(fs::read_to_string(&config).unwrap(), "model: live\n");
 
     let forced = command(root, &["import", "backup.tar.gz", "--force"], 0).await;
@@ -519,8 +519,10 @@ async fn import_asks_only_when_the_home_is_in_use() {
     assert_eq!(fs::read_to_string(&config).unwrap(), "model: archived\n");
 
     fs::remove_dir_all(&home).unwrap();
-    let unused = command(root, &["import", "backup.tar.gz"], 0).await;
-    assert!(!unused.contains("before-import"), "{unused}");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join(".env"), "").unwrap();
+    let added = command(root, &["import", "backup.tar.gz"], 0).await;
+    assert!(!added.contains("before-import"), "{added}");
     assert_eq!(fs::read_to_string(&config).unwrap(), "model: archived\n");
 }
 
@@ -539,13 +541,7 @@ async fn the_command_an_import_prints_puts_the_files_back_in_the_same_home() {
     write(&other, "model: live\n");
 
     let other_home = other.to_str().unwrap();
-    let import = [
-        "--config-dir",
-        other_home,
-        "import",
-        "backup.tar.gz",
-        "--yes",
-    ];
+    let import = ["--config-dir", other_home, "import", "backup.tar.gz", "-y"];
     let told = command(root, &import, 0).await;
     assert_eq!(read(&other), "model: archived\n");
 

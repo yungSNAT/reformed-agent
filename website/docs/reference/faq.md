@@ -772,9 +772,9 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    # On the new machine
    reformed import ~/home-backup.tar.gz
    ```
-   If the new machine's home already has settings, keys or chats, the import asks before it replaces them. In a script, add `--yes` (or `--force`), because without a terminal to ask on the import stops and changes nothing.
+   If the import would replace files the new machine already has, it says how many and asks first. In a script, add `--yes` (or `--force`), because without a terminal to ask on the import stops before it replaces anything. A home that has been opened once, or that the installer set up with `HERMES_HOME`, can already have such files.
 
-   Before an import replaces any file, it copies every file it will replace to `state-snapshots/before-import-<time>.tar.gz` in that home and prints the `reformed import` command that puts them back. The copy includes other profiles and any memory-provider files outside the home. Putting it back does not remove files the import added. If a file cannot be copied, the import names it and stops before it replaces anything.
+   Before an import replaces any file, it copies every file it will replace to `state-snapshots/before-import-<time>.tar.gz` in that home and prints the `reformed import` command that puts them back. The copy includes other profiles and any memory-provider files outside the home. Putting it back does not remove files the import added. If a file cannot be copied, the import names it and stops before it replaces anything. If that file is damaged, move it somewhere safe and import again. The import also stops if any of these files changes whilst it asks or copies. Close every session that uses the home and import again.
 
    Keep the copy private, because it can hold your keys. On Linux and macOS, only your account can read it. `reformed backup` leaves it out and `/backup snapshot` neither lists nor prunes it, so delete it yourself once you no longer need it.
 

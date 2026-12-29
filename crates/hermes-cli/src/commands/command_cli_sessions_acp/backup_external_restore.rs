@@ -428,7 +428,7 @@ pub(super) fn collect_external_backup_files_from_paths(
 
 /// Whether a home's file is left out of a restore on purpose: the admissions file, and what
 /// marks a running process of the machine the archive came from.
-pub(super) fn is_left_out(path: &Path, is_dir: bool) -> bool {
+fn is_left_out(path: &Path, is_dir: bool) -> bool {
     (!is_dir && is_run_file(path))
         || path
             .to_str()

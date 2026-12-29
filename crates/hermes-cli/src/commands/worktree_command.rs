@@ -91,8 +91,10 @@ fn continue_options(cli: Option<Cli>, session: Option<&str>) -> String {
 /// `text` as one word for the user's shell.
 pub(super) fn shell_word(text: &str, windows: bool) -> String {
     if windows {
-        // cmd.exe and PowerShell both take double quotes, which no Windows path holds.
-        return format!("\"{text}\"");
+        // cmd.exe and PowerShell both take double quotes, which no Windows path holds. A backslash
+        // before the closing quote would escape it, so those at the end are doubled.
+        let end = &text[text.trim_end_matches('\\').len()..];
+        return format!("\"{text}{end}\"");
     }
     // Quoting fails only on a NUL, which no argument holds.
     shlex::try_quote(text).unwrap_or(text.into()).into_owned()
