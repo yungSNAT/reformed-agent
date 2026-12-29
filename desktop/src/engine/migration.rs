@@ -66,8 +66,6 @@ fn source(from: Option<&str>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-// Hash only the files the engine considers. Skip links and special files as
-// migrate does. A profile's live gateway logs are not migration inputs.
 fn snapshot(from: &Path, to: &Path) -> Result<[u8; 32], String> {
     if !from.is_dir() {
         return Err(MISSING.into());
@@ -75,9 +73,15 @@ fn snapshot(from: &Path, to: &Path) -> Result<[u8; 32], String> {
     let mut digest = Sha256::new();
     let from = from.canonicalize().map_err(|_| MISSING)?;
     let to = to.canonicalize().map_err(|_| CHANGED)?;
-    let mut record = |root: &Path, name: &str, contents: bool| {
-        stamp(&root.join(name), &mut digest, 0, contents).map_err(|_| FAILED)
-    };
+    stamp_inputs(&from, &to, &mut digest).map_err(|_| FAILED)?;
+    Ok(digest.finalize().into())
+}
+
+// Hash only the files the engine considers. Skip links and special files as
+// migrate does. A profile's live gateway logs are not migration inputs.
+fn stamp_inputs(from: &Path, to: &Path, digest: &mut Sha256) -> io::Result<()> {
+    let mut record =
+        |root: &Path, name: &str, contents| stamp(&root.join(name), digest, 0, contents);
     // Existing targets are never replaced. Check metadata without reading either
     // copy. Scripts can also affect conversion of scheduled jobs.
     for name in [
@@ -89,21 +93,34 @@ fn snapshot(from: &Path, to: &Path) -> Result<[u8; 32], String> {
         "plugins",
         "scripts",
     ] {
-        let exists = record(&to, name, false)?;
-        record(&from, name, !exists || name == "scripts")?;
+        let exists = record(to, name, false)?;
+        record(from, name, !exists || name == "scripts")?;
     }
-    record(&from, "auth.json", false)?;
-    record(&from, "mcp_servers.json", false)?;
-    record(&to, "mcp_servers.json", false)?;
-    let db = record(&to, "sessions.db", false)?;
-    let sessions = record(&to, "sessions", false)?;
-    record(&to, "sessions.db-wal", false)?;
+    for (root, name) in [
+        (from, "auth.json"),
+        (from, "mcp_servers.json"),
+        (to, "mcp_servers.json"),
+        (to, "sessions.db-wal"),
+    ] {
+        record(root, name, false)?;
+    }
+    let db = record(to, "sessions.db", false)?;
+    let sessions = record(to, "sessions", false)?;
     for name in ["state.db", "state.db-wal"] {
-        record(&from, name, !db && !sessions)?;
+        record(from, name, !db && !sessions)?;
     }
-    record(&from, "cron", true)?;
-    record(&to, "cron", true)?;
-    Ok(digest.finalize().into())
+    for root in [from, to] {
+        record(root, "cron", true)?;
+    }
+    Ok(())
+}
+
+fn sorted_entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut entries = fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    entries.sort();
+    Ok(entries)
 }
 
 fn stamp(path: &Path, digest: &mut Sha256, depth: usize, contents: bool) -> io::Result<bool> {
@@ -129,11 +146,7 @@ fn stamp(path: &Path, digest: &mut Sha256, depth: usize, contents: bool) -> io::
         }
     } else if meta.is_dir() {
         digest.update([1]);
-        let mut entries = fs::read_dir(path)?
-            .map(|e| e.map(|v| v.path()))
-            .collect::<io::Result<Vec<_>>>()?;
-        entries.sort();
-        for entry in entries {
+        for entry in sorted_entries(path)? {
             stamp(&entry, digest, depth + 1, true)?;
         }
     } else {

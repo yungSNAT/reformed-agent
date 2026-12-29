@@ -92,6 +92,20 @@ pub(super) struct Admission {
     profile_id: String,
 }
 
+/// The desktop names its input `submission_id`; upstream's wire calls it `input_id`.
+fn submission_id(params: &Map<String, Value>) -> Result<Option<String>, RpcError> {
+    let refused = |why: String| Err((REFUSED, format!("invalid_params: submission_id {why}")));
+    match params.get("submission_id").or(params.get("input_id")) {
+        None => Ok(None),
+        Some(Value::String(input)) if input.len() > MAX_CLIENT_ID => {
+            refused(format!("is longer than {MAX_CLIENT_ID} bytes"))
+        }
+        Some(Value::String(input)) if input.is_empty() => refused("is empty".into()),
+        Some(Value::String(input)) => Ok(Some(input.clone())),
+        Some(_) => refused("must be a string".into()),
+    }
+}
+
 impl Admission {
     /// Admission `id` of `text`, sent as submission `input_id`, to `chat`.
     pub(super) fn new(chat: &Chat, id: String, input_id: Option<String>, text: String) -> Self {
@@ -313,26 +327,7 @@ impl Chat {
         conn: &Conn,
     ) -> Result<Value, RpcError> {
         let (id, text) = super::turn_request(params)?;
-        // The desktop names its input `submission_id`; upstream's wire calls it `input_id`.
-        let input_id = match params.get("submission_id").or(params.get("input_id")) {
-            None => None,
-            Some(Value::String(input)) if input.len() > MAX_CLIENT_ID => {
-                return Err((
-                    REFUSED,
-                    format!("invalid_params: submission_id is longer than {MAX_CLIENT_ID} bytes"),
-                ))
-            }
-            Some(Value::String(input)) if input.is_empty() => {
-                return Err((REFUSED, "invalid_params: submission_id is empty".into()))
-            }
-            Some(Value::String(input)) => Some(input.clone()),
-            Some(_) => {
-                return Err((
-                    REFUSED,
-                    "invalid_params: submission_id must be a string".into(),
-                ))
-            }
-        };
+        let input_id = submission_id(params)?;
         let digest = admissions::digest(&text);
         if let Some(found) = self.recorded(id, input_id.as_deref())? {
             return self.resent(id, &found, &digest, conn);

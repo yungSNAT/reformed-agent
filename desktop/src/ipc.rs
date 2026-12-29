@@ -488,11 +488,9 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
         .plugin(links::guard())
         .invoke_handler(move |invoke| {
             match invoke.message.command() {
-                "connect_gateway" => {
-                    dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
-                        connect_gateway(app, args.url)
-                    });
-                }
+                "connect_gateway" => dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
+                    connect_gateway(app, args.url)
+                }),
                 "list_sessions" => {
                     dispatch_async(invoke, |app, args: ListSessionsArgs| {
                         list_sessions(app, args.limit, args.offset)

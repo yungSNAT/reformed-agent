@@ -639,19 +639,17 @@ impl Admissions {
     }
 }
 
+/// The images a row records, or `None` when they cannot be read back.
+fn recorded_images(saved: &str) -> Option<Vec<StagedImage>> {
+    let images: Vec<(PathBuf, String, usize)> = serde_json::from_str(saved).ok()?;
+    let known = |(path, mime, bytes)| {
+        let mime = IMAGE_TYPES.into_iter().find(|t| *t == mime)?;
+        Some(StagedImage { path, mime, bytes })
+    };
+    images.into_iter().map(known).collect()
+}
+
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    let images: String = row.get(6)?;
-    let images = serde_json::from_str::<Vec<(PathBuf, String, usize)>>(&images)
-        .ok()
-        .and_then(|images| {
-            images
-                .into_iter()
-                .map(|(path, mime, bytes)| {
-                    let mime = IMAGE_TYPES.into_iter().find(|t| *t == mime)?;
-                    Some(StagedImage { path, mime, bytes })
-                })
-                .collect()
-        });
     Ok(Row {
         admission_id: row.get(0)?,
         session_id: row.get(1)?,
@@ -659,7 +657,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         canonical: row.get(3)?,
         sequence: row.get::<_, i64>(4)? as u64,
         text: row.get(5)?,
-        images,
+        images: recorded_images(&row.get::<_, String>(6)?),
         status: row.get(7)?,
         generation: row.get::<_, Option<i64>>(8)?.map(|g| g as u64),
         digest: row.get(9)?,

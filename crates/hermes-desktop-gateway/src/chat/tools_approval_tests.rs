@@ -18,9 +18,9 @@ use hermes_tools::gateway_approval::{self, Resolution};
 #[cfg(unix)]
 use super::admissions_tests::next_event;
 use super::admissions_tests::{canonical, create, gateway, submit};
-#[cfg(unix)]
-use super::tools_tests::until;
 use super::tools_tests::{last_tool_result, model, terminal, turn_events, Reply};
+#[cfg(unix)]
+use super::tools_tests::{until, Model};
 use super::*;
 
 /// The key `session`'s command approvals are kept under.
@@ -83,114 +83,109 @@ impl Guarded {
     }
 }
 
+/// A local app's turn that waits on the card for a command on `file`.
+#[cfg(unix)]
+struct Asked {
+    chat: Arc<Chat>,
+    model: Model,
+    client: Conn,
+    events: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
+    session: String,
+    card: Value,
+}
+
+#[cfg(unix)]
+impl Asked {
+    async fn new(home: &std::path::Path, file: &Guarded) -> Self {
+        let model = model(vec![
+            terminal(file.command().trim_end()),
+            Reply::Text("done"),
+        ]);
+        let chat = gateway(home, &model.api);
+        let (mut client, mut events) = canonical(1);
+        client.origin = Origin::Local;
+        client.host_read = true;
+        let session = create(&chat, &client).await;
+        let prompt = json!({
+            "session_id":session, "submission_id":"a", "text":"test", "approval_cards":true
+        });
+        chat.call(&client, "prompt.submit", prompt).await.unwrap();
+        let mut asked = next_event(&mut events, "approval.request").await;
+        let card = asked["payload"].take();
+        Self {
+            chat,
+            model,
+            client,
+            events,
+            session,
+            card,
+        }
+    }
+
+    /// Allows the command once from `conn`, with `key` set to `value` in the answer.
+    async fn answer(&self, conn: &Conn, key: &str, value: Value) -> Result<Value, RpcError> {
+        let id = &self.card["request_id"];
+        let mut answer = json!({"session_id":self.session, "request_id":id, "choice":"once"});
+        answer[key] = value;
+        let mut reply = self.chat.call(conn, "approval.respond", answer).await?;
+        Ok(reply["status"].take())
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
     let home = tempfile::tempdir().unwrap();
     let file = Guarded::new(home.path());
-    let command = file.command().trim_end().to_owned();
-    let model = model(vec![terminal(&command), Reply::Text("done")]);
-    let chat = gateway(home.path(), &model.api);
-    let (mut client, mut events) = canonical(1);
-    client.origin = Origin::Local;
-    client.host_read = true;
-    let (other, _unused) = canonical(2);
-    let session = create(&chat, &client).await;
-    chat.call(
-        &client,
-        "prompt.submit",
-        json!({
-            "session_id":session, "submission_id":"a", "text":"test", "approval_cards":true
-        }),
-    )
-    .await
-    .unwrap();
-    let request = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let frame = events.recv().await.unwrap();
-            let event: Value = serde_json::from_str(&frame.text).unwrap();
-            if event["params"]["type"] == "approval.request" {
-                break event["params"]["payload"].clone();
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let mut asked = Asked::new(home.path(), &file).await;
     assert!(file.untouched());
-    assert_eq!(request["command"], command);
-    assert!(request["settings"].is_null());
-    let id = request["request_id"].as_str().unwrap();
-    assert!(uuid::Uuid::parse_str(id).is_ok());
-    let answer = |conn: &Conn, sid: &str, choice: &str| {
-        chat.call(
-            conn,
-            "approval.respond",
-            json!({"session_id": sid, "request_id": id, "choice": choice}),
-        )
-    };
-    assert_eq!(
-        answer(&other, &session, "once").await.unwrap()["status"],
-        "ended"
-    );
-    assert_eq!(
-        answer(&client, "other", "once").await.unwrap()["status"],
-        "ended"
-    );
-    assert!(answer(&client, &session, "always").await.is_err());
-    assert!(answer(&client, &session, "session").await.is_err());
-    for (key, value) in [
-        ("workdir", json!("other")),
-        ("all", json!(true)),
-        ("all", json!(false)),
-        ("reason", json!("unused")),
-    ] {
-        let mut params = json!({"session_id":session, "request_id":id, "choice":"once"});
-        params[key] = value;
-        let error = chat
-            .call(&client, "approval.respond", params)
-            .await
-            .unwrap_err();
-        assert_eq!(error.0, INVALID_PARAMS, "{key}");
-        assert!(file.untouched());
+    assert_eq!(asked.card["command"], file.command().trim_end());
+    assert!(asked.card["settings"].is_null());
+    let id = asked.card["request_id"].clone();
+    assert!(uuid::Uuid::parse_str(id.as_str().unwrap()).is_ok());
+
+    let (other, _unused) = canonical(2);
+    let once = || json!("once");
+    let elsewhere = asked.answer(&other, "choice", once()).await;
+    assert_eq!(elsewhere.unwrap(), "ended");
+    let wrong_chat = asked.answer(&asked.client, "session_id", json!("other"));
+    assert_eq!(wrong_chat.await.unwrap(), "ended");
+    assert!(file.untouched());
+    for status in ["allowed", "ended"] {
+        let answered = asked.answer(&asked.client, "choice", once()).await;
+        assert_eq!(answered.unwrap(), status);
     }
-    assert_eq!(
-        answer(&client, &session, "once").await.unwrap()["status"],
-        "allowed"
-    );
-    assert_eq!(
-        answer(&client, &session, "once").await.unwrap()["status"],
-        "ended"
-    );
-    let seen = turn_events(&mut events).await;
+    let seen = turn_events(&mut asked.events).await;
     assert!(seen
         .iter()
         .any(|event| event["type"] == "approval.closed" && event["payload"]["request_id"] == id));
     assert!(!file.untouched(), "the original call ran");
 }
 
-/// Refusing the card runs nothing, and the model is told that the user refused.
+/// Refusing the card runs nothing, and the model is told that the user refused. Before that, an
+/// answer that asks for more than this one command is turned away and leaves the card waiting.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_card_runs_nothing_and_tells_the_model() {
+async fn a_wider_answer_is_turned_away_and_a_refused_card_runs_nothing() {
     let home = tempfile::tempdir().unwrap();
     let file = Guarded::new(home.path());
-    let model = model(vec![terminal(&file.command()), Reply::Text("done")]);
-    let chat = gateway(home.path(), &model.api);
-    let (mut client, mut events) = canonical(1);
-    client.origin = Origin::Local;
-    client.host_read = true;
-    let session = create(&chat, &client).await;
-    let prompt = json!({
-        "session_id":session, "submission_id":"a", "text":"test", "approval_cards":true
-    });
-    chat.call(&client, "prompt.submit", prompt).await.unwrap();
-    let card = next_event(&mut events, "approval.request").await;
-    let id = &card["payload"]["request_id"];
-    let refuse = json!({"session_id":session, "request_id":id, "choice":"deny"});
-    let answered = chat.call(&client, "approval.respond", refuse).await;
-    assert_eq!(answered.unwrap()["status"], "refused");
-    turn_events(&mut events).await;
-    let told = last_tool_result(&model, 1);
+    let mut asked = Asked::new(home.path(), &file).await;
+    for (key, value) in [
+        ("choice", json!("always")),
+        ("choice", json!("session")),
+        ("workdir", json!("other")),
+        ("all", json!(true)),
+        ("all", json!(false)),
+        ("reason", json!("unused")),
+    ] {
+        let error = asked.answer(&asked.client, key, value).await.unwrap_err();
+        assert_eq!(error.0, INVALID_PARAMS, "{key}");
+        assert!(file.untouched());
+    }
+    let refused = asked.answer(&asked.client, "choice", json!("deny")).await;
+    assert_eq!(refused.unwrap(), "refused");
+    turn_events(&mut asked.events).await;
+    let told = last_tool_result(&asked.model, 1);
     assert!(told.contains("did not allow this command"), "{told}");
     assert!(file.untouched());
 }

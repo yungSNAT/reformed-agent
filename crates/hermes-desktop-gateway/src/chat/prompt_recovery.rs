@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Keep a prompt across a restart when the sessions database cannot save it before the model runs.
+//! Keep a prompt across a restart when the sessions database cannot save it before the model runs,
+//! and put back the prompts a restart left waiting.
 
 use std::sync::Arc;
 
@@ -9,7 +10,57 @@ use hermes_agent::SessionPersistence;
 use hermes_core::Message;
 use sha2::{Digest, Sha256};
 
-use super::{with_markers, Admissions, Chat, Row, Turn};
+use super::defaults::TurnModelConfig;
+use super::{
+    with_images, with_markers, Admission, Admissions, Chat, Queued, Row, StagedImage, Turn,
+    NO_CONNECTION,
+};
+
+/// What the model gets once the prompt is `kept`: its words and images. The session keeps the
+/// words, also when an image can no longer be read.
+pub(super) async fn model_content(
+    kept: Result<(), String>,
+    text: String,
+    images: Vec<StagedImage>,
+) -> Result<String, String> {
+    kept?;
+    if images.is_empty() {
+        return Ok(text);
+    }
+    tokio::task::spawn_blocking(move || with_images(text, &images))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+impl Admission {
+    /// The admission recorded as `row` before a restart.
+    pub(super) fn recovered(chat: &Chat, row: &Row) -> Self {
+        let (id, input) = (row.admission_id.clone(), row.input_id.clone());
+        let mut admission = Self::new(chat, id, input, row.text.clone());
+        admission.sequence = row.sequence;
+        admission.generation = row.generation.unwrap_or_default();
+        admission
+    }
+}
+
+impl Queued {
+    /// The prompt recorded as `row`, waiting again after a restart.
+    pub(super) fn recovered(row: Row, admission: Option<Admission>) -> Self {
+        Self {
+            owner: NO_CONNECTION,
+            allow_workspace_instructions: false,
+            text: row.text,
+            images: row.images.unwrap_or_default(),
+            admission: admission.map(Box::new),
+            receipt: row.admission_id,
+            turn_config: Box::new(TurnModelConfig {
+                model: row.model,
+                reasoning_effort: row.reasoning_effort,
+                settings_revision: row.settings_revision,
+            }),
+        }
+    }
+}
 
 fn prompt_digest(prior: &[Message], text: &str) -> Result<String, String> {
     let mut hash = Sha256::new();
@@ -39,14 +90,18 @@ impl Turn {
 }
 
 impl Chat {
+    /// Puts back the prompt of a turn that a restart cut short before it was saved.
+    pub(super) fn recover_unsaved(&self, store: &Admissions, row: &Row) {
+        if let ("unknown", Some(base)) = (row.status.as_str(), row.prompt_base.as_deref()) {
+            if let Err(error) = self.recover_prompt(store, row, base) {
+                tracing::warn!("could not recover a desktop prompt: {error}");
+            }
+        }
+    }
+
     /// Recover only the missing write. A delayed save, a reply or an edit changes the
     /// digest, even when two consecutive prompts have exactly the same words.
-    pub(super) fn recover_prompt(
-        &self,
-        store: &Admissions,
-        row: &Row,
-        base: &str,
-    ) -> Result<(), String> {
+    fn recover_prompt(&self, store: &Admissions, row: &Row, base: &str) -> Result<(), String> {
         let sessions = SessionPersistence::new(&self.home);
         let id = &row.session_id;
         let prior = sessions

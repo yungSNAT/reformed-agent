@@ -366,18 +366,7 @@ impl StreamAccumulator {
     /// Translates one gateway notification into a WebView-safe `StreamEvent`.
     pub fn translate(&mut self, note: &GatewayNotification) -> Option<StreamEvent> {
         match note.kind.as_str() {
-            "approval.request" => {
-                let payload = &note.payload;
-                Some(StreamEvent::ApprovalRequest {
-                    replay_epoch: self.replay_epoch.clone(),
-                    session_id: note.session_id.clone()?,
-                    request_id: payload["request_id"].as_str()?.to_owned(),
-                    command: payload["command"].as_str()?.to_owned(),
-                    folder: payload["folder"].as_str()?.to_owned(),
-                    reasons: serde_json::from_value(payload["reasons"].clone()).ok()?,
-                    settings: serde_json::from_value(payload.get("settings")?.clone()).ok()?,
-                })
-            }
+            "approval.request" => self.on_approval(note),
             "approval.closed" => Some(StreamEvent::ApprovalClosed {
                 session_id: note.session_id.clone()?,
                 request_id: note.payload["request_id"].as_str()?.to_owned(),
@@ -388,6 +377,19 @@ impl StreamAccumulator {
             "tool.start" | "tool.complete" => self.on_tool(note),
             _ => None,
         }
+    }
+
+    fn on_approval(&self, note: &GatewayNotification) -> Option<StreamEvent> {
+        let payload = &note.payload;
+        Some(StreamEvent::ApprovalRequest {
+            replay_epoch: self.replay_epoch.clone(),
+            session_id: note.session_id.clone()?,
+            request_id: payload["request_id"].as_str()?.to_owned(),
+            command: payload["command"].as_str()?.to_owned(),
+            folder: payload["folder"].as_str()?.to_owned(),
+            reasons: serde_json::from_value(payload["reasons"].clone()).ok()?,
+            settings: serde_json::from_value(payload.get("settings")?.clone()).ok()?,
+        })
     }
 
     fn ensure_capacity(&mut self, message_id: &str) {

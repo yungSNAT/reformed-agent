@@ -667,38 +667,12 @@ impl Chat {
             for row in rows {
                 admitted = admitted.max(row.sequence);
                 generation = generation.max(row.highest);
-                if let ("unknown", Some(base)) = (row.status.as_str(), row.prompt_base.as_deref()) {
-                    if let Err(error) = self.recover_prompt(store, &row, base) {
-                        tracing::warn!("could not recover a desktop prompt: {error}");
-                    }
-                }
-                let admission = row.canonical.then(|| {
-                    let mut admission = Admission::new(
-                        self,
-                        row.admission_id.clone(),
-                        row.input_id,
-                        row.text.clone(),
-                    );
-                    admission.sequence = row.sequence;
-                    admission.generation = row.generation.unwrap_or_default();
-                    admission
-                });
+                self.recover_unsaved(store, &row);
+                let admission = row.canonical.then(|| Admission::recovered(self, &row));
                 if row.status == "unknown" {
                     unknown.extend(admission);
                 } else {
-                    queue.push_back(Queued {
-                        owner: NO_CONNECTION,
-                        allow_workspace_instructions: false,
-                        text: row.text,
-                        images: row.images.unwrap_or_default(),
-                        admission: admission.map(Box::new),
-                        receipt: row.admission_id,
-                        turn_config: Box::new(defaults::TurnModelConfig {
-                            model: row.model,
-                            reasoning_effort: row.reasoning_effort,
-                            settings_revision: row.settings_revision,
-                        }),
-                    });
+                    queue.push_back(Queued::recovered(row, admission));
                 }
             }
             let session = self.restore_session(&id);
@@ -1609,6 +1583,34 @@ impl Turn {
             .and_then(|saved| saved.map_err(|e| e.to_string()))
     }
 
+    /// Saves what the agent did, over the session's history.
+    async fn save_result(
+        &self,
+        result: AgentResult,
+        model: String,
+        allow_ctx: bool,
+    ) -> Result<(), String> {
+        let id = self.id.clone();
+        self.chat
+            .write_store(move |store| {
+                if allow_ctx {
+                    store.persist_agent_result(&id, &result, Some(&model), Some("desktop"))
+                } else {
+                    // Restricted turns must not overwrite a session's pinned privileged system prompt.
+                    store.persist_session_after_compression(
+                        &id,
+                        &result.compressed_transcripts,
+                        &result.messages,
+                        Some(&model),
+                        Some("desktop"),
+                        None,
+                    )
+                }
+            })
+            .await?
+            .map_err(|e| e.to_string())
+    }
+
     // Keep the prompt and any reply already streamed, even on failure. The
     // caller holds the publication lock until the terminal event is recorded.
     async fn save_failed_turn(
@@ -1674,18 +1676,7 @@ impl Turn {
         } else {
             self.mark_unsaved_prompt(Arc::clone(&transcript)).await
         };
-        // The model gets the images; the session keeps the prompt's words, also when an image
-        // can no longer be read.
-        let content = if let Err(error) = ready {
-            Err(error)
-        } else if sent_images {
-            tokio::task::spawn_blocking(move || with_images(text, &images))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-        } else {
-            Ok(text)
-        };
-        let answered = match content {
+        let answered = match prompt_recovery::model_content(ready, text, images).await {
             Ok(content) => {
                 messages.push(Message::user(content));
                 self.run_agent(&model, messages, session).await
@@ -1722,33 +1713,9 @@ impl Turn {
             without_blank_reply(&mut result.messages);
         }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
-        let id = self.id.clone();
         let allow_ctx =
             self.allow_workspace_instructions && session.allows_workspace_instructions();
-        let unsaved = self
-            .chat
-            .write_store(move |store| {
-                if allow_ctx {
-                    store
-                        .persist_agent_result(&id, &result, Some(&model), Some("desktop"))
-                        .map_err(|e| e.to_string())
-                } else {
-                    // Restricted turns must not overwrite a session's pinned privileged system prompt.
-                    store
-                        .persist_session_after_compression(
-                            &id,
-                            &result.compressed_transcripts,
-                            &result.messages,
-                            Some(&model),
-                            Some("desktop"),
-                            None,
-                        )
-                        .map_err(|e| e.to_string())
-                }
-            })
-            .await
-            .and_then(|saved| saved)
-            .err();
+        let unsaved = self.save_result(result, model, allow_ctx).await.err();
         // Stopped where the agent could end: what it did is saved with the prompt, in the form
         // `interrupt::stopped` reads.
         if stopped {
