@@ -157,37 +157,72 @@ fn an_open_code_block_is_closed() {
 fn links_open_or_stay_as_written() {
     assert_converts(&[
         ("[a.b](https://x.y/z_1)", "[a\\.b](https://x.y/z_1)"),
-        ("[**a** b](http://x)", "[*a* b](http://x)"),
-        ("**[a **b** c](http://x)**", "*[a b c](http://x)*"),
-        ("[a](https://x/w_(y)\\z)", "[a](https://x/w_(y\\)\\\\z)"),
+        ("[**a** b](http://x.y)", "[*a* b](http://x.y)"),
+        ("**[a **b** c](http://x.y)**", "*[a b c](http://x.y)*"),
+        ("[a](https://x.y/w_(y)\\z)", "[a](https://x.y/w_(y\\)\\\\z)"),
         (
-            "[a](<https://x/y>) [b](tg://user?id=1)",
-            "[a](https://x/y) [b](tg://user?id=1)",
+            "[a](<https://x.y/z>) [b](tg://user?id=1)",
+            "[a](https://x.y/z) [b](tg://user?id=1)",
         ),
         (
-            "[a](HTTPS://x/y) [b](TG://user?id=1)",
-            "[a](HTTPS://x/y) [b](TG://user?id=1)",
+            "[a](HTTPS://x.y/z) [b](TG://user?id=1)",
+            "[a](HTTPS://x.y/z) [b](TG://user?id=1)",
         ),
-        ("[a](https://x \"title\")", "[a](https://x)"),
-        ("[a](https://x y)", "\\[a\\]\\(https://x y\\)"),
+        ("[a](https://x.y \"title\")", "[a](https://x.y)"),
+        ("[a](https://x.y z)", "\\[a\\]\\(https://x\\.y z\\)"),
         ("[a](https://)", "\\[a\\]\\(https://\\)"),
+        ("[a](tg://)", "\\[a\\]\\(tg://\\)"),
         ("[a](src/main.rs)", "\\[a\\]\\(src/main\\.rs\\)"),
         ("[](https://x.y)", "[https://x\\.y](https://x.y)"),
-        ("![pic](https://x/y.png)!", "[pic](https://x/y.png)\\!"),
+        ("![pic](https://x.y/z.png)!", "[pic](https://x.y/z.png)\\!"),
         ("![pic](y.png)", "\\!\\[pic\\]\\(y\\.png\\)"),
-        ("[a [b] \\] c](http://x)", "[a \\[b\\] \\] c](http://x)"),
+        ("[a [b] \\] c](http://x.y)", "[a \\[b\\] \\] c](http://x.y)"),
         (
-            "[a [b](http://y)](http://x)",
-            "[a \\[b\\]\\(http://y\\)](http://x)",
+            "[a [b](http://y.z)](http://x.y)",
+            "[a \\[b\\]\\(http://y\\.z\\)](http://x.y)",
         ),
-        ("[a] (http://x) [b", "\\[a\\] \\(http://x\\) \\[b"),
-        ("[a](http://x", "\\[a\\]\\(http://x"),
+        ("[a] (http://x.y) [b", "\\[a\\] \\(http://x\\.y\\) \\[b"),
+        ("[a](http://x.y", "\\[a\\]\\(http://x\\.y"),
     ]);
 }
 
 #[test]
+fn a_link_whose_host_telegram_drops_shows_its_address() {
+    let signed_in = "user:a.b@";
+    for target in [
+        "http://localhost:3000",
+        "HTTPS://nas",
+        "http://nas:5000/a.b",
+        "http://nas?a.b",
+        "http://nas#a.b",
+        "http://user.name@nas",
+        &format!("http://{signed_in}nas:1"),
+        "http://[::1",
+        "http://[::1]a",
+        "http://[nas]:80",
+        "http://::1",
+    ] {
+        let shown = to_telegram_markdown_v2(&format!("[open it]({target})"));
+        assert_eq!(shown.replace('\\', ""), format!("[open it]({target})"));
+        assert!(shown.starts_with("\\[open it\\]\\("), "{shown}");
+    }
+    for target in [
+        "http://127.0.0.1:3000",
+        "http://nas.local:5000/a",
+        &format!("http://{signed_in}nas.local"),
+        "http://[::1]:3000",
+        "https://[2001:db8::1]/a",
+        "http://user@[::1]",
+        "tg://settings",
+    ] {
+        let link = format!("[open it]({target})");
+        assert_eq!(to_telegram_markdown_v2(&link), link);
+    }
+}
+
+#[test]
 fn escaped_text_is_shown_exactly() {
-    let text = "# **a** _b_ ~~c~~ `d` [e](https://x) \\*f\n> g\n~~~\n![h](https://y) \\\\ \\";
+    let text = "# **a** _b_ ~~c~~ `d` [e](https://x.y) \\*f\n> g\n~~~\n![h](https://y.z) \\\\ \\";
     let shown: String = to_telegram_markdown_v2(&escape_markdown(text));
     let mut unescaped = String::new();
     let mut chars = shown.chars();

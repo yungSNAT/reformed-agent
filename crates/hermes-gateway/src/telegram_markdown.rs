@@ -471,6 +471,7 @@ fn link<'a>(
             && target
                 .get(..scheme.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+            && (*scheme == "tg://" || telegram_keeps_host(&target[scheme.len()..]))
     });
     let titled = title.is_empty() || title.trim_start().starts_with(['"', '\'', '(']);
     let shown = if label.trim().is_empty() {
@@ -479,6 +480,21 @@ fn link<'a>(
         label
     };
     (opens && titled).then_some((shown, target, dest_end + 1 - start))
+}
+
+/// Whether Telegram keeps a web link to `address`, which has no scheme. It drops the target, and
+/// shows the label alone, when the host has no dot and is not an IPv6 address: `localhost:3000`.
+fn telegram_keeps_host(address: &str) -> bool {
+    let authority = address.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if !port.contains(']') => name,
+        _ => host,
+    };
+    let ipv6 = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+    host.contains('.') || ipv6.is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 /// Pair matching unescaped brackets across `text` in one linear pass.
