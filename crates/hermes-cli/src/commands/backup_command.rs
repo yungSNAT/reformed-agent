@@ -434,6 +434,14 @@ pub(super) fn copy_db_file(src: &Path, dst: &Path) -> io::Result<()> {
     db_into(src, read_write, dst, read_write)
 }
 
+/// A same-size save can share the previous write's timestamp on a coarse filesystem.
+pub(super) fn import_file_stamp(path: &Path) -> io::Result<(std::time::SystemTime, String)> {
+    let mut file = integrity::open_regular_no_follow(path)?.file;
+    let modified = file.metadata()?.modified()?;
+    let digest = integrity::copy_stream_with_sha256(&mut file, &mut io::sink())?;
+    Ok((modified, digest.sha256))
+}
+
 /// Copies one file, a database through SQLite's online backup so an open WAL is captured
 /// consistently. The copy is a new file, owner-only from creation on Unix. Returns its byte size
 /// and SHA-256 hex digest. A database is read through a read-write connection (read-only when the

@@ -616,6 +616,66 @@ fn each_file_an_import_replaces_is_listed_once_inside_and_outside_the_home() {
     assert!(!hermes.join("new.txt").exists());
 }
 
+fn import_pair(dir: &Path) -> (PathBuf, PathBuf) {
+    let home = dir.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let archive = dir.join("files.tar.gz");
+    let member = |name| (name, tar::EntryType::Regular, b"archived".as_slice());
+    write_tar_gz(&archive, &["hermes/first", "hermes/last"].map(member));
+    (home, archive)
+}
+
+#[test]
+fn an_import_rechecks_an_initially_empty_home_without_asking() {
+    let tmp = tempdir().unwrap();
+    let (home, archive) = import_pair(tmp.path());
+
+    let roots = ExternalRestoreRoots::from_declared_paths(tmp.path(), &home, []);
+    let last = home.join("last");
+    let result = check_and_restore(
+        open_tar_gz(&archive),
+        &home,
+        &roots,
+        DEFAULT_RESTORE_LIMITS,
+        |files| {
+            assert!(files.is_empty());
+            std::fs::write(&last, b"live")?;
+            Ok(())
+        },
+    );
+    assert!(result.unwrap_err().to_string().contains("changed whilst"));
+    assert_eq!(std::fs::read(&last).unwrap(), b"live");
+    assert!(!home.join("first").exists());
+
+    std::fs::remove_file(&last).unwrap();
+    let report = restore_backup_archive(open_tar_gz(&archive), &home, &[], |_| {
+        panic!("an empty home needs no prompt or copy")
+    })
+    .unwrap();
+    assert_eq!(report.restored, 2);
+}
+
+#[test]
+fn an_import_keeps_an_edit_with_the_same_length_and_timestamp() {
+    let tmp = tempdir().unwrap();
+    let (home, archive) = import_pair(tmp.path());
+    let last = home.join("last");
+    std::fs::write(&last, b"live").unwrap();
+    let original = std::fs::metadata(&last).unwrap().modified().unwrap();
+    let result = restore_backup_archive(open_tar_gz(&archive), &home, &[], |_| {
+        std::fs::write(&last, b"edit")?;
+        std::fs::File::options()
+            .write(true)
+            .open(&last)?
+            .set_modified(original)?;
+        Ok(())
+    });
+
+    assert!(result.unwrap_err().to_string().contains("changed whilst"));
+    assert_eq!(std::fs::read(last).unwrap(), b"edit");
+    assert!(!home.join("first").exists());
+}
+
 #[test]
 fn an_import_stops_when_a_gateway_or_chat_starts_whilst_files_are_copied() {
     let tmp = tempdir().unwrap();

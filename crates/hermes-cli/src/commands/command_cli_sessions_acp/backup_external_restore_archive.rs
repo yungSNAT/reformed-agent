@@ -214,24 +214,22 @@ fn check_and_restore(
     let stamp = |files: &[(PathBuf, PathBuf)]| -> std::io::Result<Vec<_>> {
         files
             .iter()
-            .map(|(_, file)| std::fs::metadata(file).and_then(|m| Ok((m.len(), m.modified()?))))
+            .map(|(_, path)| crate::commands::backup_command::import_file_stamp(path))
             .collect()
     };
     let replaced = settle_replaced_databases(&files, hermes_dir, external_roots)?;
-    if !replaced.is_empty() {
-        let before = stamp(&replaced)?;
-        keep(&replaced)?;
-        // A gateway or chat can start, or save, whilst `keep` asks and copies.
-        refuse_running_gateway(hermes_dir)?;
-        let now = settle_replaced_databases(&files, hermes_dir, external_roots)?;
-        if now != replaced || stamp(&now).ok() != Some(before) {
-            return Err(hermes_core::AgentError::Config(
-                "The files this import replaces changed whilst it was getting ready. Nothing was \
-                 replaced, so you can delete any copy it just made. Close every session using \
-                 this home and import again."
-                    .into(),
-            ));
-        }
+    let before = stamp(&replaced)?;
+    keep(&replaced)?;
+    // Even an empty home can acquire a gateway or a new chat after the first scan.
+    refuse_running_gateway(hermes_dir)?;
+    let now = settle_replaced_databases(&files, hermes_dir, external_roots)?;
+    if now != replaced || stamp(&now).ok() != Some(before) {
+        return Err(hermes_core::AgentError::Config(
+            "The files this import replaces changed whilst it was getting ready. Nothing was \
+             replaced, so you can delete any copy it just made. Close every session using \
+             this home and import again."
+                .into(),
+        ));
     }
     restore_checked_backup(archive, hermes_dir, external_roots, limits)
 }
@@ -353,6 +351,12 @@ pub(super) fn restore_backup_archive(
         hermes_dir,
         &external_roots,
         DEFAULT_RESTORE_LIMITS,
-        keep,
+        |files| {
+            if files.is_empty() {
+                Ok(())
+            } else {
+                keep(files)
+            }
+        },
     )
 }
