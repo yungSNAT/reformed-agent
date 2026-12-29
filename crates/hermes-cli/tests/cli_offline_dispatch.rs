@@ -1239,6 +1239,7 @@ async fn offline_import_lists_home_files_left_out_because_of_links() {
         isolated_hermes(sandbox.path())
             .arg("import")
             .arg(&archive)
+            .arg("--yes")
             .output(),
     )
     .await

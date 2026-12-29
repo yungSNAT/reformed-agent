@@ -337,12 +337,14 @@ pub(super) fn copy_state_before_import(home: &Path) -> io::Result<String> {
         .into_iter()
         .partition(|rel| confined(home, rel).is_ok());
     let inside = |rel: &&String| {
-        fs::canonicalize(home.join(rel)).is_ok_and(|to| to.is_dir() && to.starts_with(home))
+        let path = home.join(rel);
+        (path.is_dir() || !path.is_symlink())
+            && fs::canonicalize(path).is_ok_and(|to| to.starts_with(home))
     };
     if let Some(rel) = linked.iter().find(inside) {
         return Err(io::Error::other(format!(
-            "'{rel}' is a link to another folder in the home, so a copy of it could not be put \
-             back. Replace the link with the folder itself, then import again"
+            "'{rel}' goes through a link to another folder in the home, so a copy of it could not \
+             be put back. Replace the link with the folder itself, then import again"
         )));
     }
     let staged = stage(home, "before-import", &entries)?;

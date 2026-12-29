@@ -358,16 +358,19 @@ fn a_copy_made_before_an_import_leaves_out_a_folder_linked_from_outside() {
 
 #[test]
 fn no_copy_is_made_before_an_import_through_a_link_inside_the_home() {
-    let tmp = tempdir().expect("create a folder");
-    let home = tmp.path();
-    write(&home.join("data/a.json"), "{}");
-    write(&home.join("config.yaml"), "model: live\n");
-    create_link_or_reparse(&home.join("data"), &home.join("sessions"));
+    for (link, state) in [("sessions", "sessions"), ("auth", "auth/tokens.json")] {
+        let tmp = tempdir().expect("create a folder");
+        let home = tmp.path();
+        write(&home.join("data/tokens.json"), "{}");
+        write(&home.join("config.yaml"), "model: live\n");
+        create_link_or_reparse(&home.join("data"), &home.join(link));
 
-    let refused = copy_state_before_import(home)
-        .expect_err("the link cannot be put back")
-        .to_string();
+        let refused = copy_state_before_import(home)
+            .expect_err("the link cannot be put back")
+            .to_string();
 
-    assert!(refused.contains("'sessions' is a link"), "{refused}");
-    assert!(!home.join(SNAPSHOTS).exists());
+        let named = format!("'{state}' goes through a link");
+        assert!(refused.contains(&named), "{refused}");
+        assert!(!home.join(SNAPSHOTS).exists());
+    }
 }
