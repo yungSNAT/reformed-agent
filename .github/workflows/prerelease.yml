@@ -17,7 +17,7 @@ concurrency:
 jobs:
   qualify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -51,6 +51,42 @@ jobs:
           run_number="$(printf '%s' "${run_json}" | jq -r '.run_number')"
           sha="$(printf '%s' "${run_json}" | jq -r '.head_sha')"
 
+          # P1: verify required CI jobs explicitly succeeded (never skipped/neutral).
+          jobs_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" | jq -c '[.[].jobs[]]')"
+          test_conclusion="$(printf '%s' "${jobs_json}" | jq -r '[.[] | select(.name == "test")][0].conclusion // "missing"')"
+          if [ "${test_conclusion}" != "success" ]; then
+            echo "::error::Required CI job 'test' on run ${run_id} has conclusion '${test_conclusion}' (expected success)."
+            exit 1
+          fi
+          # The platform checks often finish after CI. Wait up to 25 minutes
+          # for the same main push, never for a missing or unsuccessful run.
+          for remaining in {50..0}; do
+            ready_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/ci-ready.yml/runs?head_sha=${sha}&branch=main&event=push" |
+              jq -er --arg sha "$sha" '
+                [.[].workflow_runs[]]
+                | if length != 1 then error("Expected one CI (ready) push run for \($sha)") else .[0] end
+                | if .path != ".github/workflows/ci-ready.yml" or .head_sha != $sha or
+                     .event != "push" or .head_branch != "main" or (.id | type) != "number" or .id <= 0 or .id != (.id | floor)
+                  then error("Invalid CI (ready) run for \($sha)")
+                  elif .status == "completed" and .conclusion == "success" then .id
+                  elif .conclusion == null and (.status | IN("queued", "in_progress", "pending", "requested", "waiting"))
+                  then "pending"
+                  else error("CI (ready) did not pass for \($sha): \(.status) / \(.conclusion)") end')"
+            [[ $ready_run_id == pending ]] || break
+            if ((remaining == 0)); then
+              echo "::error::Timed out waiting for CI (ready) for ${sha}."
+              exit 1
+            fi
+            sleep 30
+          done
+          win_conclusion="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${ready_run_id}/jobs" |
+            jq -er '[.[].jobs[] | select(.name == "windows-test")] | if length == 1 then .[0].conclusion else "missing or duplicated" end')"
+          if [ "${win_conclusion}" != "success" ]; then
+            echo "::error::Required CI job 'windows-test' on ci-ready run ${ready_run_id} has conclusion '${win_conclusion}' (expected success)."
+            exit 1
+          fi
+
+          # Recheck main after the wait so a new workflow or a removed commit cannot qualify.
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "${sha}" origin/main; then
             echo "::error::Qualified SHA ${sha} is not an ancestor of origin/main."
@@ -62,26 +98,6 @@ jobs:
           sha_ci_blob="$(git rev-parse "${sha}:.github/workflows/ci.yml")"
           if [ "${sha_ci_blob}" != "${main_ci_blob}" ]; then
             echo "::error::Qualified SHA ${sha} uses an older ci.yml revision (${sha_ci_blob} != ${main_ci_blob})."
-            exit 1
-          fi
-
-          # P1: verify required CI jobs explicitly succeeded (never skipped/neutral).
-          jobs_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" | jq -c '[.[].jobs[]]')"
-          test_conclusion="$(printf '%s' "${jobs_json}" | jq -r '[.[] | select(.name == "test")][0].conclusion // "missing"')"
-          if [ "${test_conclusion}" != "success" ]; then
-            echo "::error::Required CI job 'test' on run ${run_id} has conclusion '${test_conclusion}' (expected success)."
-            exit 1
-          fi
-          ready_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/ci-ready.yml/runs?head_sha=${sha}&event=push&status=completed" |
-            jq -r '[.[].workflow_runs[] | select(.conclusion == "success" and .path == ".github/workflows/ci-ready.yml")][0].id // empty')"
-          if [ -z "${ready_run_id}" ]; then
-            echo "::error::No passing push run of .github/workflows/ci-ready.yml found for ${sha}."
-            exit 1
-          fi
-          ready_jobs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${ready_run_id}/jobs" | jq -c '[.[].jobs[]]')"
-          win_conclusion="$(printf '%s' "${ready_jobs}" | jq -r '[.[] | select(.name == "windows-test")][0].conclusion // "missing"')"
-          if [ "${win_conclusion}" != "success" ]; then
-            echo "::error::Required CI job 'windows-test' on ci-ready run ${ready_run_id} has conclusion '${win_conclusion}' (expected success)."
             exit 1
           fi
 
