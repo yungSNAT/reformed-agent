@@ -89,7 +89,7 @@ fn continue_options(cli: Option<Cli>, session: Option<&str>) -> String {
 }
 
 /// `text` as one word for the user's shell.
-fn shell_word(text: &str, windows: bool) -> String {
+pub(super) fn shell_word(text: &str, windows: bool) -> String {
     if windows {
         // cmd.exe and PowerShell both take double quotes, which no Windows path holds.
         return format!("\"{text}\"");

@@ -350,10 +350,10 @@ fn a_copy_too_large_to_import_is_kept_without_an_import_command() {
     };
 
     let told = keep("hermes/small", small);
-    assert!(told.contains("reformed import \""), "{told}");
+    assert!(told.contains("reformed --config-dir "), "{told}");
     let told = keep("hermes/large", large);
     assert!(told.contains("unpack it by hand"), "{told}");
-    assert!(!told.contains("reformed import"), "{told}");
+    assert!(!told.contains("reformed --config-dir "), "{told}");
     assert_eq!(copies(home.path()).len(), 2);
 }
 

@@ -12,6 +12,7 @@ use rusqlite::{Connection, OpenFlags};
 use super::backup_external_restore::{
     append_file, backup_collect_regular_files, is_left_out, within_restore_limits,
 };
+use super::worktree_command::shell_word;
 use super::{backup_command, prompt_session_confirmation, AgentError, App, SessionPersistence};
 
 /// How the name of each copy made before an import starts. `/backup snapshot` handles only the
@@ -93,9 +94,12 @@ pub(super) fn keep_replaced(
         .map_err(|e| AgentError::Io(format!("Import stopped before it changed anything: {e}")))?;
     let copy = copy.display();
     let put_back = if importable {
+        // Names the home, so that the command cannot write to another one.
+        let word = |path: String| shell_word(&path, cfg!(windows));
         format!(
-            "To put them back, run this with the same --profile or HERMES_HOME, if you gave one:\n  \
-             reformed import \"{copy}\" --yes"
+            "To put them back, run:\n  reformed --config-dir {} import {} --yes",
+            word(home.display().to_string()),
+            word(copy.to_string())
         )
     } else {
         "This copy is too large to import. To put the files back, unpack it by hand.".into()

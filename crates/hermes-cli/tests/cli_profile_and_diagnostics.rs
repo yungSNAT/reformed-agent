@@ -523,3 +523,41 @@ async fn import_asks_only_when_the_home_is_in_use() {
     assert!(!unused.contains("before-import"), "{unused}");
     assert_eq!(fs::read_to_string(&config).unwrap(), "model: archived\n");
 }
+
+#[tokio::test]
+async fn the_command_an_import_prints_puts_the_files_back_in_the_same_home() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let (default, other) = (root.join("hermes"), root.join("other"));
+    let write = |home: &Path, text: &str| fs::write(home.join("config.yaml"), text).unwrap();
+    let read = |home: &Path| fs::read_to_string(home.join("config.yaml")).unwrap();
+    fs::create_dir(&default).unwrap();
+    fs::create_dir(&other).unwrap();
+    write(&default, "model: archived\n");
+    command(root, &["backup", "backup.tar.gz"], 0).await;
+    write(&default, "model: default\n");
+    write(&other, "model: live\n");
+
+    let other_home = other.to_str().unwrap();
+    let import = [
+        "--config-dir",
+        other_home,
+        "import",
+        "backup.tar.gz",
+        "--yes",
+    ];
+    let told = command(root, &import, 0).await;
+    assert_eq!(read(&other), "model: archived\n");
+
+    let printed = told
+        .lines()
+        .find_map(|line| line.strip_prefix("  reformed "))
+        .expect("a command that puts the files back");
+    let args: Vec<&str> = printed
+        .split(' ')
+        .map(|word| word.trim_matches(['"', '\'']))
+        .collect();
+    command(root, &args, 0).await;
+    assert_eq!(read(&other), "model: live\n");
+    assert_eq!(read(&default), "model: default\n");
+}
