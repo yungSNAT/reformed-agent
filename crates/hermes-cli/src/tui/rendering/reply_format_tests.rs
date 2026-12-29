@@ -65,6 +65,7 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
         ("**** ** *", "**** ** *"),
         ("*a *b", "*a *b"),
         ("`open ``", "`open ``"),
+        ("```open``", "```open``"),
         ("tail\\", "tail\\"),
         ("*", "*"),
         ("`", "`"),
