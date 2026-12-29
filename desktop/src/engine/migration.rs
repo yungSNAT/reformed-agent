@@ -100,12 +100,12 @@ fn stamp_inputs(from: &Path, to: &Path, digest: &mut Sha256) -> io::Result<()> {
         (from, "auth.json"),
         (from, "mcp_servers.json"),
         (to, "mcp_servers.json"),
-        (to, "sessions.db-wal"),
     ] {
         record(root, name, false)?;
     }
     let db = record(to, "sessions.db", false)?;
     let sessions = record(to, "sessions", false)?;
+    record(to, "sessions.db-wal", false)?;
     for name in ["state.db", "state.db-wal"] {
         record(from, name, !db && !sessions)?;
     }

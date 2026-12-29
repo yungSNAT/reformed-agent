@@ -122,7 +122,7 @@ impl Asked {
         }
     }
 
-    /// Allows the command once from `conn`, with `key` set to `value` in the answer.
+    /// Answers the card from `conn`: allow once, with `key` set to `value` instead.
     async fn answer(&self, conn: &Conn, key: &str, value: Value) -> Result<Value, RpcError> {
         let id = &self.card["request_id"];
         let mut answer = json!({"session_id":self.session, "request_id":id, "choice":"once"});
