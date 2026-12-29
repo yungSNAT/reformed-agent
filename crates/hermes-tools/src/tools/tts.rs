@@ -106,9 +106,8 @@ impl ToolHandler for TextToSpeechHandler {
             "provider".into(),
             json!({
                 "type": "string",
-                "description": "TTS provider to use",
-                "enum": ["elevenlabs", "openai", "minimax", "piper"],
-                "default": "openai"
+                "description": "Omit to use the configured provider. Use 'openai' only with a managed or compatible gateway.",
+                "enum": ["elevenlabs", "openai", "minimax", "piper"]
             }),
         );
         props.insert(
@@ -128,7 +127,7 @@ impl ToolHandler for TextToSpeechHandler {
 
         tool_schema(
             "text_to_speech",
-            "Convert text to speech audio using ElevenLabs, OpenAI, MiniMax, or local Piper. HTTP providers use direct API calls; Piper uses a local binary (no Python runtime required).",
+            "Convert text to speech using ElevenLabs, MiniMax, local Piper or an OpenAI-compatible gateway. Direct OpenAI speech is unavailable.",
             JsonSchema::object(props, vec!["text".into()]),
         )
     }
@@ -156,7 +155,19 @@ mod tests {
     #[tokio::test]
     async fn test_tts_schema() {
         let handler = TextToSpeechHandler::new(Arc::new(MockTtsBackend));
-        assert_eq!(handler.schema().name, "text_to_speech");
+        let schema = handler.schema();
+        assert_eq!(schema.name, "text_to_speech");
+        let properties = schema.parameters.properties.unwrap();
+        let provider = &properties["provider"];
+        assert!(provider.get("default").is_none());
+        assert!(provider["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("openai")));
+        assert!(provider["description"]
+            .as_str()
+            .unwrap()
+            .contains("gateway"));
     }
 
     #[tokio::test]

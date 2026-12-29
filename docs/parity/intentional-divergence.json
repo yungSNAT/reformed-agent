@@ -1,6 +1,24 @@
 {
   "items": [
     {
+      "id": "speech-direct-openai-retirement",
+      "status": "pending_review",
+      "workstream": "WS3",
+      "summary": "Refuse direct OpenAI speech synthesis and keep compatible gateways available.",
+      "owner": "yungSNAT",
+      "ticket": 1836,
+      "last_reviewed": "2026-12-29",
+      "review_date": "2027-01-05",
+      "rationale": "Upstream sends speech requests to OpenAI by default on its OpenAI route. OpenAI retires the models served by /v1/audio/speech on 6 January 2027. The proposed replacement uses a different protocol. Report the alternatives before sending text or credentials. Keep the openai provider for managed and compatible gateways.",
+      "path_prefixes": [
+        "speech/synthesis/openai_compatible.py",
+        "tools/tts_tool.py",
+        "crates/hermes-gateway/src/voice.rs",
+        "crates/hermes-tools/src/backends/tts.rs",
+        "crates/hermes-tools/src/tools/tts.rs"
+      ]
+    },
+    {
       "id": "ultra-contextlattice-memory-plugin",
       "status": "approved",
       "workstream": "WS3",
