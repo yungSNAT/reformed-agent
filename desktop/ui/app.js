@@ -2261,9 +2261,16 @@ async function applyMigration() {
         showMigration("The copy did not finish. The list says what happened.", "is-invalid", lines);
         return;
       }
+      // A gateway reads its settings only when it starts, and a shared one outlives the app.
+      const shared = !document.getElementById("endpoint-restart").hidden;
       showMigration(
-        "Copied. Hermes Agent was not changed. Sign in to each provider again, and start the " +
-          "scheduled jobs you want, because they arrive paused.",
+        "Copied. Hermes Agent was not changed. To use the copied settings, " +
+          (shared
+            ? "run reformed gateway restart in a terminal, which can interrupt a reply, and leave " +
+              "that terminal open. Then close the app and open it again. "
+            : "close the app and open it again. ") +
+          "After that, sign in to each provider again, and start the scheduled jobs you want, " +
+          "because they arrive paused.",
         "is-valid",
         lines
       );
@@ -2702,6 +2709,13 @@ function wireEvents() {
   document.addEventListener("contextmenu", (event) => {
     if (event.target.closest('a[target="_blank"]')) event.preventDefault();
   });
+
+  // A waiting command stays at the top of the window. The page scrolls a control clear of it when
+  // the control gets the focus. For the message box it scrolls to the text, so leave room above.
+  const requests = document.getElementById("approval-requests");
+  new ResizeObserver(() => {
+    document.documentElement.style.scrollPaddingTop = `${requests.offsetHeight + 16}px`;
+  }).observe(requests);
 
   document.addEventListener("keydown", handleGlobalKeydown);
   // Browsers differ on whether a click on something new still counts as part of a run.

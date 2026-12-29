@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openDesktop, outcome, session, settle } from "./shell.mjs";
+import { connected, openDesktop, outcome, session, settle } from "./shell.mjs";
 
 const plan = (overrides = {}) => ({
   from: "/home/me/.hermes", to: "/home/me/.reformed-agent", failed: false, plan_id: "p1",
@@ -49,13 +49,22 @@ test("the plan is shown before anything is copied, and Copy now runs that plan o
   apply.click();
   await settle();
   assert.deepEqual(calls("apply_migration"), [{ planId: "p1" }]);
-  assert.match(result.textContent, /^Copied\. Hermes Agent was not changed\./);
+  assert.match(result.textContent, /^Copied\. Hermes Agent was not changed\. To use the copied settings, close the app and open it again\./);
   assert.ok(result.classList.contains("is-valid"));
   assert.equal(lines.textContent, "skills/: copied, 2 files");
   assert.equal(apply.hidden, true);
   assert.equal(document.activeElement, lines);
   // The chats that came across are listed at once.
   assert.equal(calls("list_sessions").length, 1);
+});
+
+test("a copy says to restart a shared gateway, which outlives the app", async (t) => {
+  const { apply, emit, look, result } = await open(t);
+  emit("desktop://gateway-connected", outcome({ status: { ...connected, mode: "attached" } }));
+  await look();
+  apply.click();
+  await settle();
+  assert.match(result.textContent, /run reformed gateway restart in a terminal.*Then close the app and open it again\./);
 });
 
 for (const [what, reply, says] of [

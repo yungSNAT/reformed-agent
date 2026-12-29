@@ -286,6 +286,17 @@ test("the oldest request goes first, and one that ends leaves the keyboard where
   assert.deepEqual(commands(), ["rm 3", "rm 4"]);
 });
 
+test("the page keeps a focused control clear of a waiting command", async (t) => {
+  const { get, resize, window } = await open(t);
+  const requests = get("approval-requests");
+  const room = () => window.document.documentElement.style.scrollPaddingTop;
+  for (const height of [389, 0]) {
+    Object.defineProperty(requests, "offsetHeight", { configurable: true, value: height });
+    resize(requests);
+    assert.equal(room(), `${height + 16}px`);
+  }
+});
+
 test("a request stays on every page and goes when the connection does", async (t) => {
   const { ask, card, cards, document, emit } = await open(t);
   document.querySelector('.nav-btn[data-view="about"]').click();
