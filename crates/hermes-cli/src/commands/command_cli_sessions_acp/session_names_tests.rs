@@ -115,6 +115,8 @@ async fn a_rename_takes_only_a_plain_unreserved_name() {
         ("a:b", "plain file name"),
         ("..", "plain file name"),
         ("  ", "plain file name"),
+        ("nul", "Windows reserves"),
+        ("Con.old", "Windows reserves"),
         (one_shot, "reserved for one-shot runs"),
     ] {
         let refused = sessions("rename", "first", Some(name))
@@ -400,6 +402,23 @@ async fn deleting_an_exact_stored_id_keeps_a_file_that_starts_with_it() {
     assert!(!stored(&store, "a1"));
     assert!(stored(&store, "a1-backup"));
     assert_eq!(file_names(&home), ["a1-backup.json"]);
+}
+
+#[tokio::test]
+async fn an_exact_stored_id_never_means_another_chats_file_in_other_capitals() {
+    if !entered("an_exact_stored_id_never_means_another_chats_file_in_other_capitals") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    save_file(&home, "notes", "a1");
+    let store = save_rows(&home, "Notes");
+
+    sessions("rename", "Notes", Some("work"))
+        .await
+        .expect_err("the chat has no file");
+    sessions("delete", "Notes", None).await.expect("delete");
+    assert!(!stored(&store, "Notes"));
+    assert_eq!(file_names(&home), ["notes.json"]);
 }
 
 #[tokio::test]

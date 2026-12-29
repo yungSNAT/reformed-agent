@@ -10,8 +10,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use hermes_config::file_identity;
 use tempfile::TempPath;
 
+use super::skill_snapshot::is_windows_reserved_name;
 use super::{
     list_session_snapshot_entries, resolve_unique_session_snapshot, AgentError, SessionPersistence,
     SessionSnapshotEntry,
@@ -53,7 +55,10 @@ pub(super) fn rename(home: &Path, query: &str, new_name: &str) -> Result<(), Age
 /// written `to` since the name was checked.
 fn move_to_free_name(from: &Path, to: &Path) -> Result<(), AgentError> {
     // Where case is ignored, a change of case finds the chat itself at `to`.
-    if to.canonicalize().is_ok_and(|found| found == from) {
+    let is_chat = file_identity(to)
+        .zip(file_identity(from))
+        .is_some_and(|(found, chat)| found.same_file(&chat));
+    if is_chat {
         std::fs::rename(from, to)?;
         return Ok(());
     }
@@ -68,12 +73,13 @@ fn move_to_free_name(from: &Path, to: &Path) -> Result<(), AgentError> {
 }
 
 /// Whether `id` is the exact ID of a chat that the store holds and no file is named after. Such an
-/// ID names that chat, and not a file whose name merely starts with it.
+/// ID names that chat, and not a file whose name merely starts with it or differs
+/// only in capitals.
 pub(super) fn has_only_rows(home: &Path, id: &str) -> Result<bool, AgentError> {
     Ok(SessionPersistence::new(home).has_session(id)?
         && !list_session_snapshot_entries(&home.join("sessions"))?
             .iter()
-            .any(|entry| entry.id.eq_ignore_ascii_case(id)))
+            .any(|entry| entry.id == id))
 }
 
 /// Whether `name` is the exact name of the file `source` or a chat ID in it.
@@ -86,6 +92,9 @@ fn is_own(source: &SessionSnapshotEntry, name: &str) -> bool {
 fn name_fault(source: &SessionSnapshotEntry, name: &str) -> Option<&'static str> {
     if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(['/', '\\', ':']) {
         return Some("it must be a plain file name");
+    }
+    if is_windows_reserved_name(name) {
+        return Some("Windows reserves that name for a device");
     }
     (crate::app::is_oneshot_session_id(name) && !is_own(source, name))
         .then_some("that form is reserved for one-shot runs")
