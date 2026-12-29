@@ -787,25 +787,15 @@ impl Gateway {
                 Err(GatewayError::Platform(error.into()))
             });
 
-            match result {
+            let text = match result {
                 Ok(result) => {
                     if !manager.complete(&task_id_for_task, result.clone()) {
                         return;
                     }
-                    if let Some(adapter) = adapters.get(&platform) {
-                        let prefix = if isolated_context {
-                            "💬 /btw result".to_string()
-                        } else {
-                            format!("✅ Background task {notify_task_id} completed")
-                        };
-                        let _ = adapter
-                            .send_message_with_options(
-                                &chat_id,
-                                &format!("{prefix}:\n{result}"),
-                                None,
-                                SendMessageOptions::notify_threaded(thread_id.as_deref()),
-                            )
-                            .await;
+                    if isolated_context {
+                        format!("💬 /btw result:\n{result}")
+                    } else {
+                        format!("✅ Background task {notify_task_id} completed:\n{result}")
                     }
                 }
                 Err(err) => {
@@ -813,22 +803,20 @@ impl Gateway {
                     if !manager.fail(&task_id_for_task, error.clone()) {
                         return;
                     }
-                    if let Some(adapter) = adapters.get(&platform) {
-                        let prefix = if isolated_context {
-                            "❌ /btw failed".to_string()
-                        } else {
-                            format!("❌ Background task {notify_task_id} failed")
-                        };
-                        let _ = adapter
-                            .send_message_with_options(
-                                &chat_id,
-                                &format!("{prefix}: {error}"),
-                                None,
-                                SendMessageOptions::notify_threaded(thread_id.as_deref()),
-                            )
-                            .await;
+                    if isolated_context {
+                        format!("❌ /btw failed: {error}")
+                    } else {
+                        format!("❌ Background task {notify_task_id} failed: {error}")
                     }
                 }
+            };
+            let Some(adapter) = adapters.get(&platform) else {
+                return;
+            };
+            let options = SendMessageOptions::notify_threaded(thread_id.as_deref());
+            let sent = Self::send_through(adapter, &platform, &chat_id, &text, None, options);
+            if let Err(error) = sent.await {
+                warn!(platform, chat_id, %error, "background task message was not sent");
             }
         });
 
@@ -1046,11 +1034,23 @@ impl Gateway {
         let adapter = self.get_adapter(platform).await.ok_or_else(|| {
             GatewayError::Platform(format!("No adapter registered for platform: {}", platform))
         })?;
+        Self::send_through(&adapter, platform, chat_id, text, parse_mode, options).await
+    }
+
+    /// Sends the images and files that `text` names natively, and the rest as text.
+    async fn send_through(
+        adapter: &Arc<dyn PlatformAdapter>,
+        platform: &str,
+        chat_id: &str,
+        text: &str,
+        parse_mode: Option<ParseMode>,
+        options: SendMessageOptions,
+    ) -> Result<(), GatewayError> {
         // Tool previews can quote attachment syntax. Keep them in the status path, since
         // native media sends bypass the adapter's non-conversational handling.
         if options.non_conversational {
             return Self::send_adapter_text_with_options(
-                &adapter, chat_id, text, parse_mode, options,
+                adapter, chat_id, text, parse_mode, options,
             )
             .await;
         }
@@ -1058,7 +1058,7 @@ impl Gateway {
         let (cleaned, images) = extract_inline_images(&without_media);
         if images.is_empty() && media_files.is_empty() {
             return Self::send_adapter_text_with_options(
-                &adapter,
+                adapter,
                 chat_id,
                 &without_media,
                 parse_mode,
@@ -1069,7 +1069,7 @@ impl Gateway {
 
         if !cleaned.is_empty() {
             Self::send_adapter_text_with_options(
-                &adapter,
+                adapter,
                 chat_id,
                 &cleaned,
                 parse_mode.clone(),
@@ -1089,7 +1089,7 @@ impl Gateway {
             .await;
             let fallback = image_fallback_text(&image.url, image.alt_text.as_deref());
             Self::finish_native_send(
-                &adapter,
+                adapter,
                 chat_id,
                 sent,
                 &image.url,
@@ -1110,7 +1110,7 @@ impl Gateway {
                     "refusing to deliver unsafe MEDIA marker path"
                 );
                 let notice = "[media attachment blocked: unsafe local file path]";
-                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
+                Self::send_fallback(adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
             let Some(validated_path) = validated_path.to_str() else {
@@ -1122,7 +1122,7 @@ impl Gateway {
                     "refusing to deliver non-UTF-8 MEDIA marker path"
                 );
                 let notice = "[media attachment blocked: non-UTF-8 local file path]";
-                Self::send_fallback(&adapter, chat_id, notice, &options, &mut delivered).await?;
+                Self::send_fallback(adapter, chat_id, notice, &options, &mut delivered).await?;
                 continue;
             };
 
@@ -1135,7 +1135,7 @@ impl Gateway {
             .await;
             let fallback = format!("[media attachment] {validated_path}");
             Self::finish_native_send(
-                &adapter,
+                adapter,
                 chat_id,
                 sent,
                 validated_path,

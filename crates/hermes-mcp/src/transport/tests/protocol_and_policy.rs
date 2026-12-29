@@ -62,7 +62,10 @@ fn http_reply_messages_reads_a_json_object_or_batch() {
     assert_eq!(one.len(), 1);
     let batch = http_reply_messages("[{\"id\":1},{\"id\":2}]", false).expect("batch");
     assert_eq!(batch.len(), 2);
-    assert!(http_reply_messages("not json", false).is_err());
+    assert!(matches!(
+        http_reply_messages("not json", false),
+        Err(McpError::Protocol { code: -32700, .. })
+    ));
 }
 
 #[test]
