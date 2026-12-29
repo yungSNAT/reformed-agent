@@ -172,6 +172,17 @@ pub(super) async fn wait_for_unix_signal(
     }
 }
 
+/// Runs `interrupted` for each Ctrl+C until `ctrl_c`, which waits for one, fails.
+#[cfg(any(not(unix), test))]
+pub(super) async fn wait_for_ctrl_c(
+    ctrl_c: impl AsyncFn() -> std::io::Result<()>,
+    interrupted: impl Fn(),
+) {
+    while ctrl_c().await.is_ok() {
+        interrupted();
+    }
+}
+
 pub(super) async fn shutdown_event(interrupted: impl Fn()) -> TerminalEvent {
     #[cfg(unix)]
     {
@@ -185,9 +196,7 @@ pub(super) async fn shutdown_event(interrupted: impl Fn()) -> TerminalEvent {
         .await;
     }
     #[cfg(not(unix))]
-    while tokio::signal::ctrl_c().await.is_ok() {
-        interrupted();
-    }
+    wait_for_ctrl_c(tokio::signal::ctrl_c, interrupted).await;
     TerminalEvent::Shutdown
 }
 

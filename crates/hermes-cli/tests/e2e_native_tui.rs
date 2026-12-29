@@ -1151,7 +1151,10 @@ async fn native_tui_restores_the_selected_sessions_unsent_draft() {
 async fn native_tui_copies_a_reply_to_the_users_terminal_over_ssh() {
     let (_sandbox, command) = copy_fixture();
     let (child, mut terminal, initial_flags) = resume_and_copy(command).await;
-    read_until(&mut terminal, b"\x1b]52;c;T24gdGhlIM67IHNoZWxmLg==\x07").await;
+    // The notice follows the copy, so the command has ended once it shows.
+    let output = read_until(&mut terminal, b"Sent latest assistant message").await;
+    let copy = b"\x1b]52;c;T24gdGhlIM67IHNoZWxmLg==\x07";
+    assert!(output.windows(copy.len()).any(|bytes| bytes == copy));
 
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
