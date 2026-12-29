@@ -634,7 +634,7 @@ impl MultiTtsBackend {
         // `tts.use_gateway: true` allows only the managed gateway.
         let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
         let (endpoint, bearer, transport) = match managed {
-            Some(cfg) => Self::openai_audio_managed_endpoint(&cfg),
+            Some(cfg) => Self::openai_audio_managed_endpoint(&cfg)?,
             None if tts_uses_gateway(&self.tts_config) => {
                 return Err(ToolError::ExecutionFailed(
                     "tts is configured to use nous (set via reformed tools), but the Nous Tool \
@@ -644,16 +644,7 @@ impl MultiTtsBackend {
                 ));
             }
             None => {
-                if reqwest::Url::parse(&self.openai_base_url).is_ok_and(|url| {
-                    url.host_str().is_some_and(|host| {
-                        let host = host.trim_end_matches('.');
-                        host == "api.openai.com" || host.ends_with(".api.openai.com")
-                    })
-                }) {
-                    return Err(ToolError::ExecutionFailed(
-                        "OpenAI is retiring tts-1 on 6 January 2027. Set tts.provider to elevenlabs, minimax or piper.".into(),
-                    ));
-                }
+                let endpoint = Self::openai_speech_endpoint(&self.openai_base_url)?;
                 let key = resolve_openai_audio_api_key();
                 if key.is_empty() {
                     return Err(ToolError::ExecutionFailed(
@@ -662,11 +653,7 @@ impl MultiTtsBackend {
                             .into(),
                     ));
                 }
-                (
-                    format!("{}/audio/speech", self.openai_base_url),
-                    key,
-                    "direct",
-                )
+                (endpoint, key, "direct")
             }
         };
 
@@ -928,18 +915,25 @@ impl MultiTtsBackend {
         .to_string())
     }
 
-    /// Compose the OpenAI-audio gateway endpoint + bearer for a resolved
-    /// managed config. Public visibility kept tight (`pub(crate)`) so the
-    /// `tts_premium` handler can reuse it later if needed.
-    pub(crate) fn openai_audio_managed_endpoint(
+    fn openai_speech_endpoint(base: &str) -> Result<String, ToolError> {
+        if reqwest::Url::parse(base).is_ok_and(|url| {
+            url.host_str().is_some_and(|host| {
+                let host = host.trim_end_matches('.');
+                host == "api.openai.com" || host.ends_with(".api.openai.com")
+            })
+        }) {
+            return Err(ToolError::ExecutionFailed(
+                "OpenAI is retiring tts-1 on 6 January 2027. Set tts.provider to elevenlabs, minimax or piper.".into(),
+            ));
+        }
+        Ok(format!("{base}/audio/speech"))
+    }
+
+    fn openai_audio_managed_endpoint(
         cfg: &ManagedToolGatewayConfig,
-    ) -> (String, String, &'static str) {
-        let base = cfg.gateway_origin.trim_end_matches('/');
-        (
-            format!("{base}/audio/speech"),
-            cfg.nous_user_token.clone(),
-            "managed",
-        )
+    ) -> Result<(String, String, &'static str), ToolError> {
+        let endpoint = Self::openai_speech_endpoint(cfg.gateway_origin.trim_end_matches('/'))?;
+        Ok((endpoint, cfg.nous_user_token.clone(), "managed"))
     }
 
     /// Public accessor so other tool handlers (e.g. `tts_premium`) can reuse
@@ -1058,19 +1052,26 @@ mod tests {
 
     #[test]
     fn openai_audio_managed_endpoint_appends_audio_speech() {
-        let cfg = ManagedToolGatewayConfig {
+        let mut cfg = ManagedToolGatewayConfig {
             vendor: "openai-audio".into(),
             gateway_origin: "https://openai-audio-gateway.example.com/".into(),
             nous_user_token: "tok-xyz".into(),
             managed_mode: true,
         };
-        let (endpoint, bearer, transport) = MultiTtsBackend::openai_audio_managed_endpoint(&cfg);
+        let (endpoint, bearer, transport) =
+            MultiTtsBackend::openai_audio_managed_endpoint(&cfg).unwrap();
         assert_eq!(
             endpoint,
             "https://openai-audio-gateway.example.com/audio/speech"
         );
         assert_eq!(bearer, "tok-xyz");
         assert_eq!(transport, "managed");
+
+        for host in ["api.openai.com", "AU.API.OPENAI.COM."] {
+            cfg.gateway_origin = format!("https://{host}/v1/");
+            let error = MultiTtsBackend::openai_audio_managed_endpoint(&cfg).unwrap_err();
+            assert!(error.to_string().contains("tts.provider"), "{error}");
+        }
     }
 
     #[test]
