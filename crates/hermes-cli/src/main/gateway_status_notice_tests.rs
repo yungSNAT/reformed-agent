@@ -1,57 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::tests::{make_gateway, DeliveryRecorder};
 use super::*;
-
-/// Passes each message it is given to the test.
-struct ReportingAdapter(tokio::sync::mpsc::UnboundedSender<String>);
-
-#[async_trait::async_trait]
-impl hermes_gateway::PlatformAdapter for ReportingAdapter {
-    async fn start(&self) -> Result<(), hermes_gateway::GatewayError> {
-        Ok(())
-    }
-
-    async fn stop(&self) -> Result<(), hermes_gateway::GatewayError> {
-        Ok(())
-    }
-
-    async fn send_message(
-        &self,
-        _: &str,
-        text: &str,
-        _: Option<ParseMode>,
-    ) -> Result<(), hermes_gateway::GatewayError> {
-        self.0.send(text.to_string()).unwrap();
-        Ok(())
-    }
-
-    async fn edit_message(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<(), hermes_gateway::GatewayError> {
-        panic!("this adapter only sends new messages");
-    }
-
-    async fn send_file(
-        &self,
-        _: &str,
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<(), hermes_gateway::GatewayError> {
-        panic!("a status notice has no file");
-    }
-
-    fn is_running(&self) -> bool {
-        true
-    }
-
-    fn platform_name(&self) -> &str {
-        "telegram"
-    }
-}
 
 #[derive(Default)]
 struct CountingHook(std::sync::atomic::AtomicUsize);
@@ -76,17 +27,14 @@ async fn a_chat_can_hide_routine_status_notices() {
         (Some(false), None, &all[1..]),
         (Some(false), Some(true), &all[..]),
     ] {
-        let gateway = Arc::new(Gateway::with_defaults(
-            Arc::new(hermes_gateway::SessionManager::new(Default::default())),
-            Default::default(),
-        ));
+        let gateway = make_gateway();
         let hooked = Arc::new(CountingHook::default());
         let mut hooks = hermes_gateway::hooks::HookRegistry::new();
         hooks.register_in_process("agent:status", hooked.clone());
         gateway.set_hook_registry(Arc::new(hooks)).await;
         let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
         gateway
-            .register_adapter("telegram", Arc::new(ReportingAdapter(sent)))
+            .register_adapter("telegram", Arc::new(DeliveryRecorder(sent)))
             .await;
         let mut config = hermes_config::GatewayConfig::default();
         config.display.status_notices = status_notices;
@@ -109,7 +57,7 @@ async fn a_chat_can_hide_routine_status_notices() {
         }
         drop((status, gateway));
         let mut shown = Vec::new();
-        while let Some(text) = received.recv().await {
+        while let Some((_, text, _)) = received.recv().await {
             shown.push(text);
         }
         assert_eq!(shown, expected, "{status_notices:?} {on_telegram:?}");
