@@ -1265,6 +1265,14 @@ mod tests {
         assert!(evidence
             .output_preview
             .contains("output of: cargo test -p hermes-tools"));
+
+        // A command left running in the background has proved nothing yet.
+        let background = json!({"command": "cargo test -p hermes-tools", "workdir": repo,
+            "session_id": "background-sid", "background": true});
+        block_on(handler.execute(background)).unwrap();
+        let status =
+            crate::verification_evidence::verification_status(Some("background-sid"), Some(&repo));
+        assert!(status.evidence.is_none(), "{status:?}");
     }
 
     #[test]
@@ -1453,6 +1461,8 @@ mod tests {
         assert!(msg.contains("9999s"));
         assert!(msg.contains("600s"));
         assert!(msg.contains("background=true"));
+        let at_the_cap = json!({"command": "echo hello", "timeout": 600});
+        block_on(handler.execute(at_the_cap)).unwrap();
     }
 
     #[test]

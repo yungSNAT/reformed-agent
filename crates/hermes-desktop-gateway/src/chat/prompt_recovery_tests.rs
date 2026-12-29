@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! A prompt whose turn a crash cut short, before or whilst it was saved, is still in the history.
+//! A prompt whose turn a crash cut short, before or whilst it was saved, is still in the
+//! history, and a turn saves its instructions only for a connection trusted with them.
 
 use std::path::Path;
 
@@ -11,6 +12,7 @@ use super::admissions_restart_tests::runtime;
 use super::admissions_tests::{
     canonical, create, gateway, next_event, silent_model, sql, submit, CLOSED,
 };
+use super::tools_tests::{model, turn_events};
 use super::*;
 
 /// Fails every write to the history, as a full disk does.
@@ -199,4 +201,34 @@ fn a_prompt_whose_turn_a_crash_cut_short_is_in_the_history_after_a_restart() {
         assert_eq!(resumed["pending"][0]["status"], "unknown", "{resumed}");
         assert_eq!(resumed["running"], false, "{resumed}");
     });
+}
+
+/// A turn from a connection that may not read the workspace leaves the instructions saved for
+/// the session as they are, also when the session began on one that may.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_less_trusted_connection_leaves_the_saved_instructions_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let model = model(Vec::new());
+    let chat = gateway(home.path(), &model.api);
+    let (mut trusted, mut events) = canonical(1);
+    trusted.origin = Origin::Local;
+    trusted.host_read = true;
+    let session = create(&chat, &trusted).await;
+    let store = SessionPersistence::new(home.path());
+    let saved = || store.get_system_prompt(&session).unwrap();
+
+    submit(&chat, &trusted, &session, "U1", "s-1")
+        .await
+        .unwrap();
+    turn_events(&mut events).await;
+    assert!(saved().is_some());
+
+    Connection::open(store.db_path())
+        .unwrap()
+        .execute("UPDATE sessions SET system_prompt = 'kept'", [])
+        .unwrap();
+    let (other, mut events) = canonical(2);
+    submit(&chat, &other, &session, "U2", "s-2").await.unwrap();
+    turn_events(&mut events).await;
+    assert_eq!(saved().as_deref(), Some("kept"));
 }

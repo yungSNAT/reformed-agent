@@ -35,6 +35,29 @@ fn hold_the_write() -> i64 {
     1_800_000_000
 }
 
+/// The images recorded with a prompt are read back as the types they are. A type that no
+/// staged image can have is not read back.
+#[tokio::test]
+async fn recorded_images_are_read_back_as_the_types_they_are() {
+    let home = tempfile::tempdir().unwrap();
+    let (_model, api) = silent_model();
+    let chat = gateway(home.path(), &api);
+    let (conn, _events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let read_back = |mime: &str| {
+        let set = format!("UPDATE desktop_admissions SET images = '[[\"a\",\"{mime}\",5]]';");
+        sql(home.path(), &set);
+        let store = chat.admissions.get().unwrap();
+        let images = store.find(&session, "s-1").unwrap().unwrap().images?;
+        Some(images.iter().map(|i| (i.mime, i.bytes)).collect::<Vec<_>>())
+    };
+    for mime in ["image/png", "image/webp"] {
+        assert_eq!(read_back(mime), Some(vec![(mime, 5)]));
+    }
+    assert_eq!(read_back("image/tiff"), None);
+}
+
 /// The model recorded for submission `input_id`.
 fn recorded_model(home: &Path, input_id: &str) -> Option<String> {
     Connection::open(home.join("desktop_admissions.db"))
