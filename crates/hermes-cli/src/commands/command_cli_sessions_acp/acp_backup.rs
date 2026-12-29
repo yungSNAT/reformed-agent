@@ -615,7 +615,7 @@ mod import_guard;
 
 use backup_external_restore::{
     append_file, append_home, collect_memory_provider_external_backup_files,
-    refuse_running_gateway, restore_backup_archive,
+    refuse_running_gateway, restore_backup_archive, size_note,
 };
 #[cfg(test)]
 use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
@@ -646,7 +646,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
     println!("Backing up {} -> {}", hermes_dir.display(), out);
 
     let target = std::path::absolute(&out)?;
-    let (size, external_count) = tokio::task::spawn_blocking(move || {
+    let (size, external_count, note) = tokio::task::spawn_blocking(move || {
         let parent = target.parent().unwrap_or(&target);
         if parent
             .canonicalize()?
@@ -674,13 +674,14 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
         let size = staged.as_file().metadata()?.len();
         staged.as_file().sync_all()?;
+        let note = size_note(staged.as_file())?;
         staged.persist(&target).map_err(|e| e.error)?;
-        Ok((size, external_files.len()))
+        Ok((size, external_files.len(), note))
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
 
-    println!("Backup complete: {} ({} KB)", out, size / 1024);
+    println!("Backup complete: {} ({} KB){note}", out, size / 1024);
     if external_count != 0 {
         println!("Included {external_count} memory-provider file(s) stored outside HERMES_HOME.");
     }

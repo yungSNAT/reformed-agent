@@ -264,18 +264,16 @@ async fn an_import_stops_rather_than_write_its_copy_through_a_link() {
 #[test]
 fn a_copy_too_large_to_import_is_kept_without_an_import_command() {
     let home = tempfile::tempdir().expect("create a home");
-    let (small, large) = (home.path().join("small"), home.path().join("large"));
-    fs::write(&small, "x").expect("write a small file");
-    fs::File::create(&large)
-        .and_then(|file| file.set_len(64 * 1024 * 1024 + 1))
-        .expect("write a file over the entry limit");
-    let keep = |member: &str, file: PathBuf| {
-        keep_replaced(home.path(), &[(PathBuf::from(member), file)]).expect("copy the file")
+    let file = home.path().join("file");
+    fs::write(&file, "x").expect("write a file");
+    let keep = |count: usize| {
+        let members = (0..count).map(|i| (PathBuf::from(format!("hermes/{i}")), file.clone()));
+        keep_replaced(home.path(), &members.collect::<Vec<_>>()).expect("copy the files")
     };
 
-    let told = keep("hermes/small", small);
+    let told = keep(10_000);
     assert!(told.contains("reformed --config-dir "), "{told}");
-    let told = keep("hermes/large", large);
+    let told = keep(10_001);
     assert!(told.contains("unpack it by hand"), "{told}");
     assert!(!told.contains("reformed --config-dir "), "{told}");
     assert_eq!(copies(home.path()).len(), 2);

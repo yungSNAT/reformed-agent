@@ -762,7 +762,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    ```bash
    HERMES_HOME="$HOME/.hermes" reformed backup ./home-backup.tar.gz
    ```
-   Keep the archive private. It includes configuration, credentials, memories, skills, sessions and profiles. Save it outside the directory you are backing up.
+   Keep the archive private. It includes configuration, credentials, memories, skills, sessions and profiles. Save it outside the directory you are backing up. `reformed import` takes at most 10,000 entries and 512 MiB unpacked. The backup says so if it is larger, and you must then unpack it by hand.
 
 3. Copy the archive to the new machine. Stop its gateways and close any open sessions before importing.
    ```bash
@@ -778,7 +778,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
    Keep the copy private, because it can hold your keys. On Linux and macOS, only your account can read it. `reformed backup` leaves it out and `/backup snapshot` neither lists nor prunes it, so delete it yourself once you no longer need it.
 
-   A copy over the limits of `reformed import` (10,000 entries, 64 MiB for 1 file or 512 MiB in total) is still kept, but you must unpack it by hand. Its `hermes` folder holds the files from the home. Its `external` folder holds the files from your user folder.
+   A copy over the same limits is still kept, but you must unpack it by hand. Its `hermes` folder holds the files from the home. Its `external` folder holds the files from your user folder.
 
 4. On the new machine, run `reformed setup` to check the provider settings.
 

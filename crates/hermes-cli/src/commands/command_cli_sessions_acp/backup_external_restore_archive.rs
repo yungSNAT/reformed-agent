@@ -8,10 +8,13 @@ pub(super) struct RestoreLimits {
     pub(super) max_total_bytes: u64,
 }
 
+const MAX_RESTORE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 1 file can use the whole total, as all the chats of a home are in 1 database.
 const DEFAULT_RESTORE_LIMITS: RestoreLimits = RestoreLimits {
     max_entries: 10_000,
-    max_entry_bytes: 64 * 1024 * 1024,
-    max_total_bytes: 512 * 1024 * 1024,
+    max_entry_bytes: MAX_RESTORE_BYTES,
+    max_total_bytes: MAX_RESTORE_BYTES,
 };
 
 type BackupReader = flate2::read::GzDecoder<std::fs::File>;
@@ -245,6 +248,17 @@ pub(super) fn within_restore_limits(
         max_total_bytes: u64::MAX,
     })?;
     Ok(false)
+}
+
+/// What to tell the user about a finished backup that an import would refuse for its size, else
+/// nothing. A backup that cannot be read back is an error.
+pub(super) fn size_note(backup: &std::fs::File) -> Result<&'static str, hermes_core::AgentError> {
+    Ok(if within_restore_limits(backup)? {
+        ""
+    } else {
+        "\nThis backup is too large for `reformed import`, which takes 10,000 entries and 512 MiB \
+         unpacked. To restore it, unpack it by hand."
+    })
 }
 
 fn restore_checked_backup(
