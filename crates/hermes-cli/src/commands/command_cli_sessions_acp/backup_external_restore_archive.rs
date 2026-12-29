@@ -142,6 +142,13 @@ fn settle_replaced_databases(
             }
         }
     }
+    if let Some((_, folder)) = replaced.iter().find(|(_, target)| target.is_dir()) {
+        return Err(hermes_core::AgentError::Config(format!(
+            "{} is a folder, but this archive holds a file of that name. Move the folder and \
+             import again. Nothing was restored.",
+            folder.display()
+        )));
+    }
     for target in targets.into_keys() {
         settle_database(&target)?;
     }
@@ -322,7 +329,8 @@ fn restore_checked_backup(
         Ok(()) => Ok(report),
         Err(hermes_core::AgentError::Io(why)) if report.restored > 0 => {
             Err(hermes_core::AgentError::Io(format!(
-                "{why}. {} file(s) were already restored; fix the cause and import again",
+                "{why}. {} file(s) were already restored. Fix the cause, run the command printed \
+                 above if it says how to put your files back, then import again",
                 report.restored
             )))
         }

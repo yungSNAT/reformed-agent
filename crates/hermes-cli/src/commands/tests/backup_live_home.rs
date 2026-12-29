@@ -404,6 +404,20 @@ async fn an_import_that_stops_part_way_says_what_it_already_restored() {
         .expect_err("a folder is in the way")
         .to_string();
 
+    assert!(stopped.contains("Nothing was restored"), "{stopped}");
+    assert!(!home.join("config.yaml").exists());
+
+    // Nothing is in the way until the import itself writes the first of these.
+    write_archive(&[
+        ("hermes/plan", b"a file\n"),
+        ("hermes/plan/step", b"in a folder of the same name\n"),
+    ]);
+
+    let stopped = import()
+        .await
+        .expect_err("a file is in the way")
+        .to_string();
+
     assert!(
         stopped.contains("1 file(s) were already restored"),
         "{stopped}"
