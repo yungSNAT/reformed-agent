@@ -96,7 +96,7 @@ When resuming a previous session (`hermes resume` or `hermes resume <id>`), the 
 
 **Multiline paste.** When you paste a multi-line block, the whole text goes into the input box with its line breaks. Nothing is sent until you press `Enter`.
 
-**Markdown in replies.** The chat formats headings, lists, task lists, quotes, tables and code blocks, and bold, italic, struck-through and code text. A link shows its label and then its full address. If the label is itself an address, only the real one shows. A single query (`hermes chat -q`) prints the reply as the model wrote it.
+**Markdown in replies.** The chat draws headings, lists, tables and code blocks with terminal styling. A single query (`hermes chat -q`) prints the reply as the model wrote it.
 
 ## Slash Commands
 

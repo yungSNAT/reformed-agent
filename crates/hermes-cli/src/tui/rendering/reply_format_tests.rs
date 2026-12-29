@@ -261,8 +261,8 @@ fn an_address_shows_exactly_as_it_is() {
         ),
         // A hidden character could make it pass for another address.
         (
-            "`https://a\u{200b}b.example` `a\u{200b}b` https://a\u{2800}b",
-            "c<https://a\u{fffd}b.example> c<a\u{200b}b> https://a\u{fffd}b",
+            "`https://a\u{200b}b.example` `a\u{200b}b` https://a\u{2800}b\u{e0041}",
+            "c<https://a\u{fffd}b.example> c<a\u{200b}b> https://a\u{fffd}b\u{fffd}",
         ),
         (
             "https://a\u{200b}b.example/\u{202e}c\u{ad}\u{fe0f}",
