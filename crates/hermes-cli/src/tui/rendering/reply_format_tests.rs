@@ -42,8 +42,8 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
         ("plain", "plain"),
         ("a **b c** d", "a b<b c> d"),
         (
-            "__b__ and *i* or _i_, ~~s~~.",
-            "b<b> and i<i> or i<i>, s<s>.",
+            "__A b__ and *i* or _i_, ~~s~~.",
+            "b<A b> and i<i> or i<i>, s<s>.",
         ),
         ("***both***", "bi<both>"),
         ("**bold *both* bold**", "b<bold >bi<both>b< bold>"),
@@ -61,7 +61,6 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
             "snake_case_name _private_name",
             "snake_case_name _private_name",
         ),
-        ("src/*.rs, lib/*.rs /*x*/", "src/*.rs, lib/*.rs /i<x>/"),
         ("*open **open ~~open", "*open **open ~~open"),
         ("**** ** *", "**** ** *"),
         ("*a *b", "*a *b"),
@@ -88,6 +87,46 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
     let long = |len: usize| format!("*{}*", "a".repeat(len));
     assert!(inline_looks(&long(998)).starts_with("i<a"));
     assert_eq!(inline_looks(&long(999)), long(999));
+}
+
+#[test]
+fn names_patterns_and_sums_keep_their_signs() {
+    for text in [
+        "src/*.rs, lib/*.rs /*x*/ *a/",
+        "src/**/*.rs, lib/**/*.rs",
+        "src/*, tests/* and **/node_modules/**",
+        "**/*.rs,**/*.ts",
+        "SELECT *, a.*, b.* FROM t",
+        "count(*), sum(*)",
+        "['*'] and ['*']",
+        "*:80, *-*-* and */5",
+        "(a)*(b)*(c) x[i]*y[j]*",
+        "[*, *] {*} *; *) *] *} *| *",
+        "C:\\src\\__init__.py C:\\logs\\*.log C:\\*a* C:\\[x]",
+        "\\\\srv\\_share\\x_ d:\\~~a~~",
+        "имя_файла_новое 数据_备份_新 café_été_à _é_é",
+        "the __init__ method of __main__",
+        "handlers[key](event) f()[0](x) a_[b](c)",
+    ] {
+        assert_eq!(inline_looks(text), text);
+    }
+    for (text, shown) in [
+        ("**/etc/hosts** */x*", "b</etc/hosts> */x*"),
+        ("**-5 °C** **.env** **:x**", "b<-5 °C> b<.env> b<:x>"),
+        (
+            "(**\"x\"**) **_'x'_** 是**\"x\"**",
+            "(b<\"x\">) bi<'x'> 是b<\"x\">",
+        ),
+        ("*(x)* *a*", "i<(x)> i<a>"),
+        ("**C:\\dir\\**", "b<C:\\dir\\>"),
+        ("**C:\\dir** \\*a* 1C:\\_b", "b<C:\\dir> *a* 1C:_b"),
+        ("a\\\\b\\_c \\[ x^2 \\]", "a\\\\b_c [ x^2 ]"),
+        ("~~/a/~~ __x_Y__", "s</a/> b<x_Y>"),
+        ("see[1](https://a.example)", "seeu<1> (https://a.example)"),
+        ("*a* `*`b", "i<a> c<*>b"),
+    ] {
+        assert_eq!(inline_looks(text), shown, "{text:?}");
+    }
 }
 
 #[test]
@@ -132,6 +171,7 @@ fn links_show_their_real_address() {
         ("[x](open", "[x](open"),
         ("a[0](1", "a[0](1"),
         ("hi! [x", "hi! [x"),
+        ("[x](a(b", "[x](a(b"),
         ("!", "!"),
     ] {
         assert_eq!(inline_looks(text), shown, "{text:?}");
@@ -197,6 +237,12 @@ fn an_address_shows_exactly_as_it_is() {
             "**[x](https://a.example/**)**",
             "bu<x>b< (https://a.example/**)>",
         ),
+        ("**a://** b", "b<a://> b"),
+        ("://*x* y", "://*x* y"),
+        (
+            "[w](https://a.example/(b)/*c*) e",
+            "u<w> (https://a.example/(b)/*c*) e",
+        ),
         // An escaped sign shows without its backslash.
         ("https://a.example/a\\_b\\c", "https://a.example/a_b\\c"),
         (
@@ -213,6 +259,10 @@ fn an_address_shows_exactly_as_it_is() {
             "u<x> (https://a.example/ไทย)",
         ),
         // A hidden character could make it pass for another address.
+        (
+            "`https://a\u{200b}b.example` `a\u{200b}b` https://a\u{2800}b",
+            "c<https://a\u{fffd}b.example> c<a\u{200b}b> https://a\u{fffd}b",
+        ),
         (
             "https://a\u{200b}b.example/\u{202e}c\u{ad}\u{fe0f}",
             "https://a\u{fffd}b.example/\u{fffd}c\u{fffd}\u{fffd}",
@@ -379,13 +429,51 @@ fn hidden_link_codes_never_show_in_the_conversation() {
 
 #[test]
 fn a_link_code_that_is_still_arriving_never_shows() {
-    for at in 1..HIDDEN_LINK.len() {
+    let parts = [
+        ("Read ", true),
+        ("\x1b]8;;https://hidden.example\x1b\\", false),
+        ("the docs", true),
+        ("\x1b]8;;\x07", false),
+        (" now", true),
+    ];
+    let (mut text, mut shown) = (String::new(), String::new());
+    for (ch, visible) in parts
+        .iter()
+        .flat_map(|(part, visible)| part.chars().map(move |ch| (ch, *visible)))
+    {
+        text.push(ch);
+        if visible {
+            shown.push(ch);
+        }
         let mut state = TuiState {
-            stream_buffer: HIDDEN_LINK[..at].to_string(),
+            stream_buffer: text.clone(),
             ..TuiState::default()
         };
         let lines = conversation_text(&[], &mut state);
-        let body = lines[1..lines.len() - 2].concat();
-        assert!("Read the docs now".starts_with(body.trim()), "{at}: {body}");
+        assert_eq!(lines[1..lines.len() - 2].concat().trim(), shown.trim());
+
+        // Reasoning arrives in chunks, wherever they are cut.
+        state.append_live_thinking(&text);
+        state.append_live_thinking(&HIDDEN_LINK[text.len()..]);
+        let thinking: String = state.live_thinking.split_whitespace().collect();
+        assert_eq!(thinking, "Readthedocsnow", "{text:?}");
     }
+    assert_eq!(text, HIDDEN_LINK);
+
+    // A finished reply keeps the text after a code that never ends.
+    let lines = conversation_text(
+        &[Message::assistant("Send \x1b]0;name then BEL to set it.")],
+        &mut TuiState::default(),
+    );
+    let reply = lines.concat();
+    assert!(reply.contains("0;name then BEL to set it."), "{reply}");
+
+    let mut state = TuiState::default();
+    state.push_activity("Read \x1b]8;;https://hid…");
+    assert_eq!(state.recent_activity, ["01. Read"]);
+    // A new turn does not wait for the end of a code from the last one.
+    state.append_live_thinking("\x1b]8;;https://hid");
+    state.begin_processing_cycle("test");
+    state.append_live_thinking("den");
+    assert_eq!(state.live_thinking, "den");
 }

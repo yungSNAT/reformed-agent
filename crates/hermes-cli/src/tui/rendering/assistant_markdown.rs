@@ -3,7 +3,7 @@
 
 use super::*;
 
-use hermes_tools::ansi_strip::{strip_ansi, unfinished_escape_at};
+use hermes_tools::ansi_strip::strip_ansi;
 
 pub(in crate::tui) fn render_assistant_markdown_lines(
     content: &str,
@@ -44,8 +44,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
     };
 
     let strict_gate = strict_default_language_output_enabled();
-    // A running reply can end in the middle of a terminal code.
-    let content = strip_ansi(&content[..unfinished_escape_at(content)]);
+    let content = strip_ansi(content);
     for raw in content.lines() {
         let trimmed = raw.trim();
         let bare_fence = (trimmed.starts_with("```") && trimmed.trim_matches('`').is_empty())

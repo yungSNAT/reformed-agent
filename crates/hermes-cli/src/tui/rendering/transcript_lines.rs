@@ -3,7 +3,7 @@
 
 use super::*;
 
-use hermes_tools::ansi_strip::strip_ansi;
+use hermes_tools::ansi_strip::{strip_ansi, unfinished_escape_at};
 
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
@@ -208,7 +208,9 @@ pub(in crate::tui) fn build_transcript_lines(
                 styles.assistant_label.add_modifier(Modifier::BOLD),
             ),
         ]));
-        let stream_lines = render_assistant_markdown_lines(&state.stream_buffer, styles, colors);
+        // A running reply can end in the middle of a terminal code.
+        let arrived = &state.stream_buffer[..unfinished_escape_at(&state.stream_buffer)];
+        let stream_lines = render_assistant_markdown_lines(arrived, styles, colors);
         lines.extend(tail_render_lines_with_notice(
             stream_lines,
             MAX_STREAM_RENDER_LINES,
