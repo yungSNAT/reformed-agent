@@ -1997,6 +1997,8 @@
 
     #[tokio::test]
     async fn streamed_unknown_tool_calls_are_rejected_then_capped() {
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let seen = errors.clone();
         let home = tempfile::tempdir().expect("fixture home");
         let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::UnknownTool));
         let agent = AgentLoop::new(
@@ -2012,7 +2014,15 @@
             },
             Arc::new(ToolRegistry::new()),
             provider.clone(),
-        );
+        )
+        .with_callbacks(AgentCallbacks {
+            status_callback: Some(Arc::new(move |event_type, message| {
+                if event_type == "error" {
+                    seen.lock().unwrap().push(message.to_string());
+                }
+            })),
+            ..AgentCallbacks::default()
+        });
         let result = agent
             .run_stream(
                 vec![Message::user("Fixture question")],
@@ -2022,6 +2032,10 @@
             .await
             .expect("unknown tool is reported to the agent");
         assert!(!result.finished_naturally);
+        assert_eq!(
+            *errors.lock().unwrap(),
+            ["Max invalid tool retries reached (2)"]
+        );
         assert!(!result.interrupted);
         assert_eq!(result.total_turns, 2);
         assert_eq!(*provider.calls.lock().expect("calls lock"), 2);

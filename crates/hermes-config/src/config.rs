@@ -463,6 +463,14 @@ pub struct DisplayConfig {
     )]
     pub memory_notifications: Option<bool>,
 
+    /// Whether chats show routine status notices, such as context checks and retries.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_option_boolish",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_notices: Option<bool>,
+
     /// Render built-in tool progress with human-phrased labels instead of raw tool ids.
     #[serde(
         default = "default_true",
@@ -493,6 +501,7 @@ impl Default for DisplayConfig {
             busy_input_mode: None,
             busy_ack_enabled: None,
             memory_notifications: None,
+            status_notices: None,
             friendly_tool_labels: true,
             turn_resource_meter: false,
             platforms: BTreeMap::new(),
@@ -505,12 +514,22 @@ impl DisplayConfig {
         self.tool_progress_command
     }
 
-    pub fn platform_tool_progress(&self, platform: &str) -> Option<&str> {
+    fn platform_display(&self, platform: &str) -> Option<&PlatformDisplayConfig> {
         let key = platform.trim().to_ascii_lowercase().replace('-', "_");
-        self.platforms
-            .get(&key)
+        self.platforms.get(&key)
+    }
+
+    pub fn platform_tool_progress(&self, platform: &str) -> Option<&str> {
+        self.platform_display(platform)
             .and_then(|cfg| cfg.tool_progress.as_deref())
             .or(self.tool_progress.as_deref())
+    }
+
+    pub fn platform_status_notices(&self, platform: &str) -> bool {
+        self.platform_display(platform)
+            .and_then(|cfg| cfg.status_notices)
+            .or(self.status_notices)
+            .unwrap_or(true)
     }
 
     pub fn normalized_busy_input_mode(&self) -> &'static str {
@@ -547,6 +566,14 @@ pub struct PlatformDisplayConfig {
     /// Platform-specific tool-progress mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_progress: Option<String>,
+
+    /// Platform-specific choice for routine status notices.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_option_boolish",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub status_notices: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
