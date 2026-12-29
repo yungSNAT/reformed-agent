@@ -197,6 +197,77 @@ Method:
 - Warm `--version` timings used 5 warm-up runs followed by 25 timed invocations (`time.perf_counter()`). Peak RSS used 5 `os.wait4` `ru_maxrss` runs. The Python `fork` + `execvp` harness imposes a floor of about 9.5 MiB on both tools, so the Reformed Agent figure is at that floor; the 18 December run below measures it without one.
 - Archive size for Reformed Agent was measured by `tar -czf` over the stripped static-pie `x86_64-unknown-linux-musl` `reformed` binary; mercury-hermes-rust-rewrite v0.3.1 used the published `Mercury-linux-x86_64.tar.gz` release archive and its extracted `Mercury/bin/mercury` binary.
 
+## 29 December 2026 benchmark
+
+Measured on 29 December 2026 on 1 x86_64 Linux machine (4 vCPUs, AMD EPYC 7763 64-Core Processor, 16 GiB RAM, Ubuntu 24.04.5 LTS, Linux `6.8.0-1073-azure`; load average `0.78 0.18 0.05` at start). Reformed Agent `main` prerelease [v0.25.3-main.8071](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.3-main.8071) (`fb16834c`) was ahead of both [mercury-hermes-rust-rewrite v0.5.0](https://github.com/itsflownium/mercury-hermes-rust-rewrite/releases/tag/v0.5.0) (stable, 23 December 2026) and [v0.5.0-main.2811](https://github.com/itsflownium/mercury-hermes-rust-rewrite/releases/tag/v0.5.0-main.2811) (`3d9fd346`, 29 December 2026 prerelease) on every scored row (26 of 26 against each comparator, 0 failures, 0 dropped rows).
+
+| Tool | Release | Archive | Archive bytes | Archive SHA-256 | Main binary SHA-256 |
+| --- | --- | --- | ---: | --- | --- |
+| Reformed Agent | `v0.25.3-main.8071` (`fb16834c`) | `reformed-v0.25.3-main.8071-x86_64-unknown-linux-gnu.tar.gz` | 18,435,118 | `9297701ebbba7ffc6634fb1a35b6cf08722494cd562fb7d7ae1ffb2b503b99f9` | `958542d9fb6aa99cc88e61733ca0b6fa06cd06f353355e21c2c30c3e8e718fb2` |
+| mercury-hermes-rust-rewrite | `v0.5.0` (stable) | `Mercury-linux-x86_64.tar.gz` | 119,641,065 | `8d9d40d09fc4430fd2ec7295488dbba2aaca0e3dc2aa959723f1cc203d0b5232` | `a7e5dcac8cf2fb1975bc13a5aa175191fb7c7af17269b03f1c0094a1ca578a52` |
+| mercury-hermes-rust-rewrite | `v0.5.0-main.2811` (`3d9fd346`) | `Mercury-linux-x86_64.tar.gz` | 118,245,185 | `07d3677be92b3e6d2777edf3f449ce84af411c6e19b601aba1e6f77964d89c85` | `2f4afd0ad30f70ee189ac1eb90e8ceb4e6bcb045697d7f3fc82df9b7ce382507` |
+
+### Footprint, shared libraries and release archives
+
+| Row | Reformed Agent `v0.25.3-main.8071` | Mercury `v0.5.0` | Mercury `v0.5.0-main.2811` | `v0.5.0` / Reformed | `main.2811` / Reformed | Ahead |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Linux x86_64 `.tar.gz`, bytes | 18,435,118 | 119,641,065 | 118,245,185 | 6.49 | 6.41 | Reformed Agent |
+| Extracted payload, bytes | 38,483,312 | 290,728,011 | 287,737,883 | 7.55 | 7.48 | Reformed Agent |
+| Files installed | 1 | 3,017 | 3,017 | 3,017.0 | 3,017.0 | Reformed Agent |
+| Missing libraries on stock Ubuntu 24.04 | 0 | 2 (`libgtk-3.so.0`, `libasound.so.2`) | 2 (`libgtk-3.so.0`, `libasound.so.2`) | n/a | n/a | Reformed Agent |
+| Recursive `DT_NEEDED` libraries (excl. `ld-linux`) | 3 (0 GUI/audio) | 69 (43 GUI/audio) | 69 (43 GUI/audio) | 23.00 | 23.00 | Reformed Agent |
+| Extra system packages installed (`dpkg` delta, reference) | 0 | 133 packages (426,426,368 B) | 133 packages (426,426,368 B) | n/a | n/a | Reformed Agent |
+| Windows x86_64 `.zip`, bytes (reference) | 18,795,140 | 122,597,122 | 122,678,939 | 6.52 | 6.53 | Reformed Agent |
+| macOS aarch64 archive, bytes (reference) | 16,359,426 (`.tar.gz`) | 106,880,132 (`.zip`) | 106,819,926 (`.zip`) | 6.53 | 6.53 | Reformed Agent |
+
+### CLI start-up (`--version` and `--help`, 15 cold + 15 warm rotating trials each)
+
+All 186 trials (including 6 discarded warm-ups) exited 0 headlessly inside an offline network namespace. `--help` prints 121 lines (8,226 B) for `reformed`, 4 lines (100 B) for Mercury `v0.5.0` and 4 lines (110 B) for Mercury `v0.5.0-main.2811`.
+
+| Row | Reformed Agent `v0.25.3-main.8071` | Mercury `v0.5.0` | Mercury `v0.5.0-main.2811` | `v0.5.0` / Reformed | `main.2811` / Reformed | Ahead |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `--version` cold median, ms | 15.572 | 218.015 | 225.002 | 14.00 | 14.45 | Reformed Agent |
+| `--version` cold p95, ms | 18.619 | 349.104 | 231.608 | 18.75 | 12.44 | Reformed Agent |
+| `--version` cold peak RSS median, KiB | 6,144 | 21,888 | 23,040 | 3.56 | 3.75 | Reformed Agent |
+| `--version` cold peak RSS p95, KiB | 6,272.0 | 22,144.0 | 23,206.4 | 3.53 | 3.70 | Reformed Agent |
+| `--version` warm median, ms | 2.346 | 15.645 | 15.566 | 6.67 | 6.64 | Reformed Agent |
+| `--version` warm p95, ms | 2.693 | 16.381 | 17.439 | 6.08 | 6.48 | Reformed Agent |
+| `--version` warm peak RSS median, KiB | 6,144 | 22,400 | 23,424 | 3.65 | 3.81 | Reformed Agent |
+| `--version` warm peak RSS p95, KiB | 6,310.4 | 22,438.4 | 23,590.4 | 3.56 | 3.74 | Reformed Agent |
+| `--help` cold median, ms | 16.022 | 222.838 | 224.149 | 13.91 | 13.99 | Reformed Agent |
+| `--help` cold p95, ms | 18.042 | 234.462 | 252.424 | 13.00 | 13.99 | Reformed Agent |
+| `--help` cold peak RSS median, KiB | 6,400 | 22,400 | 23,424 | 3.50 | 3.66 | Reformed Agent |
+| `--help` cold peak RSS p95, KiB | 6,528.0 | 22,732.8 | 23,590.4 | 3.48 | 3.61 | Reformed Agent |
+| `--help` warm median, ms | 2.159 | 15.221 | 15.446 | 7.05 | 7.15 | Reformed Agent |
+| `--help` warm p95, ms | 2.479 | 15.897 | 16.769 | 6.41 | 6.76 | Reformed Agent |
+| `--help` warm peak RSS median, KiB | 6,528 | 22,912 | 23,808 | 3.51 | 3.65 | Reformed Agent |
+| `--help` warm peak RSS p95, KiB | 6,566.4 | 23,040.0 | 23,974.4 | 3.51 | 3.65 | Reformed Agent |
+
+### Gateway start-up and idle memory/CPU
+
+| Row | Reformed Agent `v0.25.3-main.8071` | Mercury `v0.5.0` | Mercury `v0.5.0-main.2811` | `v0.5.0` / Reformed | `main.2811` / Reformed | Ahead |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Gateway cold start to HTTP 200, median (range), ms (`n=5`) | 171.695 (163.639 to 900.047) | 545.203 (513.851 to 1,464.827) | 536.739 (532.543 to 546.099) | 3.18 | 3.13 | Reformed Agent |
+| Gateway warm start to HTTP 200, median (range), ms (`n=10`) | 21.265 (21.022 to 22.564) | 94.430 (90.744 to 100.589) | 92.924 (88.093 to 107.387) | 4.44 | 4.37 | Reformed Agent |
+| Gateway RSS, 15 s after ready, median (range), KiB (`n=3`) | 25,332 (25,072 to 25,500) | 49,680 (49,520 to 49,712) | 50,856 (50,632 to 50,920) | 1.96 | 2.01 | Reformed Agent |
+| Gateway PSS, same moment, median (range), KiB (`n=3`) | 23,543 (23,322 to 23,677) | 47,463 (47,361 to 47,594) | 48,536 (48,414 to 48,780) | 2.02 | 2.06 | Reformed Agent |
+| Idle CPU over next 10 s, median (raw runs), % of 1 core | 0.0 (0.0, 0.0, 0.0) | 0.1 (0.1, 2.3, 0.0) | 0.1 (0.1, 3.6, 0.0) | n/a | n/a | Reformed Agent |
+| Processes in the tree (metadata, not scored) | 1 (1, 1, 1) | 1 (1, 1, 1) | 1 (1, 1, 1) | 1.0 | 1.0 | Metadata |
+
+Raw gateway start-up values, ms (fresh `/tmp` homes, 2 ms poll):
+
+- `reformed` cold: 900.047, 163.639, 171.695, 164.080, 525.880; warm: 21.794, 21.231, 21.077, 21.299, 21.202, 21.332, 21.129, 22.003, 21.022, 22.564.
+- Mercury `v0.5.0` cold: 549.280, 513.851, 1,464.827, 545.203, 516.234; warm: 94.325, 94.563, 100.589, 92.182, 94.535, 95.977, 90.744, 91.350, 91.832, 100.072.
+- Mercury `v0.5.0-main.2811` cold: 535.073, 541.418, 536.739, 546.099, 532.543; warm: 96.331, 89.230, 91.588, 88.093, 94.261, 90.137, 107.387, 89.477, 97.049, 100.583.
+
+Method and caveats:
+
+- CLI timing used the same compiled C harness (`clock_gettime(CLOCK_MONOTONIC)` around `vfork` + `execvp` + `wait4`, peak RSS from `ru_maxrss`) inside an offline network namespace with minimal environment, empty scratch homes and no display. Cold runs dropped the page cache (`sync`, then `3` to `/proc/sys/vm/drop_caches`) before every launch; warm runs discarded 1 pass then timed 15 rotating rounds.
+- Gateway timing ran `reformed gateway run` (`HERMES_HOME=<home>/rh`, polling `GET /api/health` on its dynamic loopback port) and `mercury gateway --port <port> --data-dir <home>/d` (polling `GET /health`), using fresh `/tmp` homes for every launch with 2 ms polling. Cold runs dropped the page cache before each of 5 rotating rounds; warm runs discarded 1 pass then timed 10 rotating rounds.
+- `v0.25.3-main.8071` ships the CLI executable alone; Mercury's archives bundle its desktop UI, embedded terminal core, Python runtime and WhatsApp bridge in 1 archive, so the comparison covers what each release ships rather than equal feature sets.
+- Idle CPU over a 10 s window at 100 Hz kernel ticks gives `0.1%` resolution per tick (`0.01 s / 10 s`). Both Mercury binaries recorded 0.0% on 1 of 3 runs and brief ticks on the other 2 (`0.1, 2.3, 0.0` for `v0.5.0`; `0.1, 3.6, 0.0` for `v0.5.0-main.2811`); in a separate preliminary run on the same host type without archived raw output, `v0.5.0` tied at `0.0%` median. Treat idle CPU differences around 0.1% as near the measurement floor.
+- These are footprint, start-up and idle gateway figures from 1 cloud VM with no provider configured, not interactive desktop latency or model-quality comparisons.
+
 ## 18 December 2026 benchmark
 
 Measured on 18 December 2026 on 1 x86_64 Linux machine (AMD Ryzen 7 4800H, 16 CPU threads with CPU boost off, 30 GiB RAM, NVMe SSD, CachyOS, Linux 7.3.8-1-cachyos, `rustc 1.100.1`, `gcc 16.2.1`, `uv 0.13.17`, CPython 3.14.8). No other job ran during the timed runs: the load average was `0.46 2.53 3.39` at the start and `1.31 2.17 3.14` at the end, and the CPU peaked at 42.1 °C. All 310 trials (10 discarded warm-ups and 300 timed) exited 0.

@@ -73,6 +73,490 @@ pub(in crate::tui) fn render_inline_with_code(
     Line::from(spans)
 }
 
+/// The signs that a backslash turns into plain text.
+const ESCAPABLE: &str = "`*_~[]";
+/// The signs that emphasis is written with.
+const EMPHASIS: &str = "*_~";
+
+/// The length of the backticks that start `text`, and of the code they open if it is closed.
+fn code_span(text: &[char]) -> (usize, Option<usize>) {
+    let fence = text.iter().take_while(|ch| **ch == '`').count();
+    let code_len = text[fence..]
+        .chunk_by(|a, b| (*a == '`') == (*b == '`'))
+        .scan(0usize, |start, run| {
+            let found = (*start, run[0] == '`' && run.len() == fence);
+            *start += run.len();
+            Some(found)
+        })
+        .find_map(|(start, closes)| closes.then_some(start));
+    (fence, code_len)
+}
+
+/// The length of the unlabelled address that starts `text`, or 0. It runs to the next blank,
+/// `<`, `>` or backtick.
+fn address_len(text: &[char]) -> usize {
+    const LONGEST_SCHEME: usize = 32;
+    let scheme = text
+        .iter()
+        .take(LONGEST_SCHEME)
+        .take_while(|ch| ch.is_ascii_alphanumeric() || "+-.".contains(**ch))
+        .count();
+    let starts_address = text[scheme..].starts_with(&[':', '/', '/'])
+        || text
+            .get(..4)
+            .is_some_and(|start| names_address(&start.iter().collect::<String>()));
+    if !starts_address {
+        return 0;
+    }
+    text.iter()
+        .take_while(|ch| !ch.is_whitespace() && !"<>`".contains(**ch))
+        .count()
+}
+
+/// Whether `text` has an address in it.
+pub(super) fn names_address(text: &str) -> bool {
+    text.contains("://") || text.to_ascii_lowercase().contains("www.")
+}
+
+/// A character of an address as shown: a hidden one could pass for another address.
+fn address_char(ch: char) -> char {
+    let hidden = ch.width().is_none()
+        || matches!(ch, '\u{ad}' | '\u{2800}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
+            | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}');
+    if hidden {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        ch
+    }
+}
+
+/// `line` with every hidden character marked if an address is in it.
+pub(super) fn mark_hidden(line: &str) -> std::borrow::Cow<'_, str> {
+    if !names_address(line) {
+        return line.into();
+    }
+    line.chars()
+        .map(|ch| if ch == '\t' { ch } else { address_char(ch) })
+        .collect()
+}
+
+/// Where an escaped sign, code, a link or an address starts, its length; elsewhere 0. The signs
+/// in them are not emphasis.
+fn whole_runs(chars: &[char]) -> Vec<usize> {
+    let mut runs = vec![0; chars.len()];
+    let mut in_windows_path = false;
+    let mut next = 0usize;
+    for at in 0..chars.len() {
+        if at < next {
+            continue;
+        }
+        let rest = &chars[at..];
+        let before = at.checked_sub(1).map(|before| chars[before]);
+        // A folder's name can have blanks, so a path is taken to go on to the end of the text.
+        in_windows_path |= starts_windows_path(before, rest);
+        let is_separator = in_windows_path
+            || before.is_some_and(char::is_alphanumeric) && rest[1..].starts_with(&['_', '_']);
+        runs[at] = if rest[0] == '\\'
+            && !is_separator
+            && rest.get(1).is_some_and(|next| ESCAPABLE.contains(*next))
+        {
+            2
+        } else if rest[0] == '`' {
+            let (fence, code_len) = code_span(rest);
+            next = at + fence;
+            code_len.map_or(0, |len| fence + len + fence)
+        } else if let Some((.., len)) = markdown_link(before, rest) {
+            len
+        } else if before.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+            0
+        } else {
+            address_len(rest)
+        };
+        next = next.max(at + runs[at]);
+    }
+    runs
+}
+
+/// Whether `text` starts with a Windows path, such as `C:\_x` or `\\server\_x`. Its backslashes
+/// escape nothing.
+fn starts_windows_path(before: Option<char>, text: &[char]) -> bool {
+    !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '\\')
+        && match text {
+            [drive, ':', '\\', ..] => drive.is_ascii_alphabetic(),
+            ['\\', '\\', server, ..] => server.is_alphanumeric(),
+            _ => false,
+        }
+}
+
+/// Inline Markdown in a reply as the characters to show, each with its style.
+/// A marker without its partner is plain text and stays.
+pub(super) fn inline_markdown_chars(
+    text: &str,
+    base: Style,
+    code_style: Style,
+) -> Vec<(char, Style)> {
+    let chars: Vec<char> = text.chars().collect();
+    let whole = whole_runs(&chars);
+    let looks = emphasis(&chars, &whole);
+    let mut shown: Vec<(char, Style)> = Vec::with_capacity(chars.len());
+    let mut next = 0usize;
+    for at in 0..chars.len() {
+        if at < next {
+            continue;
+        }
+        next = at + whole[at].max(1);
+        let run = &chars[at..next];
+        let before = at.checked_sub(1).map(|before| chars[before]);
+        let style = base.add_modifier(looks[at].unwrap_or_default());
+        if whole[at] == 0 {
+            shown.extend(looks[at].map(|_| (run[0], style)));
+        } else if run[0] == '\\' {
+            shown.push((run[1], style));
+        } else if let (fence, Some(code_len)) = code_span(run) {
+            let code: String = run[fence..fence + code_len].iter().collect();
+            shown.extend(mark_hidden(&code).chars().map(|ch| (ch, code_style)));
+        } else if let Some((label, address, _)) = markdown_link(before, run) {
+            let label = inline_markdown_chars(&label, style, code_style);
+            let seen = label.iter().map(|(ch, _)| *ch);
+            let label_text: String = seen.filter(|ch| address_char(*ch) == *ch).collect();
+            let label_text = label_text.trim();
+            // A label that is itself an address could name a different place, so it goes.
+            let names_it =
+                !label_text.is_empty() && label_text != address && !names_address(label_text);
+            let address = address.chars().map(|ch| (ch, style));
+            if names_it {
+                shown.extend(
+                    label
+                        .iter()
+                        .map(|(ch, style)| (*ch, style.add_modifier(Modifier::UNDERLINED))),
+                );
+                shown.extend([(' ', style), ('(', style)]);
+                shown.extend(address);
+                shown.push((')', style));
+            } else {
+                shown.extend(address);
+            }
+        } else {
+            // Emphasis around the address may end inside its run. Between `<` and `>` a backslash
+            // is part of the address.
+            let address = run.iter().enumerate().filter(|(offset, ch)| {
+                let next = run.get(offset + 1);
+                before == Some('<')
+                    || **ch != '\\'
+                    || !next.is_some_and(|next| ESCAPABLE.contains(*next))
+            });
+            shown.extend(address.filter_map(|(offset, ch)| {
+                Some((address_char(*ch), base.add_modifier(looks[at + offset]?)))
+            }));
+        }
+    }
+    // Direction overrides could redraw a link's address in another order.
+    shown.retain(|(ch, _)| !is_direction_override(*ch));
+    shown
+}
+
+/// Whether a character changes the order in which a terminal draws the ones around it.
+fn is_direction_override(ch: char) -> bool {
+    matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Signs that can open emphasis: where they start, how many have no partner yet and the character
+/// before them.
+struct Opener {
+    sign: char,
+    at: usize,
+    left: usize,
+    before: Option<char>,
+}
+
+/// How each character looks, and `None` for a marker that does not show. As in Markdown, a marker
+/// belongs to the nearest one like it before it. Names, file patterns and sums have the same
+/// signs, so where the text could be one of those, the signs stay.
+fn emphasis(chars: &[char], whole: &[usize]) -> Vec<Option<Modifier>> {
+    const LONGEST: usize = 1_000;
+    let mut looks = vec![Some(Modifier::empty()); chars.len()];
+    let mut openers: Vec<Opener> = Vec::new();
+    let mut address_end = 0usize;
+    let mut next_start = 0usize;
+    for start in 0..chars.len() {
+        if start < next_start {
+            continue;
+        }
+        if whole[start] > 0 {
+            address_end = start + whole[start];
+            next_start = start + closing_signs_at(&chars[start..address_end]);
+            continue;
+        }
+        next_start = start + sign_count(&chars[start..]);
+        let before = start.checked_sub(1).map(|before| chars[before]);
+        let after = &chars[next_start..];
+        let mut at = start;
+        for run in chars[start..next_start].chunk_by(PartialEq::eq) {
+            let sign = run[0];
+            let mut close = at;
+            let mut left = run.len();
+            at += run.len();
+            if left > 3 || sign == '~' && left != 2 {
+                continue;
+            }
+            let narrow = left == 1 || sign == '_';
+            let next = after.first().copied();
+            let closes = closes_emphasis(before, next, narrow);
+            // 3 signs can end 2 looks.
+            for _ in (0..2).take_while(|_| closes) {
+                let partner = openers.iter().enumerate().rev();
+                let partner = partner
+                    .take_while(|(_, opener)| close - opener.at < LONGEST)
+                    .find(|(_, opener)| {
+                        opener.sign == sign
+                            && (opener.left.min(left) > 1 || opener.left & left & 1 == 1)
+                    })
+                    .map(|(index, _)| index);
+                let Some(index) = partner else { break };
+                let opener = &mut openers[index];
+                let len = opener.left.min(left).min(2);
+                let inside = opener.at + opener.left..close;
+                if is_literal(opener, &chars[inside.clone()], after, len) {
+                    openers.truncate(index);
+                    break;
+                }
+                let look = match (sign, len) {
+                    ('~', _) => Modifier::CROSSED_OUT,
+                    (_, 2) => Modifier::BOLD,
+                    _ => Modifier::ITALIC,
+                };
+                looks[inside.start - len..inside.start].fill(None);
+                looks[close..close + len].fill(None);
+                looks[inside]
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|had| *had |= look);
+                close += len;
+                left -= len;
+                opener.left -= len;
+                let used_up = opener.left == 0;
+                openers.truncate(index + usize::from(!used_up));
+            }
+            if left == run.len() && at > address_end && opens_emphasis(before, next, narrow) {
+                openers.push(Opener {
+                    sign,
+                    at: close,
+                    left,
+                    before,
+                });
+            }
+        }
+    }
+    looks
+}
+
+fn sign_count(text: &[char]) -> usize {
+    text.iter().take_while(|ch| EMPHASIS.contains(**ch)).count()
+}
+
+/// Whether signs between these 2 characters can open emphasis; `narrow` for 1 sign and for `_`.
+fn opens_emphasis(before: Option<char>, next: Option<char>, narrow: bool) -> bool {
+    // Not `a * b`, `count(*)` or `*, x`.
+    let Some(next) = next.filter(|ch| !ch.is_whitespace() && !",;)]}|".contains(*ch)) else {
+        return false;
+    };
+    if narrow {
+        // Not `a*b`, `a/_b_`, `'*'`, `*.rs`, `*/5` or `*-*`.
+        !"./:-".contains(next)
+            && before.is_none_or(|ch| {
+                ch.is_whitespace() || "([{".contains(ch) || !ch.is_ascii() && !ch.is_alphanumeric()
+            })
+    } else {
+        // Not `x**2`, `f(x)**y`, `C:\**` or `src/**/x`.
+        !before.is_some_and(|ch| {
+            ch.is_ascii_alphanumeric()
+                || ")]}\\".contains(ch)
+                || ch.is_ascii_graphic()
+                    && !"([{".contains(ch)
+                    && next.is_ascii_punctuation()
+                    && !"`[<".contains(next)
+        })
+    }
+}
+
+/// Whether signs between these 2 characters can close emphasis.
+fn closes_emphasis(before: Option<char>, next: Option<char>, narrow: bool) -> bool {
+    before.is_some_and(|ch| !ch.is_whitespace())
+        && !(narrow && next.is_some_and(char::is_alphanumeric))
+}
+
+/// Whether `text`, between an opener and the `len` signs before `after`, is part of a name, a
+/// file pattern or a call, so that its signs stay.
+fn is_literal(opener: &Opener, text: &[char], after: &[char], len: usize) -> bool {
+    let next = after.first().copied();
+    // `(_x) or (y_)`
+    let mut depth = 0i32;
+    let leaves_brackets = opener.before == Some('(')
+        && text.iter().any(|ch| {
+            depth += i32::from(*ch == '(') - i32::from(*ch == ')');
+            depth < 0
+        });
+    let is_name = if opener.sign == '_' && len == 2 {
+        // `__init__`
+        text.iter()
+            .all(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+    } else {
+        // `**kwargs or x**y`, but not `**API**s`
+        len == 2
+            && next.is_some_and(|ch| {
+                ch.is_ascii_digit()
+                    || ch.is_ascii_alphabetic() && text.iter().any(|ch| ch.is_whitespace())
+            })
+    };
+    // `*test*.py` and `_x_@y`, but not `*Hamlet*'s`
+    let word_goes_on = (len == 1 || opener.sign == '_')
+        && (next.is_some_and(|ch| "/@".contains(ch))
+            || after
+                .iter()
+                .take_while(|ch| {
+                    !ch.is_whitespace()
+                        && !"'`".contains(**ch)
+                        && (ch.is_ascii() || ch.is_alphanumeric())
+                })
+                .any(|ch| ch.is_alphanumeric()));
+    // `**/x/**`
+    let is_pattern = opener.sign == '*'
+        && (opener.before == Some('/') || text.first() == Some(&'/'))
+        && (text.last() == Some(&'/') || next == Some('/'));
+    leaves_brackets || is_name || word_goes_on || is_pattern
+}
+
+/// Where the signs after an address in a run of `whole_runs` start, as `**` there can end the
+/// emphasis around it; otherwise the run's length. An address with the same sign in it keeps them.
+fn closing_signs_at(run: &[char]) -> usize {
+    if matches!(run[0], '\\' | '`' | '[' | '!') {
+        return run.len();
+    }
+    let body = run
+        .iter()
+        .rposition(|ch| ch.is_ascii_alphanumeric())
+        .unwrap_or(run.len());
+    let (address, tail) = run.split_at(body);
+    tail.iter()
+        .position(|ch| EMPHASIS.contains(*ch))
+        .filter(|at| {
+            let signs = &tail[*at..*at + sign_count(&tail[*at..])];
+            !signs.iter().any(|sign| address.contains(sign))
+        })
+        .map_or(run.len(), |at| body + at)
+}
+
+/// The label, address and length of the `[label](address)` or `![label](address)` that starts
+/// `text`, as they are to be shown. After a word it is code, such as `map[key](x)`, unless the
+/// target is a web address.
+fn markdown_link(before: Option<char>, text: &[char]) -> Option<(String, String, usize)> {
+    const LONGEST: usize = 2_000;
+    let open = usize::from(text[0] == '!');
+    if text.get(open) != Some(&'[') {
+        return None;
+    }
+    let label_len = text[open + 1..]
+        .iter()
+        .take(LONGEST)
+        .position(|ch| matches!(ch, '[' | ']'))?;
+    let label_end = open + 1 + label_len;
+    if !text[label_end..].starts_with(&[']', '(']) {
+        return None;
+    }
+    let target = &text[label_end + 2..];
+    let mut depth = 0usize;
+    let mut escaped = false;
+    let target_len = target.iter().take(LONGEST).position(|ch| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '(' => depth += 1,
+            ')' if depth == 0 => return true,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        false
+    })?;
+    let target: String = target[..target_len].iter().collect();
+    let target = target.trim_matches([' ', '\t']);
+    let (address, title) = match target.strip_prefix('<') {
+        Some(target) => {
+            let mut ends = target.match_indices('>').map(|(end, _)| end);
+            let end = ends.find(|end| !target[..*end].ends_with('\\'))?;
+            (&target[..end], &target[end + 1..])
+        }
+        None => target.split_once([' ', '\t']).unwrap_or((target, "")),
+    };
+    // Text after the address that is not a whole title could be part of it, so nothing is dropped.
+    let title = title.trim_start_matches([' ', '\t']);
+    let is_title = title.is_empty()
+        || ['"', '\''].iter().any(|quote| {
+            let inner = title.strip_prefix(*quote);
+            let inner = inner.and_then(|title| title.strip_suffix(*quote));
+            inner.is_some_and(|title| !title.contains(*quote))
+        });
+    let regex = address.strip_prefix('\\').unwrap_or_default();
+    let is_code = !names_address(address)
+        && (before.is_some_and(|ch| ch.is_ascii_alphanumeric() || "_)]".contains(ch))
+            || address.starts_with('?')
+            || regex.starts_with(|ch: char| ch.is_ascii_alphanumeric()));
+    if address.is_empty() || is_code || !is_title {
+        return None;
+    }
+    // A backslash is part of a Windows path, but only escapes a sign in a web address.
+    let escapes = address.contains("://");
+    let mut rest = address.chars().peekable();
+    let mut address = String::new();
+    while let Some(ch) = rest.next() {
+        let next = rest.next_if(|next| escapes && ch == '\\' && next.is_ascii_punctuation());
+        address.push(address_char(next.unwrap_or(ch)));
+    }
+    let label = text[open + 1..label_end].iter().collect();
+    Some((label, address, label_end + 2 + target_len + 1))
+}
+
+/// Add characters as spans, 1 for each run of a style.
+pub(super) fn push_inline_spans(
+    spans: &mut Vec<Span<'static>>,
+    chars: impl IntoIterator<Item = (char, Style)>,
+) {
+    let start = spans.len();
+    for (ch, style) in chars {
+        match spans[start..].last_mut() {
+            Some(span) if span.style == style => span.content.to_mut().push(ch),
+            _ => spans.push(Span::styled(ch.to_string(), style)),
+        }
+    }
+}
+
+/// `hard_wrap_segments` for styled characters, with `margin` before each line.
+pub(super) fn wrap_inline_markdown(
+    margin: Span<'static>,
+    chars: &[(char, Style)],
+    width: usize,
+) -> Vec<Line<'static>> {
+    let text: String = chars.iter().map(|(ch, _)| ch).collect();
+    let mut rest = chars.iter();
+    hard_wrap_segments(&text, width)
+        .iter()
+        .map(|segment| {
+            let mut spans = vec![margin.clone()];
+            // Wrapping only drops blanks or turns them into spaces.
+            let styled = segment.chars().filter_map(|ch| {
+                rest.find(|(from, _)| *from == ch || (ch == ' ' && from.is_whitespace()))
+                    .map(|(_, style)| (ch, *style))
+            });
+            push_inline_spans(&mut spans, styled);
+            Line::from(spans)
+        })
+        .collect()
+}
+
 pub(in crate::tui) fn parse_markdown_numbered_marker(line: &str) -> Option<(&str, &str)> {
     let digits = line
         .char_indices()
@@ -103,16 +587,63 @@ pub(in crate::tui) fn keyword_set_for_lang(lang: &str) -> &'static [&'static str
             "def", "class", "if", "elif", "else", "for", "while", "return", "import", "from",
             "with", "as", "try", "except", "finally", "lambda", "yield", "async", "await",
         ],
-        "javascript" | "js" | "typescript" | "ts" => &[
+        "javascript" | "js" | "jsx" | "typescript" | "ts" | "tsx" => &[
             "function", "const", "let", "var", "if", "else", "for", "while", "return", "class",
             "import", "export", "await", "async", "switch", "case", "break", "new",
         ],
-        "json" => &[],
-        "bash" | "sh" | "zsh" => &[
+        "bash" | "sh" | "shell" | "zsh" => &[
             "if", "then", "else", "fi", "for", "do", "done", "case", "esac", "function", "echo",
             "export",
         ],
+        "go" => &[
+            "break",
+            "case",
+            "chan",
+            "const",
+            "continue",
+            "default",
+            "defer",
+            "else",
+            "for",
+            "func",
+            "go",
+            "goto",
+            "if",
+            "import",
+            "interface",
+            "map",
+            "package",
+            "range",
+            "return",
+            "select",
+            "struct",
+            "switch",
+            "type",
+            "var",
+            "nil",
+            "true",
+            "false",
+        ],
+        "sql" => &[
+            "select", "from", "where", "and", "or", "not", "in", "is", "null", "as", "by", "group",
+            "order", "limit", "offset", "insert", "into", "values", "update", "set", "delete",
+            "create", "table", "drop", "alter", "add", "column", "primary", "key", "foreign",
+            "join", "left", "right", "inner", "outer", "on",
+        ],
+        "yaml" | "yml" => &["true", "false", "null", "yes", "no", "on", "off"],
         _ => &[],
+    }
+}
+
+/// What starts a line that is only a comment.
+fn comment_marker_for_lang(lang: &str) -> Option<&'static str> {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "rust" | "rs" | "javascript" | "js" | "jsx" | "typescript" | "ts" | "tsx" | "go" => {
+            Some("//")
+        }
+        "python" | "py" | "bash" | "sh" | "shell" | "zsh" | "yaml" | "yml" => Some("#"),
+        "sql" => Some("--"),
+        _ => None,
     }
 }
 
@@ -143,6 +674,13 @@ pub(super) fn render_highlighted_code_line(
             .fg(colors.status_bar_dim)
             .bg(colors.background),
     )];
+    if comment_marker_for_lang(lang).is_some_and(|marker| line.trim_start().starts_with(marker)) {
+        spans.push(Span::styled(
+            line.to_string(),
+            punctuation_style.add_modifier(Modifier::ITALIC),
+        ));
+        return Line::from(spans);
+    }
     let keywords = keyword_set_for_lang(lang);
     let mut token = String::new();
     let mut in_string = false;
@@ -204,11 +742,27 @@ pub(in crate::tui) fn parse_table_cells(line: &str) -> Option<Vec<String>> {
     if !trimmed.contains('|') {
         return None;
     }
+    let bordered = trimmed.starts_with('|');
+    let mut word = String::new();
+    let mut in_address = false;
     let cells: Vec<String> = trimmed
-        .split('|')
+        .split(|ch: char| {
+            // `\|` is a sign in a cell. So is a `|` in an address, unless the row has borders.
+            let splits = ch == '|' && !word.ends_with('\\') && (bordered || !in_address);
+            if splits || ch.is_whitespace() {
+                word.clear();
+                in_address = false;
+            } else {
+                word.push(ch);
+                let end = word.as_bytes().last_chunk::<4>();
+                in_address |= word.ends_with("://")
+                    || end.is_some_and(|end| end.eq_ignore_ascii_case(b"www."));
+            }
+            splits
+        })
         .map(str::trim)
         .filter(|cell| !cell.is_empty())
-        .map(ToString::to_string)
+        .map(|cell| cell.replace("\\|", "|"))
         .collect();
     if cells.len() < 2 {
         return None;
