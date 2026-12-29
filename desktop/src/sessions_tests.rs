@@ -238,7 +238,6 @@ fn streams_start_delta_and_complete_events() {
 
 #[test]
 fn a_finished_reply_keeps_what_the_model_wrote_before_its_tool_calls() {
-    let resent = "Chec\n\n[connection dropped mid tool-call; reconnecting...]\n\nChecking.";
     for (deltas, last_part, expected) in [
         (
             ["Checking.", "\n\nFound it.\n"],
@@ -251,7 +250,6 @@ fn a_finished_reply_keeps_what_the_model_wrote_before_its_tool_calls() {
             "   ",
             "Checking.\n\nFound it.",
         ),
-        ([resent, "\n\nFound it."], "Found it.", "Found it."),
     ] {
         let mut acc = StreamAccumulator::default();
         for text in deltas {
@@ -606,4 +604,18 @@ fn drops_a_tool_call_without_an_id_and_bounds_long_text() {
     let event = tool_call(&mut acc, &note).expect("the longest call must be forwarded");
     assert_eq!(event["context"], context);
     assert_eq!(event["result"], summary);
+}
+
+#[test]
+fn a_status_is_forwarded_only_with_text() {
+    let mut acc = StreamAccumulator::default();
+    let mut status =
+        |payload| acc.translate(&make_note("status.update", 1, Some("adm-1"), payload));
+    assert!(matches!(
+        status(json!({"kind": "lifecycle", "text": " Waiting. "})),
+        Some(StreamEvent::Status { message_id, text, .. })
+            if message_id == "adm-1" && text == "Waiting."
+    ));
+    assert_eq!(status(json!({"text": " "})), None);
+    assert_eq!(status(json!({})), None);
 }

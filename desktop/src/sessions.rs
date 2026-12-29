@@ -29,8 +29,7 @@ const MAX_TOOL_NAME_BYTES: usize = 64;
 // The gateway sends at most 200 and 400 characters, of up to 4 bytes each.
 const MAX_TOOL_CONTEXT_BYTES: usize = 800;
 const MAX_TOOL_RESULT_BYTES: usize = 1600;
-/// What the agent streams before it sends a part of its reply again from the start.
-const RECONNECT_NOTICE: &str = "[connection dropped mid tool-call; reconnecting...]";
+const MAX_STATUS_BYTES: usize = 200;
 
 /// Summary row for one stored session returned by `session.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +171,12 @@ pub enum StreamEvent {
         context: String,
         state: ToolCallState,
         result: String,
+    },
+    /// What the gateway is doing whilst no text arrives, such as waiting for the model's host.
+    Status {
+        session_id: String,
+        message_id: String,
+        text: String,
     },
     GatewayDisconnected,
 }
@@ -333,6 +338,7 @@ impl StreamAccumulator {
             "message.delta" => Some(self.on_delta(note)),
             "message.complete" => Some(self.on_complete(note)),
             "tool.start" | "tool.complete" => self.on_tool(note),
+            "status.update" => on_status(note),
             _ => None,
         }
     }
@@ -461,11 +467,20 @@ impl StreamAccumulator {
     }
 }
 
+/// Returns `None` for a status without text.
+fn on_status(note: &GatewayNotification) -> Option<StreamEvent> {
+    let text = note.payload["text"].as_str()?.trim();
+    (!text.is_empty()).then(|| StreamEvent::Status {
+        session_id: note.session_id.clone().unwrap_or_default(),
+        message_id: resolve_message_id(note),
+        text: bound_utf8(text, MAX_STATUS_BYTES).to_owned(),
+    })
+}
+
 /// Whether the text streamed for a reply can stand as the whole reply. The gateway completes a
 /// reply with `last_part`, which leaves out what the model wrote before its last tool call.
 fn holds_whole_reply(streamed: &str, last_part: &str) -> bool {
-    let tail = last_part.trim();
-    streamed.trim_end().ends_with(tail) && !streamed.contains(RECONNECT_NOTICE)
+    streamed.trim_end().ends_with(last_part.trim())
 }
 
 /// Whether the result of a finished tool call says that the tool failed, for a gateway that does

@@ -112,7 +112,7 @@ Hermes supports a fallback chain: a list of models tried in order when the prima
 
    The loop sends each fallback's model name to the client that is already in use. It does not build a client for the fallback's own provider.
 
-   An error that a retry cannot fix, such as a failed sign-in, does not use the chain. The run stops with the error. So does a failed reply that is being streamed.
+   An error that a retry cannot fix, such as a failed sign-in, does not use the chain. The run stops with the error. So does a streamed reply that fails after its first text, once it cannot be [started again](#lost-connections).
 
 5. **Next request**: the fallback answers only the request that failed. The next request tries the primary model again.
 
@@ -122,6 +122,36 @@ Hermes supports a fallback chain: a list of models tried in order when the prima
 - **Subagents**: a subagent copies its parent's settings, with the chain.
 - **Cron jobs**: the job runner in `crates/hermes-cron/src/runner.rs` makes its own agent settings and does not add the chain.
 - **Auxiliary tasks**: they do not use the chain. See [Auxiliary model routing](#auxiliary-model-routing).
+
+## Lost connections
+
+### Part-way through a streamed reply
+
+The agent loop requests the reply again, up to `HERMES_STREAM_RETRIES` times. Each request counts towards the session's spending limit, because the provider may charge for all of them. Tools run only once a reply is whole, so a tool call in a dropped reply never starts.
+
+A connection can also close without an error. If the stream ends with no end marker (a finish reason, `[DONE]` or the provider's own final event) and the arguments of a tool call are not complete JSON, the agent loop treats it as a dropped connection. A reply that holds only text is kept, because some providers send no end marker.
+
+`AgentCallbacks::streamed_text` says what happens to the text already shown:
+
+| Where the reply is shown | Setting | What the user sees |
+| --- | --- | --- |
+| Terminal UI | `CanWithdraw` | The partial text disappears, then the new reply streams. |
+| Chat platforms and the HTTP server | `RepeatedAtEnd` | The preview stops. The finished reply arrives as its own message. |
+| Desktop app | `CanWithdraw` | The preview stops, because its window cannot take text back. The finished reply replaces it. If the turn fails or is stopped, the text of the new reply is saved, not the dropped part. |
+| Editors (ACP) and any caller that does not choose | `Stays` | The partial text stays and the turn ends with the error. The reply is not requested again, because the editor cannot take text back. |
+
+### A host that cannot be reached
+
+With no network, no address for the host's name or a refused connection, no server receives the request. The agent loop waits for the host and tries again. These waits use none of the retries and cost nothing.
+
+- The user is told once when the wait starts and again when the host answers. The HTTP server has no place to show this, so it only logs it.
+- The pauses start at about 1 second and double up to about 30 seconds.
+- Stopping the turn ends the wait at once.
+- The request fails after 5 minutes (`RetryConfig::max_unreachable_wait_ms`), so a cron job or an unwatched chat still ends.
+- Setting `agent.api_max_retries` to `0` turns the wait off as well as the retries.
+- If you have set fallback models, those are tried first. The wait starts only when none of them can be reached either.
+
+An answer from the server, such as a failed sign-in, a used-up quota or a refused request, is never treated as an unreachable host. Neither is a refused certificate or a connection that times out.
 
 ## Related docs
 

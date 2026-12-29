@@ -275,17 +275,18 @@ async fn a_server_that_cannot_be_reached_is_only_asked_again_after_a_wait() {
     let url = format!("http://{}", socket.local_addr().unwrap());
     let retry = RetryConfig {
         max_retries: 1,
+        max_unreachable_wait_ms: 0,
         ..RetryConfig::default()
     };
     let (reply, waits) = ask_server(url, None, retry).await;
     let error = reply.unwrap_err();
-    assert_eq!(waits, 1);
+    assert_eq!(waits, 0);
     // Another try at once would fail the same way.
     assert!(!is_transient_stream_error(&error), "{error}");
     // The built-in fallback model would go to the same server.
     let error = error.to_string();
     assert!(
-        error.contains(": connection could not be opened: "),
+        error.contains(": connection could not be opened, host unreachable: "),
         "{error}"
     );
     assert!(!error.contains("failover"), "{error}");

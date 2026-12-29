@@ -1231,7 +1231,14 @@ function applyMessageStreamEvent(event, options = {}) {
       } else if (starts && !known && (target.toolCalls?.length ?? 0) < MAX_TOOL_CALLS) {
         target.toolCalls = [...(target.toolCalls ?? []), { ...event }];
       }
+      // The reply went on, so a notice about the connection is over.
+      updateStreamingControls(appState.streaming);
       renderTranscript();
+      break;
+    }
+    case "status": {
+      // The next text, tool call or the end of the reply writes over it.
+      setBadge(document.getElementById("chat-stream-badge"), event.text, "badge-external");
       break;
     }
     case "message_complete": {
@@ -1306,6 +1313,7 @@ function handleStreamEvent(event) {
     case "message_start":
     case "message_delta":
     case "message_complete":
+    case "status":
     case "tool_call": {
       // A recovered turn may finish in a session this window is not showing.
       if (event.kind === "message_complete") {

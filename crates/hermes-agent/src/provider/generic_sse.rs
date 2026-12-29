@@ -17,7 +17,7 @@ use hermes_core::{
 use super::think_scrubber::ThinkScrubber;
 use super::{
     asks_for_rest, mark_if_rate_limited, resolve_openai_compatible_dynamic_wire_model,
-    ChatRequestParams, GenericProvider, SseEvents,
+    ChatRequestParams, GenericProvider, SseEvents, StreamedCalls,
 };
 use crate::sse_buffer::extract_sse_data;
 
@@ -366,6 +366,7 @@ pub(super) fn stream_chat_completion(
         };
 
         let mut scrubber = ThinkScrubber::new(asks_for_rest(&request.messages));
+        let mut calls = StreamedCalls::default();
         while let Some(event_block) = events.next().await {
             let event_block = match event_block {
                 Ok(block) => block,
@@ -376,6 +377,7 @@ pub(super) fn stream_chat_completion(
             };
             let parsed = parse_openai_sse_block(&event_block);
             for chunk in parsed.chunks {
+                calls.note(&chunk);
                 yield Ok(scrubber.scrub(chunk));
             }
             if parsed.done {
@@ -388,10 +390,16 @@ pub(super) fn stream_chat_completion(
 
         let parsed = parse_openai_sse_block(&events.rest());
         for chunk in parsed.chunks {
+            calls.note(&chunk);
             yield Ok(scrubber.scrub(chunk));
         }
         if let Some(chunk) = scrubber.tail_chunk() {
             yield Ok(chunk);
+        }
+        if !parsed.done {
+            if let Err(err) = calls.cut_off() {
+                yield Err(err);
+            }
         }
     }
     .boxed()
