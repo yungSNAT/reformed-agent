@@ -54,7 +54,7 @@ fn the_editor_opens_for_the_prompt_command_and_its_text_is_sent_or_kept() {
     // Quick commands go first. An alias of /prompt opens the editor too.
     let mut config = (*app.config).clone();
     for (name, quick) in [
-        ("prompt", serde_json::json!({"type": "exec", "command": "true"})),
+        ("prompt", serde_json::json!({"type": "exec", "target": "/prompt"})),
         ("e", serde_json::json!({"type": "alias", "target": "/prompt Review"})),
         ("my_edit", serde_json::json!({"type": " Alias ", "target": " /compose "})),
         ("h", serde_json::json!({"type": "alias", "target": "/help"})),

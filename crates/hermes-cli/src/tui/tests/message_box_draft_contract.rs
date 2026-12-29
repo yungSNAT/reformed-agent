@@ -42,6 +42,11 @@ fn one_esc_or_up_never_loses_the_unsent_text() {
     assert!(state.status_message.is_empty());
     press(&mut state, KeyCode::Right, NO_KEY);
     press(&mut state, KeyCode::Esc, NO_KEY);
+    // Only the hint goes, not a message that has come up since.
+    state.status_message = "Reply finished".to_string();
+    press(&mut state, KeyCode::Right, NO_KEY);
+    assert_eq!(state.status_message, "Reply finished");
+    press(&mut state, KeyCode::Esc, NO_KEY);
     state.insert_paste_at_cursor("!");
     let longer = at_end("one\ntwo!");
     assert_eq!(press(&mut state, KeyCode::Esc, NO_KEY), longer);

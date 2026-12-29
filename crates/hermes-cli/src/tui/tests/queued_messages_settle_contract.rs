@@ -312,6 +312,18 @@ async fn waiting_messages_survive_a_new_session_when_the_draft_cannot_be_saved()
     assert_eq!(queued_messages::summary(&state), None);
     assert!(!key_passes(&mut state, KeyCode::Enter, now));
     assert_eq!(std::fs::read_to_string(&drafts).unwrap(), "{");
+
+    // Text that was only typed becomes the new session's draft.
+    std::fs::remove_file(&drafts).unwrap();
+    let earlier = queued_messages::Conversation::of(&app);
+    let result = app.handle_input("/new").await;
+    let mut state = TuiState {
+        input: "typed".to_string(),
+        ..TuiState::default()
+    };
+    finish_slash_command(&mut app, &mut state, result, &earlier, false, now);
+    assert_eq!(state.input, "typed");
+    assert_eq!(queue_draft(&app).as_deref(), Some("typed"));
 }
 
 #[tokio::test]

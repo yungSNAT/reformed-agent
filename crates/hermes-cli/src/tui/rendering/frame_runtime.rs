@@ -268,13 +268,13 @@ pub(in crate::tui) fn should_render_completions_popup(state: &TuiState) -> bool 
 
 pub(in crate::tui) fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
     match app.load_current_composer_draft() {
-        Ok(Some(draft)) if !draft.trim().is_empty() => {
+        Ok(Some(draft)) => {
             state.put_before_message(draft);
             state.refresh_completions_for_app(Some(app));
             state.status_message = "Restored unsent composer draft for this session.".to_string();
             true
         }
-        Ok(_) => false,
+        Ok(None) => false,
         Err(err) => {
             tracing::warn!(error = %err, "failed to restore composer draft");
             false

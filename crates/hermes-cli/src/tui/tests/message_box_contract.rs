@@ -49,6 +49,7 @@ fn editing_keys_move_and_delete_by_word_and_line() {
         (KeyCode::Delete, ALT, "one two", 3, "one", 3),
         (KeyCode::Char('d'), ALT, "a b", 0, " b", 0),
         (KeyCode::Char('d'), ALT, "a b", 3, "a b", 3),
+        (KeyCode::Char('d'), CTRL, "a b", 0, "a b", 0),
         (KeyCode::Char('u'), CTRL, "one\ntwo", 5, "one\nwo", 4),
         (KeyCode::Char('u'), CTRL, "one\ntwo", 4, "onetwo", 3),
         (KeyCode::Char('u'), ALT, "one", 3, "one", 3),
@@ -416,6 +417,8 @@ fn only_typed_characters_extend_a_search() {
         (KeyCode::Char('u'), CTRL, "", "old"),
         (KeyCode::Char('@'), CTRL | ALT, "@", "a@b"),
         (KeyCode::Char('B'), KeyModifiers::SHIFT, "@B", "a@b"),
+        (KeyCode::Char('r'), NO_KEY, "@Br", "a@b"),
+        (KeyCode::Char('u'), NO_KEY, "@Bru", "a@b"),
     ] {
         let after = box_press(&mut state, &mut app, code, modifiers);
         assert_eq!(after, at_end(shown), "{modifiers:?} {code:?}");

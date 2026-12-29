@@ -16,9 +16,10 @@ use crate::app::App;
 /// The file's name in the profile's own folder.
 pub(crate) const FILE_NAME: &str = ".hermes_history";
 const MAX_PROMPTS: usize = 1000;
-/// A longer prompt, such as a pasted log, is not saved.
-const MAX_PROMPT_BYTES: usize = 16 * 1024;
-const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+/// 16 KiB. A longer prompt, such as a pasted log, is not saved.
+const MAX_PROMPT_BYTES: usize = 16_384;
+/// 64 MiB.
+const MAX_FILE_BYTES: usize = 67_108_864;
 /// How often a save tries again whilst another program has the file, and how long it waits each
 /// time. The interface stands still in the meantime.
 const LOCK_RETRIES: u32 = 20;

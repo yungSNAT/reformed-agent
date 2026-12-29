@@ -227,6 +227,13 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     assert!(queue_shows(&state, "2 waiting"));
     queue_ctrl(&mut app, &mut state, 'r');
 
+    // Nor does the key in normal mode.
+    state.mode = InputMode::Normal;
+    queue_ctrl(&mut app, &mut state, 'x');
+    assert!(state.input.is_empty());
+    assert!(queue_shows(&state, "2 waiting"));
+    state.mode = InputMode::Insert;
+
     queue_ctrl(&mut app, &mut state, 'x');
     assert_eq!((state.input.as_str(), state.cursor_position), ("three", 5));
     assert!(queue_shows(&state, "1 waiting: two"));

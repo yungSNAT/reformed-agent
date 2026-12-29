@@ -16,8 +16,8 @@ use super::*;
 
 /// How many edits can be undone.
 pub(super) const UNDO_LIMIT: usize = 200;
-/// How much text they can hold. The last edit can be undone whatever its size.
-pub(super) const UNDO_BYTES: usize = 4 * 1024 * 1024;
+/// How much text they can hold (4 MiB). The last edit can be undone whatever its size.
+pub(super) const UNDO_BYTES: usize = 4_194_304;
 
 pub(super) const CLEAR_HINT: &str = "esc again to clear the message";
 pub(super) const CLEARED_NOTICE: &str = "Message cleared. Ctrl+Z brings it back.";
