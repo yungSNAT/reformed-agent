@@ -158,16 +158,19 @@ pub(in crate::commands) fn append_home<W: Write>(
     append_folder(tar, Path::new(CLI_BACKUP_HERMES_PREFIX), hermes_dir)
 }
 
+fn skip_snapshot(parent: &Path, leaf: &OsStr) -> bool {
+    (leaf == "state-snapshots" && parent == Path::new(CLI_BACKUP_HERMES_PREFIX))
+        || (leaf.as_encoded_bytes().starts_with(COPY_PREFIX.as_bytes())
+            && parent.ends_with("state-snapshots")
+            && parent.ancestors().nth(2) == Some(Path::new("hermes/profiles")))
+}
+
 fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -> io::Result<()> {
     tar.append_dir(name, dir)?;
-    let at_root = name == Path::new(CLI_BACKUP_HERMES_PREFIX);
-    let profile_snapshots = name.ends_with("state-snapshots")
-        && name.ancestors().nth(2) == Some(Path::new("hermes/profiles"));
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let leaf = entry.file_name();
-        let import_copy = leaf.as_encoded_bytes().starts_with(COPY_PREFIX.as_bytes());
-        if (at_root && leaf == "state-snapshots") || (profile_snapshots && import_copy) {
+        if skip_snapshot(name, &leaf) {
             continue;
         }
         let (name, path) = (name.join(leaf), entry.path());

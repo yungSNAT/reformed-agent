@@ -279,7 +279,16 @@ fn backup_leaves_out_the_copies_an_import_made_in_a_profile() {
     let snapshots = home.path().join("profiles/work/state-snapshots");
     std::fs::create_dir_all(&snapshots).unwrap();
     std::fs::write(snapshots.join("before-import-1.tar.gz"), "copy").unwrap();
-    std::fs::write(snapshots.join("kept"), "saved").unwrap();
+    std::fs::write(snapshots.join("kept"), "saved").expect("write a saved snapshot");
+    let unrelated = [
+        "profiles/work/export/before-import-1.tar.gz",
+        "other/work/state-snapshots/before-import-1.tar.gz",
+    ];
+    for name in unrelated {
+        let path = home.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("test subdirectory")).expect("create folder");
+        std::fs::write(path, "saved").expect("write an unrelated file");
+    }
     let mut tar = tar::Builder::new(Vec::new());
     append_home(&mut tar, home.path()).unwrap();
     let bytes = tar.into_inner().unwrap();
@@ -291,4 +300,7 @@ fn backup_leaves_out_the_copies_an_import_made_in_a_profile() {
     let folder = Path::new("hermes/profiles/work/state-snapshots");
     assert!(names.contains(&folder.join("kept")), "{names:?}");
     assert!(!names.contains(&folder.join("before-import-1.tar.gz")));
+    for name in unrelated {
+        assert!(names.contains(&Path::new("hermes").join(name)), "{names:?}");
+    }
 }
