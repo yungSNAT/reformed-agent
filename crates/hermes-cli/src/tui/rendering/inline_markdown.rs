@@ -148,8 +148,11 @@ pub(super) fn mark_hidden(line: &str) -> std::borrow::Cow<'_, str> {
 fn whole_runs(chars: &[char]) -> Vec<usize> {
     let mut runs = vec![0; chars.len()];
     let mut in_windows_path = false;
-    let mut at = 0usize;
-    while at < chars.len() {
+    let mut next = 0usize;
+    for at in 0..chars.len() {
+        if at < next {
+            continue;
+        }
         let rest = &chars[at..];
         let before = at.checked_sub(1).map(|before| chars[before]);
         // A folder's name can have blanks, so a path is taken to go on to the end of the text.
@@ -163,11 +166,8 @@ fn whole_runs(chars: &[char]) -> Vec<usize> {
             2
         } else if rest[0] == '`' {
             let (fence, code_len) = code_span(rest);
-            let Some(code_len) = code_len else {
-                at += fence;
-                continue;
-            };
-            fence + code_len + fence
+            next = at + fence;
+            code_len.map_or(0, |len| fence + len + fence)
         } else if let Some((.., len)) = markdown_link(before, rest) {
             len
         } else if before.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
@@ -175,7 +175,7 @@ fn whole_runs(chars: &[char]) -> Vec<usize> {
         } else {
             address_len(rest)
         };
-        at += runs[at].max(1);
+        next = next.max(at + runs[at]);
     }
     runs
 }
@@ -202,10 +202,13 @@ pub(super) fn inline_markdown_chars(
     let whole = whole_runs(&chars);
     let looks = emphasis(&chars, &whole);
     let mut shown: Vec<(char, Style)> = Vec::with_capacity(chars.len());
-    let mut at = 0usize;
-    while at < chars.len() {
-        let len = whole[at].max(1);
-        let run = &chars[at..at + len];
+    let mut next = 0usize;
+    for at in 0..chars.len() {
+        if at < next {
+            continue;
+        }
+        next = at + whole[at].max(1);
+        let run = &chars[at..next];
         let before = at.checked_sub(1).map(|before| chars[before]);
         let style = base.add_modifier(looks[at].unwrap_or_default());
         if whole[at] == 0 {
@@ -249,7 +252,6 @@ pub(super) fn inline_markdown_chars(
                 Some((address_char(*ch), base.add_modifier(looks[at + offset]?)))
             }));
         }
-        at += len;
     }
     // Direction overrides could redraw a link's address in another order.
     shown.retain(|(ch, _)| !is_direction_override(*ch));
@@ -278,17 +280,21 @@ fn emphasis(chars: &[char], whole: &[usize]) -> Vec<Option<Modifier>> {
     let mut looks = vec![Some(Modifier::empty()); chars.len()];
     let mut openers: Vec<Opener> = Vec::new();
     let mut address_end = 0usize;
-    let mut at = 0usize;
-    while at < chars.len() {
-        if whole[at] > 0 {
-            address_end = at + whole[at];
-            at += closing_signs_at(&chars[at..address_end]);
+    let mut next_start = 0usize;
+    for start in 0..chars.len() {
+        if start < next_start {
             continue;
         }
-        let signs = sign_count(&chars[at..]);
-        let before = at.checked_sub(1).map(|before| chars[before]);
-        let after = &chars[at + signs..];
-        for run in chars[at..at + signs].chunk_by(PartialEq::eq) {
+        if whole[start] > 0 {
+            address_end = start + whole[start];
+            next_start = start + closing_signs_at(&chars[start..address_end]);
+            continue;
+        }
+        next_start = start + sign_count(&chars[start..]);
+        let before = start.checked_sub(1).map(|before| chars[before]);
+        let after = &chars[next_start..];
+        let mut at = start;
+        for run in chars[start..next_start].chunk_by(PartialEq::eq) {
             let sign = run[0];
             let mut close = at;
             let mut left = run.len();
@@ -298,7 +304,9 @@ fn emphasis(chars: &[char], whole: &[usize]) -> Vec<Option<Modifier>> {
             }
             let narrow = left == 1 || sign == '_';
             let next = after.first().copied();
-            while closes_emphasis(before, next, narrow) {
+            let closes = closes_emphasis(before, next, narrow);
+            // 3 signs can end 2 looks.
+            for _ in (0..2).take_while(|_| closes) {
                 let partner = openers.iter().enumerate().rev();
                 let partner = partner
                     .take_while(|(_, opener)| close - opener.at < LONGEST)
@@ -341,7 +349,6 @@ fn emphasis(chars: &[char], whole: &[usize]) -> Vec<Option<Modifier>> {
                 });
             }
         }
-        at += usize::from(signs == 0);
     }
     looks
 }
