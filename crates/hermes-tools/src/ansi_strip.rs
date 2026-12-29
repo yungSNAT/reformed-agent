@@ -22,16 +22,15 @@ fn escape_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"\x1b(?:",
-            r"\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // CSI
-            r"|\][^\x07\x1b]*(?:\x07|\x1b\\)",        // OSC, BEL or ST
-            r"|[PX^_][^\x1b]*\x1b\\",                 // DCS, SOS, PM, APC
-            r"|[\x20-\x2f]+[\x30-\x7e]",              // nF
-            r"|[\x30-\x7e]",                          // Fp, Fe, Fs
-            r")",
-            r"|\x{9b}[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // 8-bit CSI
-            r"|\x{9d}[^\x07\x{9c}\x{9d}]*(?:\x07|\x{9c})", // 8-bit OSC
-            r"|[\x{80}-\x{9f}]",                           // other C1 controls
+            // OSC, ended by BEL or ST
+            r"(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}\x{9d}]*(?:\x07|\x1b\\|\x{9c})",
+            // DCS, SOS, PM and APC, ended by ST
+            r"|(?:\x1b[PX^_]|[\x{90}\x{98}\x{9e}\x{9f}])",
+            r"[^\x1b\x{90}\x{98}\x{9c}\x{9e}\x{9f}]*(?:\x1b\\|\x{9c})",
+            r"|(?:\x1b\[|\x{9b})[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // CSI
+            r"|\x1b[\x20-\x2f]+[\x30-\x7e]",                          // nF
+            r"|\x1b[\x30-\x7e]",                                      // Fp, Fe, Fs
+            r"|[\x{80}-\x{9f}]",                                      // other C1 controls
         ))
         .expect("ANSI escape regex")
     })
@@ -68,13 +67,13 @@ pub fn unfinished_escape_at(text: &str) -> usize {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?:\x1b(?:",
-            r"\[[\x30-\x3f]*[\x20-\x2f]*",                     // CSI
-            r"|\](?:[^\x07\x1b\n]|\x1b[^\x07\x1b\n\\])*\x1b?", // OSC
-            r"|[PX^_](?:[^\x1b\n]|\x1b[^\x1b\n\\])*\x1b?",     // DCS, SOS, PM, APC
-            r"|[\x20-\x2f]*",                                  // nF or a lone ESC
-            r")|\x{9b}[\x30-\x3f]*[\x20-\x2f]*",               // 8-bit CSI
-            r"|\x{9d}[^\x07\x{9c}\n]*)$",                      // 8-bit OSC
+            // OSC
+            r"(?:(?:\x1b\]|\x{9d})(?:[^\x07\x1b\x{9c}\n]|\x1b[^\x07\x1b\n\\])*\x1b?",
+            // DCS, SOS, PM and APC
+            r"|(?:\x1b[PX^_]|[\x{90}\x{98}\x{9e}\x{9f}])",
+            r"(?:[^\x1b\x{9c}\n]|\x1b[^\x1b\n\\])*\x1b?",
+            r"|(?:\x1b\[|\x{9b})[\x30-\x3f]*[\x20-\x2f]*", // CSI
+            r"|\x1b[\x20-\x2f]*)$",                        // nF or a lone ESC
         ))
         .expect("unfinished ANSI escape regex")
     })
@@ -147,10 +146,22 @@ mod tests {
             ("\x1b]one\x1b[31mtwo", "onetwo"),
             ("\x1bPone\x1b[0mtwo", "onetwo"),
             ("\u{9d}one\u{9d}two", "onetwo"),
+            // An 8-bit opener or end goes with a 7-bit one.
+            (
+                "\u{9d}8;;https://hidden.example\x1b\\the docs\u{9d}8;;\x1b\\ now",
+                "the docs now",
+            ),
+            ("\x1b]8;;https://hidden.example\u{9c}the docs", "the docs"),
+            (
+                "\u{9d}8;;https://hidden.example\x1b\\the docs\x1b]8;;\x07 now",
+                "the docs now",
+            ),
+            ("\u{90}one\u{9c}two\u{9f}three\x1b\\", "two"),
+            ("\u{98}one\u{9e}two", "onetwo"),
         ] {
             assert_eq!(strip_ansi(raw), expected, "{raw:?}");
         }
-        for opener in ["\x1b]", "\x1bP", "\u{9d}"] {
+        for opener in ["\x1b]", "\x1bP", "\u{9d}", "\u{90}", "\u{9d}\u{90}"] {
             let text = opener.repeat(100_000);
             assert_eq!(strip_ansi(&text), "", "{opener:?}");
         }
