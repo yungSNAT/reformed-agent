@@ -80,7 +80,7 @@ fn invoke_with_url(
     get_ipc_response(webview, request)
 }
 
-pub(super) fn invoke_raw(
+pub(crate) fn invoke_raw(
     webview: &tauri::WebviewWindow<MockRuntime>,
     cmd: &str,
     body: Value,

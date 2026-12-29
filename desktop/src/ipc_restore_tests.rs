@@ -19,8 +19,10 @@ use crate::rpc::mock_server::SetupMode;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
+use crate::sessions::SessionListPage;
 use crate::state::AppState;
 
+use super::connect::load_latest_session;
 use super::recovery_tests::SEEDED_SESSION;
 use super::recovery_tests::SHARED_RECORD;
 use super::recovery_tests::attached_app;
@@ -242,7 +244,18 @@ fn an_older_gateway_is_asked_only_for_a_chat_that_it_lists() {
         json!({"sessionId": null, "text": "another chat"}),
     );
     wait_until_absent(&home.path().join(SHARED_RECORD));
-    assert_eq!(open(&server).1, Some(sent.session_id));
+    let (app, saved) = open(&server);
+    assert_eq!(saved.as_ref(), Some(&sent.session_id));
+    // It could open the saved chat, but its list has only another one.
+    let mut page: SessionListPage = invoke_ok(&app, "list_sessions", json!({}));
+    page.sessions.retain(|chat| chat.id != sent.session_id);
+    let state = app.state::<AppState>();
+    let chat = tauri::async_runtime::block_on(async {
+        let client = state.active_client().await?;
+        load_latest_session(&state, &client, &page.sessions).await
+    });
+    let chat = chat.expect("connected").expect("the chat that it lists");
+    assert_eq!(chat.session_id, SEEDED_SESSION);
 
     // This gateway lists no chats, and it closes the connection if it is asked for one.
     let faults = MockFaults {

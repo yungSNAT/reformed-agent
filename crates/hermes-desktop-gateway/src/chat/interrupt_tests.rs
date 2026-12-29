@@ -13,7 +13,7 @@ use rusqlite::Connection;
 
 use super::admissions_restart_tests::runtime;
 use super::admissions_tests::{
-    canonical, create, eventually, gateway, next_event, rows, settled, silent_model, submit,
+    canonical, create, eventually, gateway, next_event, rows, settled, silent_model, submit, CLOSED,
 };
 use super::*;
 
@@ -187,6 +187,19 @@ async fn a_turn_whose_model_has_not_answered_is_stopped() {
     );
     eventually("the outcome is recorded", || settled(home.path())).await;
     assert_eq!(statuses(home.path()), pairs(&[("s-1", "failed")]));
+    assert_eq!(saved(&chat, &session), pairs(&[("user", "U1")]));
+}
+
+/// A turn that fails before the model says anything keeps its prompt and adds no blank reply.
+#[tokio::test]
+async fn a_turn_that_fails_with_no_reply_keeps_only_its_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), CLOSED);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let failed = next_event(&mut events, "message.complete").await;
+    assert_eq!(failed["payload"]["status"], "error", "{failed}");
     assert_eq!(saved(&chat, &session), pairs(&[("user", "U1")]));
 }
 

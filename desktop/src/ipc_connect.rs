@@ -3,6 +3,7 @@
 
 //! Loopback gateway connection, pre-commit hydration, and atomic client installation.
 
+use std::collections::HashSet;
 use std::env;
 use std::path::PathBuf;
 
@@ -198,15 +199,15 @@ pub(super) async fn load_latest_session(
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
 ) -> Result<Option<SessionHistory>, String> {
-    let recovered = client.initial_recovery();
     let saved = TurnLedger::last_session(state.home_dir().as_deref())
         .filter(|id| client.has_session_authority() || listed.iter().any(|s| s.id == *id));
-    let last = saved.as_deref().filter(|id| Some(*id) != recovered);
-    let newest = listed
-        .first()
-        .map(|s| s.id.as_str())
-        .filter(|id| Some(*id) != recovered && Some(*id) != last);
-    for id in [recovered, last, newest].into_iter().flatten() {
+    let newest = listed.first().map(|s| s.id.as_str());
+    let mut tried = HashSet::new();
+    for id in [client.initial_recovery(), saved.as_deref(), newest]
+        .into_iter()
+        .flatten()
+        .filter(|id| tried.insert(*id))
+    {
         match client
             .request::<Value>("session.resume", json!({ "session_id": id }))
             .await

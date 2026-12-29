@@ -3,9 +3,10 @@
 
 use super::*;
 use crate::ipc::tests::build_mock_webview;
+use crate::ipc::tests::invoke_raw;
 
 /// Answers `migrate --into-existing --from <from> --to <to> [--apply]`. In the mode `garbled` the
-/// answer is not a list, and in `busy` the source changes whilst it is listed.
+/// answer is not a list, in `busy` the source changes whilst it is listed, and `failed` stops early.
 #[cfg(windows)]
 const SCRIPT: &str = "\
 @echo off\r\n\
@@ -15,6 +16,7 @@ echo Hermes home: %~4\r\n\
 echo Reformed home: %~6 (existing)\r\n\
 if exist \"%~4\\SOUL.md\" (echo SOUL.md: to copy) else echo SOUL.md: not in the Hermes home\r\n\
 if \"%~7\"==\"--apply\" (copy /y \"%~4\\SOUL.md\" \"%~6\\SOUL.md\" >nul & exit /b 0)\r\n\
+if \"%MODE%\"==\"failed\" exit /b 1\r\n\
 echo Dry run: nothing was written. Run again with --apply to migrate.\r\n";
 #[cfg(not(windows))]
 const SCRIPT: &str = "\
@@ -23,6 +25,7 @@ if [ \"$MODE\" = busy ]; then echo changed >>\"$4/SOUL.md\"; fi
 printf 'Hermes home: %s\\nReformed home: %s (existing)\\n' \"$4\" \"$6\"
 if [ -f \"$4/SOUL.md\" ]; then echo 'SOUL.md: to copy'; else echo 'SOUL.md: not in the Hermes home'; fi
 if [ \"$7\" = --apply ]; then cp \"$4/SOUL.md\" \"$6/SOUL.md\"; exit 0; fi
+if [ \"$MODE\" = failed ]; then exit 1; fi
 echo 'Dry run: nothing was written. Run again with --apply to migrate.'
 ";
 
@@ -51,11 +54,10 @@ fn the_window_lists_the_files_then_copies_them_once() {
     let state = AppState::with_home(false, false, None, Some(to.path().to_path_buf()));
     let window = build_mock_webview(state);
     let app = window.app_handle();
-    let preview = |from: &str| Preview {
-        from: Some(from.to_owned()),
-    };
     tauri::async_runtime::block_on(async {
-        let args = preview(&from.path().to_string_lossy());
+        let args = Preview {
+            from: Some(from.path().to_string_lossy().into_owned()),
+        };
         let listed = plan_with_discovery(app.clone(), args, |home| Ok(engine(home, "ready")))
             .await
             .expect("list");
@@ -74,9 +76,16 @@ fn the_window_lists_the_files_then_copies_them_once() {
         );
         assert_eq!(fs::read_to_string(&copy).expect("copied"), "fixture");
         assert!(apply().await.is_err());
-        let missing = plan(app.clone(), preview("no such folder")).await;
-        assert_eq!(missing.expect_err("not a folder"), MISSING);
     });
+    // The page reaches both commands by name.
+    let refused = |command, args| invoke_raw(&window, command, args).expect_err("refused");
+    let missing = refused("plan_migration", json!({"from":"no such folder"}));
+    assert_eq!(missing, MISSING);
+    let used = refused("apply_migration", json!({"planId":"used"}));
+    assert_eq!(
+        used,
+        "Choose ‘See what would be copied’ again before copying."
+    );
 }
 
 #[test]
@@ -92,7 +101,12 @@ fn an_odd_answer_a_changing_source_or_the_same_folder_leaves_no_plan() {
     };
     assert_eq!(refused(from.path(), "garbled"), FAILED);
     assert!(refused(from.path(), "busy").starts_with("The files changed."));
-    assert!(refused(to.path(), "ready").starts_with("Choose separate folders"));
+    let inside = to.path().join("inside");
+    fs::create_dir(&inside).expect("a folder in the destination");
+    let around = to.path().parent().expect("the folder around it");
+    for overlap in [to.path(), &inside, around] {
+        assert!(refused(overlap, "ready").starts_with("Choose separate folders"));
+    }
     assert!(migration.apply("one").is_err());
 }
 
@@ -115,6 +129,23 @@ fn an_empty_source_is_listed_but_offers_no_copy() {
 }
 
 #[test]
+fn a_list_that_stops_early_is_shown_whole_but_offers_no_copy() {
+    let from = tempfile::tempdir().expect("source");
+    let to = tempfile::tempdir().expect("destination");
+    fs::write(from.path().join("SOUL.md"), "fixture").expect("source text");
+    let listed = Migration::default()
+        .preview(
+            engine(to.path(), "failed"),
+            from.path().to_owned(),
+            "one".to_owned(),
+        )
+        .expect("list");
+    assert_eq!(listed["lines"], json!(["SOUL.md: to copy"]));
+    assert_eq!(listed["failed"], true);
+    assert_eq!(listed["plan_id"], Value::Null);
+}
+
+#[test]
 fn only_an_absolute_folder_that_exists_is_a_source() {
     let home = tempfile::tempdir().expect("source");
     let path = home.path().to_string_lossy();
@@ -127,9 +158,16 @@ fn only_an_absolute_folder_that_exists_is_a_source() {
 }
 
 #[test]
-fn folders_nested_too_deeply_are_refused() {
+fn folders_nested_too_deeply_and_names_that_cannot_be_read_are_refused() {
     let mut digest = Sha256::new();
-    assert!(stamp(Path::new("any"), &mut digest, 129, true).is_err());
+    let folder = tempfile::tempdir().expect("folder");
+    let mut nested = |path: &Path, depth| stamp(path, &mut digest, depth, true);
+    // Only a missing file counts as one. This name can never be looked up.
+    assert!(nested(Path::new("a\0b"), 0).is_err());
+    assert!(nested(folder.path(), 128).expect("an empty folder at the limit"));
+    assert!(nested(folder.path(), 129).is_err());
+    fs::write(folder.path().join("file"), "one").expect("fixture");
+    assert!(nested(folder.path(), 128).is_err());
 }
 
 #[cfg(unix)]
@@ -212,6 +250,20 @@ fn skipped_files_need_only_metadata_but_removing_the_store_restores_content_chec
     assert_ne!(skipped, copying);
     write(&state, "one");
     assert_ne!(copying, current());
+}
+
+#[test]
+fn an_edited_script_invalidates_the_plan_even_when_the_destination_has_scripts() {
+    let from = tempfile::tempdir().expect("source");
+    let to = tempfile::tempdir().expect("destination");
+    for home in [&from, &to] {
+        fs::create_dir(home.path().join("scripts")).expect("scripts");
+    }
+    let script = from.path().join("scripts").join("job.py");
+    fs::write(&script, "one").expect("fixture");
+    let before = snapshot(from.path(), to.path()).expect("snapshot");
+    fs::write(&script, "two").expect("edit");
+    assert_ne!(before, snapshot(from.path(), to.path()).expect("snapshot"));
 }
 
 #[test]

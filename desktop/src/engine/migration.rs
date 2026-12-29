@@ -57,7 +57,6 @@ fn source(from: Option<&str>) -> Result<PathBuf, String> {
         name.push(std::env::var_os("HERMES_DATA_DIR_SUFFIX").unwrap_or_default());
         #[cfg(windows)]
         let home = std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
             .map_or_else(|| home.join("AppData/Local"), PathBuf::from);
         home.join(name)
     };
