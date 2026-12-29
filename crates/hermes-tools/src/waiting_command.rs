@@ -116,6 +116,7 @@ impl Drop for PendingEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway_approval::pending_request_id;
 
     #[test]
     fn a_missing_grant_cannot_confirm_an_answer() {
@@ -125,5 +126,44 @@ mod tests {
         assert_eq!(answer.resolve(key, "desktop"), Err(ENDED));
         assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
         assert_eq!(Answer::Once(None).resolve(key, "terminal"), Err(REFUSED));
+    }
+
+    /// A call whose request ended says so. One stopped whilst it waits leaves nothing to approve.
+    #[tokio::test]
+    async fn an_ended_or_stopped_call_leaves_nothing_to_approve() {
+        let key = "test:waiting-command-ended";
+        let asked = Arc::new(tokio::sync::Notify::new());
+        for ended in [true, false] {
+            let seen = Arc::clone(&asked);
+            let backend = hermes_environments::LocalBackend::new(10, 8192);
+            let mut call = Box::pin(execute_waiting(
+                TerminalHandler::new(Arc::new(backend)),
+                key.to_owned(),
+                "desktop",
+                SessionGeneration::default(),
+                serde_json::json!({"command": "chmod 777 absent"}),
+                move || {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        if !ended {
+                            seen.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                        Some(Answer::Ended)
+                    }
+                },
+            ));
+            if ended {
+                assert_eq!(call.await.unwrap(), ENDED);
+            } else {
+                tokio::select! {
+                    _ = &mut call => panic!("expected a waiting call"),
+                    () = asked.notified() => {}
+                }
+                assert!(pending_request_id(key, "desktop").is_ok());
+                drop(call);
+            }
+            assert_eq!(approve(key, "desktop"), Resolution::NothingPending);
+        }
     }
 }

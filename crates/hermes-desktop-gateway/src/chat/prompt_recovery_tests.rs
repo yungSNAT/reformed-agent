@@ -8,8 +8,14 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use super::admissions_restart_tests::runtime;
-use super::admissions_tests::{canonical, create, gateway, silent_model, submit, CLOSED};
+use super::admissions_tests::{
+    canonical, create, gateway, next_event, silent_model, sql, submit, CLOSED,
+};
 use super::*;
+
+/// Fails every write to the history, as a full disk does.
+const NO_SAVE: &str = "CREATE TRIGGER no_save BEFORE INSERT ON messages
+     BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
 
 /// Kill the turn once the model sees the prompt. The first save can fail immediately,
 /// stay blocked and fail, or commit late as the runtime drains its blocking tasks.
@@ -26,11 +32,7 @@ fn crash_during_prompt_save(home: &Path, blocked: bool, late_save: bool) -> Stri
         .unwrap();
     let db = Connection::open(sessions.db_path()).unwrap();
     if !late_save {
-        db.execute_batch(
-            "CREATE TRIGGER no_save BEFORE INSERT ON messages
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
-        )
-        .unwrap();
+        db.execute_batch(NO_SAVE).unwrap();
     }
     let held = blocked.then(|| chat.writes.lock().expect("hold the initial write"));
     rt.block_on(async {
@@ -79,6 +81,75 @@ fn a_crash_during_an_unsaved_turn_recovers_only_the_missing_prompt() {
             });
         }
     }
+}
+
+/// A recovered prompt still names its images. One whose images cannot be read back stays out
+/// of the history: without them it would be a different prompt.
+#[test]
+fn a_recovered_prompt_names_its_images_or_stays_out() {
+    let text = "U1\n\n[Image attached at: shot.png]";
+    for images in [r#"[["shot.png","image/png",4]]"#, "unreadable"] {
+        let home = tempfile::tempdir().unwrap();
+        let session = crash_during_prompt_save(home.path(), false, false);
+        let sessions = SessionPersistence::new(home.path());
+        let mut expected = sessions.load_session(&session).unwrap();
+        let base = serde_json::to_string(&(&expected, text)).unwrap();
+        let base = admissions::digest(&base);
+        let saved = format!("images = '{images}', prompt_base = '{base}'");
+        sql(
+            home.path(),
+            &format!("UPDATE desktop_admissions SET {saved}"),
+        );
+        runtime().block_on(async {
+            let chat = gateway(home.path(), CLOSED);
+            let (conn, _events) = canonical(2);
+            let resume = json!({"session_id": session});
+            let resumed = chat.call(&conn, "session.resume", resume).await.unwrap();
+            assert_eq!(resumed["pending"][0]["status"], "unknown", "{resumed}");
+        });
+        if images != "unreadable" {
+            expected.push(Message::user(text));
+        }
+        assert_eq!(sessions.load_session(&session).unwrap(), expected);
+    }
+}
+
+/// When neither the history nor the journal can keep a prompt, the turn fails before the
+/// model sees it, so a crash cannot lose a prompt that was already being answered.
+#[test]
+fn a_prompt_that_nothing_can_keep_is_not_sent_to_the_model() {
+    let home = tempfile::tempdir().unwrap();
+    let (model, api) = silent_model();
+    runtime().block_on(async {
+        let chat = gateway(home.path(), &api);
+        let store = chat.admissions.get().unwrap();
+        assert!(store.set_prompt_base("absent", None).is_err());
+        let (conn, mut events) = canonical(1);
+        let session = create(&chat, &conn).await;
+        let sessions = SessionPersistence::new(home.path());
+        sessions
+            .persist_session(
+                &session,
+                &[Message::user("U0")],
+                None,
+                Some("desktop"),
+                None,
+                None,
+            )
+            .unwrap();
+        let db = Connection::open(sessions.db_path()).unwrap();
+        db.execute_batch(NO_SAVE).unwrap();
+        sql(
+            home.path(),
+            "CREATE TRIGGER no_marker BEFORE UPDATE OF prompt_base ON desktop_admissions
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        );
+        submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+        let done = next_event(&mut events, "message.complete").await;
+        assert_eq!(done["payload"]["status"], "error", "{done}");
+    });
+    model.set_nonblocking(true).unwrap();
+    assert!(model.accept().is_err(), "the model was never asked");
 }
 
 /// A prompt is in its session's history before the model is asked, so a gateway that dies

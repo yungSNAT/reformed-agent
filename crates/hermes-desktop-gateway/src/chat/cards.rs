@@ -262,10 +262,7 @@ fn working_folder(params: &Value) -> Option<String> {
         Some(value) => here.join(resolve_path(value.as_str()?).ok()?),
         None => here,
     };
-    let folder = real_path(&path)?;
-    #[cfg(windows)]
-    let folder = ordinary_name(&folder, |name| real_path(name.as_ref()))?;
-    Some(folder)
+    ordinary_name(real_path(&path)?, |name| real_path(name.as_ref()))
 }
 
 fn real_path(path: &Path) -> Option<String> {
@@ -279,9 +276,11 @@ fn real_path(path: &Path) -> Option<String> {
 /// `cmd.exe` cannot start in a `\\?\` path or on a network share. It moves to the Windows folder
 /// and runs the command there, so only a folder on a drive gets a card. Without the prefix some
 /// names, such as one that ends in a dot, mean another folder, so `resolve` must lead back here.
-#[cfg(any(windows, test))]
-fn ordinary_name(folder: &str, resolve: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let name = folder.strip_prefix(r"\\?\")?;
+/// Only Windows has the prefix: elsewhere the real path is already the folder's name.
+fn ordinary_name(folder: String, resolve: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let Some(name) = folder.strip_prefix(r"\\?\") else {
+        return Some(folder);
+    };
     let on_a_drive = matches!(
         name.as_bytes(),
         [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]

@@ -15,6 +15,8 @@ use std::os::unix::fs::PermissionsExt;
 
 use hermes_tools::gateway_approval::{self, Resolution};
 
+#[cfg(unix)]
+use super::admissions_tests::next_event;
 use super::admissions_tests::{canonical, create, gateway, submit};
 #[cfg(unix)]
 use super::tools_tests::until;
@@ -166,7 +168,34 @@ async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
     assert!(!file.untouched(), "the original call ran");
 }
 
-/// Without an opted-in listener no request is sent or kept.
+/// Refusing the card runs nothing, and the model is told that the user refused.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_card_runs_nothing_and_tells_the_model() {
+    let home = tempfile::tempdir().unwrap();
+    let file = Guarded::new(home.path());
+    let model = model(vec![terminal(&file.command()), Reply::Text("done")]);
+    let chat = gateway(home.path(), &model.api);
+    let (mut client, mut events) = canonical(1);
+    client.origin = Origin::Local;
+    client.host_read = true;
+    let session = create(&chat, &client).await;
+    let prompt = json!({
+        "session_id":session, "submission_id":"a", "text":"test", "approval_cards":true
+    });
+    chat.call(&client, "prompt.submit", prompt).await.unwrap();
+    let card = next_event(&mut events, "approval.request").await;
+    let id = &card["payload"]["request_id"];
+    let refuse = json!({"session_id":session, "request_id":id, "choice":"deny"});
+    let answered = chat.call(&client, "approval.respond", refuse).await;
+    assert_eq!(answered.unwrap()["status"], "refused");
+    turn_events(&mut events).await;
+    let told = last_tool_result(&model, 1);
+    assert!(told.contains("did not allow this command"), "{told}");
+    assert!(file.untouched());
+}
+
+/// Without an opted-in listener no request is sent or kept, even to a local app that may answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_needs_confirmation_is_refused_and_leaves_no_request() {
     let home = tempfile::tempdir().unwrap();
@@ -176,7 +205,9 @@ async fn a_command_that_needs_confirmation_is_refused_and_leaves_no_request() {
         Reply::Text("done"),
     ]);
     let chat = gateway(home.path(), &model.api);
-    let (conn, mut events) = canonical(1);
+    let (mut conn, mut events) = canonical(1);
+    conn.origin = Origin::Local;
+    conn.host_read = true;
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
 

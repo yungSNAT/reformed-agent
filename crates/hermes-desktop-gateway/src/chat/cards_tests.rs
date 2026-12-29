@@ -29,6 +29,14 @@ fn listener() -> (
     (terminal, events)
 }
 
+/// Ends a wait that a broken card would hold for as long as the card lasts.
+async fn soon<T>(wait: impl std::future::Future<Output = T>) -> T {
+    let limit = Duration::from_secs(10);
+    tokio::time::timeout(limit, wait)
+        .await
+        .expect("an end within 10 s")
+}
+
 fn event(frame: Outgoing, kind: &str) -> String {
     let frame: Value = serde_json::from_str(&frame.text).unwrap();
     assert_eq!(frame["params"]["type"], kind);
@@ -45,7 +53,7 @@ async fn request(
     tokio::select! {
         biased;
         _ = call => panic!("expected a waiting call"),
-        frame = events.recv() => event(frame.unwrap(), "approval.request"),
+        frame = soon(events.recv()) => event(frame.unwrap(), "approval.request"),
     }
 }
 
@@ -69,7 +77,8 @@ async fn concurrent_requests_are_independent_and_disconnect_refuses_the_rest() {
         terminal.cards.disconnect(7);
         assert_eq!(terminal.cards.answer(7, "s", &second, true).await, "ended");
     };
-    let (one, two, ()) = tokio::join!(terminal.ask(&params), terminal.ask(&params), answers);
+    let asks = async { tokio::join!(terminal.ask(&params), terminal.ask(&params), answers) };
+    let (one, two, ()) = soon(asks).await;
     assert!(matches!(one, Some(Answer::Deny)));
     assert!(matches!(two, Some(Answer::Ended)));
     assert!(terminal.ask(&params).await.is_none());
@@ -93,7 +102,8 @@ async fn an_answer_cannot_follow_a_redirected_working_folder() {
     let id = request(&mut call, &mut events).await;
     tokio::fs::remove_file(&link).await.unwrap();
     symlink(&other, &link).await.unwrap();
-    let (status, choice) = tokio::join!(terminal.cards.answer(7, "s", &id, true), call);
+    let answer = terminal.cards.answer(7, "s", &id, true);
+    let (status, choice) = soon(async { tokio::join!(answer, call) }).await;
     assert_eq!(status, "ended");
     assert!(matches!(choice, Some(Answer::Ended)));
     assert_eq!(terminal.cards.answer(7, "s", &id, true).await, "ended");
@@ -163,7 +173,8 @@ async fn a_redirect_after_confirmation_cannot_change_the_launch_folder() {
     let params = json!({"command":"chmod 777 guarded", "workdir":link});
     let mut call = Box::pin(terminal.execute(params));
     let id = request(&mut call, &mut events).await;
-    let (status, result) = tokio::join!(terminal.cards.answer(7, "s", &id, true), call);
+    let answer = terminal.cards.answer(7, "s", &id, true);
+    let (status, result) = soon(async { tokio::join!(answer, call) }).await;
     assert_eq!(status, "allowed");
     let result = result.unwrap();
     let expected = tokio::fs::canonicalize(&shown).await.unwrap();
@@ -194,13 +205,50 @@ async fn expiry_stop_and_dropping_the_call_end_the_card() {
             _ => {
                 drop(call);
                 assert_eq!(terminal.cards.answer(7, "s", &id, true).await, "ended");
-                assert_eq!(event(events.recv().await.unwrap(), "approval.closed"), id);
+                let closed = soon(events.recv()).await.unwrap();
+                assert_eq!(event(closed, "approval.closed"), id);
                 continue;
             }
         }
+        // The waiting call checks a late answer again, so look before it can.
+        assert!(terminal.cards.take_pending(7, "s", &id).is_none(), "{mode}");
         assert_eq!(terminal.cards.answer(7, "s", &id, true).await, "ended");
-        assert!(matches!(call.await, Some(Answer::Ended)));
-        assert_eq!(event(events.recv().await.unwrap(), "approval.closed"), id);
+        assert!(matches!(soon(call).await, Some(Answer::Ended)));
+        let closed = soon(events.recv()).await.unwrap();
+        assert_eq!(event(closed, "approval.closed"), id);
+    }
+}
+
+#[tokio::test]
+async fn refusing_a_call_that_has_gone_reports_that_it_ended() {
+    let (terminal, mut events) = listener();
+    assert_eq!(terminal.schema().name, "terminal");
+    let params = json!({"command": "test"});
+    let mut call = Box::pin(terminal.ask(&params));
+    let id = request(&mut call, &mut events).await;
+    // Nobody receives this answer, as when the call ends at the same moment as the click.
+    let (unheard, _) = oneshot::channel();
+    {
+        let mut clients = terminal.cards.0.lock_or_recover();
+        let pending = &mut clients.get_mut(&7).unwrap().pending;
+        pending.get_mut(&id).unwrap().answer = unheard;
+    }
+    assert_eq!(terminal.cards.answer(7, "s", &id, false).await, "ended");
+    assert!(matches!(soon(call).await, Some(Answer::Ended)));
+}
+
+#[tokio::test]
+async fn a_turn_that_has_ended_shows_no_card() {
+    for stopped in [false, true] {
+        let (terminal, mut events) = listener();
+        if stopped {
+            terminal.stop.interrupt(None);
+        } else {
+            terminal.generation.retire();
+        }
+        let ask = json!({"command": "test"});
+        assert!(soon(terminal.ask(&ask)).await.is_none());
+        assert!(events.try_recv().is_err());
     }
 }
 
@@ -224,7 +272,8 @@ async fn a_stalled_or_cancelled_answer_cannot_leave_a_live_grant() {
         let result = call.await.unwrap();
         assert!(result.contains("ended without a valid answer"), "{result}");
         assert!(guarded.untouched());
-        assert_eq!(event(events.recv().await.unwrap(), "approval.closed"), id);
+        let closed = soon(events.recv()).await.unwrap();
+        assert_eq!(event(closed, "approval.closed"), id);
         assert_eq!(terminal.cards.answer(7, "s", &id, true).await, "ended");
     }
 }
@@ -244,7 +293,7 @@ async fn stopping_or_disconnecting_after_the_click_prevents_confirmation() {
             "retire" => terminal.generation.retire(),
             _ => events.close(),
         }
-        assert!(matches!(call.await, Some(Answer::Ended)));
+        assert!(matches!(soon(call).await, Some(Answer::Ended)));
         assert_eq!(reply.await, "ended");
     }
 }
@@ -253,12 +302,16 @@ async fn stopping_or_disconnecting_after_the_click_prevents_confirmation() {
 fn only_a_folder_on_a_drive_has_an_ordinary_windows_name() {
     let work = r"\\?\C:\Work";
     let same = |name: &str| Some(format!(r"\\?\{name}"));
-    assert_eq!(ordinary_name(work, same).as_deref(), Some(r"C:\Work"));
-    for folder in [r"\\?\UNC\host\share", r"\\?\Volume{a}\", r"C:\Work"] {
-        assert_eq!(ordinary_name(folder, same), None);
+    let name = ordinary_name(work.into(), same);
+    assert_eq!(name.as_deref(), Some(r"C:\Work"));
+    for folder in [r"\\?\UNC\host\share", r"\\?\Volume{a}\"] {
+        assert_eq!(ordinary_name(folder.into(), same), None);
     }
-    assert_eq!(ordinary_name(r"\\?\C:\Work.", |_| Some(work.into())), None);
-    assert_eq!(ordinary_name(work, |_| None), None);
+    let dotted = r"\\?\C:\Work.".to_owned();
+    assert_eq!(ordinary_name(dotted, |_| Some(work.into())), None);
+    assert_eq!(ordinary_name(work.into(), |_| None), None);
+    let elsewhere = ordinary_name("/work".into(), |_| None);
+    assert_eq!(elsewhere.as_deref(), Some("/work"));
 }
 
 #[cfg(windows)]
@@ -290,7 +343,7 @@ async fn an_approved_windows_command_starts_in_the_folder_shown() {
 async fn an_unavailable_card_is_not_a_user_refusal() {
     let (terminal, mut events) = listener();
     let params = json!({"command":"sudo test"});
-    assert!(terminal.ask(&params).await.is_none());
+    assert!(soon(terminal.ask(&params)).await.is_none());
     assert!(events.try_recv().is_err());
 }
 
@@ -301,13 +354,15 @@ async fn a_command_the_desktop_cannot_show_keeps_the_delivery_error() {
     let home = tempfile::tempdir().unwrap();
     let guarded = crate::chat::tools_approval_tests::Guarded::new(home.path());
     let params = json!({"command":format!("{} # sudo", guarded.command())});
-    let ToolError::ExecutionFailed(result) = terminal.execute(params).await.unwrap_err() else {
+    let ToolError::ExecutionFailed(result) = soon(terminal.execute(params)).await.unwrap_err()
+    else {
         panic!("expected the gateway delivery error");
     };
     assert!(result.contains("could not be sent to the user"), "{result}");
     // An explicit path with backslashes still goes through the shared display check.
     let params = json!({"command":guarded.command(), "workdir":r"C:\Work"});
-    let ToolError::ExecutionFailed(result) = terminal.execute(params).await.unwrap_err() else {
+    let ToolError::ExecutionFailed(result) = soon(terminal.execute(params)).await.unwrap_err()
+    else {
         panic!("expected an exact display error");
     };
     assert!(

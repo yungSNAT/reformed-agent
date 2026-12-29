@@ -49,9 +49,10 @@ impl Chat {
     ) -> Result<(), String> {
         let sessions = SessionPersistence::new(&self.home);
         let id = &row.session_id;
-        let Some(prior) = sessions.load_local_session(id).map_err(|e| e.to_string())? else {
-            return Ok(());
-        };
+        let prior = sessions
+            .load_local_session(id)
+            .map_err(|e| e.to_string())?
+            .ok_or("session not found")?;
         let text = match row.images.as_deref() {
             Some([]) => row.text.clone(),
             Some(images) => with_markers(row.text.clone(), images),
