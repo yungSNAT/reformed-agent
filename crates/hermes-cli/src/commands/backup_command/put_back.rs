@@ -16,9 +16,9 @@ const RESTORE_LOCK: &str = ".restore.lock";
 const MOVING: &str = "moving";
 
 use super::{
-    confined, copy_db_file, db_into, gateway_owns, gateway_refusal, import_entries, integrity,
-    new_dirs, printable, private_dir, private_file, read_manifest, snapshot_ids, Manifest, READ,
-    RESTART, RESTORE_STAGING, SNAPSHOTS,
+    confined, copy_db_file, db_into, gateway_owns, gateway_refusal, integrity, new_dirs, printable,
+    private_dir, private_file, read_manifest, snapshot_ids, state_entries, Manifest, READ, RESTART,
+    RESTORE_STAGING, SNAPSHOTS,
 };
 
 /// Exclusive restore lock held for the duration of a restore and explicitly unlocked on drop.
@@ -75,7 +75,7 @@ fn restore_locked(home: &Path, root: &Path, id: &str) -> Result<String, String> 
     if manifest.files.is_empty() {
         return Err(format!("snapshot {} lists no files", printable(id)));
     }
-    let entries = import_entries();
+    let entries = state_entries();
     let ctx = PlanContext {
         home,
         snapshot: &snapshot,
@@ -358,7 +358,7 @@ fn remove_staging_entry(path: &Path, name: &str, is_dir: bool) -> io::Result<()>
 }
 
 /// Whether `dir` holds anything but folders; a folder that cannot be read counts as holding files.
-pub(super) fn holds_files(dir: &Path) -> bool {
+fn holds_files(dir: &Path) -> bool {
     match fs::read_dir(dir) {
         Err(e) => e.kind() != io::ErrorKind::NotFound,
         Ok(entries) => entries

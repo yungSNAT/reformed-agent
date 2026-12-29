@@ -561,3 +561,97 @@ fn privileged_mode_bits_are_stripped_on_restore() {
         & 0o7777;
     assert_eq!(mode, 0o755);
 }
+
+#[test]
+fn each_file_an_import_replaces_is_listed_once_inside_and_outside_the_home() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let (hermes, provider) = (home.join(".hermes"), home.join(".provider"));
+    for dir in [&hermes.join("data"), &hermes.join("folder"), &provider] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (inside, outside) = (
+        hermes.join("data").join("a.json"),
+        provider.join("auth.json"),
+    );
+    for file in [&inside, &outside] {
+        std::fs::write(file, b"live").unwrap();
+    }
+    // `mklink` takes no canonical Windows path.
+    let plain = tmp.path().join(".hermes");
+    crate::fs_bounded::tests::make_test_link(&plain.join("linked"), &plain.join("data"));
+    let roots = ExternalRestoreRoots::from_declared_paths(&home, &hermes, [provider]);
+    let archive = home.join("members.tar.gz");
+    let members = [
+        "hermes/linked/a.json",
+        "hermes/data/a.json",
+        "hermes/new.txt",
+        "hermes/folder",
+        "external/.provider/auth.json",
+        "external/undeclared",
+    ];
+    std::fs::write(home.join("undeclared"), b"keep").unwrap();
+    let regular = |name| (name, tar::EntryType::Regular, b"archived".as_slice());
+    write_tar_gz(&archive, &members.map(regular));
+
+    let mut listed = Vec::new();
+    let result = check_and_restore(
+        open_tar_gz(&archive),
+        &hermes,
+        &roots,
+        DEFAULT_RESTORE_LIMITS,
+        |replaced| {
+            listed = replaced.to_vec();
+            Err(hermes_core::AgentError::Io("not copied".into()))
+        },
+    );
+
+    assert!(result.unwrap_err().to_string().contains("not copied"));
+    let expected = [
+        (PathBuf::from("hermes/linked/a.json"), inside.clone()),
+        (PathBuf::from("external/.provider/auth.json"), outside),
+    ];
+    assert_eq!(listed, expected);
+    assert_eq!(std::fs::read(inside).unwrap(), b"live");
+    assert!(!hermes.join("new.txt").exists());
+}
+
+#[test]
+fn an_import_stops_when_a_gateway_or_chat_starts_whilst_files_are_copied() {
+    let tmp = tempdir().unwrap();
+    let hermes = tmp.path().join(".hermes");
+    std::fs::create_dir(&hermes).unwrap();
+    let (database, marker) = (hermes.join("sessions.db"), hermes.join("gateway.pid"));
+    let chat = || {
+        let chat = rusqlite::Connection::open(&database).unwrap();
+        chat.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS chats(id);")
+            .unwrap();
+        chat
+    };
+    drop(chat());
+    let archive = tmp.path().join("database.tar.gz");
+    let member = ("hermes/sessions.db", tar::EntryType::Regular, &b"new"[..]);
+    write_tar_gz(&archive, &[member]);
+    let import_whilst = |starts: &mut dyn FnMut()| {
+        restore_backup_archive(open_tar_gz(&archive), &hermes, &[], |_| {
+            starts();
+            Ok(())
+        })
+        .unwrap_err()
+        .to_string()
+    };
+
+    let refused = import_whilst(&mut || std::fs::write(&marker, "4242").unwrap());
+    assert!(refused.contains("a gateway owns this home"), "{refused}");
+    std::fs::remove_file(&marker).unwrap();
+
+    let mut open = None;
+    let refused = import_whilst(&mut || {
+        let chat = chat();
+        chat.execute_batch("INSERT INTO chats VALUES (1);").unwrap();
+        open = Some(chat);
+    });
+    assert!(refused.contains("open in another process"), "{refused}");
+    drop(open);
+    assert!(live_files::is_database_file(&database).unwrap());
+}

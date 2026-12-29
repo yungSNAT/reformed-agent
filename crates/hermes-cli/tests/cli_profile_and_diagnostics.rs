@@ -515,7 +515,7 @@ async fn import_asks_only_when_the_home_is_in_use() {
     assert_eq!(fs::read_to_string(&config).unwrap(), "model: live\n");
 
     let forced = command(root, &["import", "backup.tar.gz", "--force"], 0).await;
-    assert!(forced.contains("-before-import"), "{forced}");
+    assert!(forced.contains("before-import-"), "{forced}");
     assert_eq!(fs::read_to_string(&config).unwrap(), "model: archived\n");
 
     fs::remove_dir_all(&home).unwrap();

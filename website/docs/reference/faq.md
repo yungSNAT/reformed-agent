@@ -774,7 +774,11 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    ```
    If the new machine's home already has settings, keys or chats, the import asks before it replaces them. In a script, add `--yes` (or `--force`), because without a terminal to ask on the import stops and changes nothing.
 
-   It then copies the current settings, keys and chats into a state snapshot and prints the `/backup snapshot restore` command that puts them back. Run that command in a chat. It does not remove files the import added. Memory files, skills and other profiles are not in that copy. To keep everything, run `reformed backup` on the new machine first.
+   Before an import replaces any file, it copies every file it will replace to `state-snapshots/before-import-<time>.tar.gz` in that home and prints the `reformed import` command that puts them back. The copy includes other profiles and any memory-provider files outside the home. Putting it back does not remove files the import added. If a file cannot be copied, the import names it and stops before it replaces anything.
+
+   Keep the copy private, because it can hold your keys. On Linux and macOS, only your account can read it. `reformed backup` leaves it out and `/backup snapshot` neither lists nor prunes it, so delete it yourself once you no longer need it.
+
+   A copy over the limits of `reformed import` (10,000 entries, 64 MiB for 1 file or 512 MiB in total) is still kept, but you must unpack it by hand. Its `hermes` folder holds the files from the home. Its `external` folder holds the files from your user folder.
 
 4. On the new machine, run `reformed setup` to check the provider settings.
 

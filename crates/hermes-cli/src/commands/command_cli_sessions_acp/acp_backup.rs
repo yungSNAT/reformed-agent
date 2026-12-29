@@ -700,7 +700,7 @@ pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_cor
     println!("Importing configuration from: {}", path);
 
     let hermes_dir = hermes_config::hermes_home();
-    let in_use = import_guard::confirm(&hermes_dir, yes, import_guard::ask)?;
+    import_guard::confirm(&hermes_dir, yes, import_guard::ask)?;
     let archive_path = path.clone();
     let restore_dir = hermes_dir.clone();
     let report = tokio::task::spawn_blocking(move || {
@@ -711,10 +711,8 @@ pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_cor
         let dec = flate2::read::GzDecoder::new(file);
         let archive = tar::Archive::new(dec);
         let homes = crate::account_homes();
-        restore_backup_archive(archive, &restore_dir, &homes, || {
-            if in_use {
-                println!("{}", import_guard::keep_state(&restore_dir)?);
-            }
+        restore_backup_archive(archive, &restore_dir, &homes, |replaced| {
+            println!("{}", import_guard::keep_replaced(&restore_dir, replaced)?);
             Ok(())
         })
     })

@@ -79,7 +79,7 @@ fn restore_reports_directory_creation_errors_without_overwriting_a_file() {
             &[(name, entry_type, b"")],
         );
         let error =
-            restore_backup_archive(archive, &hermes, std::slice::from_ref(&home), || Ok(()))
+            restore_backup_archive(archive, &hermes, std::slice::from_ref(&home), |_| Ok(()))
                 .unwrap_err();
         assert!(
             matches!(error, hermes_core::AgentError::Io(ref message) if message.starts_with("Create dir error: ")),

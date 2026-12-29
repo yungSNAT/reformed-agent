@@ -272,3 +272,23 @@ fn backup_skips_a_junction_to_another_directory() {
     outside.close().unwrap();
     check();
 }
+
+#[test]
+fn backup_leaves_out_the_copies_an_import_made_in_a_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let snapshots = home.path().join("profiles/work/state-snapshots");
+    std::fs::create_dir_all(&snapshots).unwrap();
+    std::fs::write(snapshots.join("before-import-1.tar.gz"), "copy").unwrap();
+    std::fs::write(snapshots.join("kept"), "saved").unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    append_home(&mut tar, home.path()).unwrap();
+    let bytes = tar.into_inner().unwrap();
+    let names: Vec<_> = tar::Archive::new(&bytes[..])
+        .entries()
+        .unwrap()
+        .map(|entry| entry.unwrap().path().unwrap().into_owned())
+        .collect();
+    let folder = Path::new("hermes/profiles/work/state-snapshots");
+    assert!(names.contains(&folder.join("kept")), "{names:?}");
+    assert!(!names.contains(&folder.join("before-import-1.tar.gz")));
+}

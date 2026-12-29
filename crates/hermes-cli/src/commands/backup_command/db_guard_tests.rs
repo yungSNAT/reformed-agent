@@ -57,7 +57,7 @@ fn create_valid_db(path: &Path) {
     .expect("seed sqlite fixture");
 }
 
-pub(super) fn create_link_or_reparse(target_dir: &Path, link_path: &Path) {
+fn create_link_or_reparse(target_dir: &Path, link_path: &Path) {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target_dir, link_path).expect("create unix symlink");
