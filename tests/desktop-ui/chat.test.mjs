@@ -229,7 +229,8 @@ test("a finished reply before admission never reopens streaming on the current c
 test("choosing Send moves the keyboard to the message box", async (t) => {
   const pending = Promise.withResolvers();
   const { document, emit, get } = await openDesktop(t, { send_message: () => pending.promise });
-  attach(emit);
+  emit(attached, outcome());
+  await settle();
   get("chat-input").value = "question";
   get("chat-send-btn").focus();
   get("chat-send-btn").click();

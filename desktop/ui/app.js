@@ -956,9 +956,7 @@ function syncChatSettings() {
   // A list stays on during its own save, or the next key press would miss it.
   model.disabled = off || !["", model.id].includes(busy);
   effort.disabled = off || !["", effort.id].includes(busy) || effort.options.length === 1;
-  // Whilst a chat opens, a message would go to the one still on screen.
-  document.getElementById("chat-send-btn").disabled =
-    !gatewayConnected || Boolean(pendingSend) || savingChatSetting() || openingChat();
+  document.getElementById("chat-send-btn").disabled = !gatewayConnected || sendingIsOff();
   // What kept a waiting message back may be over.
   for (const { sessionId } of [...appState.waiting]) settleWaiting(sessionId);
 }
@@ -1974,8 +1972,10 @@ function showUnsentMessage(sessionId, text, reason, waited = false) {
 const CONNECTION_CLOSED = "The connection to the gateway closed.";
 const UNCONFIRMED = "The gateway did not confirm that it arrived.";
 
+// A message sent whilst the first one still makes its chat has no chat to wait in. Whilst a chat
+// opens, it would go to the one still on screen.
 function sendingIsOff() {
-  return Boolean(appState.pendingSend) || savingChatSetting() || openingChat();
+  return appState.pendingSend?.targetSessionId === null || savingChatSetting() || openingChat();
 }
 
 async function handleSendMessage(event) {
@@ -2001,7 +2001,7 @@ async function handleSendMessage(event) {
 
   if (inputEl) {
     inputEl.value = "";
-    // Send turns off until the gateway answers, which would drop its focus.
+    // In a new chat, Send turns off until the gateway answers, which would drop its focus.
     inputEl.focus();
   }
   const id = `pending-user-${++pendingSendSeq}`;

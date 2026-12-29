@@ -394,6 +394,37 @@ test("a refused message that the person sent again keeps its buttons, and the dr
   assert.equal(get("chat-error").textContent, "Wait for the other chat");
 });
 
+for (const refused of [false, true]) {
+  const what = refused ? "stays if that one is refused" : "goes after its reply";
+  test(`a message sent before the last one is answered waits, then ${what}`, async (t) => {
+    const answer = Promise.withResolvers();
+    const desktop = await openChat(t, {
+      send_message: (args) => (args.text === "One" ? answer.promise : desktop.accept(args)),
+    });
+    const { accept, calls, end, gateway, get, key, rows, send } = desktop;
+    await send("One");
+    assert.equal(get("chat-send-btn").disabled, false);
+    get("chat-input").value = "Two";
+    key("Enter", {}, get("chat-input"));
+    await settle();
+    assert.equal(get("chat-input").value, "");
+    assert.deepEqual(rows(), [["One", ""], ["Two", WAITS]]);
+    assert.equal(calls("send_message").length, 1);
+    if (refused) {
+      answer.reject("The gateway refused it");
+      await settle();
+      assert.equal(get("chat-input").value, "One");
+      assert.deepEqual(rows(), [["Two", "Not sent"]]);
+      return;
+    }
+    answer.resolve(accept({ sessionId: "current", text: "One" }));
+    await settle();
+    assert.deepEqual(rows(), [["One", ""], ["Two", WAITS]]);
+    await end();
+    assert.deepEqual(gateway.sent, ["One", "Two"]);
+  });
+}
+
 // 'Two' goes by itself whilst another chat is on screen, and its answer comes late.
 async function sendsLate(t, commands = {}) {
   const answer = Promise.withResolvers();
