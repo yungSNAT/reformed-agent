@@ -92,7 +92,11 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         }
 
         if in_code_block {
-            rendered.push(render_highlighted_code_line(raw, &code_lang, colors));
+            rendered.push(render_highlighted_code_line(
+                &mark_hidden(raw),
+                &code_lang,
+                colors,
+            ));
             continue;
         }
 

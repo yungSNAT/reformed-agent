@@ -3,7 +3,7 @@
 
 use super::*;
 
-use hermes_tools::ansi_strip::{strip_ansi, unfinished_escape_at};
+use hermes_tools::ansi_strip::{strip_ansi, strip_ansi_in_value, unfinished_escape_at};
 
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
@@ -129,7 +129,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
                 )]));
                 for line in strip_ansi(reasoning).lines() {
                     lines.push(Line::from(vec![Span::styled(
-                        format!("      {}", line.trim_end()),
+                        format!("      {}", mark_hidden(line.trim_end())),
                         Style::default()
                             .fg(colors.status_bar_dim)
                             .bg(colors.background)
@@ -140,8 +140,9 @@ pub(in crate::tui) fn append_transcript_message_lines(
         }
         if let Some(tool_calls) = msg.tool_calls.as_ref() {
             for tc in tool_calls {
-                let args = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
+                let mut args = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
                     .unwrap_or(serde_json::Value::Null);
+                strip_ansi_in_value(&mut args);
                 let preview =
                     build_tool_preview_from_value(&tc.function.name, &args, 44).unwrap_or_default();
                 let emoji = tool_emoji(&tc.function.name);

@@ -75,7 +75,22 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
         ),
         ("a/_b_ e._f_ g-_h_ i=_j_", "a/_b_ e._f_ g-_h_ i=_j_"),
         ("_ann_@mail.example bo@_x_ y", "_ann_@mail.example bo@_x_ y"),
-        ("a/*b* (_c_).", "a/i<b> (i<c>)."),
+        ("a/*b* (_c_).", "a/*b* (i<c>)."),
+        // A marker belongs to the nearest one like it.
+        ("*args takes *all* of it", "*args takes i<all> of it"),
+        ("_id is the _primary_ key", "_id is the i<primary> key"),
+        ("**a **b** c", "**a b<b> c"),
+        ("*a **b c*", "i<a **b c>"),
+        ("***Note:** text*", "bi<Note:>i< text>"),
+        ("*it **both***", "i<it >bi<both>"),
+        ("***a* b**", "bi<a>b< b>"),
+        ("*a*** ***b*", "i<a>** **i<b>"),
+        ("**a* b", "**a* b"),
+        ("**API**s and **tools**", "b<API>s and b<tools>"),
+        (
+            "“*a*” —*b*— *Hamlet*'s *x*`y`",
+            "“i<a>” —i<b>— i<Hamlet>'s i<x>c<y>",
+        ),
         // Signs in code or after a backslash end nothing.
         ("**a `b** c`", "**a c<b** c>"),
         ("*a\\*b* c", "i<a*b> c"),
@@ -108,6 +123,22 @@ fn names_patterns_and_sums_keep_their_signs() {
         "the __init__ method of __main__",
         "_X_/ _x_.y z",
         "handlers[key](event) f()[0](x) a_[b](c)",
+        "src/**/*spec*.ts, *test*.py, logs/*error*",
+        "find . -name \"*test*\" -print",
+        "Run *_test.py or test_*.py",
+        "Set AWS_*_KEY and GCP_*_KEY",
+        ".*error.* ^.*foo.*$ A^*A = AA^*",
+        "(*a)*(*b) (_x) or (y_)",
+        "π*(s) = argmax_a Q*(s,a) α*β*γ 长*宽*高",
+        "**kwargs or x**y, **2**3",
+        "password: ********, **** **** **** 1234, ****1234****",
+        "user **** pass ****, Name: ____ Date: ____",
+        "~x~ ~~~y~~~",
+        "Use __FILE__:__LINE__, __VA_ARGS__ and ___x___",
+        "C:\\Program Files\\App\\_internal\\x.dll",
+        "D:\\My Files\\[2024] src",
+        "src\\__init__.py",
+        "Match [A-Z](\\d+) or [a-z](?:x)",
     ] {
         assert_eq!(inline_looks(text), text);
     }
@@ -120,9 +151,11 @@ fn names_patterns_and_sums_keep_their_signs() {
         ),
         ("*(x)* *a*", "i<(x)> i<a>"),
         ("**C:\\dir\\**", "b<C:\\dir\\>"),
-        ("**C:\\dir** \\*a* 1C:\\_b", "b<C:\\dir> *a* 1C:_b"),
+        ("**C:\\dir** \\_a", "b<C:\\dir> \\_a"),
+        ("1C:\\_b snake\\_case", "1C:_b snake_case"),
         ("a\\\\b\\_c \\[ x^2 \\]", "a\\\\b_c [ x^2 ]"),
-        ("~~/a/~~ __x_Y__", "s</a/> b<x_Y>"),
+        ("~~/a/~~ __x Y__", "s</a/> b<x Y>"),
+        ("**1) a** (**b (c)**) **`f(`**", "b<1) a> (b<b (c)>) c<f(>"),
         ("see[1](https://a.example)", "seeu<1> (https://a.example)"),
         ("*a* `*`b _c_ d", "i<a> c<*>b i<c> d"),
     ] {
@@ -157,6 +190,14 @@ fn links_show_their_real_address() {
             "[ WWW.good.example ](https://bad.example)",
             "https://bad.example",
         ),
+        (
+            "[visit www.good.example](https://bad.example)",
+            "https://bad.example",
+        ),
+        (
+            "[https:/\u{2060}/good.example](https://bad.example)",
+            "https://bad.example",
+        ),
         ("[same](same)", "same"),
         ("[](https://a.example)", "https://a.example"),
         (
@@ -169,6 +210,21 @@ fn links_show_their_real_address() {
         ("[x] (y)", "[x] (y)"),
         ("[x]()", "[x]()"),
         ("[x](a b)", "[x](a b)"),
+        // Text after an address is never dropped, unless it is a whole title.
+        (
+            "[x](https://good.example \"@bad.example/)",
+            "[x](https://good.example \"@bad.example/)",
+        ),
+        ("[x](u \"a\" b\")", "[x](u \"a\" b\")"),
+        ("[x](u \")", "[x](u \")"),
+        (
+            "[x](https://good.example\u{a0}\"@bad.example/)",
+            "u<x> (https://good.example\u{a0}\"@bad.example/)",
+        ),
+        (
+            "[x](<https://good.example\\> \"@bad.example/>)",
+            "u<x> (https://good.example> \"@bad.example/)",
+        ),
         ("[x](open", "[x](open"),
         ("a[0](1", "a[0](1"),
         ("hi! [x", "hi! [x"),
@@ -244,7 +300,11 @@ fn an_address_shows_exactly_as_it_is() {
             "[w](https://a.example/(b)/*c*) e",
             "u<w> (https://a.example/(b)/*c*) e",
         ),
-        // An escaped sign shows without its backslash.
+        // An escaped sign shows without its backslash, but `<` and `>` hold the address as it is.
+        (
+            "<https://bad.example\\_.good.example/>",
+            "<https://bad.example\\_.good.example/>",
+        ),
         ("https://a.example/a\\_b\\c", "https://a.example/a_b\\c"),
         (
             "[x](https://a.example/a\\_b\\)c)",
@@ -265,8 +325,8 @@ fn an_address_shows_exactly_as_it_is() {
             "c<https://a\u{fffd}b.example> c<a\u{200b}b> https://a\u{fffd}b\u{fffd}",
         ),
         (
-            "https://a\u{200b}b.example/\u{202e}c\u{ad}\u{fe0f}",
-            "https://a\u{fffd}b.example/\u{fffd}c\u{fffd}\u{fffd}",
+            "https://a\u{200b}b.example/\u{202e}c\u{ad}\u{fe0f}\u{1d173}",
+            "https://a\u{fffd}b.example/\u{fffd}c\u{fffd}\u{fffd}\u{fffd}",
         ),
     ] {
         assert_eq!(inline_looks(text), shown, "{text:?}");
