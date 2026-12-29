@@ -45,6 +45,48 @@ test("a background completion refreshes recovery and the list without changing a
   assert.equal(get("chat-input").value, "new draft");
 });
 
+test("a running reply shows its notice only in other chats", async (t) => {
+  let lines = [];
+  const chats = { sessions: [session("current"), session("other")], next_offset: null };
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => chats,
+    load_session_history: ({ sessionId }) => ({
+      ...history(sessionId), running: sessionId === "current",
+    }),
+    recovery_notice: () => ({ lines, dismissible: false }),
+    send_message() {
+      lines = ["You can send again when the previous reply finishes."];
+      return { ...ack, status: "started" };
+    },
+  });
+  emit(attached, outcome({ ...chats, active_session: history("current") }));
+  await settle();
+  const notice = get("recovery-notice");
+  get("chat-input").value = "hello";
+  get("chat-send-btn").click();
+  await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  assert.equal(notice.hidden, true);
+  const open = async (id) => {
+    [...get("session-list").querySelectorAll(".session-item")]
+      .find((item) => item.textContent.includes(id)).click();
+    await settle();
+  };
+  await open("other");
+  assert.equal(notice.hidden, false);
+  await open("current");
+  assert.equal(notice.hidden, true);
+  // An earlier reply's outcome is not on the badge, so it stays.
+  lines = ["The previous reply was interrupted.", ...lines];
+  await open("other");
+  await open("current");
+  assert.equal(notice.hidden, false);
+  lines = [];
+  emit(stream, completed());
+  await settle();
+  assert.equal(notice.hidden, true);
+});
+
 test("a late recovery read cannot restore a dismissed notice", async (t) => {
   const delayed = Promise.withResolvers();
   let stale = false;
@@ -361,6 +403,7 @@ test("the message box gets the focus when Stop turns off", async (t) => {
 test("requesting a stop names the active chat and surfaces cancellation errors", async (t) => {
   let stopped = false;
   const { emit, get, calls } = await openDesktop(t, {
+    list_sessions: () => ({ sessions: [], next_offset: null }),
     cancel_turn() {
       if (stopped) throw new Error("already stopping");
       stopped = true;
@@ -377,6 +420,10 @@ test("requesting a stop names the active chat and surfaces cancellation errors",
   await settle();
   assert.equal(get("chat-error").hidden, false);
   assert.match(get("chat-error").textContent, /already stopping/);
+  // The problem is over once the reply is.
+  emit(stream, event("message_complete"));
+  assert.deepEqual([get("chat-error").hidden, get("chat-error").textContent], [true, ""]);
+  emit(stream, event("message_start"));
   emit(stream, { kind: "gateway_disconnected" });
   assert.equal(get("chat-stop-btn").disabled, true);
   assert.equal(get("chat-stream-badge").textContent, "Not connected");

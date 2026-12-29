@@ -80,7 +80,7 @@ fn invoke_with_url(
     get_ipc_response(webview, request)
 }
 
-pub(super) fn invoke_raw(
+pub(crate) fn invoke_raw(
     webview: &tauri::WebviewWindow<MockRuntime>,
     cmd: &str,
     body: Value,
@@ -487,12 +487,8 @@ fn mock_builder_handles_setup_and_session_create_faults() {
         SetupMode::Malformed,
         MockFaults {
             fail_create: true,
-            empty_create_id: false,
             ghost_listed_session: true,
-            drop_on_resume: false,
-            ignore_submit: false,
-            submitted: None,
-            record_at: None,
+            ..MockFaults::default()
         },
         false,
     );
@@ -509,13 +505,8 @@ fn mock_builder_handles_setup_and_session_create_faults() {
         None,
         SetupMode::Unsupported,
         MockFaults {
-            fail_create: false,
             empty_create_id: true,
-            ghost_listed_session: false,
-            drop_on_resume: false,
-            ignore_submit: false,
-            submitted: None,
-            record_at: None,
+            ..MockFaults::default()
         },
         false,
     );

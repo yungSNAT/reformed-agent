@@ -334,16 +334,27 @@ async fn a_prune_that_fails_does_not_stop_a_prompt() {
     assert_eq!(start["admission_id"], queued["admission_id"], "{start}");
 }
 
-/// An empty `submission_id` is no retry key: it is refused.
+/// A `submission_id` that is empty, over 128 bytes or no string is no retry key: it is refused.
 #[tokio::test]
-async fn an_empty_submission_id_is_refused() {
+async fn a_submission_id_that_cannot_be_a_retry_key_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let chat = gateway(home.path(), CLOSED);
     let (conn, _events) = canonical(1);
     let session = create(&chat, &conn).await;
-    let refused = submit(&chat, &conn, &session, "U1", "").await.unwrap_err();
-    assert_eq!(refused.0, 4001, "{}", refused.1);
-    assert!(refused.1.contains("submission_id"), "{}", refused.1);
+    let send = |id: Value| {
+        let params = json!({"session_id": session, "text": "U1", "submission_id": id});
+        chat.call(&conn, "prompt.submit", params)
+    };
+    for (id, why) in [
+        (json!(""), "is empty"),
+        (json!("x".repeat(129)), "is longer than 128 bytes"),
+        (json!(1), "must be a string"),
+    ] {
+        let refused = send(id).await.unwrap_err();
+        let expected = format!("invalid_params: submission_id {why}");
+        assert_eq!(refused, (4001, expected));
+    }
+    send(json!("x".repeat(128))).await.unwrap();
 }
 
 /// 2 first sends of one submission, the second reaching the store whilst the first's write

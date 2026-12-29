@@ -35,6 +35,7 @@ pub(super) async fn handle_rpc_call(
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
+        "approval.respond" => reply_approval(ws, id, params).await,
         "session.interrupt" => reply_interrupt(ws, state, id, params).await,
         "model.options" => reply_model_options(ws, id).await,
         "session.defaults.get" | "session.defaults.update" => {
@@ -46,6 +47,19 @@ pub(super) async fn handle_rpc_call(
         _ => return handle_special_test_method(ws, id, method).await,
     }
     false
+}
+
+async fn reply_approval(ws: &mut WebSocketStream<TcpStream>, id: u64, params: &Value) {
+    let status = match (params["request_id"].as_str(), params["choice"].as_str()) {
+        (Some("silent"), _) => return,
+        (Some("live"), Some("once")) => "allowed",
+        (Some("live"), Some("deny")) => "refused",
+        (Some("old"), _) => "ended",
+        _ => "invalid",
+    };
+    let result = json!({"status":status, "private":"omit"});
+    let reply = json!({"jsonrpc":"2.0", "id":id, "result":result});
+    let _ = ws.send(Message::text(reply.to_string())).await;
 }
 
 async fn reply_setup_status(ws: &mut WebSocketStream<TcpStream>, state: &ServerState, id: u64) {
@@ -244,7 +258,7 @@ async fn reply_session_resume(
                 "id": id,
                 "result": {
                     "session_id": sess.id,
-                    "messages": messages,
+                    "messages": (!state.faults.no_messages_on_resume).then_some(messages),
                     "message_count": sess.messages.len(),
                     "running": false
                 }
