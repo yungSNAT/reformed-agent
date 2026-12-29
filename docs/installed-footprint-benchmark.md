@@ -216,7 +216,7 @@ Measured on 29 December 2026 on 1 x86_64 Linux machine (4 vCPUs, AMD EPYC 7763 6
 | Files installed | 1 | 3,017 | 3,017 | 3,017.0 | 3,017.0 | Reformed Agent |
 | Missing libraries on stock Ubuntu 24.04 | 0 | 2 (`libgtk-3.so.0`, `libasound.so.2`) | 2 (`libgtk-3.so.0`, `libasound.so.2`) | n/a | n/a | Reformed Agent |
 | Recursive `DT_NEEDED` libraries (excl. `ld-linux`) | 3 (0 GUI/audio) | 69 (43 GUI/audio) | 69 (43 GUI/audio) | 23.00 | 23.00 | Reformed Agent |
-| Extra system packages installed (`dpkg` delta) | 0 | 133 packages (426,426,368 B) | 133 packages (426,426,368 B) | n/a | n/a | Reformed Agent |
+| Extra system packages installed (`dpkg` delta, reference) | 0 | 133 packages (426,426,368 B) | 133 packages (426,426,368 B) | n/a | n/a | Reformed Agent |
 | Windows x86_64 `.zip`, bytes (reference) | 18,795,140 | 122,597,122 | 122,678,939 | 6.52 | 6.53 | Reformed Agent |
 | macOS aarch64 archive, bytes (reference) | 16,359,426 (`.tar.gz`) | 106,880,132 (`.zip`) | 106,819,926 (`.zip`) | 6.53 | 6.53 | Reformed Agent |
 
