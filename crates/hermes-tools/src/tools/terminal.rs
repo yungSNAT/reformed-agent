@@ -121,6 +121,18 @@ fn collapsed_lower_words(command: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Refuses a foreground command that asks for too long or belongs in the background.
+fn check_foreground(command: &str, timeout: Option<u64>) -> Result<(), ToolError> {
+    let max_timeout = foreground_max_timeout_secs();
+    let too_long = timeout.filter(|timeout| *timeout > max_timeout).map(|timeout| {
+        format!("Foreground timeout {timeout}s exceeds max {max_timeout}s. Use background=true with process polling for longer commands.")
+    });
+    let error = too_long
+        .or_else(|| foreground_background_wrapper_error(command))
+        .or_else(|| long_lived_foreground_error(command));
+    error.map_or(Ok(()), |error| Err(ToolError::ExecutionFailed(error)))
+}
+
 pub(crate) fn foreground_background_wrapper_error(command: &str) -> Option<String> {
     let lower = collapsed_lower_words(command);
     let padded = format!(" {lower} ");
@@ -267,90 +279,64 @@ impl TerminalHandler {
             .get(task_id)
             .cloned()
     }
-}
 
-#[async_trait]
-impl ToolHandler for TerminalHandler {
-    async fn execute(&self, params: Value) -> Result<String, ToolError> {
-        let command = params
-            .get("command")
-            .and_then(|v| v.as_str())
+    /// The folder a command runs in: the one the desktop showed, else the one asked for, then
+    /// the session's, the task's and the environment's.
+    fn workdir(&self, params: &Value, approved_folder: Option<&str>) -> Option<String> {
+        let text = |key: &str| params.get(key).and_then(Value::as_str);
+        approved_folder
+            .or_else(|| text("workdir"))
+            .map(str::to_owned)
+            .or_else(|| self.session_workdir.clone())
+            .or_else(|| self.task_cwd(text("task_id")?))
+            .or_else(non_local_terminal_cwd_from_env)
+    }
+
+    pub(crate) async fn execute_in(
+        &self,
+        params: Value,
+        approved_folder: Option<&str>,
+    ) -> Result<String, ToolError> {
+        let text = |key: &str| params.get(key).and_then(Value::as_str);
+        let command = text("command")
             .ok_or_else(|| ToolError::InvalidParams("Missing 'command' parameter".into()))?;
 
         let timeout = params.get("timeout").and_then(|v| v.as_u64());
-        let background = params
-            .get("background")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let flag = |key: &str| params.get(key).and_then(Value::as_bool) == Some(true);
+        let background = flag("background");
         if !background {
-            if let Some(timeout) = timeout {
-                let max_timeout = foreground_max_timeout_secs();
-                if timeout > max_timeout {
-                    return Err(ToolError::ExecutionFailed(format!(
-                        "Foreground timeout {timeout}s exceeds max {max_timeout}s. Use background=true with process polling for longer commands."
-                    )));
-                }
-            }
-            if let Some(error) = foreground_background_wrapper_error(command) {
-                return Err(ToolError::ExecutionFailed(error));
-            }
-            if let Some(error) = long_lived_foreground_error(command) {
-                return Err(ToolError::ExecutionFailed(error));
-            }
+            check_foreground(command, timeout)?;
         }
 
         self.gate
             .authorise(&GatedText::terminal(command, &params)?)
             .await?;
 
-        let explicit_workdir = params.get("workdir").and_then(|v| v.as_str());
-        let task_workdir = explicit_workdir
-            .is_none()
-            .then(|| {
-                self.session_workdir.clone().or_else(|| {
-                    params
-                        .get("task_id")
-                        .and_then(|v| v.as_str())
-                        .and_then(|task_id| self.task_cwd(task_id))
-                })
-            })
-            .flatten();
-        let env_workdir = explicit_workdir
-            .is_none()
-            .then(non_local_terminal_cwd_from_env)
-            .flatten();
-        let workdir = explicit_workdir
-            .or(task_workdir.as_deref())
-            .or(env_workdir.as_deref());
-
-        let pty = params.get("pty").and_then(|v| v.as_bool()).unwrap_or(false);
-        let stdin_data = params.get("stdin_data").and_then(|v| v.as_str());
-
-        let transformed_command = transform_sudo_command(command);
+        // The grant matches the exact submitted parameters. Only after that
+        // check can we use the directory the desktop showed, never the alias.
+        let workdir = self.workdir(&params, approved_folder);
 
         match self
             .backend
             .execute_command_with_stdin(
-                &transformed_command,
+                &transform_sudo_command(command),
                 timeout,
-                workdir,
+                workdir.as_deref(),
                 background,
-                pty,
-                stdin_data,
+                flag("pty"),
+                text("stdin_data"),
             )
             .await
         {
             Ok(output) => {
                 let raw_rendered = format_command_output(&output);
                 if !background && terminal_verification_recording_enabled() {
-                    let session_id = params
-                        .get("session_id")
-                        .and_then(|value| value.as_str())
+                    let session_id = text("session_id")
                         .map(str::to_string)
                         .or_else(|| std::env::var("HERMES_SESSION_KEY").ok());
                     let _ = crate::verification_evidence::record_terminal_result(
                         command,
-                        workdir.map(Path::new),
+                        workdir.as_deref().map(Path::new),
                         session_id.as_deref(),
                         output.exit_code,
                         &raw_rendered,
@@ -360,6 +346,13 @@ impl ToolHandler for TerminalHandler {
             }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
+    }
+}
+
+#[async_trait]
+impl ToolHandler for TerminalHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        self.execute_in(params, None).await
     }
 
     fn schema(&self) -> ToolSchema {
@@ -1272,6 +1265,14 @@ mod tests {
         assert!(evidence
             .output_preview
             .contains("output of: cargo test -p hermes-tools"));
+
+        // A command left running in the background has proved nothing yet.
+        let background = json!({"command": "cargo test -p hermes-tools", "workdir": repo,
+            "session_id": "background-sid", "background": true});
+        block_on(handler.execute(background)).unwrap();
+        let status =
+            crate::verification_evidence::verification_status(Some("background-sid"), Some(&repo));
+        assert!(status.evidence.is_none(), "{status:?}");
     }
 
     #[test]
@@ -1460,6 +1461,8 @@ mod tests {
         assert!(msg.contains("9999s"));
         assert!(msg.contains("600s"));
         assert!(msg.contains("background=true"));
+        let at_the_cap = json!({"command": "echo hello", "timeout": 600});
+        block_on(handler.execute(at_the_cap)).unwrap();
     }
 
     #[test]

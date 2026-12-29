@@ -85,6 +85,10 @@ body {
   font-family: var(--font-sans);
   font-size: 16px;
   line-height: 1.5;
+}
+
+/* Not on the body as well: that would stop a waiting command from staying in view. */
+html {
   overflow-x: hidden;
 }
 
@@ -398,10 +402,12 @@ button {
   width: 100%;
 }
 
+/* The padding leaves room for the focus ring, which the scrolling box would cut off. */
 .session-list {
   list-style: none;
-  margin: var(--space-3) 0 0 0;
-  padding: 0;
+  margin: calc(var(--space-3) - var(--space-1)) calc(-1 * var(--space-1)) 0;
+  padding: var(--space-1);
+  scroll-padding: var(--space-1);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -849,6 +855,16 @@ select:disabled {
   border-color: var(--color-decision-red);
 }
 
+.migration-lines {
+  max-height: 40vh;
+  margin: var(--space-4) 0 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+}
+
 .motto-card {
   margin: 0 0 var(--space-4) 0;
   padding: var(--space-3) var(--space-4);
@@ -963,6 +979,76 @@ select:disabled {
   margin-bottom: var(--space-4);
 }
 
+/* Stays in view however far the page is scrolled. One request shows at a time, oldest first. */
+#approval-requests {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+#approval-requests:empty,
+.approval-request + .approval-request {
+  display: none;
+}
+
+.approval-details {
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+/* Labels sit beside short values, so that most commands fit without scrolling. */
+.approval-details dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.approval-details dt {
+  font-weight: 600;
+}
+
+/* Long runs of spaces wrap as well, so nothing can hide past the edge. */
+.approval-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+}
+
+@media (max-width: 720px) {
+  .approval-details dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.approval-details code {
+  font-family: var(--font-mono);
+}
+
+/* Right-to-left letters would otherwise swap the words around them. */
+.approval-details code,
+.migration-lines {
+  direction: ltr;
+  unicode-bidi: bidi-override;
+}
+
+.approval-details mark,
+.migration-lines mark {
+  outline: 1px dashed currentcolor;
+  background: none;
+  color: inherit;
+}
+
+/* A button that is off tells nobody about a press, so let what is behind it do so. */
+.approval-request button:disabled {
+  pointer-events: none;
+}
+
+.approval-request .field-hint,
+.approval-request .field-error {
+  margin: var(--space-2) 0 var(--space-3);
+}
+
 .app-footer {
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--connector);
@@ -972,6 +1058,20 @@ select:disabled {
 
 .app-footer p {
   margin: 0;
+}
+
+/* Contrast themes replace every other background, which would hide the open page and chat. They
+   also paint a plate behind text, which would hide these labels, so take the colours directly. */
+@media (forced-colors: active) {
+  .nav-btn[aria-current="page"],
+  .session-item[aria-current="true"],
+  .session-item[aria-current="true"] .session-item-meta {
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    outline-color: CanvasText;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -3,6 +3,7 @@
 
 //! Loopback gateway connection, pre-commit hydration, and atomic client installation.
 
+use std::collections::HashSet;
 use std::env;
 use std::path::PathBuf;
 
@@ -42,9 +43,9 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     owned_run: Option<u64>,
 ) -> Result<Option<(u64, ConnectOutcome)>, String> {
     let state = app.state::<AppState>();
-    let (normalized_url, client, events, replay_epoch) =
+    let (normalized_url, mut client, events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
-    let hydrated = match hydrate_candidate(&app, &client).await {
+    let hydrated = match hydrate_candidate(&app, &mut client).await {
         Ok(data) => data,
         Err(err) => {
             client.close();
@@ -63,7 +64,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     else {
         return Ok(None);
     };
-    spawn_stream_forwarder(app, generation, events);
+    spawn_stream_forwarder(app, generation, events, replay_epoch.clone());
     Ok(Some((
         generation,
         ConnectOutcome {
@@ -96,20 +97,25 @@ async fn dial_candidate(
 }
 
 /// Loads the gateway's state and asks it about any turn this profile recorded before
-/// `prompt.submit`; a turn still running becomes the active session.
+/// `prompt.submit`. Its recovered transcript takes priority over the saved selection.
 async fn hydrate_candidate<R: Runtime>(
     app: &AppHandle<R>,
-    client: &RpcClient,
+    client: &mut RpcClient,
 ) -> Result<HydratedGateway, String> {
     let setup = query_setup_status(client).await;
     let page = fetch_sessions_page(client, None, None).await?;
-    let latest = load_latest_session(client, &page.sessions).await?;
     let state = app.state::<AppState>();
-    let recovered = app.state::<TurnLedger>().recover(&state, client).await;
+    let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
+        Some(history) => {
+            client.set_recovery(&history.session_id);
+            Some(history)
+        }
+        None => load_latest_session(&state, client, &page.sessions).await?,
+    };
     Ok(HydratedGateway {
         setup,
         page,
-        active_session: recovered.or(latest),
+        active_session,
     })
 }
 
@@ -188,19 +194,32 @@ pub(super) async fn fetch_sessions_page(
     sessions::parse_session_list(reply)
 }
 
-async fn load_latest_session(
+pub(super) async fn load_latest_session(
+    state: &AppState,
     client: &RpcClient,
     listed: &[sessions::SessionSummary],
 ) -> Result<Option<SessionHistory>, String> {
-    let Some(newest) = listed.first() else {
-        return Ok(None);
-    };
-    match client
-        .request::<Value>("session.resume", json!({ "session_id": newest.id }))
-        .await
+    let saved = TurnLedger::last_session(state.home_dir().as_deref())
+        .filter(|id| client.has_session_authority() || listed.iter().any(|s| s.id == *id));
+    let newest = listed.first().map(|s| s.id.as_str());
+    let mut tried = HashSet::new();
+    for id in [client.initial_recovery(), saved.as_deref(), newest]
+        .into_iter()
+        .flatten()
+        .filter(|id| tried.insert(*id))
     {
-        Ok(reply) => Ok(sessions::parse_session_history(&newest.id, reply).ok()),
-        Err(rpc::RpcError::Rpc { .. }) => Ok(None),
-        Err(err) => Err(err.to_string()),
+        match client
+            .request::<Value>("session.resume", json!({ "session_id": id }))
+            .await
+        {
+            Ok(reply) => {
+                if let Ok(history) = sessions::parse_session_history(id, reply) {
+                    return Ok(Some(history));
+                }
+            }
+            Err(rpc::RpcError::Rpc { .. }) => continue,
+            Err(err) => return Err(err.to_string()),
+        }
     }
+    Ok(None)
 }

@@ -201,6 +201,8 @@ fn keyboard_history_scroll_and_multiline_edits_keep_separate_state() {
     assert!(!state.handle_key(plain(KeyCode::Esc), &mut app));
     assert_eq!(state.scroll_offset, 0);
     assert!(state.auto_follow_transcript);
+    assert_eq!(state.input, "ca\n\nfé");
+    assert!(!state.handle_key(plain(KeyCode::Esc), &mut app));
     assert!(state.input.is_empty());
     assert_eq!(state.cursor_position, 0);
     assert_eq!(state.mode, InputMode::Insert);

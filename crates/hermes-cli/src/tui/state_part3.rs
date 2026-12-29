@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::*;
 
 impl TuiState {
@@ -22,7 +24,7 @@ impl TuiState {
         self.completion_index = None;
     }
 
-    fn clamp_char_boundary(input: &str, cursor_byte: usize) -> usize {
+    pub(super) fn clamp_char_boundary(input: &str, cursor_byte: usize) -> usize {
         let mut clamped = cursor_byte.min(input.len());
         while clamped > 0 && !input.is_char_boundary(clamped) {
             clamped = clamped.saturating_sub(1);
@@ -35,7 +37,7 @@ impl TuiState {
         let before = &input[..clamped];
         let row = before.bytes().filter(|b| *b == b'\n').count();
         let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-        let col = input[line_start..clamped].chars().count();
+        let col = input[line_start..clamped].graphemes(true).count();
         (row, col)
     }
 
@@ -59,11 +61,12 @@ impl TuiState {
             .map(|i| line_start + i)
             .unwrap_or(input.len());
         let mut byte = line_start;
-        for (taken, (idx, ch)) in input[line_start..line_end].char_indices().enumerate() {
+        let line = &input[line_start..line_end];
+        for (taken, (idx, symbol)) in line.grapheme_indices(true).enumerate() {
             if taken == col {
                 return line_start + idx;
             }
-            byte = line_start + idx + ch.len_utf8();
+            byte = line_start + idx + symbol.len();
         }
         byte.min(line_end)
     }
@@ -97,59 +100,39 @@ impl TuiState {
         (self.status_message.clone(), persist)
     }
 
-    pub(super) fn input_line_text(&self) -> Vec<Line<'static>> {
-        if self.input.is_empty() {
-            vec![Line::from(String::new())]
-        } else {
-            self.input
-                .split('\n')
-                .map(|line| Line::from(line.to_string()))
-                .collect()
-        }
+    /// Where the symbol before the cursor starts and the one after it ends. A symbol can be several
+    /// characters, such as an emoji and its variation mark.
+    fn symbols_at_cursor(&self) -> (usize, usize) {
+        let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
+        let symbols = || self.input.grapheme_indices(true);
+        let before = symbols()
+            .map(|(start, _)| start)
+            .take_while(|start| *start < at);
+        let mut after = symbols().map(|(start, symbol)| start + symbol.len());
+        (
+            before.last().unwrap_or(0),
+            after.find(|end| *end > at).unwrap_or(at),
+        )
     }
 
     fn move_cursor_left(&mut self) {
-        let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
-        self.cursor_position = self.input[..at]
-            .char_indices()
-            .next_back()
-            .map(|(idx, _)| idx)
-            .unwrap_or(0);
+        self.cursor_position = self.symbols_at_cursor().0;
     }
 
     fn move_cursor_right(&mut self) {
-        let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
-        self.cursor_position = self.input[at..]
-            .chars()
-            .next()
-            .map(|ch| at + ch.len_utf8())
-            .unwrap_or(at);
-    }
-
-    fn move_cursor_vertical(&mut self, delta: isize) {
-        let (row, col) = Self::cursor_row_col(&self.input, self.cursor_position);
-        let next_row = if delta.is_negative() {
-            row.saturating_sub(delta.unsigned_abs())
-        } else {
-            row.saturating_add(delta as usize)
-        };
-        self.cursor_position = Self::row_col_to_byte_offset(&self.input, next_row, col);
+        self.cursor_position = self.symbols_at_cursor().1;
     }
 
     fn delete_before_cursor(&mut self) {
         let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
-        if let Some((prev, _)) = self.input[..at].char_indices().next_back() {
-            self.input.replace_range(prev..at, "");
-            self.cursor_position = prev;
-        }
+        self.cursor_position = self.symbols_at_cursor().0;
+        self.input.replace_range(self.cursor_position..at, "");
     }
 
     fn delete_after_cursor(&mut self) {
         let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
-        if let Some(ch) = self.input[at..].chars().next() {
-            self.input.replace_range(at..at + ch.len_utf8(), "");
-            self.cursor_position = at;
-        }
+        self.input.replace_range(at..self.symbols_at_cursor().1, "");
+        self.cursor_position = at;
     }
 
     fn insert_char_at_cursor(&mut self, ch: char) {
@@ -168,19 +151,68 @@ impl TuiState {
         self.cursor_position = Self::row_col_to_byte_offset(&self.input, row, usize::MAX);
     }
 
+    /// Deletes from the cursor to where `motion` takes it. When it is already there, `at_edge`
+    /// runs instead.
+    fn delete_to(&mut self, motion: fn(&mut Self), at_edge: fn(&mut Self)) {
+        let from = Self::clamp_char_boundary(&self.input, self.cursor_position);
+        motion(self);
+        let to = self.cursor_position;
+        if from == to {
+            at_edge(self);
+            return;
+        }
+        self.cursor_position = from.min(to);
+        self.input.replace_range(from.min(to)..from.max(to), "");
+    }
+
     pub(super) fn apply_editor_input(&mut self, key: KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
         if let Some(ch) = typed_char(&key) {
             self.insert_char_at_cursor(ch);
             return;
         }
+        let held = key.modifiers & !KeyModifiers::SHIFT;
+        let ctrl = held == KeyModifiers::CONTROL;
+        let alt = held == KeyModifiers::ALT;
+        let cmd = held == KeyModifiers::SUPER;
         match key.code {
+            KeyCode::Backspace if cmd => {
+                self.delete_to(Self::move_cursor_to_line_start, Self::delete_before_cursor);
+            }
+            KeyCode::Delete if cmd => {
+                self.delete_to(Self::move_cursor_to_line_end, Self::delete_after_cursor);
+            }
+            KeyCode::Left if cmd => self.move_cursor_to_line_start(),
+            KeyCode::Right if cmd => self.move_cursor_to_line_end(),
+            KeyCode::Char('w') if ctrl => {
+                self.delete_to(Self::move_cursor_word_left, Self::delete_before_cursor);
+            }
+            KeyCode::Backspace if ctrl || alt => {
+                self.delete_to(Self::move_cursor_word_left, Self::delete_before_cursor);
+            }
+            KeyCode::Char('d') if alt => {
+                self.delete_to(Self::move_cursor_word_right, Self::delete_after_cursor);
+            }
+            KeyCode::Delete if ctrl || alt => {
+                self.delete_to(Self::move_cursor_word_right, Self::delete_after_cursor);
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.delete_to(Self::move_cursor_to_line_start, Self::delete_before_cursor);
+            }
+            KeyCode::Char('k') if ctrl => {
+                self.delete_to(Self::move_cursor_to_line_end, Self::delete_after_cursor);
+            }
+            KeyCode::Left | KeyCode::Char('b') if alt => self.move_cursor_word_left(),
+            KeyCode::Right | KeyCode::Char('f') if alt => self.move_cursor_word_right(),
             KeyCode::Backspace => self.delete_before_cursor(),
             KeyCode::Delete => self.delete_after_cursor(),
             KeyCode::Left => self.move_cursor_left(),
             KeyCode::Right => self.move_cursor_right(),
-            KeyCode::Up => self.move_cursor_vertical(-1),
-            KeyCode::Down => self.move_cursor_vertical(1),
+            KeyCode::Up | KeyCode::Down => {
+                if let Some(at) = self.cursor_in_next_row(key.code == KeyCode::Down) {
+                    self.cursor_position = at;
+                }
+            }
             KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.move_cursor_to_line_start();
             }
@@ -202,9 +234,12 @@ impl TuiState {
         if normalized.is_empty() {
             return;
         }
+        let before = self.box_text();
         let at = Self::clamp_char_boundary(&self.input, self.cursor_position);
         self.input.insert_str(at, &normalized);
         self.cursor_position = at.saturating_add(normalized.len());
+        self.remember_edit(before);
+        self.unprime_esc();
         self.selection_anchor = None;
         self.refresh_completions();
     }
@@ -238,7 +273,7 @@ impl TuiState {
         let chars: Vec<(usize, char)> = self.input.char_indices().collect();
         let mut idx = chars
             .iter()
-            .position(|(byte, _)| *byte > self.cursor_position)
+            .position(|(byte, _)| *byte >= self.cursor_position)
             .unwrap_or(chars.len());
         while idx < chars.len() && chars[idx].1.is_whitespace() {
             idx += 1;

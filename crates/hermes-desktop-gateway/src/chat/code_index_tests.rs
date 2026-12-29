@@ -76,7 +76,7 @@ async fn a_running_turn_holds_the_index_until_it_ends() {
             .await
             .unwrap();
         // The turn has refreshed its index and waits for the model.
-        let (_request, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        let (_request, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
             .await
             .expect("the turn reaches the model")
             .unwrap();

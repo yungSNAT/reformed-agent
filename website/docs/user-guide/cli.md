@@ -76,25 +76,34 @@ When resuming a previous session (`hermes resume` or `hermes resume <id>`), the 
 
 ## Keybindings
 
+`/help` lists the keys for the input box after the commands.
+
 | Key | Action |
 |-----|--------|
 | `Enter` | Send message |
 | `Ctrl+J` | New line (multi-line input). `Shift+Enter` adds one too where the terminal [reports it apart from `Enter`](#shiftenter-compatibility). `Alt+Enter` sends the message |
+| `↑` / `↓` | On the first or last row of the input box, go back or forward through your earlier prompts. Unsent text is kept: it returns after the newest prompt, or when you send an earlier one |
+| `Ctrl+Z` / `Ctrl+Y` | Undo or redo an edit in the input box, or bring back a message that you just sent. Undo starts afresh when the session changes, when an unsent draft returns and when a message joins the queue or is taken back from it |
+| `Ctrl+A` / `Ctrl+E` | Go to the start or end of the line. With an empty input box, `Ctrl+E` expands or collapses the tool cards |
+| `Alt+B` / `Alt+F` | Go back or forward 1 word. `←` and `→` do the same with `Alt` or `Ctrl` |
+| `Ctrl+W` / `Alt+D` | Delete the word before or after the cursor. `Backspace` and `Delete` do the same with `Alt` or `Ctrl` where the terminal reports it |
+| `Ctrl+U` / `Ctrl+K` | Delete to the start or end of the line |
+| `Cmd+←` / `Cmd+→`, `Cmd+Backspace`, `Cmd+Z` / `Cmd+Shift+Z` | On a Mac: go to the start or end of the line, delete to its start, and undo or redo. They work only where the terminal passes `Cmd` on to the chat, which most do not by default |
 | `Ctrl+G` | Jump to the latest message and redraw the chat |
 | `Ctrl+X` | With an empty input box, take back the newest [waiting message](#messages-typed-during-a-reply) for editing |
 | `Ctrl+C` | Stop the running reply or tool and keep the chat open. After a 1-second pause with nothing running, exit |
 | `PgUp` / `PgDn`, `Ctrl+↑` / `Ctrl+↓` | Scroll the chat |
 | `Home` / `End` | Go to the oldest or the latest message |
-| `Ctrl+R` | Search earlier prompts |
+| `Ctrl+R` | Search earlier prompts. `Ctrl+U` clears the search text. `Esc` or `Ctrl+R` ends the search and keeps the prompt that it found |
 | `Ctrl+L` | Show or hide the activity lane |
 | `Ctrl+O` | Switch the activity lane between live and cockpit |
 | `Ctrl+D` | Switch between the compact and the detailed chat |
-| `Ctrl+E` | Expand or collapse the tool cards |
 | `Ctrl+T` | Show or hide timestamps |
 | `Tab` | Autocomplete slash commands |
-| `Esc` `Esc` | Rewind to an earlier prompt. On an idle, empty prompt the first `Esc` shows `esc again to edit previous message` (any other key cancels it; there is no time limit) and the second opens a picker of this session's prompts, newest first. `Enter` puts the chosen prompt back in the input for editing and removes nothing yet. Sending the edit cuts the conversation back to just before that prompt (the later messages are archived, as with `/undo`) and sends the new text. If the saved session cannot be rewound, or the conversation changed after the pick, nothing is removed and the edit stays in the input. `Esc` `Esc` again, an empty submit or a slash command cancels and removes nothing. Ignored while the agent is running. Only the conversation rewinds; files are not restored. |
+| `Esc` `Esc` | With text in the input box, clear it. One `Esc` keeps the text, and `Ctrl+Z` brings cleared text back |
+| `Esc` `Esc` with an empty input box | Rewind to an earlier prompt. On an idle, empty prompt the first `Esc` shows `esc again to edit previous message` (any other key cancels it; there is no time limit) and the second opens a picker of this session's prompts, newest first. `Enter` puts the chosen prompt back in the input for editing and removes nothing yet. Sending the edit cuts the conversation back to just before that prompt (the later messages are archived, as with `/undo`) and sends the new text. If the saved session cannot be rewound, or the conversation changed after the pick, nothing is removed and the edit stays in the input. `Esc` `Esc` again, an empty submit or a slash command cancels and removes nothing. Ignored while the agent is running. Only the conversation rewinds; files are not restored. |
 
-**Multiline paste.** When you paste a multi-line block, the whole text goes into the input box with its line breaks. Nothing is sent until you press `Enter`.
+**Multiline paste.** When you paste a multi-line block, the whole text goes into the input box with its line breaks. Nothing is sent until you press `Enter`. An open picker ignores pasted text and says 'Paste ignored while picker is open'. The exception is 1 line pasted in a Windows console, which only filters the picker's list.
 
 **Markdown in replies.** The chat draws headings, lists, tables and code blocks with terminal styling. A single query (`hermes chat -q`) prints the reply as the model wrote it.
 
@@ -178,7 +187,11 @@ Then type `/personality pirate`.
 
 ## Multi-line Input
 
-Press `Ctrl+J` to add a line. `Shift+Enter` works too where the terminal reports it apart from `Enter`. You can also paste text with several lines.
+Press `Ctrl+J` to add a line. `Shift+Enter` works too where the terminal reports it apart from `Enter`. You can also paste text with several lines. A long line wraps, and the input box grows with the text to 10 rows.
+
+### Earlier Prompts
+
+`↑` and `Ctrl+R` also find prompts from earlier chats. The last 1,000 prompts are kept in `.hermes_history` in the profile's folder, which only your user account can read. A prompt over 16 KB, a prompt in which a key or password is recognised and a command that names a credential are not saved there. Nor is one that you send whilst another program holds the file. `/new` and `/reset` clear the list of the running chat, not the file. Delete the file to forget the prompts.
 
 ### Shift+Enter compatibility
 
@@ -203,7 +216,7 @@ Press `Enter` whilst a reply runs and your message joins a queue. The bottom bor
 - When the reply ends normally, the oldest message is sent as the next turn. The others wait for that reply, and so on
 - After `Ctrl+C`, an error or a reply that was cut short, nothing is sent by itself. The border then says 'not sent'. Press `Enter` with an empty input box to send the oldest message. You can also type something else first: once a reply ends normally, the queue moves again
 - If you close the chat, the waiting messages and any text in the input box are kept as 1 unsent draft. It returns to the input box when you resume that session
-- Waiting messages stay with their conversation. After `/new`, `/load`, `/resume` or another command that changes the session, they are the unsent draft of the earlier one. After `/reset` or another command that replaces the conversation but keeps the session, they return to the input box. They also return there if the draft cannot be saved. Nothing is sent. `Enter` and `Esc` then do nothing until you have not typed or pasted for half a second, so a key meant for the command does not send or clear that text
+- Waiting messages and unsent text stay with their conversation. After `/new`, `/load`, `/resume` or another command that changes the session, they are the unsent draft of the earlier one. After `/reset` or another command that replaces the conversation but keeps the session, they return to the input box. They also return there if the draft cannot be saved. Nothing is sent. `Enter` and `Esc` then do nothing until you have not typed or pasted for half a second, so a key meant for the command does not send or clear that text
 - `/undo` puts the undone prompt in the input box by itself, with the same half-second wait. The waiting messages keep waiting
 
 With an empty input box, `Ctrl+X` takes back the newest waiting message for editing. Press it, clear the box and press it again to remove more than 1.
@@ -268,7 +281,7 @@ The CLI shows animated feedback as the agent works:
 ⟳⠴ PROCESSING 2.4s [··████······] phase-driven | INSERT | 12 msgs | 3f2a9c1e
 ```
 
-**Tool calls in the chat** (`Ctrl+E` expands or collapses the tool cards):
+**Tool calls in the chat** (with an empty input box, `Ctrl+E` expands or collapses the tool cards):
 ```
     ↳ 💻 terminal ls -la
     [tool card: collapsed | 12 lines | Ctrl+E toggles]

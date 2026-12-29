@@ -29,6 +29,10 @@ const CHOOSE_CONNECT = "To try again, choose Connect in Gateway.";
 const COPY_FAILED = "Could not copy. Select the text and copy it instead.";
 // How long, in milliseconds, a copy button says that it copied.
 const COPIED_TIME = 2000;
+// How long, in milliseconds, a command has been on screen before a click can allow it.
+const APPROVAL_REST = 1000;
+// A press this soon after another, in milliseconds, belongs to the same run of clicks.
+const PRESS_GAP = 500;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
@@ -116,6 +120,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   loadMoreFocused: boolean;
  *   selectionGen: number;
  *   openingGen: number | null;
+ *   newChat: boolean;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
  *   transcriptTop: number;
@@ -163,6 +168,8 @@ const appState = {
   selectionGen: 0,
   // The selection that is still loading. It ends when a newer one begins.
   openingGen: null,
+  // The person asked for the empty chat on screen, so no saved chat replaces it.
+  newChat: false,
   activeSessionId: null,
   messages: [],
   // Scroll position to restore, or Infinity to follow the end.
@@ -178,6 +185,14 @@ const appState = {
   nextChoice: null,
   chatSettingsGen: 0,
   linkDialogGen: 0,
+  // The plan on screen for a copy from Hermes Agent. A new one, or another folder, replaces it.
+  migrationPlan: null,
+  migrationGen: 0,
+  // The commands on screen that wait for the person's answer, oldest first.
+  approvals: [],
+  // When the mouse or a finger last went down, and whether that was soon after the time before.
+  pressAt: -Infinity,
+  pressHurried: false,
 };
 let pendingSendSeq = 0;
 
@@ -533,7 +548,9 @@ async function refreshRecoveryNotice(command = "recovery_notice") {
     if (line.textContent !== text) line.textContent = text;
     line.hidden = !text;
   });
-  section.hidden = view.lines.length === 0;
+  // Whilst the open chat is replying, its badge already says to wait.
+  const ownReply = appState.streaming && !view.dismissible && view.lines.length === 1;
+  section.hidden = view.lines.length === 0 || ownReply;
   dismissBtn.hidden = !view.dismissible;
 }
 
@@ -578,13 +595,24 @@ function sanitizeStartedPreview(text) {
   return Array.from(cleaned).slice(0, PREVIEW_LENGTH).join("");
 }
 
+function firstWords(messages) {
+  const first = messages.find(({ role }) => role === "user");
+  return sanitizeStartedPreview(first?.content ?? "");
+}
+
 // Keeps a row for a chat until the gateway lists it, so the person can go back to it.
 function listStartedChat(id, messages) {
   if (!id || appState.sessions.some((chat) => chat.id === id)) return;
-  const first = messages.find(({ role }) => role === "user");
-  const preview = sanitizeStartedPreview(first?.content ?? "");
-  appState.startedChats.unshift({ id, preview, started_at: 0 });
+  appState.startedChats.unshift({ id, preview: firstWords(messages), started_at: 0 });
   appState.sessions.unshift(appState.startedChats[0]);
+}
+
+// Names an open chat that is older than the listed ones. A chat with no message has no name.
+function listRestoredChat(id, messages) {
+  const preview = firstWords(messages);
+  const listed = appState.sessionsNextOffset === null || appState.sessions.some((chat) => chat.id === id);
+  if (!preview || listed) return;
+  appState.sessions.push({ id, preview, started_at: 0, restored: true });
 }
 
 function withStartedChats(listed) {
@@ -713,7 +741,9 @@ function renderSessionSidebar() {
   let focusTarget = findEl.hidden ? document.getElementById("new-chat-btn") : searchEl;
   const limit = words.length > 0 ? SESSION_PAGE_SIZE : appState.sessionsShown;
   const fragment = document.createDocumentFragment();
-  for (const session of matches.slice(0, limit)) {
+  // An open chat that is older than the rows shown comes after them.
+  const shown = matches.filter(({ id }, at) => at < limit || id === appState.activeSessionId);
+  for (const session of shown) {
     const li = document.createElement("li");
     const btn = document.createElement("button");
     btn.type = "button";
@@ -759,7 +789,9 @@ function openingChat() {
 }
 
 function updateStreamingControls(isStreaming) {
+  const changed = appState.streaming !== isStreaming;
   appState.streaming = isStreaming;
+  if (changed) void refreshRecoveryNotice();
   const badge = document.getElementById("chat-stream-badge");
   const stopBtn = document.getElementById("chat-stop-btn");
   if (stopBtn) {
@@ -910,7 +942,10 @@ async function changeChatSetting(setting, value, source = "saving") {
   if (savingChatSetting()) return null;
   const generation = ++appState.chatSettingsGen;
   // A choice in a new chat makes that chat, so a saved chat still loading must not replace it.
-  if (appState.activeSessionId === null) appState.selectionGen += 1;
+  if (appState.activeSessionId === null) {
+    appState.selectionGen += 1;
+    appState.newChat = true;
+  }
   // Loading the settings again after a failure turns the list off, which drops its focus.
   const focused = document.activeElement;
   let error;
@@ -1119,6 +1154,7 @@ function renderTranscript(toEnd = false) {
 
 function applySessionHistory(history, toEnd = true) {
   appState.pendingSend = null;
+  appState.newChat = false;
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
@@ -1131,6 +1167,7 @@ function applySessionHistory(history, toEnd = true) {
   appState.activeSessionId = history.session_id;
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   if (history.running) listStartedChat(history.session_id, appState.messages);
+  else listRestoredChat(history.session_id, appState.messages);
   updateStreamingControls(Boolean(history.running));
   renderSessionSidebar();
   renderTranscript(toEnd);
@@ -1273,6 +1310,10 @@ function applyMessageStreamEvent(event, options = {}) {
         });
         announce(persistenceWarning);
       }
+      // It may say to wait for this reply.
+      const errorEl = document.getElementById("chat-error");
+      errorEl.hidden = true;
+      errorEl.textContent = "";
       updateStreamingControls(false);
       renderTranscript();
       if (!options.skipRefresh) {
@@ -1286,6 +1327,172 @@ function applyMessageStreamEvent(event, options = {}) {
 function setGatewayConnected(connected) {
   if (!connected && appState.gatewayConnected) appState.connectionLost = true;
   appState.gatewayConnected = connected;
+}
+
+// Drops what was still loading and redraws the page, however the app learnt that the gateway is
+// gone. Work that must stop with the connection belongs here.
+function dropGatewayWork() {
+  appState.selectionGen += 1;
+  invalidateSessionRequests();
+  updateStreamingControls(false);
+  renderSessionSidebar();
+  renderTranscript();
+}
+
+// Writes characters that show nothing, or that move the text around them, as marked codes. The mark
+// tells them from a text that spells the same code.
+function showExactly(element, text) {
+  const hidden = /([^\P{C}\n]|[^\P{Z} ]|[\p{Default_Ignorable_Code_Point}\u2800])/u;
+  const parts = text.split(hidden).map((part, index) => {
+    if (index % 2 === 0) return part;
+    const code = document.createElement("mark");
+    code.textContent = `\\u{${part.codePointAt(0).toString(16)}}`;
+    return code;
+  });
+  element.replaceChildren(...parts);
+}
+
+function removeApproval(approval) {
+  const hadFocus = approval.card.contains(document.activeElement);
+  approval.card.remove();
+  const [first] = appState.approvals;
+  appState.approvals = appState.approvals.filter((other) => other !== approval);
+  if (first === approval && appState.approvals.length > 0) {
+    // It takes the place of the last one, so it must not look as if that one is still there.
+    appState.approvals[0].card.querySelector("h2").textContent =
+      "Another command is waiting. Allow it to run once?";
+  }
+  if (!hadFocus) return;
+  // Never a button of the next request or the message box. An Enter meant for this request would
+  // answer that one, or send what is in the box.
+  const next =
+    appState.approvals[0]?.card.querySelector(".approval-details") ??
+    document.getElementById("main-content");
+  next.focus();
+}
+
+// Removes requests that can no longer be answered. One whose answer was sent says how that ended.
+function endApprovals(ended = () => true) {
+  const over = appState.approvals.filter((approval) => !approval.answered && ended(approval));
+  if (over.length === 0) return;
+  over.forEach(removeApproval);
+  announce("A command is no longer waiting for your answer.");
+}
+
+// Asks about a command that the gateway holds. The request never takes the focus, so typing cannot
+// answer it, and Allow once stays off until the whole command has been on the screen.
+function showApproval(event) {
+  const { session_id: sessionId, request_id: requestId, replay_epoch: epoch } = event;
+  const shown = appState.approvals.some(
+    (other) =>
+      other.sessionId === sessionId && other.requestId === requestId && other.epoch === epoch
+  );
+  if (shown) return;
+  const template = document.getElementById("approval-template");
+  const card = template.content.firstElementChild.cloneNode(true);
+  const [list, details, hintEl, errorEl] = ["dl", ".approval-details", ".field-hint", ".field-error"].map(
+    (part) => card.querySelector(part)
+  );
+  const [refuseBtn, allowBtn] = card.querySelectorAll("button");
+  const approval = { sessionId, requestId, epoch, card, answered: false };
+
+  const chat = appState.sessions.find(({ id }) => id === sessionId);
+  for (const [name, text, tag] of [
+    ["Chat", chat ? sessionName(chat) : "A chat that is not in the list", "span"],
+    ["Reason", event.reasons.join("\n"), "span"],
+    ["Folder", event.folder, "code"],
+    ["Command", event.command, "code"],
+    ["Also sent with the call", event.settings, "code"],
+  ]) {
+    if (!text) continue;
+    const term = document.createElement("dt");
+    term.textContent = name;
+    const value = document.createElement(tag);
+    showExactly(value, text);
+    const description = document.createElement("dd");
+    description.append(value);
+    list.append(term, description);
+  }
+
+  let drawnAt = null;
+  let pressedAt = null;
+  let rested = false;
+  let read = false;
+  approval.update = () => {
+    // It has no height until the requests before it are gone.
+    const covered = details.clientHeight === 0 || document.getElementById("link-dialog").open;
+    if (approval.answered || covered) return;
+    if (drawnAt === null) {
+      drawnAt = performance.now();
+      setTimeout(() => {
+        rested = true;
+        approval.update();
+      }, APPROVAL_REST);
+    }
+    // Zoomed screens round these to within a pixel.
+    read ||= details.scrollTop + details.clientHeight >= details.scrollHeight - 1;
+    if (read) {
+      hintEl.textContent =
+        "Allow once runs this command one time. With no answer in 5 minutes, it is refused.";
+    }
+    allowBtn.disabled = !(read && rested);
+  };
+
+  const answer = async (allow) => {
+    approval.answered = true;
+    // A button that is turned off loses focus.
+    details.focus();
+    refuseBtn.disabled = true;
+    allowBtn.disabled = true;
+    hintEl.textContent = "Sending your answer.";
+    try {
+      const { status } = await invokeCommand("answer_approval", { sessionId, requestId, allow });
+      if (status === (allow ? "allowed" : "refused")) {
+        removeApproval(approval);
+        announce(allow ? "Command allowed once." : "Command refused.");
+        return;
+      }
+      errorEl.textContent =
+        {
+          allowed: "This command had already been allowed, so it may have run.",
+          refused: "This command had already been refused, so it did not run.",
+        }[status] ?? "This request had already ended, so your answer was not used.";
+    } catch (err) {
+      const outcome = allow
+        ? "so the command may have run."
+        : "so the command may still wait. It is then refused after 5 minutes.";
+      errorEl.textContent = `The app could not confirm your answer, ${outcome} ${sentence(String(err))}`;
+    }
+    errorEl.hidden = false;
+    hintEl.hidden = true;
+    allowBtn.remove();
+    refuseBtn.textContent = "Dismiss";
+    refuseBtn.disabled = false;
+  };
+
+  refuseBtn.addEventListener("click", () => {
+    if (approval.answered) removeApproval(approval);
+    else void answer(false);
+  });
+  for (const press of ["pointerdown", "keydown"]) {
+    allowBtn.addEventListener(press, ({ timeStamp }) => {
+      pressedAt = timeStamp;
+    });
+  }
+  allowBtn.addEventListener("click", ({ detail, timeStamp }) => {
+    // The mouse went down before the button was on, or in a run of clicks that may have been meant
+    // for the request before.
+    const stray = detail > 0 && (pressedAt === null || appState.pressHurried);
+    // A window that stood still gets a press late, when the button is already on.
+    const at = pressedAt ?? timeStamp;
+    pressedAt = null;
+    if (!stray && at - drawnAt >= APPROVAL_REST) void answer(true);
+  });
+  details.addEventListener("scroll", approval.update);
+  new ResizeObserver(approval.update).observe(details);
+  appState.approvals.push(approval);
+  document.getElementById("approval-requests").append(card);
+  announce("A command is waiting for your answer.");
 }
 
 function handleStreamEvent(event) {
@@ -1303,6 +1510,7 @@ function handleStreamEvent(event) {
       }
       if (event.kind === "message_complete" && event.session_id) {
         appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
+        endApprovals(({ sessionId }) => sessionId === event.session_id);
       }
       if (!canApplyStreamEvent(event)) {
         // The gateway lists a new chat once its reply ends. A send under way reads the list itself.
@@ -1318,17 +1526,23 @@ function handleStreamEvent(event) {
       applyMessageStreamEvent(event);
       break;
     }
+    case "approval_request":
+      showApproval(event);
+      break;
+    case "approval_closed":
+      endApprovals(
+        ({ sessionId, requestId }) =>
+          sessionId === event.session_id && requestId === event.request_id
+      );
+      break;
     case "gateway_disconnected": {
       appState.gatewayEventEpoch += 1;
       setGatewayConnected(false);
+      endApprovals();
       // The gateway may have received the message, so do not offer it for sending again.
       if (appState.pendingSend) appState.pendingSend.message.status = "failed";
       appState.pendingSend = null;
-      appState.selectionGen += 1;
-      invalidateSessionRequests();
-      updateStreamingControls(false);
-      renderSessionSidebar();
-      renderTranscript();
+      dropGatewayWork();
       // A status event says why, and whether the app connects again by itself.
       break;
     }
@@ -1381,7 +1595,10 @@ async function refreshSessions() {
       offset = nextOffset;
     }
 
-    appState.sessions = withStartedChats(collected);
+    // The chat on screen may be older than the rows that the gateway sent.
+    const older = ({ id }) => nextOffset !== null && id === appState.activeSessionId;
+    const open = appState.sessions.filter(older);
+    appState.sessions = mergeSessionsDeduplicated(withStartedChats(collected), open);
     appState.sessionsNextOffset = nextOffset;
     appState.sessionsLoadingMore = false;
     renderSessionSidebar();
@@ -1432,7 +1649,11 @@ async function loadMoreSessions() {
       return;
     }
     const rows = Array.isArray(page.sessions) ? page.sessions : [];
-    appState.sessions = mergeSessionsDeduplicated(appState.sessions, rows);
+    // A restored chat is named by its first words until the gateway lists it.
+    const listed = ({ id, restored }) => restored && rows.some((row) => row?.id === id);
+    const others = appState.sessions.filter((chat) => !listed(chat));
+    appState.sessions = mergeSessionsDeduplicated(others, rows);
+    renderHeading();
     const candidate = normalizeNextOffset(page.next_offset);
     appState.sessionsNextOffset = candidate !== null && candidate > offset ? candidate : null;
     announce(`Loaded ${chatCount(appState.sessions.length)}.`);
@@ -1456,7 +1677,15 @@ function searchOlderSessions() {
   void refreshSessions();
 }
 
-// `returning` loads the chat that is on screen again, after the connection was lost.
+// Says whether the person pressed New chat, chose a setting for it or typed a message in it.
+function keepsNewChat() {
+  const { activeSessionId, messages, newChat } = appState;
+  const typed = document.getElementById("chat-input").value;
+  return activeSessionId === null && Boolean(typed || (newChat && messages.length === 0));
+}
+
+// `returning` loads the chat that is on screen again, after the connection was lost. Without an
+// id the app picks the chat: one with an interrupted reply, or else the last one that was open.
 async function handleSelectSession(sessionId, returning = false) {
   const requestGen = ++appState.selectionGen;
   appState.openingGen = requestGen;
@@ -1468,11 +1697,18 @@ async function handleSelectSession(sessionId, returning = false) {
     errorEl.textContent = "";
   }
   try {
-    const history = await invokeCommand("load_session_history", { sessionId });
+    const history = sessionId === null
+      ? await invokeCommand("restore_session", {})
+      : await invokeCommand("load_session_history", { sessionId });
     if (requestGen !== appState.selectionGen) {
       return;
     }
     appState.openingGen = null;
+    if (sessionId === null && (!history || keepsNewChat())) {
+      updateStreamingControls(false);
+      announce("New chat started.");
+      return;
+    }
     if (returning) keepUnsentMessages(history);
     applySessionHistory(history, !returning);
     announce("Chat opened.");
@@ -1515,6 +1751,11 @@ function keepUnsentMessages({ messages }) {
   }
 }
 
+function startNewChat() {
+  applySessionHistory(null);
+  appState.newChat = true;
+}
+
 // Starts a new chat with the model and effort that the person chose in the empty one. Send
 // waits for them, or the message could go to the default model.
 async function replaceEmptyChat() {
@@ -1522,7 +1763,7 @@ async function replaceEmptyChat() {
   const own = chatSettings?.session?.override;
   const unsent = { messages: [] };
   keepUnsentMessages(unsent);
-  applySessionHistory(null);
+  startNewChat();
   appState.messages = unsent.messages;
   renderTranscript(true);
   appState.chatSettings = chatSettings;
@@ -1765,8 +2006,9 @@ function applyConnectOutcome(outcome) {
     renderOnboardingBanner(outcome.onboarding);
   }
   const openId = appState.activeSessionId;
-  const draft = openId === null && document.getElementById("chat-input").value;
-  const stay = appState.connectionLost || Boolean(draft);
+  // An empty chat that nobody asked for gives way to the restored one.
+  const used = openId !== null || appState.messages.length > 0;
+  const stay = keepsNewChat() || (appState.connectionLost && used);
   appState.connectionLost = false;
   // An older chat is not among the newest ones, so keep its name.
   const open = stay ? appState.sessions.filter(({ id }) => id === openId) : [];
@@ -1774,10 +2016,14 @@ function applyConnectOutcome(outcome) {
   const nextEpoch = outcome.replay_epoch ?? "";
   if (!nextEpoch || nextEpoch !== appState.replayEpoch) appState.startedChats = [];
   appState.replayEpoch = nextEpoch;
+  // Another gateway knows nothing of the requests on screen. This one can ask before it is shown.
+  endApprovals(({ epoch }) => !nextEpoch || epoch !== nextEpoch);
   appState.sessions = mergeSessionsDeduplicated(withStartedChats(newest), open);
   appState.sessionsShown = SESSION_PAGE_SIZE;
   appState.sessionsNextOffset = normalizeNextOffset(outcome.next_offset);
   if (!stay) {
+    // An earlier chat's problem does not belong to this one.
+    document.getElementById("chat-error").hidden = true;
     applySessionHistory(outcome.active_session || null);
   } else {
     renderSessionSidebar();
@@ -1803,11 +2049,7 @@ function handleGatewayStatusEvent(status) {
   const badge = gatewayBadgeForState(status.state);
   setBadge(statusBadge, badge.text, badge.variant);
   if (!isConnected) {
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateStreamingControls(false);
-    renderSessionSidebar();
-    renderTranscript();
+    dropGatewayWork();
     void refreshRecoveryNotice();
   }
   const explained = !document.getElementById("gateway-notice").hidden;
@@ -1826,11 +2068,7 @@ function handleGatewayConnectedEvent(outcome) {
 async function reconcileGatewayStatus() {
   const statusBadge = document.getElementById("header-status");
   if (!appState.tauriAvailable) {
-    appState.gatewayConnected = false;
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateStreamingControls(false);
-    renderSessionSidebar();
+    dropGatewayWork();
     return;
   }
   const epochBeforeStatus = appState.gatewayEventEpoch;
@@ -1845,27 +2083,20 @@ async function reconcileGatewayStatus() {
     if (isConnected) {
       setBadge(statusBadge, "Connected", "badge-ok");
       updateStreamingControls(appState.streaming);
+      renderSessionSidebar();
     } else {
-      appState.selectionGen += 1;
-      invalidateSessionRequests();
-      updateStreamingControls(false);
+      dropGatewayWork();
       const badge = gatewayBadgeForState(liveStatus.state);
       setBadge(statusBadge, badge.text, badge.variant);
-      renderTranscript();
     }
-    renderSessionSidebar();
     return liveStatus.state;
   } catch {
     if (appState.gatewayEventEpoch !== epochBeforeStatus) {
       return;
     }
     setGatewayConnected(false);
-    appState.selectionGen += 1;
-    invalidateSessionRequests();
-    updateStreamingControls(false);
+    dropGatewayWork();
     setBadge(statusBadge, "Disconnected", "badge-error");
-    renderSessionSidebar();
-    renderTranscript();
   }
 }
 
@@ -1952,6 +2183,101 @@ function handleProviderChange() {
     ? "Ollama on this computer needs no key."
     : "Saved in this profile on this computer. The check sends one short message to the provider.";
   showProviderResult("");
+}
+
+function showMigration(text, variant = "", lines = []) {
+  const resultEl = document.getElementById("migration-result");
+  resultEl.classList.toggle("is-valid", variant === "is-valid");
+  resultEl.classList.toggle("is-invalid", variant === "is-invalid");
+  resultEl.textContent = text;
+  resultEl.hidden = !text;
+  const linesEl = document.getElementById("migration-lines");
+  showExactly(linesEl, lines.join("\n"));
+  linesEl.hidden = lines.length === 0;
+  document.getElementById("migration-apply-btn").hidden = appState.migrationPlan === null;
+  if (text) resultEl.scrollIntoView({ block: "nearest" });
+}
+
+function dropMigrationPlan() {
+  appState.migrationPlan = null;
+  appState.migrationGen += 1;
+  showMigration("");
+}
+
+// `work` calls the app. What it learns is shown unless the person has named another folder since.
+async function runMigration(text, work) {
+  // A button that is turned off or hidden loses focus.
+  const focused = document.activeElement;
+  dropMigrationPlan();
+  const generation = appState.migrationGen;
+  const checkBtn = document.getElementById("migration-check-btn");
+  checkBtn.disabled = true;
+  showMigration(text);
+  try {
+    const show = await work();
+    if (generation === appState.migrationGen) show();
+  } catch (err) {
+    if (generation === appState.migrationGen) showMigration(String(err), "is-invalid");
+  } finally {
+    checkBtn.disabled = false;
+    const current = document.activeElement;
+    if (current === document.body || current.hidden) {
+      [focused, document.getElementById("migration-lines"), checkBtn].find((el) => !el.hidden).focus();
+    }
+  }
+}
+
+async function planMigration() {
+  const from = document.getElementById("migration-from").value.trim() || null;
+  await runMigration("Looking. Nothing is copied yet.", async () => {
+    const plan = await invokeCommand("plan_migration", { from });
+    const lines = [`From: ${plan.from}`, `To: ${plan.to}`, "", ...plan.lines];
+    return () => {
+      appState.migrationPlan = plan.failed ? null : plan.plan_id;
+      if (plan.failed) {
+        showMigration(
+          "Nothing can be copied until the fault in the list is fixed.", "is-invalid", lines
+        );
+      } else if (plan.plan_id === null) {
+        showMigration("There is nothing to copy.", "", lines);
+      } else {
+        showMigration(
+          "Nothing has been copied yet. Read the list, then choose Copy now.", "", lines
+        );
+      }
+    };
+  });
+}
+
+async function applyMigration() {
+  const planId = appState.migrationPlan;
+  if (planId === null) return;
+  const fromEl = document.getElementById("migration-from");
+  fromEl.disabled = true;
+  await runMigration("Copying. Keep the app open.", async () => {
+    const { failed, lines } = await invokeCommand("apply_migration", { planId });
+    return () => {
+      if (failed) {
+        showMigration("The copy did not finish. The list says what happened.", "is-invalid", lines);
+        return;
+      }
+      // A gateway reads its settings only when it starts, and a shared one outlives the app.
+      const shared = !document.getElementById("endpoint-restart").hidden;
+      showMigration(
+        "Copied. Hermes Agent was not changed. To use the copied settings, " +
+          (shared
+            ? "run reformed gateway restart in a terminal, which can interrupt a reply, and leave " +
+              "that terminal open. Then close the app and open it again. "
+            : "close the app and open it again. ") +
+          "After that, sign in to each provider again, and start the scheduled jobs you want, " +
+          "because they arrive paused.",
+        "is-valid",
+        lines
+      );
+      void refreshSessions();
+    };
+  });
+  fromEl.disabled = false;
 }
 
 function openProviderCard() {
@@ -2094,8 +2420,9 @@ function setGatewayNotice(reason, nextStep) {
   }
   reasonEl.textContent = text;
   nextStepEl.textContent = nextStep;
+  nextStepEl.hidden = !nextStep;
   notice.hidden = !text;
-  if (text) announce(`${text} ${nextStep}`);
+  if (text) announce(`${text} ${nextStep}`.trim());
   // The notice moves what is below it, so keep the text being typed on screen.
   if (focused.matches("input, textarea") && box.bottom > 0 && box.top < window.innerHeight) {
     focused.scrollIntoView({ block: "nearest" });
@@ -2107,7 +2434,9 @@ function updateGatewayCard(status) {
     setGatewayNotice("", "");
   } else {
     const reopen = status.state === "stopped" && !status.can_reattach;
-    setGatewayNotice(status.detail, reopen ? REOPEN_APP : CHOOSE_CONNECT);
+    // A shared gateway's reason ends with its own step, which works even when that gateway is gone.
+    const said = status.detail?.includes("reopen the app");
+    setGatewayNotice(status.detail, said ? "" : reopen ? REOPEN_APP : CHOOSE_CONNECT);
   }
   if (status.background_error) {
     const notice = document.getElementById("background-error");
@@ -2244,7 +2573,7 @@ function wireEvents() {
   if (newChatBtn) {
     newChatBtn.addEventListener("click", () => {
       appState.selectionGen += 1;
-      applySessionHistory(null);
+      startNewChat();
       const chatInput = document.getElementById("chat-input");
       if (chatInput) chatInput.focus();
       announce("New chat started.");
@@ -2305,6 +2634,14 @@ function wireEvents() {
   });
 
   document.getElementById("provider-select").addEventListener("change", handleProviderChange);
+  document.getElementById("migration-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void planMigration();
+  });
+  document.getElementById("migration-from").addEventListener("input", dropMigrationPlan);
+  document.getElementById("migration-apply-btn").addEventListener("click", () => {
+    void applyMigration();
+  });
   document.getElementById("provider-form").addEventListener("submit", (event) => {
     void handleProviderCheck(event);
   });
@@ -2332,6 +2669,13 @@ function wireEvents() {
   }
 
   const linkDialog = document.getElementById("link-dialog");
+  linkDialog.addEventListener("close", () => {
+    const [waiting] = appState.approvals;
+    if (!waiting || waiting.answered) return;
+    // A screen reader hears nothing from the page behind this window.
+    announce("A command is waiting for your answer.");
+    waiting.update();
+  });
   document.getElementById("link-open-btn").addEventListener("click", (event) => {
     // The second click of a double-click on a link can land here, before the address is read.
     if (event.detail > 1) return;
@@ -2366,7 +2710,19 @@ function wireEvents() {
     if (event.target.closest('a[target="_blank"]')) event.preventDefault();
   });
 
+  // A waiting command stays at the top of the window. The page scrolls a control clear of it when
+  // the control gets the focus. For the message box it scrolls to the text, so leave room above.
+  const requests = document.getElementById("approval-requests");
+  new ResizeObserver(() => {
+    document.documentElement.style.scrollPaddingTop = `${requests.offsetHeight + 16}px`;
+  }).observe(requests);
+
   document.addEventListener("keydown", handleGlobalKeydown);
+  // Browsers differ on whether a click on something new still counts as part of a run.
+  document.addEventListener("pointerdown", ({ timeStamp }) => {
+    appState.pressHurried = timeStamp - appState.pressAt < PRESS_GAP;
+    appState.pressAt = timeStamp;
+  }, true);
 }
 
 function signalFirstFrame() {
@@ -2425,13 +2781,11 @@ async function bootstrap() {
         if (
           appState.gatewayConnected &&
           appState.gatewayEventEpoch === preBootstrapGatewayEpoch &&
-          appState.sessions.length > 0 &&
           appState.activeSessionId === null &&
           !appState.pendingSend &&
-          !document.getElementById("chat-input").value &&
-          !savingChatSetting()
+          !keepsNewChat()
         ) {
-          await handleSelectSession(appState.sessions[0].id);
+          await handleSelectSession(null);
         }
       } else if (gwStatus.endpoint && gwStatus.state === "standby") {
         setBadge(statusBadge, "Connecting", "badge-neutral");

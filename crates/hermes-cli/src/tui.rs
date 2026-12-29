@@ -54,6 +54,7 @@ pub(crate) use approval_prompt::{enter_is_early, list_usable_from};
 mod backtrack;
 mod core;
 mod draft_saver;
+mod message_box;
 mod queued_messages;
 mod rendering;
 mod run_loop;

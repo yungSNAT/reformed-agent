@@ -22,6 +22,7 @@ use tauri::ipc::InvokeBody;
 use tauri::ipc::InvokeError;
 use tokio::sync::mpsc;
 
+use crate::engine::migration;
 use crate::gateway;
 use crate::gateway::GatewayStatus;
 use crate::gateway::ValidatedGatewayUrl;
@@ -78,6 +79,14 @@ struct ListSessionsArgs {
 #[serde(rename_all = "camelCase")]
 struct SessionIdArgs {
     session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApprovalArgs {
+    session_id: String,
+    request_id: String,
+    allow: bool,
 }
 
 #[derive(Deserialize)]
@@ -160,7 +169,7 @@ pub fn dismiss_onboarding(state: State<'_, AppState>) -> OnboardingStatus {
 
 /// Connects to a validated loopback gateway WebSocket endpoint using Rust-only credentials,
 /// retiring any owned-gateway auto-recovery once the replacement connection is committed,
-/// loads onboarding status, lists sessions, and hydrates the latest session history.
+/// loads onboarding status, lists sessions and restores the active chat.
 pub async fn connect_gateway<R: Runtime>(
     app: AppHandle<R>,
     url: Option<String>,
@@ -205,6 +214,16 @@ pub async fn list_sessions<R: Runtime>(
     connect::fetch_sessions_page(&client, limit, offset).await
 }
 
+/// Restores a missed connection event without changing the selection or settling a turn twice.
+pub async fn restore_session<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Option<SessionHistory>, String> {
+    let state = app.state::<AppState>();
+    let client = state.active_client().await?;
+    let page = connect::fetch_sessions_page(&client, None, None).await?;
+    connect::load_latest_session(&state, &client, &page.sessions).await
+}
+
 /// Resumes a saved or live session and returns its full Rust-sanitised transcript.
 pub async fn load_session_history<R: Runtime>(
     app: AppHandle<R>,
@@ -214,12 +233,17 @@ pub async fn load_session_history<R: Runtime>(
     if trimmed.is_empty() {
         return Err("session_id must not be empty".to_owned());
     }
-    let client = app.state::<AppState>().active_client().await?;
+    let state = app.state::<AppState>();
+    let ledger = app.state::<TurnLedger>();
+    let selection = ledger.start_selection();
+    let client = state.active_client().await?;
     let reply: Value = client
         .request("session.resume", json!({ "session_id": trimmed }))
         .await
         .map_err(|err| err.to_string())?;
-    sessions::parse_session_history(trimmed, reply)
+    let history = sessions::parse_session_history(trimmed, reply)?;
+    ledger.confirm_selection(&state, &client, selection, trimmed);
+    Ok(history)
 }
 
 /// Submits a user prompt to an existing session or creates a new canonical session first.
@@ -239,9 +263,10 @@ pub async fn send_message<R: Runtime>(
     }
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
+    let ledger = app.state::<TurnLedger>();
+    let selection = ledger.start_selection();
     let sid = resolve_or_create_session(&client, &state, session_id).await?;
     let submission_id = state.next_op_id("sub");
-    let ledger = app.state::<TurnLedger>();
     let canonical = client.has_session_authority();
     ledger.begin(
         &state,
@@ -249,18 +274,11 @@ pub async fn send_message<R: Runtime>(
         &submission_id,
         canonical.then(|| client.replay_epoch()),
     )?;
-    let params = if canonical {
-        json!({
-            "session_id": sid,
-            "text": text,
-            "submission_id": submission_id,
-        })
-    } else {
-        json!({
-            "session_id": sid,
-            "text": text,
-        })
-    };
+    let mut params = json!({ "session_id": sid, "text": text });
+    if canonical {
+        params["submission_id"] = json!(submission_id);
+        params["approval_cards"] = json!(true);
+    }
     let mut reply = client.request::<Value>("prompt.submit", params).await;
     ledger.settle_submit(&submission_id, &reply);
     if canonical && matches!(reply, Err(RpcError::Timeout | RpcError::Protocol(_))) {
@@ -277,7 +295,11 @@ pub async fn send_message<R: Runtime>(
         // The gateway may hold the message, so the page keeps it in the chat it was sent to.
         Err(_) => json!({ "status": sessions::UNCONFIRMED }),
     };
-    Ok(sessions::parse_submit_ack(sid, submission_id, &reply))
+    let ack = sessions::parse_submit_ack(sid, submission_id, &reply);
+    if ack.status != sessions::UNCONFIRMED {
+        ledger.confirm_selection(&state, &client, selection, &ack.session_id);
+    }
+    Ok(ack)
 }
 
 /// Returns the recovered-turn notice as the window shows it.
@@ -294,6 +316,27 @@ pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger
     let mut view = ledger.view(state.is_connected());
     view.lines.extend(failed);
     view
+}
+
+async fn answer_approval<R: Runtime>(
+    app: AppHandle<R>,
+    args: ApprovalArgs,
+) -> Result<Value, String> {
+    let client = app.state::<AppState>().active_client().await?;
+    let choice = if args.allow { "once" } else { "deny" };
+    let params = json!({
+        "session_id": args.session_id,
+        "request_id": args.request_id,
+        "choice": choice,
+    });
+    let reply = client
+        .request::<Value>("approval.respond", params)
+        .await
+        .map_err(|err| err.to_string())?;
+    match reply["status"].as_str() {
+        Some(status @ ("allowed" | "refused" | "ended")) => Ok(json!({"status":status})),
+        _ => Err("The gateway did not confirm the answer.".to_owned()),
+    }
 }
 
 /// Requests interruption (`session.interrupt`) of the active turn for `session_id`.
@@ -369,9 +412,10 @@ fn spawn_stream_forwarder<R: Runtime>(
     app: AppHandle<R>,
     generation: u64,
     mut events: mpsc::Receiver<RpcEvent>,
+    replay_epoch: String,
 ) {
     tokio::spawn(async move {
-        let mut accumulator = StreamAccumulator::default();
+        let mut accumulator = StreamAccumulator::for_connection(replay_epoch);
         while let Some(event) = events.recv().await {
             forward_rpc_event(&app, generation, &mut accumulator, event).await;
         }
@@ -440,19 +484,22 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
         .manage(state)
         .manage(crate::owned::OwnedGateway::new())
         .manage(TurnLedger::default())
+        .manage(migration::Migration::default())
         .plugin(links::guard())
         .invoke_handler(move |invoke| {
             match invoke.message.command() {
-                "connect_gateway" => {
-                    dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
-                        connect_gateway(app, args.url)
-                    });
-                }
+                "connect_gateway" => dispatch_async(invoke, |app, args: ConnectGatewayArgs| {
+                    connect_gateway(app, args.url)
+                }),
                 "list_sessions" => {
                     dispatch_async(invoke, |app, args: ListSessionsArgs| {
                         list_sessions(app, args.limit, args.offset)
                     });
                 }
+                "plan_migration" => dispatch_async(invoke, migration::plan),
+                "apply_migration" => dispatch_async(invoke, migration::apply),
+                "answer_approval" => dispatch_async(invoke, answer_approval),
+                "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {
                         load_session_history(app, args.session_id)
@@ -495,5 +542,13 @@ mod background_tests;
 mod mode_tests;
 
 #[cfg(test)]
+#[path = "ipc_approval_tests.rs"]
+mod approval_tests;
+
+#[cfg(test)]
 #[path = "ipc_recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+#[path = "ipc_restore_tests.rs"]
+mod restore_tests;

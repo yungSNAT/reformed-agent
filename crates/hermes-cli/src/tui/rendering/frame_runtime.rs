@@ -148,8 +148,9 @@ pub fn render(frame: &mut Frame, app: &App, state: &mut TuiState, theme: &Theme)
 
     // Layout: header, body, input, status bar
     let header_height = 1;
-    let composer_lines = state.input.matches('\n').count() as u16 + 1;
-    let input_height = (composer_lines + 2).clamp(3, 12);
+    state.input_width = message_box::input_text_width(size.width);
+    let input_rows = message_box::input_rows(&state.input, state.input_width).len();
+    let input_height = input_rows.min(10) as u16 + 2;
     let status_height = 1;
 
     let vertical = Layout::default()
@@ -267,14 +268,13 @@ pub(in crate::tui) fn should_render_completions_popup(state: &TuiState) -> bool 
 
 pub(in crate::tui) fn restore_tui_composer_draft(app: &App, state: &mut TuiState) -> bool {
     match app.load_current_composer_draft() {
-        Ok(Some(draft)) if !draft.trim().is_empty() => {
-            state.input = draft;
-            state.cursor_position = state.input.len();
+        Ok(Some(draft)) => {
+            state.put_before_message(draft);
             state.refresh_completions_for_app(Some(app));
             state.status_message = "Restored unsent composer draft for this session.".to_string();
             true
         }
-        Ok(_) => false,
+        Ok(None) => false,
         Err(err) => {
             tracing::warn!(error = %err, "failed to restore composer draft");
             false
@@ -306,23 +306,22 @@ pub(in crate::tui) fn finish_slash_command(
     now: Instant,
 ) {
     let same_session = app.session_id == earlier.session_id;
+    if !same_session && draft_saved {
+        // Unsent text is the draft of the session it was typed in, and of no other.
+        state.start_afresh(String::new());
+    }
+    // An undone turn leaves the waiting messages where they are.
+    let mut keeps_queue = false;
     match result {
         Ok(()) => {
             state.finish_processing_cycle("✔ completed in");
             if let Some(prefill) = app.take_pending_input_prefill() {
-                state.input = prefill;
-                state.cursor_position = state.input.len();
+                state.put_before_message(prefill);
                 persist_tui_composer_draft(app, state);
                 state.status_message =
                     "Prompt restored for editing. Press Enter to send.".to_string();
-                state.approvals.composer_filled(now);
-                if same_session {
-                    // An undone turn leaves the waiting messages where they are.
-                    return;
-                }
-            } else if !same_session && restore_tui_composer_draft(app, state) {
-                state.approvals.composer_filled(now);
-            } else {
+                keeps_queue = same_session;
+            } else if same_session || !restore_tui_composer_draft(app, state) {
                 state.status_message.clear();
             }
         }
@@ -333,7 +332,14 @@ pub(in crate::tui) fn finish_slash_command(
             app.push_ui_assistant(format!("Error: {}", e));
         }
     }
-    queued_messages::settle_conversation(app, state, earlier, draft_saved, now);
+    if !keeps_queue {
+        queued_messages::settle_conversation(app, state, earlier, draft_saved);
+    }
+    if !same_session && !draft_saved && !state.input.is_empty() {
+        // The text could not be saved for its own session, so it is now a draft of this one.
+        persist_tui_composer_draft(app, state);
+    }
+    state.rest_if_filled(now);
 }
 
 pub(in crate::tui) fn should_route_prompt_via_managed_agent(

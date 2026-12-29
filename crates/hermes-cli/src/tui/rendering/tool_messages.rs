@@ -3,13 +3,18 @@
 
 use super::*;
 
+use hermes_tools::ansi_strip::{strip_ansi, strip_ansi_in_value};
+
 pub(in crate::tui) fn value_to_display_text(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(raw) => {
             let trimmed = raw.trim();
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                let formatted = serde_json::from_str::<serde_json::Value>(trimmed)
-                    .and_then(|parsed| serde_json::to_string_pretty(&parsed));
+                let formatted =
+                    serde_json::from_str::<serde_json::Value>(trimmed).and_then(|mut parsed| {
+                        strip_ansi_in_value(&mut parsed);
+                        serde_json::to_string_pretty(&parsed)
+                    });
                 if let Ok(formatted) = formatted {
                     return formatted;
                 }
@@ -63,12 +68,13 @@ fn finalize_tool_message_lines(raw_lines: Vec<String>) -> Vec<String> {
 }
 
 pub(in crate::tui) fn format_tool_message_lines(content: &str) -> Vec<String> {
+    let content = strip_ansi(content);
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
     }
 
-    let parsed = match serde_json::from_str::<serde_json::Value>(trimmed) {
+    let mut parsed = match serde_json::from_str::<serde_json::Value>(trimmed) {
         Ok(v) => v,
         Err(_) => {
             return finalize_tool_message_lines(
@@ -79,6 +85,7 @@ pub(in crate::tui) fn format_tool_message_lines(content: &str) -> Vec<String> {
             );
         }
     };
+    strip_ansi_in_value(&mut parsed);
 
     if let Some(obj) = parsed.as_object() {
         let mut lines: Vec<String> = Vec::new();
@@ -124,7 +131,7 @@ pub(in crate::tui) fn format_tool_message_lines(content: &str) -> Vec<String> {
     finalize_tool_message_lines(
         formatted
             .as_deref()
-            .unwrap_or(content)
+            .unwrap_or(&content)
             .lines()
             .map(str::to_owned)
             .collect(),

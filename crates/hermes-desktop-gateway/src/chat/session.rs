@@ -197,6 +197,7 @@ struct Hub {
     /// Turns started (the canonical wire's execution generation).
     generation: u64,
     current: Option<Box<Admission>>,
+    prompt_row: Option<usize>,
     /// The same reply used to save a partial turn on failure. Update it with
     /// the event sequence so a resume never duplicates or misses a delta.
     streamed: String,
@@ -449,8 +450,12 @@ impl LiveSession {
         }
     }
 
-    /// The admissions waiting in `pending` (upstream's snapshot and `session.info` field): the
-    /// running turn's when `running` is asked for, then each queued one in order.
+    /// Links the current admission to the row its prompt will occupy in history.
+    pub(super) fn mark_prompt_row(&self, row: usize) {
+        self.hub().prompt_row = Some(row);
+    }
+
+    /// The running admission when requested, then each queued admission in order.
     pub(super) fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
         self.hub().pending(session_id, running, None)
     }
@@ -708,6 +713,7 @@ impl Hub {
 
     fn clear_current(&mut self) {
         self.current = None;
+        self.prompt_row = None;
         self.streamed = String::new();
         self.units = 0;
     }
@@ -719,6 +725,9 @@ impl Hub {
         let current = self.current.iter().filter(|_| running && self.busy);
         let started = current.map(|admission| {
             let mut row = admission.row(session_id, "started");
+            if let Some(id) = self.prompt_row {
+                row["prompt_message_id"] = id.into();
+            }
             if input_id.is_some() && input_id == admission.input_id.as_deref() {
                 // Match the native desktop's MAX_MESSAGE_BYTES.
                 let end = self.streamed.floor_char_boundary(512 * 1024);

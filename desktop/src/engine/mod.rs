@@ -13,6 +13,7 @@ mod ensure;
 pub mod env;
 pub mod find;
 mod launch;
+pub(crate) mod migration;
 pub(crate) mod platform;
 mod policy;
 mod supervisor;

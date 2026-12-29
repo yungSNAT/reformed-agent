@@ -3,6 +3,8 @@
 
 use super::*;
 
+use hermes_tools::ansi_strip::{strip_ansi, unfinished_escape_at};
+
 // ---------------------------------------------------------------------------
 // TuiState — holds the mutable state of the TUI between frames
 // ---------------------------------------------------------------------------
@@ -15,6 +17,15 @@ pub struct TuiState {
     pub input: String,
     /// Cursor position within the input buffer (byte offset).
     pub cursor_position: usize,
+    /// The box before each edit, oldest first, and what an undo replaced.
+    pub(super) undo: Vec<message_box::BoxText>,
+    pub(super) redo: Vec<message_box::BoxText>,
+    /// Unsent text that other text in the box hides for now.
+    pub(super) set_aside: message_box::SetAside,
+    /// The next Esc clears the box.
+    pub(super) clear_primed: bool,
+    /// The columns for text in the box when it was last drawn. No line wraps before that.
+    pub(super) input_width: usize,
     /// Auto-completion suggestions (populated in Command mode).
     pub completions: Vec<String>,
     /// Currently selected completion index (if any).
@@ -51,6 +62,8 @@ pub struct TuiState {
     pub active_tools: Vec<String>,
     /// Live thinking preview accumulated during stream.
     pub live_thinking: String,
+    /// The terminal code that the last thinking chunk ended in the middle of.
+    pub(super) unfinished_thinking_code: String,
     /// Last known token usage (prompt, completion, total).
     pub last_usage: Option<(u64, u64, u64)>,
     /// Last total-token value emitted into activity lane.
@@ -172,6 +185,11 @@ impl Default for TuiState {
             mode: InputMode::Insert,
             input: String::new(),
             cursor_position: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            set_aside: message_box::SetAside::default(),
+            clear_primed: false,
+            input_width: usize::MAX,
             completions: Vec::new(),
             completion_index: None,
             scroll_offset: 0,
@@ -190,6 +208,7 @@ impl Default for TuiState {
             recent_activity: Vec::new(),
             active_tools: Vec::new(),
             live_thinking: String::new(),
+            unfinished_thinking_code: String::new(),
             last_usage: None,
             last_usage_total_emitted: None,
             timeline_seq: 0,
@@ -230,6 +249,11 @@ impl Default for TuiState {
     }
 }
 
+/// `text` without terminal codes, even one that it ends in the middle of.
+fn strip_codes(text: &str) -> std::borrow::Cow<'_, str> {
+    strip_ansi(&text[..unfinished_escape_at(text)])
+}
+
 impl TuiState {
     pub(super) fn scroll_history_up(&mut self, lines: u16) {
         self.scroll_offset = self.scroll_offset.saturating_add(usize::from(lines.max(1)));
@@ -255,7 +279,7 @@ impl TuiState {
     }
 
     pub(super) fn push_activity(&mut self, text: impl Into<String>) {
-        let trimmed = text.into().trim().to_string();
+        let trimmed = strip_codes(&text.into()).trim().to_string();
         if trimmed.is_empty() {
             return;
         }
@@ -270,6 +294,9 @@ impl TuiState {
     }
 
     pub(super) fn append_live_thinking(&mut self, chunk: &str) {
+        let mut chunk = std::mem::take(&mut self.unfinished_thinking_code) + chunk;
+        self.unfinished_thinking_code = chunk.split_off(unfinished_escape_at(&chunk));
+        let chunk = strip_ansi(&chunk);
         let chunk = chunk.trim();
         if chunk.is_empty() {
             return;
@@ -316,6 +343,7 @@ impl TuiState {
         self.last_usage_total_emitted = None;
         self.timeline_seq = 0;
         self.live_thinking.clear();
+        self.unfinished_thinking_code.clear();
         self.processing_phase = "preflight".to_string();
         self.processing_phase_label = "preparing request".to_string();
         self.processing_phase_progress = 0;

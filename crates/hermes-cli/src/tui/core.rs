@@ -294,11 +294,7 @@ pub struct Tui {
 impl Tui {
     /// Create a new Tui instance, initializing the terminal.
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        enable_raw_mode()?;
-        let mut stdout = std::io::stdout();
-        stdout.execute(EnableBracketedPaste)?;
-        stdout.execute(EnterAlternateScreen)?;
-        let backend = CrosstermBackend::new(stdout);
+        let backend = CrosstermBackend::new(Self::enter_screen()?);
         let terminal = ratatui::Terminal::new(backend)?;
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
         let (stream_sender, stream_receiver) = mpsc::unbounded_channel();
@@ -313,6 +309,31 @@ impl Tui {
             restored: false,
             mouse_capture_enabled: false,
         })
+    }
+
+    /// Takes over the terminal; [`Self::restore`] gives it back.
+    fn enter_screen() -> std::io::Result<Stdout> {
+        enable_raw_mode()?;
+        let mut stdout = std::io::stdout();
+        stdout.execute(EnableBracketedPaste)?;
+        stdout.execute(EnterAlternateScreen)?;
+        // Do not ask for the Kitty keyboard protocol here. It reports Ctrl+C on a Cyrillic layout
+        // as Ctrl+с, and crossterm drops the Latin letter.
+        Ok(stdout)
+    }
+
+    /// Runs `program` with the whole terminal, then takes the terminal back. The next frame draws
+    /// every cell.
+    pub(super) fn hand_over<T>(
+        &mut self,
+        program: impl FnOnce() -> T,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let _keys = crate::checklist::EmbeddedPickerGuard::enter();
+        self.restore()?;
+        let result = program();
+        Self::enter_screen()?;
+        self.restored = false;
+        Ok(result)
     }
 
     pub fn set_mouse_capture(&mut self, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {

@@ -268,6 +268,26 @@ fn save_chat(
         .unwrap();
 }
 
+#[test]
+fn recovering_a_prompt_preserves_changed_history_and_chat_platforms() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let prior = run("old");
+    let current = run("new");
+    store
+        .persist_agent_result("local", &current, None, Some("desktop"))
+        .unwrap();
+    save_chat(&store, "telegram:1", Some("live"), None, &prior);
+    for id in ["local", "telegram:1"] {
+        store
+            .recover_local_prompt(id, prior.messages.clone(), "pending".into(), None)
+            .unwrap();
+    }
+    assert_eq!(store.load_session("local").unwrap(), current.messages);
+    assert_eq!(store.load_session("telegram:1").unwrap(), prior.messages);
+    assert_eq!(store.load_local_session("telegram:1").unwrap(), None);
+}
+
 /// Saves session `id` as a desktop turn that compressed it twice and left it holding `text`.
 fn continue_on_the_desktop(store: &SessionPersistence, id: &str, text: &str) {
     let turn = hermes_core::AgentResult {

@@ -38,6 +38,47 @@ async function openOlder(t, commands = {}) {
   return { ...desktop, loads };
 }
 
+const refuse = () => { throw new Error("refused"); };
+const gone = () => ({ ...connected, state: "disconnected" });
+const connect = ({ get }) => get("gateway-connect-btn").click();
+for (const [how, lose, laterRead] of [
+  ["the connection drops", ({ emit }) => drop(emit)],
+  ["the gateway restarts", ({ emit }) => emit(status, { ...connected, state: "restarting" })],
+  ["a failed connection finds the gateway gone", connect, gone],
+  ["the gateway state cannot be read", connect, refuse],
+]) {
+  test(`a chat and a list that are still loading are dropped when ${how}`, async (t) => {
+    const answer = {};
+    const wait = (name) => () => new Promise((resolve) => { answer[name] = resolve; });
+    const reads = [gone, laterRead];
+    const desktop = await openDesktop(t, {
+      connect_gateway: refuse,
+      gateway_status: () => reads.shift()(),
+      list_sessions: wait("list"),
+      load_session_history: wait("chat"),
+    });
+    const { emit, get } = desktop;
+    emit(attached, outcome(newest()));
+    await settle();
+    get("sessions-refresh-btn").click();
+    get("session-list").querySelector("button").click();
+    assert.equal(get("chat-stream-badge").textContent, "Opening");
+    assert.equal(get("sessions-loading").hidden, false);
+
+    lose(desktop);
+    await settle();
+    assert.equal(get("chat-stream-badge").textContent, "Not connected");
+    assert.equal(get("sessions-loading").hidden, true);
+
+    answer.list({ sessions: [session("late")], next_offset: null });
+    answer.chat(history("newest", [message("late", "Late answer")]));
+    await settle();
+    assert.equal(get("session-list").textContent, "newest");
+    assert.match(get("chat-transcript").textContent, /Newest/);
+    assert.doesNotMatch(get("chat-transcript").textContent, /Late answer/);
+  });
+}
+
 for (const [how, lose] of [
   ["the connection drops", drop],
   ["the gateway restarts", (emit) => emit(status, { ...connected, state: "restarting" })],
