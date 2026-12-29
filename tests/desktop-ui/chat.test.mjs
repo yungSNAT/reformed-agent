@@ -45,6 +45,48 @@ test("a background completion refreshes recovery and the list without changing a
   assert.equal(get("chat-input").value, "new draft");
 });
 
+test("a running reply shows its notice only in other chats", async (t) => {
+  let lines = [];
+  const chats = { sessions: [session("current"), session("other")], next_offset: null };
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => chats,
+    load_session_history: ({ sessionId }) => ({
+      ...history(sessionId), running: sessionId === "current",
+    }),
+    recovery_notice: () => ({ lines, dismissible: false }),
+    send_message() {
+      lines = ["You can send again when the previous reply finishes."];
+      return { ...ack, status: "started" };
+    },
+  });
+  emit(attached, outcome({ ...chats, active_session: history("current") }));
+  await settle();
+  const notice = get("recovery-notice");
+  get("chat-input").value = "hello";
+  get("chat-send-btn").click();
+  await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  assert.equal(notice.hidden, true);
+  const open = async (id) => {
+    [...get("session-list").querySelectorAll(".session-item")]
+      .find((item) => item.textContent.includes(id)).click();
+    await settle();
+  };
+  await open("other");
+  assert.equal(notice.hidden, false);
+  await open("current");
+  assert.equal(notice.hidden, true);
+  // An earlier reply's outcome is not on the badge, so it stays.
+  lines = ["The previous reply was interrupted.", ...lines];
+  await open("other");
+  await open("current");
+  assert.equal(notice.hidden, false);
+  lines = [];
+  emit(stream, completed());
+  await settle();
+  assert.equal(notice.hidden, true);
+});
+
 test("a late recovery read cannot restore a dismissed notice", async (t) => {
   const delayed = Promise.withResolvers();
   let stale = false;

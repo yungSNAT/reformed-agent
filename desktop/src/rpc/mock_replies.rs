@@ -256,7 +256,7 @@ async fn reply_session_resume(
                 "id": id,
                 "result": {
                     "session_id": sess.id,
-                    "messages": messages,
+                    "messages": (!state.faults.no_messages_on_resume).then_some(messages),
                     "message_count": sess.messages.len(),
                     "running": false
                 }

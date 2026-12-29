@@ -232,20 +232,28 @@ impl Migration {
 }
 
 pub(crate) async fn plan<R: Runtime>(app: AppHandle<R>, args: Preview) -> Result<Value, String> {
+    plan_with_discovery(app, args, Config::discover).await
+}
+
+async fn plan_with_discovery<R: Runtime>(
+    app: AppHandle<R>,
+    args: Preview,
+    discover: impl FnOnce(&Path) -> Result<Config, String> + Send + 'static,
+) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let from = source(args.from.as_deref())?;
         let home = state.home_dir().ok_or("Choose a Reformed profile first.")?;
-        let config = Config::discover(&home)?;
+        let config = discover(&home)?;
         app.state::<Migration>()
             .preview(config, from, state.next_op_id("migration"))
     })
     .await
-    .map_err(|_| FAILED.to_owned())?
+    .map_err(|_| FAILED)?
 }
 
 pub(crate) async fn apply<R: Runtime>(app: AppHandle<R>, args: Apply) -> Result<Value, String> {
     tokio::task::spawn_blocking(move || app.state::<Migration>().apply(&args.plan_id))
         .await
-        .map_err(|_| FAILED.to_owned())?
+        .map_err(|_| FAILED)?
 }

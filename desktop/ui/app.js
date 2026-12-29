@@ -548,7 +548,9 @@ async function refreshRecoveryNotice(command = "recovery_notice") {
     if (line.textContent !== text) line.textContent = text;
     line.hidden = !text;
   });
-  section.hidden = view.lines.length === 0;
+  // Whilst the open chat is replying, its badge already says to wait.
+  const ownReply = appState.streaming && !view.dismissible && view.lines.length === 1;
+  section.hidden = view.lines.length === 0 || ownReply;
   dismissBtn.hidden = !view.dismissible;
 }
 
@@ -787,7 +789,9 @@ function openingChat() {
 }
 
 function updateStreamingControls(isStreaming) {
+  const changed = appState.streaming !== isStreaming;
   appState.streaming = isStreaming;
+  if (changed) void refreshRecoveryNotice();
   const badge = document.getElementById("chat-stream-badge");
   const stopBtn = document.getElementById("chat-stop-btn");
   if (stopBtn) {

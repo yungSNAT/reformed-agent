@@ -3,13 +3,17 @@
 
 //! The chat the app opens on through IPC: a recovered turn's chat first, then the last one chosen.
 
+use std::fs;
+
 use serde_json::json;
 use tauri::Manager;
 use tempfile::TempDir;
 
 use crate::recovery::TurnLedger;
 use crate::rpc::GatewayNotification;
+use crate::rpc::TOKEN_FILE_NAME;
 use crate::rpc::mock_server::BlockingMockGateway;
+use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::sessions::ConnectOutcome;
@@ -194,4 +198,56 @@ fn restore_session_returns_null_for_an_empty_profile_and_reports_disconnection()
     invoke_raw(&app, "connect_gateway", json!({})).expect("connect to empty gateway");
     let restored: Option<SessionHistory> = invoke_ok(&app, "restore_session", json!({}));
     assert!(restored.is_none());
+}
+
+#[test]
+fn a_chat_that_comes_without_its_messages_is_not_opened() {
+    let home = TempDir::new().expect("profile directory");
+    let faults = MockFaults {
+        no_messages_on_resume: true,
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let app = attached_app(home.path(), &server);
+    let opened: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
+    assert_eq!(opened.sessions[0].id, SEEDED_SESSION);
+    assert!(opened.active_session.is_none());
+}
+
+#[test]
+fn an_older_gateway_is_asked_only_for_a_chat_that_it_lists() {
+    let home = TempDir::new().expect("profile directory");
+    let token = "0123456789abcdef0123456789abcdef";
+    fs::write(home.path().join(TOKEN_FILE_NAME), token).expect("write token file");
+    let start = |faults, seeded| {
+        BlockingMockGateway::start_with_behavior(
+            MockBehavior::SharedToken,
+            Some(token.to_owned()),
+            SetupMode::Ready,
+            faults,
+            seeded,
+        )
+    };
+    let open = |server: &BlockingMockGateway| {
+        let app = attached_app(home.path(), server);
+        let opened: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
+        (app, opened.active_session.map(|chat| chat.session_id))
+    };
+    let server = start(MockFaults::default(), true);
+    let (app, newest) = open(&server);
+    assert_eq!(newest.as_deref(), Some(SEEDED_SESSION));
+    let sent: SendMessageAck = invoke_ok(
+        &app,
+        "send_message",
+        json!({"sessionId": null, "text": "another chat"}),
+    );
+    wait_until_absent(&home.path().join(SHARED_RECORD));
+    assert_eq!(open(&server).1, Some(sent.session_id));
+
+    // This gateway lists no chats, and it closes the connection if it is asked for one.
+    let faults = MockFaults {
+        drop_on_resume: true,
+        ..MockFaults::default()
+    };
+    assert_eq!(open(&start(faults, false)).1, None);
 }
