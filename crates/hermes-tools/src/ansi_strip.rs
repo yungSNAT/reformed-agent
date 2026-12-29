@@ -22,16 +22,15 @@ fn escape_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"\x1b(?:",
-            r"\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // CSI
-            r"|\][^\x07\x1b]*(?:\x07|\x1b\\)",        // OSC, BEL or ST
-            r"|[PX^_][^\x1b]*\x1b\\",                 // DCS, SOS, PM, APC
-            r"|[\x20-\x2f]+[\x30-\x7e]",              // nF
-            r"|[\x30-\x7e]",                          // Fp, Fe, Fs
-            r")",
-            r"|\x{9b}[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // 8-bit CSI
-            r"|\x{9d}[^\x07\x{9c}\x{9d}]*(?:\x07|\x{9c})", // 8-bit OSC
-            r"|[\x{80}-\x{9f}]",                           // other C1 controls
+            // OSC, ended by BEL or ST
+            r"(?:\x1b\]|\x{9d})[^\x07\x1b\x{9c}\x{9d}]*(?:\x07|\x1b\\|\x{9c})",
+            // DCS, SOS, PM and APC, ended by ST
+            r"|(?:\x1b[PX^_]|[\x{90}\x{98}\x{9e}\x{9f}])",
+            r"[^\x1b\x{90}\x{98}\x{9c}\x{9e}\x{9f}]*(?:\x1b\\|\x{9c})",
+            r"|(?:\x1b\[|\x{9b})[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]", // CSI
+            r"|\x1b[\x20-\x2f]+[\x30-\x7e]",                          // nF
+            r"|\x1b[\x30-\x7e]",                                      // Fp, Fe, Fs
+            r"|[\x{80}-\x{9f}]",                                      // other C1 controls
         ))
         .expect("ANSI escape regex")
     })
@@ -60,6 +59,28 @@ pub fn sanitize_display_text(text: &str) -> String {
         .collect()
 }
 
+/// Where a sequence that `text` ends in the middle of starts, or the length of
+/// `text`. Text that arrives in chunks can end so; [`strip_ansi`] would leave
+/// the sequence's own text behind. A string sequence, such as a link's address,
+/// is not taken to go past the end of its line.
+pub fn unfinished_escape_at(text: &str) -> usize {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            // OSC
+            r"(?:(?:\x1b\]|\x{9d})(?:[^\x07\x1b\x{9c}\n]|\x1b[^\x07\x1b\n\\])*\x1b?",
+            // DCS, SOS, PM and APC
+            r"|(?:\x1b[PX^_]|[\x{90}\x{98}\x{9e}\x{9f}])",
+            r"(?:[^\x1b\x{9c}\n]|\x1b[^\x1b\n\\])*\x1b?",
+            r"|(?:\x1b\[|\x{9b})[\x30-\x3f]*[\x20-\x2f]*", // CSI
+            r"|\x1b[\x20-\x2f]*)$",                        // nF or a lone ESC
+        ))
+        .expect("unfinished ANSI escape regex")
+    })
+    .find(text)
+    .map_or(text.len(), |found| found.start())
+}
+
 /// Strip escape sequences from every string in `value`, such as a process
 /// poll's output, before it is serialised: in JSON text they are escaped and
 /// [`strip_ansi`] would no longer see them.
@@ -78,7 +99,7 @@ pub fn strip_ansi_in_value(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_display_text, strip_ansi, strip_ansi_in_value};
+    use super::{sanitize_display_text, strip_ansi, strip_ansi_in_value, unfinished_escape_at};
 
     /// Cases from upstream `tests/tools/test_ansi_strip.py`.
     #[test]
@@ -125,10 +146,22 @@ mod tests {
             ("\x1b]one\x1b[31mtwo", "onetwo"),
             ("\x1bPone\x1b[0mtwo", "onetwo"),
             ("\u{9d}one\u{9d}two", "onetwo"),
+            // An 8-bit opener or end goes with a 7-bit one.
+            (
+                "\u{9d}8;;https://hidden.example\x1b\\the docs\u{9d}8;;\x1b\\ now",
+                "the docs now",
+            ),
+            ("\x1b]8;;https://hidden.example\u{9c}the docs", "the docs"),
+            (
+                "\u{9d}8;;https://hidden.example\x1b\\the docs\x1b]8;;\x07 now",
+                "the docs now",
+            ),
+            ("\u{90}one\u{9c}two\u{9f}three\x1b\\", "two"),
+            ("\u{98}one\u{9e}two", "onetwo"),
         ] {
             assert_eq!(strip_ansi(raw), expected, "{raw:?}");
         }
-        for opener in ["\x1b]", "\x1bP", "\u{9d}"] {
+        for opener in ["\x1b]", "\x1bP", "\u{9d}", "\u{90}", "\u{9d}\u{90}"] {
             let text = opener.repeat(100_000);
             assert_eq!(strip_ansi(&text), "", "{opener:?}");
         }
@@ -167,6 +200,40 @@ mod tests {
             value,
             serde_json::json!({"status": "running", "output": "build ok", "lines": ["warn", 3]})
         );
+    }
+
+    #[test]
+    fn finds_a_sequence_that_the_text_ends_inside() {
+        for (whole, unfinished) in [
+            ("", ""),
+            ("plain", ""),
+            ("line\n", ""),
+            ("a\x1b[31mb", ""),
+            ("a\x1b]8;;https://hid\x07b", ""),
+            ("a\x1b]8;;https://hid\x1b\\b", ""),
+            ("a\x1bPq\x1b\\b", ""),
+            ("a\x1b(B", ""),
+            ("a", "\x1b"),
+            ("a", "\x1b["),
+            ("a", "\x1b[38;2 "),
+            ("a", "\x1b("),
+            ("a", "\x1b]"),
+            ("a", "\x1b]8;;https://hid"),
+            ("a", "\x1b]8;;https://hid\x1b"),
+            ("a", "\x1b]8;;https://hid\x1b[0m"),
+            ("a", "\x1bPq"),
+            ("a", "\x1bPq\x1b"),
+            ("a", "\u{9b}31"),
+            ("a", "\u{9d}8;;https://hid"),
+            ("\x1b]8;;https://hid\x1b\\docs", "\x1b]8;;"),
+            // A sequence that never ends hides no later line.
+            ("a\x1b]8;;https://hid\nb", ""),
+            ("a\x1bPq\nb", ""),
+            ("a\u{9d}8;;https://hid\nb", ""),
+        ] {
+            let text = format!("{whole}{unfinished}");
+            assert_eq!(unfinished_escape_at(&text), whole.len(), "{text:?}");
+        }
     }
 
     #[test]

@@ -244,7 +244,7 @@ impl AgentLoop {
                         return SemanticLoopOutcome::EarlyReturn(Box::new(Err(err)));
                     };
                     self.emit_status(
-                        "lifecycle",
+                        "error",
                         &format!("Could not get the rest of the reply: {err}"),
                     );
                     cut.message = Self::without_tool_calls(cut.message);

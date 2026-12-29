@@ -131,9 +131,11 @@ fn every_setting() -> GatewayConfig {
         },
         display: DisplayConfig {
             tool_progress_command: true,
+            timestamps: true,
             tool_progress: text("new"),
             busy_input_mode: text("queue"),
             busy_ack_enabled: Some(false),
+            status_notices: Some(false),
             memory_notifications: Some(false),
             friendly_tool_labels: false,
             turn_resource_meter: true,
@@ -141,6 +143,7 @@ fn every_setting() -> GatewayConfig {
                 "sample".to_string(),
                 PlatformDisplayConfig {
                     tool_progress: text("off"),
+                    status_notices: Some(true),
                 },
             )]
             .into(),

@@ -117,6 +117,29 @@ async fn session_usage_and_compaction_commands_report_runtime_state() {
         let output = command_output(&mut app, "/autocompact", args).await;
         assert!(output.contains(expected), "{args:?}: {output}");
     }
+
+    let rest = "\nIt compresses the conversation when it passes 80% of the context limit.\n\
+         It checks before the first model call of a turn and after tool calls.\n\
+         ContextLattice governance: off.\n\
+         To compress now, use `/autocompact now` or `/compress`.";
+    assert_eq!(
+        command_output(&mut app, "/autocompact", &["status"]).await,
+        format!("Automatic compression: on.{rest}")
+    );
+    {
+        let mut watch = app.agent.refill_watch();
+        for _ in 0..4 {
+            watch.note_compacted();
+            watch.note_reading(9_990, 10_000);
+            watch.gate(10_001, 10_000, 12_500);
+        }
+    }
+    assert_eq!(
+        command_output(&mut app, "/autocompact", &["status"]).await,
+        format!(
+            "Automatic compression: paused, because the last few runs freed little space. Use `/compress <topic>` or `/new`.{rest}"
+        )
+    );
 }
 
 #[tokio::test]

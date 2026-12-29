@@ -580,10 +580,19 @@ pub(in crate::tui) async fn process_modal_confirm(
                 warning.unwrap_or_else(|| format!("Switched model to {}", provider_model));
         }
         PickerKind::Personality => {
-            app.switch_personality(item.value.as_str());
-            app.push_ui_assistant(format!("Switched personality to `{}`.", item.value));
+            let (notice, status) = match app.switch_personality(&item.value) {
+                Ok(()) => (
+                    format!("Switched personality to `{}`.", item.value),
+                    format!("Personality: {}", item.value),
+                ),
+                Err(err) => {
+                    let notice = format!("Personality not changed: {err}");
+                    (notice.clone(), notice)
+                }
+            };
+            app.push_ui_assistant(notice);
             state.close_modal();
-            state.status_message = format!("Personality: {}", item.value);
+            state.status_message = status;
         }
         PickerKind::Skin => {
             let home = hermes_config::hermes_home();

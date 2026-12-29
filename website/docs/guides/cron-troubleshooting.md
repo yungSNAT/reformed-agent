@@ -42,11 +42,13 @@ If you're expecting jobs to fire automatically, you need a running gateway (`her
 
 ### Check 4: Check the system clock and timezone
 
-Jobs use the local timezone. If your machine's clock is wrong or in a different timezone than expected, jobs will fire at the wrong times. Verify:
+Schedules are in UTC, whatever your computer's timezone is. A job set for `0 9 * * *` runs at 9:00 AM UTC. Convert your local time first: 9:00 AM in Sydney is 22:00 UTC the day before (`0 22 * * *`), or 23:00 UTC outside daylight saving. The schedule does not move when daylight saving starts or ends.
+
+If a job still runs at the wrong time, check the computer's clock:
 
 ```bash
-date
-hermes cron list   # Compare next_run times with local time
+date -u
+hermes cron list   # next_run is in UTC too
 ```
 
 ---

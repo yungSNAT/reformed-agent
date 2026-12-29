@@ -266,6 +266,24 @@ async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interru
 }
 
 #[tokio::test]
+async fn native_tui_redraw_clears_the_screen_and_draws_it_again() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal.write_all(b"\x1b[200~/redraw\x1b[201~").unwrap();
+    read_until(&mut terminal, b"Pasted").await;
+    terminal.write_all(b"\r").unwrap();
+    // Both can arrive in one read.
+    let drawn = read_until(&mut terminal, b"Drawing the screen again.").await;
+    assert!(drawn.windows(4).any(|bytes| bytes == b"\x1b[2J"));
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
 async fn native_tui_exports_saved_tool_cards_after_a_write_failure() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
@@ -378,6 +396,17 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
     .expect("selected answer is persisted in the composer draft");
 
     // Leave the answer in the composer instead of submitting a provider turn.
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+
+    // The next start reads the saved choice.
+    std::fs::remove_file(&draft).unwrap();
+    let (child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/timestamps status\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Timestamps visible").await;
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
@@ -587,6 +616,10 @@ async fn native_tui_model_picker_cancels_or_persists_the_confirmed_model() {
   default: fixture-a
   provider: local-test
 tools: []
+quick_commands:
+  pick:
+    type: alias
+    target: /model
 llm_providers:
   local-test:
     base_url: http://127.0.0.1:1/v1
@@ -632,6 +665,32 @@ llm_providers:
         Some("http://127.0.0.1:1/v1")
     );
 
+    let saved = std::fs::read(&config).unwrap();
+    for (select_provider, confirm_model) in [(false, false), (true, false), (true, true)] {
+        // An alias of `/model` asks for the provider first.
+        terminal.write_all(b"\x1b[200~/pick\x1b[201~\r").unwrap();
+        read_until(&mut terminal, "❯ local-test".as_bytes()).await;
+        if select_provider {
+            sleep(Duration::from_millis(700)).await;
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+        }
+        if confirm_model {
+            terminal.write_all(b"k").unwrap();
+            read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
+            sleep(Duration::from_millis(700)).await;
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, b"Model switched to: local-test:fixture-a").await;
+        } else {
+            terminal.write_all(b"q").unwrap();
+            read_until(&mut terminal, b"Model switch cancelled.").await;
+            assert_eq!(std::fs::read(&config).unwrap(), saved);
+        }
+    }
+    let persisted: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-a"));
+
     terminal.write_all(b"\x1b[200~/quit\x1b[201~\r").unwrap();
     let restored = read_until(&mut terminal, b"\x1b[?1049l").await;
     assert!(restored.windows(8).any(|bytes| bytes == b"\x1b[?2004l"));
@@ -641,41 +700,6 @@ llm_providers:
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
-
-    let saved = std::fs::read(&config).unwrap();
-    for (select_provider, confirm_model) in [(false, false), (true, false), (true, true)] {
-        let (mut child, mut terminal, initial_flags) = start_in_pty(
-            sandbox.path(),
-            &["--ignore-rules", "--oneshot", "/model"],
-            false,
-        );
-        read_until(&mut terminal, "❯ local-test".as_bytes()).await;
-        if select_provider {
-            terminal.write_all(b"\r").unwrap();
-            read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
-        }
-        if confirm_model {
-            terminal.write_all(b"k").unwrap();
-            read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
-            terminal.write_all(b"\r").unwrap();
-            read_until(&mut terminal, b"Model switched to: local-test:fixture-a").await;
-        } else {
-            terminal.write_all(b"q").unwrap();
-            read_until(&mut terminal, b"Model switch cancelled.").await;
-        }
-        assert!(timeout(Duration::from_secs(10), child.wait())
-            .await
-            .expect("one-shot model picker shutdown timeout")
-            .expect("wait for isolated CLI")
-            .success());
-        assert_eq!(terminal_flags(&terminal), initial_flags);
-        if !confirm_model {
-            assert_eq!(std::fs::read(&config).unwrap(), saved);
-        }
-    }
-    let persisted: serde_yaml::Value =
-        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
-    assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-a"));
 }
 
 #[tokio::test]
@@ -1774,6 +1798,48 @@ async fn native_tui_plan_controls_set_depth_and_block_an_unsupported_task() {
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn native_tui_qos_commands_report_and_apply_route_tuning() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (mut child, mut terminal, _) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+
+    let logs = sandbox.path().join("hermes/logs");
+    for (command, saved) in [
+        ("/qos health", "route-health.json"),
+        ("/qos autotune", "route-autotune.json"),
+        ("/qos autotune apply", "route-autotune.env"),
+    ] {
+        let saved = logs.join(saved);
+        assert!(!saved.exists(), "{command}");
+        write!(terminal, "\x1b[200~{command}\x1b[201~\r").unwrap();
+        // The app stops when nobody reads its screen, so read until the file is there.
+        for _ in 0..150 {
+            if saved.exists() {
+                break;
+            }
+            read_for(&mut terminal, b"\x1b[?1049l", Duration::from_millis(100)).await;
+        }
+        assert!(saved.exists(), "{command}");
+    }
+    terminal
+        .write_all(b"\x1b[200~/qos autotune wrong\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Usage: /qos").await;
+
+    terminal.write_all(b"\x1b[200~/quit\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"\x1b[?1049l").await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
 }
 
 #[tokio::test]

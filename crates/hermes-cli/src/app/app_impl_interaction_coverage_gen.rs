@@ -199,7 +199,7 @@ async fn interaction_surface_behaviour() {
     assert_eq!(app.current_model, previous_model);
 
     // Personality switch updates state.
-    app.switch_personality("pirate");
+    app.switch_personality("pirate").unwrap();
     assert_eq!(app.current_personality.as_deref(), Some("pirate"));
 
     // Passive auth verification reports a structured summary.
@@ -213,6 +213,8 @@ async fn interaction_surface_behaviour() {
     assert!(report.contains(&format!("model: {}", app.current_model)));
 
     // Slash quit via handle_command stops the app.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(tx)));
     app.running = true;
     assert!(app.handle_command("/quit").await.is_ok());
     assert!(!app.running);

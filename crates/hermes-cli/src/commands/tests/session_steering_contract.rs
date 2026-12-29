@@ -28,35 +28,14 @@ async fn non_tui_ask_displays_options_and_picks_the_recommended_default() {
 }
 
 #[tokio::test]
-async fn session_handoff_queues_only_enabled_destinations_and_resolves_the_home_channel() {
+async fn sethome_saves_shows_and_clears_the_home_marker() {
     if !crate::isolated_test_profile::enter(
-        "commands::tests::session_steering_contract::session_handoff_queues_only_enabled_destinations_and_resolves_the_home_channel",
+        "commands::tests::session_steering_contract::sethome_saves_shows_and_clears_the_home_marker",
     ) {
         return;
     }
     let home = hermes_config::hermes_home();
     let mut app = build_test_app_with_stream(&home).await;
-    let platforms = &mut Arc::make_mut(&mut app.config).platforms;
-    platforms.clear();
-    platforms.insert("discord".into(), hermes_config::PlatformConfig::default());
-    platforms.insert(
-        "telegram".into(),
-        hermes_config::PlatformConfig {
-            enabled: true,
-            ..Default::default()
-        },
-    );
-    let queue = home.join("handoff_requests");
-    for (args, expected) in [
-        (&[][..], "Configured platforms: discord, telegram"),
-        (&["discord"], "configured but disabled"),
-        (&["telegram"], "No home channel marker"),
-    ] {
-        let output = command_output(&mut app, "/handoff", args).await;
-        assert!(output.contains(expected), "{output}");
-        assert!(!queue.exists());
-    }
-
     let marker = home.join("home-session.json");
     let status = command_output(&mut app, "/sethome", &[]).await;
     assert!(status.contains("No home marker set."), "{status}");
@@ -76,29 +55,6 @@ async fn session_handoff_queues_only_enabled_destinations_and_resolves_the_home_
         saved
     );
 
-    let path = queue.join(format!("{}-telegram.json", app.session_id));
-    let queued = command_output(&mut app, "/handoff", &[" TELEGRAM "]).await;
-    assert!(queued.contains("Queued handoff request."));
-    assert!(queued.contains("home_channel: fixture-room"));
-    let request: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(request["session_id"], app.session_id);
-    assert_eq!(request["platform"], "telegram");
-    assert_eq!(request["home_channel"], "fixture-room");
-    assert_eq!(request["requested_by"], "cli");
-    assert_eq!(request["state"], "pending");
-
-    Arc::make_mut(&mut app.config)
-        .platforms
-        .get_mut("telegram")
-        .unwrap()
-        .home_channel = Some("configured-room".into());
-    let queued = command_output(&mut app, "/handoff", &["telegram"]).await;
-    assert!(queued.contains("home_channel: configured-room"));
-    let request: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(request["home_channel"], "configured-room");
-    assert_eq!(std::fs::read_dir(queue).unwrap().count(), 1);
     let cleared = command_output(&mut app, "/sethome", &["clear"]).await;
     assert_eq!(cleared, "Cleared home marker.");
     assert!(!marker.exists());

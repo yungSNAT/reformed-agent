@@ -203,6 +203,15 @@ mod loader {
                 set(&mut c, "display.memory_notifications", "1");
                 assert_eq!(get(&c, "display.memory_notifications"), "true");
 
+                assert_eq!(get(&c, "display.status_notices"), "true");
+                set(&mut c, "display.status_notices", "off");
+                assert_eq!(c.display.status_notices, Some(false));
+                assert_eq!(get(&c, "display.status_notices"), "false");
+                assert_eq!(get(&c, "display.timestamps"), "false");
+                set(&mut c, "display.timestamps", "on");
+                assert!(c.display.timestamps);
+                assert_eq!(get(&c, "display.timestamps"), "true");
+
                 set(&mut c, "display.friendly_tool_labels", "off");
                 assert!(!c.display.friendly_tool_labels);
                 assert_eq!(get(&c, "display.friendly_tool_labels"), "false");

@@ -379,6 +379,7 @@ These related settings are in `config.yaml`:
 
 - `max_turns` limits the turns in one agent run (default: `250`). The `HERMES_MAX_TURNS` variable overrides it.
 - `display.tool_progress` sets how much tool activity the gateway shows in chats: `off`, `new`, `all` or `verbose`.
+- `display.status_notices` set to `false` hides routine notices in chats, such as context checks and retries.
 - `providers.<id>.request_timeout_seconds` limits how long each request to that provider can take, in seconds.
 
 ## Interface

@@ -622,8 +622,8 @@ mod tests {
         // Wide characters take 2 columns, so the first row must not push out the second.
         let wide = popup(
             &[
-                "/handoff 界界界界界界界界abcdefgh",
-                "/handoff 界界界界界界界界abcdefgi",
+                "/subgoal 界界界界界界界界abcdefgh",
+                "/subgoal 界界界界界界界界abcdefgi",
             ],
             1,
         );
@@ -1872,7 +1872,7 @@ mod tests {
         let reply =
             "Chào bạn! Mình biết tiếng Việt và có thể trả lời bạn bằng tiếng Việt bình thường.";
         let content = format!(
-            "to=functions.memory 天安中彩樣\n{reply}\nregular line 大家好\ntie\u{302}\u{301}ng\nA\u{1b}B\u{9b}C"
+            "to=functions.memory 天安中彩樣\n{reply}\nregular line 大家好\ntie\u{302}\u{301}ng\nA\u{1b}B\u{9b}C\nD\u{7}E\u{8}F"
         );
         let render = || {
             render_assistant_markdown_lines(&content, &styles, &colors)
@@ -1884,8 +1884,8 @@ mod tests {
         let unicode = render();
         assert!(unicode.contains(reply), "{unicode}");
         assert!(unicode.contains("regular line 大家好"));
-        assert!(unicode.contains("tie\u{302}\u{301}ng"));
-        assert!(unicode.contains("A B C"));
+        // A terminal code goes with its final letter. Another control character shows as a space.
+        assert!(unicode.contains("tie\u{302}\u{301}ng A D E F"), "{unicode}");
 
         std::env::set_var("HERMES_TUI_STRICT_DEFAULT_LANGUAGE", "true");
         let strict = render();

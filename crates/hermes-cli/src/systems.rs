@@ -414,7 +414,6 @@ fn build_status_report_for_source_root(
     source_root: Option<&Path>,
 ) -> SystemStatusReport {
     let replay_dir = replay_dir(state);
-    let handoff_dir = handoff_request_dir(state);
     let provenance_key = provenance_key_path(state);
     let items = vec![
         SystemItem {
@@ -453,7 +452,6 @@ fn build_status_report_for_source_root(
             status: "implemented".to_string(),
             command: "reformed systems handoff --json".to_string(),
             evidence: vec![
-                format!("gateway request queue: {}", handoff_dir.display()),
                 "kanban_complete(summary, metadata) stores structured run handoffs".to_string(),
             ],
         },
@@ -751,7 +749,6 @@ pub fn build_agent_card() -> Value {
             "mcp": {"transport": "stdio", "command": "reformed mcp serve"},
             "acp": {"transport": "stdio", "command": "reformed acp start"},
             "replay": {"command": "/raw trace verify"},
-            "handoff": {"command": "/handoff <platform>", "queue": "~/.reformed-agent/handoff_requests"},
             "provenance": {"verify": "reformed verify-provenance <artifact>", "rotate": "reformed rotate-provenance-key"}
         },
         "wellKnown": {
@@ -1165,7 +1162,6 @@ pub fn build_handoff_report(state: &Path) -> Result<HandoffReport, AgentError> {
         request_files,
         contract: build_handoff_contract_template(),
         existing_surfaces: vec![
-            "/handoff <platform> queues gateway pickup requests".to_string(),
             "kanban_complete(summary, metadata) stores structured run handoffs".to_string(),
             "reformed kanban complete <id> --summary ... --metadata ... closes human-managed tasks with handoff data".to_string(),
         ],
@@ -1470,6 +1466,10 @@ mod tests {
         fs::write(dir.join("session-platform.json"), "{}\n").expect("write handoff request");
         let report = build_handoff_report(temp.path()).expect("report");
         assert_eq!(report.pending_requests, 1);
+        assert!(report
+            .existing_surfaces
+            .iter()
+            .all(|line| !line.contains("/handoff")));
         assert!(report
             .contract
             .pointer("/contract/evidence_required")

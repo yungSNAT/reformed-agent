@@ -1221,6 +1221,7 @@ fn build_gateway_agent_callbacks(
 ) -> AgentCallbacks {
     let background_review_callback = gateway_memory_notifications_enabled(config)
         .then_some(gateway.post_delivery_notify_callback(ctx));
+    let show_status_notices = config.display.platform_status_notices(&ctx.platform);
     let gateway_for_status = gateway.clone();
     let gateway_for_status_hook = gateway.clone();
     let platform_for_status = ctx.platform.clone();
@@ -1237,11 +1238,13 @@ fn build_gateway_agent_callbacks(
         let chat_id = chat_for_status.clone();
         let status_key = event_type.to_string();
         let msg = message.to_string();
-        tokio::spawn(async move {
-            let _ = gw
-                .send_or_update_status(&platform, &chat_id, &status_key, &msg, None)
-                .await;
-        });
+        if show_status_notices || event_type != "lifecycle" {
+            tokio::spawn(async move {
+                let _ = gw
+                    .send_or_update_status(&platform, &chat_id, &status_key, &msg, None)
+                    .await;
+            });
+        }
         let gw_hook = gateway_for_status_hook.clone();
         let platform = platform_for_status_hook.clone();
         let user_id = user_for_status_hook.clone();
@@ -1554,6 +1557,10 @@ fn build_gateway_message_handlers(
         });
     (msg_handler, stream_handler)
 }
+
+#[cfg(test)]
+#[path = "gateway_status_notice_tests.rs"]
+mod gateway_status_notice_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gateway_command_coverage_gen.rs"]

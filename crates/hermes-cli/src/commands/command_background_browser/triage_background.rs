@@ -1577,30 +1577,6 @@ fn handle_verbose_command(app: &mut App) -> Result<CommandResult, AgentError> {
     Ok(CommandResult::Handled)
 }
 
-fn handle_yolo_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    let currently_required = app.config.approval.require_approval;
-    let new_val = !currently_required;
-
-    app.config = Arc::new({
-        let mut cfg = (*app.config).clone();
-        cfg.approval.require_approval = new_val;
-        cfg
-    });
-
-    if !new_val {
-        emit_command_output(
-            app,
-            "YOLO mode: ON — tool executions will not require approval.\nBe careful! The agent can now execute tools without confirmation.",
-        );
-    } else {
-        emit_command_output(
-            app,
-            "YOLO mode: OFF — tool executions will require approval.",
-        );
-    }
-    Ok(CommandResult::Handled)
-}
-
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "triage_background_coverage_gen.rs"]
 mod coverage_gen_commands_command_background_browser_triage_background;

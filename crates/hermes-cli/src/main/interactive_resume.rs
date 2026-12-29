@@ -328,6 +328,7 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     let _snapshots = hold_interactive_snapshots(&cli)?;
     let _session_lock = InteractiveSessionLockGuard::acquire(&cli)?;
     let requested = requested_session_id.as_deref();
+    let personality_chosen = cli.personality.is_some();
     let payload = match load_resume_payload(&cli, requested) {
         Ok(payload) => payload,
         Err(err) if should_resume_fallback_to_fresh(requested, &err) => {
@@ -341,16 +342,16 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     };
     let mut app = App::new(cli).await?;
 
-    app.current_personality = payload
-        .personality
-        .clone()
-        .filter(|name| !name.trim().is_empty());
-    continue_resumed_chat(&mut app, payload);
+    continue_resumed_chat(&mut app, payload, personality_chosen);
 
     hermes_cli::tui::run(app).await
 }
 
-fn continue_resumed_chat(app: &mut App, payload: ResumeSessionPayload) {
+/// `--personality` outranks the one the chat was saved with.
+fn continue_resumed_chat(app: &mut App, payload: ResumeSessionPayload, personality_chosen: bool) {
+    if !personality_chosen {
+        app.restore_personality(payload.personality.as_deref());
+    }
     hermes_cli::commands::continue_saved_chat(
         app,
         &payload.resolved_id,
@@ -895,6 +896,41 @@ mod interactive_resume_cov_tests {
     }
 
     #[tokio::test]
+    async fn a_resumed_chat_uses_the_chosen_saved_or_configured_personality() {
+        if !crate::isolated_test_profile::enter(
+            "interactive_resume_cov_tests::a_resumed_chat_uses_the_chosen_saved_or_configured_personality",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        std::fs::write(home.join("config.yaml"), "personality: coder\n").unwrap();
+        let plain = cli_with_dir(&home);
+        let mut chosen = plain.clone();
+        chosen.personality = Some("concise".into());
+        let sessions = hermes_state_root(&plain).join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (cli, saved, expected) in [
+            (&plain, None, "coder"),
+            (&plain, Some("technical"), "technical"),
+            (&chosen, None, "concise"),
+            (&chosen, Some("technical"), "concise"),
+        ] {
+            let chat = serde_json::json!({
+                "session_info": {"session_id": "source", "personality": saved},
+                "messages": [{"role": "User", "content": "question"}],
+            });
+            std::fs::write(sessions.join("source.json"), chat.to_string()).unwrap();
+            let mut app = App::new(cli.clone()).await.unwrap();
+            let payload = load_resume_payload(cli, Some("source")).unwrap();
+
+            continue_resumed_chat(&mut app, payload, cli.personality.is_some());
+
+            assert_eq!(app.current_personality.as_deref(), Some(expected));
+            assert_eq!(app.agent.config.personality.as_deref(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
     async fn resuming_a_named_copy_leaves_the_chat_it_came_from_alone() {
         if !crate::isolated_test_profile::enter(
             "interactive_resume_cov_tests::resuming_a_named_copy_leaves_the_chat_it_came_from_alone",
@@ -925,7 +961,7 @@ mod interactive_resume_cov_tests {
             assert!(started.exists(), "{name}");
 
             let payload = load_resume_payload(&cli, Some(name)).unwrap();
-            continue_resumed_chat(&mut app, payload);
+            continue_resumed_chat(&mut app, payload, false);
 
             assert_eq!(app.session_id == "source", keeps_id, "{name}");
             assert_eq!(app.messages, [hermes_core::Message::user(question)]);

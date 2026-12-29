@@ -419,6 +419,7 @@ quick_commands:
             r#"
 display:
   tool_progress_command: "true"
+  timestamps: "on"
   tool_progress: all
   busy_input_mode: steer
   busy_ack_enabled: "false"
@@ -427,6 +428,8 @@ display:
   platforms:
     telegram:
       tool_progress: off
+      status_notices: "on"
+  status_notices: "off"
 agent:
   service_tier: fast
   preflight_context_compress: "false"
@@ -435,8 +438,12 @@ agent:
         .expect("display config");
 
         assert!(cfg.display.tool_progress_command_enabled());
+        assert!(cfg.display.timestamps);
         assert_eq!(cfg.display.platform_tool_progress("telegram"), Some("off"));
         assert_eq!(cfg.display.platform_tool_progress("slack"), Some("all"));
+        assert!(cfg.display.platform_status_notices("Telegram"));
+        assert!(!cfg.display.platform_status_notices("slack"));
+        assert!(DisplayConfig::default().platform_status_notices("telegram"));
         assert_eq!(cfg.display.normalized_busy_input_mode(), "steer");
         assert!(!cfg.display.busy_ack_enabled());
         assert!(!cfg.display.memory_notifications_enabled());

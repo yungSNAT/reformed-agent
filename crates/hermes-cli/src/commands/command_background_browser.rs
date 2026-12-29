@@ -833,9 +833,8 @@ fn load_session_from_path(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
-    if let Some(personality) = saved("personality") {
-        app.current_personality = Some(personality.to_string());
-    }
+    // Before the agent is rebuilt, which reads it.
+    app.restore_personality(saved("personality"));
     let previous = app.current_model.clone();
     continue_saved_chat(
         app,
