@@ -64,20 +64,19 @@ fn snapshot_lookup_distinguishes_absent_ambiguous_and_unremovable_entries() {
             .unwrap()
             .is_none());
     }
-    assert_eq!(
-        delete_session_snapshot_by_query(&dir, "missing").unwrap(),
-        None
-    );
     assert_config_error(
-        delete_session_snapshot_by_query(&dir, " run- ").unwrap_err(),
+        resolve_unique_session_snapshot(&dir, " run- ").unwrap_err(),
         "Session prefix 'run-' is ambiguous (2 matches).",
     );
     assert!(first.is_file() && second.is_file());
 
     let directory_snapshot = dir.join("directory.json");
     std::fs::create_dir(&directory_snapshot).unwrap();
+    let entry = resolve_unique_session_snapshot(&dir, "DIRECTORY")
+        .unwrap()
+        .unwrap();
     assert_io_error(
-        delete_session_snapshot_by_query(&dir, "DIRECTORY").unwrap_err(),
+        delete_session_snapshot(&entry).unwrap_err(),
         "Failed to delete session snapshot",
     );
     assert!(directory_snapshot.is_dir());

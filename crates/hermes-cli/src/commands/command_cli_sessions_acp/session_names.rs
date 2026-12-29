@@ -13,10 +13,11 @@ use std::path::Path;
 use hermes_config::file_identity;
 use tempfile::TempPath;
 
-use super::skill_snapshot::is_windows_reserved_name;
+use super::skill_snapshot::is_safe_segment;
+use super::worktree_command::shell_word;
 use super::{
-    list_session_snapshot_entries, resolve_unique_session_snapshot, AgentError, SessionPersistence,
-    SessionSnapshotEntry,
+    list_session_snapshot_entries, resolve_unique_session_snapshot, session_snapshot_paths,
+    AgentError, SessionPersistence, SessionSnapshotEntry,
 };
 
 /// Renames the saved chat that `query` names, by its name or a unique prefix. Refuses a chat that
@@ -28,8 +29,8 @@ pub(super) fn rename(home: &Path, query: &str, new_name: &str) -> Result<(), Age
     let query = query.trim();
     if has_only_rows(home, query)? {
         return Err(AgentError::Config(format!(
-            "Nothing was renamed: chat '{query}' has only stored messages and no file of that name \
-             to rename."
+            "Nothing was renamed: chat '{query}' has stored messages but no file of that name. \
+             If you renamed it before, give its current name."
         )));
     }
     let Some(source) = resolve_unique_session_snapshot(&sessions_dir, query)? else {
@@ -77,9 +78,9 @@ fn move_to_free_name(from: &Path, to: &Path) -> Result<(), AgentError> {
 /// only in capitals.
 pub(super) fn has_only_rows(home: &Path, id: &str) -> Result<bool, AgentError> {
     Ok(SessionPersistence::new(home).has_session(id)?
-        && !list_session_snapshot_entries(&home.join("sessions"))?
+        && !session_snapshot_paths(&home.join("sessions"))?
             .iter()
-            .any(|entry| entry.id == id))
+            .any(|(name, _)| name == id))
 }
 
 /// Whether `name` is the exact name of the file `source` or a chat ID in it.
@@ -90,11 +91,8 @@ fn is_own(source: &SessionSnapshotEntry, name: &str) -> bool {
 /// Why `source` cannot be saved as `name` on any system. As with `/save`, the form of a one-shot
 /// run is reserved, except that such a run can take its own name back.
 fn name_fault(source: &SessionSnapshotEntry, name: &str) -> Option<&'static str> {
-    if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(['/', '\\', ':']) {
-        return Some("it must be a plain file name");
-    }
-    if is_windows_reserved_name(name) {
-        return Some("Windows reserves that name for a device");
+    if !is_safe_segment(name) {
+        return Some("it must be a plain file name that Windows also accepts");
     }
     (crate::app::is_oneshot_session_id(name) && !is_own(source, name))
         .then_some("that form is reserved for one-shot runs")
@@ -105,9 +103,9 @@ fn name_fault(source: &SessionSnapshotEntry, name: &str) -> Option<&'static str>
 /// so a renamed chat can take its first name back.
 fn is_taken(home: &Path, source: &SessionSnapshotEntry, name: &str) -> Result<bool, AgentError> {
     let wanted = name.to_lowercase();
-    let has_file = list_session_snapshot_entries(&home.join("sessions"))?
+    let has_file = session_snapshot_paths(&home.join("sessions"))?
         .iter()
-        .any(|entry| entry.id != source.id && entry.id.to_lowercase() == wanted);
+        .any(|(id, _)| *id != source.id && id.to_lowercase() == wanted);
     Ok(has_file
         || stored_ids(home)?
             .iter()
@@ -153,28 +151,55 @@ pub(super) fn shown_as_sessions(files: &[(String, Option<String>)]) -> Vec<bool>
         .collect()
 }
 
+/// What to say after `sessions delete` removed the chat `id` and its file `deleted`, if it had
+/// one: which files still hold that chat, or the chat that was in `deleted`.
+pub(super) fn kept_files(
+    home: &Path,
+    id: &str,
+    deleted: Option<&SessionSnapshotEntry>,
+) -> Result<Vec<String>, AgentError> {
+    let is_gone =
+        |linked: &String| linked == id || deleted.is_some_and(|deleted| is_own(deleted, linked));
+    Ok(list_session_snapshot_entries(&home.join("sessions"))?
+        .iter()
+        .filter(|entry| entry.linked_ids.iter().flatten().any(is_gone))
+        .map(|entry| {
+            format!(
+                "The saved session '{}' still holds a copy of that conversation.",
+                entry.id
+            )
+        })
+        .collect())
+}
+
 /// What to say after `sessions delete` removed `deleted`: which messages the store still holds
 /// for the chat ID in that file, and the command that removes them. The delete itself never
 /// follows that ID, as the file may be a copy.
 pub(super) fn kept_messages(
+    home: &Path,
     store: &SessionPersistence,
     deleted: &SessionSnapshotEntry,
 ) -> Result<Vec<String>, AgentError> {
     let Some(linked) = &deleted.linked_ids else {
-        return Ok(vec![
-            "The chat ID in this file could not be read. Any messages stored for it were kept."
-                .into(),
-        ]);
+        return Ok(vec![format!(
+            "The chat ID in this file could not be read. If it was not '{}', any messages stored \
+             for it were kept.",
+            deleted.id
+        )]);
     };
     let mut linked: Vec<&String> = linked.iter().filter(|id| **id != deleted.id).collect();
     linked.sort_unstable();
     linked.dedup();
+    // Names the home, so that the command cannot delete from another one.
+    let word = |text: &str| shell_word(text, cfg!(windows));
     let mut notes = Vec::new();
     for id in linked {
         if store.has_session(id)? {
             notes.push(format!(
                 "The messages of chat '{id}' are still stored. To delete that chat too, run: \
-                 reformed sessions delete --id {id}"
+                 reformed --config-dir {} sessions delete --id {}",
+                word(&home.display().to_string()),
+                word(id)
             ));
         }
     }

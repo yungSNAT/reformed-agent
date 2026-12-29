@@ -54,13 +54,13 @@ fn session_snapshot_source(value: &serde_json::Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn list_session_snapshot_entries(
+/// The name and path of every snapshot, from the folder alone: no file is opened.
+fn session_snapshot_paths(
     sessions_dir: &Path,
-) -> Result<Vec<SessionSnapshotEntry>, hermes_core::AgentError> {
+) -> Result<Vec<(String, PathBuf)>, hermes_core::AgentError> {
     if !sessions_dir.exists() {
         return Ok(Vec::new());
     }
-    let mut entries = Vec::new();
     let rd = std::fs::read_dir(sessions_dir).map_err(|e| {
         hermes_core::AgentError::Io(format!(
             "Failed to read sessions directory {}: {}",
@@ -68,43 +68,56 @@ fn list_session_snapshot_entries(
             e
         ))
     })?;
-    for entry in rd.filter_map(Result::ok) {
-        let path = entry.path();
-        if !path.extension().map(|e| e == "json").unwrap_or(false) {
-            continue;
-        }
-        let id = path
-            .file_stem()
-            .expect("path with .json extension has file_stem")
-            .to_string_lossy()
-            .into_owned();
-        let modified = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        let contents = std::fs::read(&path).ok();
-        let snapshot = contents
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
-            .unwrap_or_default();
-        // An unreadable named copy has unknown links. An object with no IDs
-        // is a valid legacy snapshot that can be checked by filename alone.
-        let linked_ids = snapshot.as_object().and_then(|_| {
-            ["/session_info/session_id", "/session_id", "/id"]
-                .into_iter()
-                .filter_map(|key| snapshot.pointer(key))
-                .map(|id| id.as_str().map(|s| s.trim().to_owned()))
-                .collect()
-        });
-        entries.push(SessionSnapshotEntry {
-            id,
-            linked_ids,
-            content_hash: contents.map(|bytes| Sha256::digest(bytes).into()),
-            source: session_snapshot_source(&snapshot),
-            path,
-            modified,
-        });
+    Ok(rd
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .map(|path| {
+            let id = path
+                .file_stem()
+                .expect("path with .json extension has file_stem")
+                .to_string_lossy()
+                .into_owned();
+            (id, path)
+        })
+        .collect())
+}
+
+fn read_session_snapshot((id, path): (String, PathBuf)) -> SessionSnapshotEntry {
+    let modified = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let contents = std::fs::read(&path).ok();
+    let snapshot = contents
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+        .unwrap_or_default();
+    // An unreadable named copy has unknown links. An object with no IDs
+    // is a valid legacy snapshot that can be checked by filename alone.
+    let linked_ids = snapshot.as_object().and_then(|_| {
+        ["/session_info/session_id", "/session_id", "/id"]
+            .into_iter()
+            .filter_map(|key| snapshot.pointer(key))
+            .map(|id| id.as_str().map(|s| s.trim().to_owned()))
+            .collect()
+    });
+    SessionSnapshotEntry {
+        id,
+        linked_ids,
+        content_hash: contents.map(|bytes| Sha256::digest(bytes).into()),
+        source: session_snapshot_source(&snapshot),
+        path,
+        modified,
     }
-    Ok(entries)
+}
+
+fn list_session_snapshot_entries(
+    sessions_dir: &Path,
+) -> Result<Vec<SessionSnapshotEntry>, hermes_core::AgentError> {
+    Ok(session_snapshot_paths(sessions_dir)?
+        .into_iter()
+        .map(read_session_snapshot)
+        .collect())
 }
 
 fn resolve_unique_session_snapshot(
@@ -115,47 +128,38 @@ fn resolve_unique_session_snapshot(
     if query.is_empty() {
         return Ok(None);
     }
-    let entries = list_session_snapshot_entries(sessions_dir)?;
+    let mut found = session_snapshot_paths(sessions_dir)?;
     // Where case matters, 2 chats can have names that differ only in case.
-    let named = entries.iter().find(|entry| entry.id == query).or_else(|| {
-        entries
+    let named = found.iter().position(|(id, _)| id == query).or_else(|| {
+        found
             .iter()
-            .find(|entry| entry.id.eq_ignore_ascii_case(query))
+            .position(|(id, _)| id.eq_ignore_ascii_case(query))
     });
     if let Some(named) = named {
-        return Ok(Some(named.clone()));
+        return Ok(Some(read_session_snapshot(found.swap_remove(named))));
     }
 
-    let matches: Vec<_> = entries
-        .into_iter()
-        .filter(|entry| entry.id.starts_with(query))
-        .collect();
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(matches.into_iter().next()),
-        _ => Err(hermes_core::AgentError::Config(format!(
-            "Session prefix '{}' is ambiguous ({} matches).",
-            query,
-            matches.len()
+    found.retain(|(id, _)| id.starts_with(query));
+    match found.len() {
+        0 | 1 => Ok(found.pop().map(read_session_snapshot)),
+        count => Err(hermes_core::AgentError::Config(format!(
+            "Session prefix '{query}' is ambiguous ({count} matches)."
         ))),
     }
 }
 
-fn delete_session_snapshot_by_query(
-    sessions_dir: &Path,
-    query: &str,
-) -> Result<Option<String>, hermes_core::AgentError> {
-    let Some(entry) = resolve_unique_session_snapshot(sessions_dir, query)? else {
-        return Ok(None);
-    };
-    std::fs::remove_file(&entry.path).map_err(|e| {
-        hermes_core::AgentError::Io(format!(
-            "Failed to delete session snapshot {}: {}",
-            entry.path.display(),
-            e
-        ))
-    })?;
-    Ok(Some(entry.id))
+/// Removes the file of `entry`, and no other. A file that has already gone counts as removed.
+fn delete_session_snapshot(entry: &SessionSnapshotEntry) -> Result<(), hermes_core::AgentError> {
+    match std::fs::remove_file(&entry.path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(hermes_core::AgentError::Io(format!(
+                "Failed to delete session snapshot {}: {}",
+                entry.path.display(),
+                e
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1348,12 +1352,15 @@ pub async fn handle_cli_sessions(
             hermes_desktop_gateway::chat::forget_admissions(&home, &resolved_id)
                 .map_err(hermes_core::AgentError::Io)?;
             store.delete_session(&resolved_id)?;
-            if snapshot.is_some() {
-                delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?;
+            if let Some(snapshot) = &snapshot {
+                delete_session_snapshot(snapshot)?;
             }
             println!("Deleted session '{resolved_id}'.");
+            for note in session_names::kept_files(&home, &resolved_id, snapshot.as_ref())? {
+                println!("{note}");
+            }
             if let Some(snapshot) = &snapshot {
-                for note in session_names::kept_messages(&store, snapshot)? {
+                for note in session_names::kept_messages(&home, &store, snapshot)? {
                     println!("{note}");
                 }
             }
@@ -1468,7 +1475,7 @@ pub async fn handle_cli_sessions(
             }
         }
         "rename" => {
-            let session_id = id.ok_or_else(|| {
+            let session_id = session_subject(session, id).ok_or_else(|| {
                 hermes_core::AgentError::Config(
                     "Missing session ID. Usage: reformed sessions rename --id <id> --name <new>"
                         .into(),

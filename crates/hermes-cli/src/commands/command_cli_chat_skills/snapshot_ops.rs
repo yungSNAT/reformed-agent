@@ -137,7 +137,7 @@ fn open_no_follow_read(path: &Path) -> io::Result<File> {
     opts.open(path)
 }
 
-pub(super) fn is_windows_reserved_name(seg: &str) -> bool {
+fn is_windows_reserved_name(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or(seg).trim_end();
     let upper = stem.to_ascii_uppercase();
     matches!(

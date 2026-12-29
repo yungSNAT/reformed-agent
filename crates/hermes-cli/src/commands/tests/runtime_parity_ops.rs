@@ -1526,10 +1526,12 @@ fn cli_sessions_delete_resolves_unique_prefix_and_removes_snapshot() {
     let path = sessions_dir.join(format!("{full_id}.json"));
     std::fs::write(&path, r#"{"messages":[]}"#).expect("session snapshot");
 
-    let deleted =
-        delete_session_snapshot_by_query(&sessions_dir, "20260315_092437_c9a6").expect("delete");
+    let entry = resolve_unique_session_snapshot(&sessions_dir, "20260315_092437_c9a6")
+        .expect("read the snapshots")
+        .expect("the snapshot exists");
+    assert_eq!(entry.id, full_id);
+    delete_session_snapshot(&entry).expect("delete");
 
-    assert_eq!(deleted.as_deref(), Some(full_id));
     assert!(!path.exists());
 }
 

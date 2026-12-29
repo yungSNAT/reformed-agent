@@ -219,7 +219,7 @@ async fn mutations(home: &Path) {
     assert!(before.is_file());
 
     let mut args = options("rename");
-    args.id = Some("before".into());
+    args.session = Some("before".into());
     args.name = Some("after".into());
     handle_cli_sessions(args).await.unwrap();
     assert!(!before.exists());

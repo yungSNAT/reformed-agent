@@ -115,8 +115,9 @@ async fn a_rename_takes_only_a_plain_unreserved_name() {
         ("a:b", "plain file name"),
         ("..", "plain file name"),
         ("  ", "plain file name"),
-        ("nul", "Windows reserves"),
-        ("Con.old", "Windows reserves"),
+        ("why?", "plain file name"),
+        ("nul", "plain file name"),
+        ("Con.old", "plain file name"),
         (one_shot, "reserved for one-shot runs"),
     ] {
         let refused = sessions("rename", "first", Some(name))
@@ -130,21 +131,12 @@ async fn a_rename_takes_only_a_plain_unreserved_name() {
     }
     assert_eq!(file_names(&home), ["first.json"]);
     assert!(!home.join("config.json").exists());
-}
 
-#[tokio::test]
-async fn a_rename_cannot_reach_a_file_outside_the_sessions_folder() {
-    if !entered("a_rename_cannot_reach_a_file_outside_the_sessions_folder") {
-        return;
-    }
-    let home = hermes_config::hermes_home();
-    save_file(&home, "first", "first");
+    // Nor can the current name reach outside the folder.
     fs::write(home.join("config.json"), "{}").expect("write a file outside the folder");
-
     sessions("rename", "../config", Some("taken"))
         .await
         .expect("an unknown chat is reported, not an error");
-
     assert!(home.join("config.json").is_file());
     assert_eq!(file_names(&home), ["first.json"]);
 }
@@ -208,24 +200,6 @@ async fn a_rename_can_make_a_path_longer_than_260_characters() {
         .expect("rename to a long name");
 
     assert_eq!(file_names(&home), [format!("{long}.json")]);
-}
-
-#[tokio::test]
-async fn an_exact_stored_id_does_not_rename_a_file_that_starts_with_it() {
-    if !entered("an_exact_stored_id_does_not_rename_a_file_that_starts_with_it") {
-        return;
-    }
-    let home = hermes_config::hermes_home();
-    save_file(&home, "websocket-chat-notes", "b2");
-    save_rows(&home, "websocket-chat");
-
-    let refused = sessions("rename", "websocket-chat", Some("work"))
-        .await
-        .expect_err("the chat has no file")
-        .to_string();
-
-    assert!(refused.contains("has only stored messages"), "{refused}");
-    assert_eq!(file_names(&home), ["websocket-chat-notes.json"]);
 }
 
 #[tokio::test]
@@ -336,29 +310,40 @@ async fn deleting_a_renamed_chat_names_the_command_that_removes_its_messages() {
     let home = hermes_config::hermes_home();
     save_file(&home, "a1", "a1");
     let store = save_rows(&home, "a1");
+    // Under its own name, there is nothing more to say.
+    let said = kept_messages(&home, &store, &entry(&home, "a1")).expect("look for kept messages");
+    assert!(said.is_empty(), "{said:?}");
     sessions("rename", "a1", Some("notes"))
         .await
         .expect("rename");
     let renamed = entry(&home, "notes");
+    // Deleting by the ID would leave this file, so the command names it.
+    assert_eq!(
+        kept_files(&home, "a1", None).expect("look for kept files"),
+        ["The saved session 'notes' still holds a copy of that conversation."]
+    );
 
     sessions("delete", "notes", None).await.expect("delete");
 
     assert!(file_names(&home).is_empty());
     assert!(stored(&store, "a1"));
-    let said = kept_messages(&store, &renamed).expect("look for kept messages");
+    let said = kept_messages(&home, &store, &renamed).expect("look for kept messages");
     let [note] = said.as_slice() else {
         panic!("expected 1 note, found {said:?}");
     };
-    assert!(
-        note.ends_with("run: reformed sessions delete --id a1"),
-        "{note}"
+    let word = |text: &str| shell_word(text, cfg!(windows));
+    let command = format!(
+        "run: reformed --config-dir {} sessions delete --id {}",
+        word(&home.display().to_string()),
+        word("a1")
     );
+    assert!(note.ends_with(&command), "{note}");
 
     sessions("delete", "a1", None)
         .await
         .expect("the named command");
     assert!(!stored(&store, "a1"));
-    let said = kept_messages(&store, &renamed).expect("look for kept messages");
+    let said = kept_messages(&home, &store, &renamed).expect("look for kept messages");
     assert!(said.is_empty(), "{said:?}");
 }
 
@@ -377,10 +362,13 @@ async fn deleting_a_copy_keeps_the_rows_of_its_original() {
         let copy = save_file(&home, "notes", "a1");
         // The copy's own name can also have rows, and those go with it.
         save_rows(&home, "notes");
+        let deleted = entry(&home, "notes");
 
         sessions("delete", "notes", None).await.expect("delete");
 
         assert!(!copy.exists());
+        let said = kept_files(&home, "notes", Some(&deleted)).expect("look for kept files");
+        assert_eq!(said.len(), usize::from(original_has_a_file), "{said:?}");
         assert_eq!(original.exists(), original_has_a_file);
         assert!(stored(&store, "a1"));
         assert!(!stored(&store, "notes"));
@@ -388,37 +376,39 @@ async fn deleting_a_copy_keeps_the_rows_of_its_original() {
 }
 
 #[tokio::test]
-async fn deleting_an_exact_stored_id_keeps_a_file_that_starts_with_it() {
-    if !entered("deleting_an_exact_stored_id_keeps_a_file_that_starts_with_it") {
+async fn an_exact_stored_id_never_means_another_chats_file() {
+    if !entered("an_exact_stored_id_never_means_another_chats_file") {
         return;
     }
     let home = hermes_config::hermes_home();
-    save_file(&home, "a1-backup", "a1");
-    save_rows(&home, "a1-backup");
-    let store = save_rows(&home, "a1");
-
-    sessions("delete", "a1", None).await.expect("delete");
-
-    assert!(!stored(&store, "a1"));
-    assert!(stored(&store, "a1-backup"));
-    assert_eq!(file_names(&home), ["a1-backup.json"]);
-}
-
-#[tokio::test]
-async fn an_exact_stored_id_never_means_another_chats_file_in_other_capitals() {
-    if !entered("an_exact_stored_id_never_means_another_chats_file_in_other_capitals") {
-        return;
-    }
-    let home = hermes_config::hermes_home();
+    // One name differs only in capitals, the other starts with the ID.
     save_file(&home, "notes", "a1");
+    save_file(&home, "Notes-backup", "a1");
+    save_rows(&home, "Notes-backup");
     let store = save_rows(&home, "Notes");
 
-    sessions("rename", "Notes", Some("work"))
+    let refused = sessions("rename", "Notes", Some("work"))
         .await
-        .expect_err("the chat has no file");
+        .expect_err("the chat has no file")
+        .to_string();
+    assert!(refused.contains("no file of that name"), "{refused}");
     sessions("delete", "Notes", None).await.expect("delete");
+
     assert!(!stored(&store, "Notes"));
-    assert_eq!(file_names(&home), ["notes.json"]);
+    assert!(stored(&store, "Notes-backup"));
+    assert_eq!(file_names(&home), ["Notes-backup.json", "notes.json"]);
+}
+
+#[test]
+fn a_confirmed_delete_never_reaches_a_file_that_starts_with_the_name() {
+    let home = tempfile::tempdir().expect("create a home");
+    let file = save_file(home.path(), "a1", "a1");
+    let confirmed = entry(home.path(), "a1");
+    fs::rename(&file, file.with_file_name("a1-old.json")).expect("rename during the prompt");
+
+    super::super::delete_session_snapshot(&confirmed).expect("the file is already gone");
+
+    assert_eq!(file_names(home.path()), ["a1-old.json"]);
 }
 
 #[tokio::test]
@@ -436,22 +426,19 @@ async fn deleting_an_unreadable_snapshot_says_its_messages_were_kept() {
 
     assert!(!broken.exists());
     assert!(stored(&store, "a1"));
-    let said = kept_messages(&store, &snapshot).expect("look for kept messages");
+    let said = kept_messages(&home, &store, &snapshot).expect("look for kept messages");
     let [note] = said.as_slice() else {
         panic!("expected 1 note, found {said:?}");
     };
     assert!(note.contains("could not be read"), "{note}");
     assert!(note.contains("were kept"), "{note}");
-}
 
-#[test]
-fn a_chat_under_its_own_name_leaves_nothing_to_say() {
-    if !entered("a_chat_under_its_own_name_leaves_nothing_to_say") {
-        return;
-    }
-    let home = hermes_config::hermes_home();
-    save_file(&home, "a1", "a1");
-    let store = save_rows(&home, "a1");
-    let said = kept_messages(&store, &entry(&home, "a1")).expect("look for kept messages");
-    assert!(said.is_empty(), "{said:?}");
+    // Under its own name, the messages went with the file.
+    let own = save_file(&home, "a1", "a1");
+    fs::write(&own, "not JSON").expect("damage the snapshot");
+    let snapshot = entry(&home, "a1");
+    sessions("delete", "a1", None).await.expect("delete");
+    assert!(!stored(&store, "a1"));
+    let said = kept_messages(&home, &store, &snapshot).expect("look for kept messages");
+    assert!(said[0].contains("If it was not 'a1'"), "{said:?}");
 }

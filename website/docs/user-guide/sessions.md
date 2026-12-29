@@ -65,7 +65,7 @@ hermes resume
 hermes resume latest
 ```
 
-This finds the most recently saved session and loads its full conversation history. It skips single queries, such as `hermes chat -q`.
+This finds the most recently saved session and loads its full conversation history. It skips single queries, such as `hermes chat -q`. It opens a renamed session or a named copy only when no session is saved under its own ID, so resume those by name.
 
 ### Resume by Name
 
@@ -88,7 +88,7 @@ hermes resume 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3
 hermes resume 3f2a9c1e
 ```
 
-The status bar shows the first 8 characters of the current session's ID. Full IDs can be found with `hermes sessions list`.
+The status bar shows the first 8 characters of the current session's ID. Full IDs can be found with `hermes sessions list`, which shows a renamed session by its new name instead.
 
 ### Conversation Recap on Resume
 
@@ -154,7 +154,7 @@ Saved sessions (3 total; 2 canonical; 1 artifacts):
   • my-project (30718 bytes, 40 msgs, artifact)
 ```
 
-`session` marks a session saved under its own ID, or under another name when no other file holds the same conversation, as after a rename. `artifact` marks any other named copy and `invalid` a file that Hermes cannot read.
+`session` marks a session saved under its own ID, or under another name when no other file holds the same conversation, as after a rename. `artifact` marks any other file that Hermes can read as a session and `invalid` one that it cannot.
 
 `hermes sessions browse` also shows when each session was last saved:
 
@@ -191,11 +191,11 @@ hermes sessions delete 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3
 hermes sessions delete 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --yes
 ```
 
-This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows. A conversation's full ID always means that conversation, even if a saved session's name starts with it or differs only in capitals. A running gateway still holds a chat's current conversation and saves it again with the next message, so send `/new` in the chat or stop the gateway before you delete it.
+This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows. The full ID of a conversation in the database always means that conversation, even if a saved session's name starts with it or differs only in capitals. A running gateway still holds a chat's current conversation and saves it again with the next message, so send `/new` in the chat or stop the gateway before you delete it.
 
 If a conversation was compressed, its older turns are deleted with it, unless another session also continues from them.
 
-Deleting a renamed session or a copy made with `/save` removes that file but keeps the messages stored under the original ID, because the file does not show which of the 2 it is. The command then prints the `hermes sessions delete --id` command that removes the original conversation too.
+Deleting a conversation by its ID keeps any renamed session or named copy of it. Deleting a renamed session or a copy made with `/save` removes that file but keeps the messages stored under the original ID, because the file does not show which of the 2 it is. If there are such messages, the command prints the `sessions delete` command that removes the original conversation too. In each case it names every other saved session that still holds the conversation, except a file that it cannot read.
 
 ### Rename a Session
 
@@ -204,7 +204,7 @@ Deleting a renamed session or a copy made with `/save` removes that file but kee
 hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name debugging-auth-flow
 ```
 
-Give the current name or ID, or the start of it. The new name must be a plain file name without `/`, `\` or `:`, and not one that Windows reserves, such as `con` or `nul`. If another session already has that name, in any mix of capitals, nothing is renamed. A conversation stored only in the database has no file, so it cannot be renamed.
+Give the name that `hermes sessions list` shows, or the start of it. The new name must be a plain file name that Windows also accepts: without `/ \ : < > " | ? *`, not ending in a full stop, and not a reserved name such as `con` or `nul`. If another session already has that name, in any mix of capitals, nothing is renamed. A conversation stored only in the database has no file, so it cannot be renamed.
 
 ### Prune Old Sessions
 
