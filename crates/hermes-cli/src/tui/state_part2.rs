@@ -107,13 +107,23 @@ impl TuiState {
     /// Handle a key event and return whether the app should quit.
     pub fn handle_key(&mut self, key: KeyEvent, app: &mut App) -> bool {
         if key.code != crossterm::event::KeyCode::Esc || self.mode != InputMode::Insert {
-            self.backtrack_unprime();
+            self.unprime_esc();
         }
-        match self.mode {
+        let before = self.box_text();
+        if self.handle_search_key(&key, app) {
+            self.remember_edit(before);
+            return false;
+        }
+        if self.handle_undo_key(&key, app) || queued_messages::handle_key(key, app, self) {
+            return false;
+        }
+        let quit = match self.mode {
             InputMode::Normal => self.handle_normal_key(key, app),
             InputMode::Insert => self.handle_insert_key(key, app),
             InputMode::Command => self.handle_command_key(key, app),
-        }
+        };
+        self.remember_edit(before);
+        quit
     }
 
     fn handle_normal_key(&mut self, key: KeyEvent, _app: &mut App) -> bool {
@@ -150,10 +160,11 @@ impl TuiState {
     fn handle_insert_key(&mut self, key: KeyEvent, app: &mut App) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
         let mods = key.modifiers;
-        if self.handle_insert_control_chord(key) || queued_messages::handle_key(key, app, self) {
+        if self.handle_insert_control_chord(key) {
             return false;
         }
         let completion_nav_active = commands::is_slash_command(&self.input, None)
+            && !self.input.contains('\n')
             && !self.completions.is_empty()
             && !self.history_search_active;
 
@@ -262,56 +273,24 @@ impl TuiState {
                 self.completion_index = None;
                 false
             }
-            // Ctrl+R toggles reverse-search across message input history.
+            // Ctrl+R starts a reverse search across message input history.
             KeyCode::Char('r') if mods.contains(KeyModifiers::CONTROL) => {
-                self.history_search_active = !self.history_search_active;
-                if !self.history_search_active {
-                    self.history_search_query.clear();
-                }
+                self.history_search_active = true;
                 false
             }
-            KeyCode::Char(c) if self.history_search_active => {
-                self.history_search_query.push(c);
-                self.show_history_match(app);
+            // Up on the first row and Down on the last browse previous prompts.
+            KeyCode::Up if mods.is_empty() && self.cursor_in_next_row(false).is_none() => {
+                self.show_older_prompt(app);
                 false
             }
-            KeyCode::Backspace if self.history_search_active => {
-                self.history_search_query.pop();
-                self.show_history_match(app);
-                false
-            }
-            // On single-line inputs without completion menus, Up/Down browse previous prompts.
-            KeyCode::Up
-                if !self.input.contains('\n') && !completion_nav_active && mods.is_empty() =>
-            {
-                if let Some(prev) = app.history_prev() {
-                    self.input = prev.to_string();
-                    self.cursor_position = self.input.len();
-                }
-                self.refresh_completions_for_app(Some(app));
-                false
-            }
-            KeyCode::Down
-                if !self.input.contains('\n') && !completion_nav_active && mods.is_empty() =>
-            {
-                if let Some(next) = app.history_next() {
-                    self.input = next.to_string();
-                    self.cursor_position = self.input.len();
-                }
-                self.refresh_completions_for_app(Some(app));
+            KeyCode::Down if mods.is_empty() && self.cursor_in_next_row(true).is_none() => {
+                self.show_newer_prompt(app);
                 false
             }
             KeyCode::Esc => {
                 if self.history_search_active {
-                    self.history_search_active = false;
-                    self.history_search_query.clear();
+                    self.end_history_search();
                     return false;
-                }
-                let backtrack = self.input.is_empty() || self.backtrack_edit.is_some();
-                if !self.input.is_empty() {
-                    self.input.clear();
-                    self.cursor_position = 0;
-                    self.selection_anchor = None;
                 }
                 self.completions.clear();
                 self.completion_index = None;
@@ -320,30 +299,36 @@ impl TuiState {
                 }
                 // Keep insert mode so Esc never appears to "freeze" typing.
                 self.mode = InputMode::Insert;
-                if backtrack {
+                // One Esc never removes text.
+                let editing_sent = self.backtrack_edit.is_some() && !self.processing;
+                if self.input.is_empty() || editing_sent {
+                    if self.backtrack_primed && editing_sent {
+                        self.recall(String::new());
+                    }
                     self.backtrack_escape(app);
                 } else {
-                    self.backtrack_unprime();
+                    self.clear_with_esc();
                 }
                 false
             }
             _ => {
                 self.apply_editor_input(key);
                 self.selection_anchor = None;
-                self.refresh_completions_for_app(Some(app));
+                // Completions that open after a move by row would take the next Up or Down.
+                if !matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                    self.refresh_completions_for_app(Some(app));
+                }
                 false
             }
         }
     }
 
     /// Puts the newest input that matches the history search in the composer.
-    fn show_history_match(&mut self, app: &App) {
+    pub(super) fn show_history_match(&mut self, app: &App) {
         let query = &self.history_search_query;
-        let found = app.input_history.iter().rev().find(|h| h.contains(query));
+        let found = app.input_history.iter().rposition(|h| h.contains(query));
         if let Some(found) = found.filter(|_| !query.is_empty()) {
-            self.input = found.clone();
-            self.cursor_position = self.input.len();
-            self.selection_anchor = None;
+            self.recall_prompt(&app.input_history[found], found);
             self.refresh_completions_for_app(Some(app));
         }
     }
@@ -394,7 +379,8 @@ impl TuiState {
                 };
                 true
             }
-            KeyCode::Char('e') => {
+            // With text in the box, Ctrl+E goes to the end of the line.
+            KeyCode::Char('e') if self.input.is_empty() => {
                 if self.expanded_tool_cards.insert("__all__".to_string()) {
                     self.status_message = "Expanded tool cards".to_string();
                 } else {

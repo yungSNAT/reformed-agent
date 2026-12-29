@@ -242,7 +242,7 @@ async fn tui_shutdown_waits_for_an_os_signal() {
     ) {
         return;
     }
-    let mut event = std::pin::pin!(super::shutdown_event());
+    let mut event = std::pin::pin!(super::shutdown_event(|| {}));
     assert!(futures::poll!(&mut event).is_pending());
 }
 
@@ -252,7 +252,7 @@ async fn signal_registration_failure_ends_the_wait_immediately() {
     let unavailable = || Err(std::io::Error::other("signal unavailable"));
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        super::wait_for_unix_signal(unavailable(), unavailable(), unavailable()),
+        super::wait_for_unix_signal(unavailable(), unavailable(), unavailable(), || {}),
     )
     .await
     .expect("registration failure must not wait for a signal");
