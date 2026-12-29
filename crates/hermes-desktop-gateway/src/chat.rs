@@ -1716,13 +1716,9 @@ impl Turn {
         let allow_ctx =
             self.allow_workspace_instructions && session.allows_workspace_instructions();
         let unsaved = self.save_result(result, model, allow_ctx).await.err();
-        // Stopped where the agent could end: what it did is saved with the prompt, in the form
-        // `interrupt::stopped` reads.
+        // Stopped where the agent could end: what it did is saved with the prompt.
         if stopped {
-            return Err(match unsaved {
-                None => interrupt::STOPPED.to_string(),
-                Some(e) => format!("{} (the turn was not saved: {e})", interrupt::STOPPED),
-            });
+            return Err(interrupt::stopped_error(unsaved));
         }
         Ok((
             reply,

@@ -74,6 +74,14 @@ pub(super) async fn unless_stopped<T>(
     }
 }
 
+/// The error a stopped turn ends with, which [`stopped`] reads; `unsaved` says why it was not saved.
+pub(super) fn stopped_error(unsaved: Option<String>) -> String {
+    match unsaved {
+        None => STOPPED.to_string(),
+        Some(e) => format!("{STOPPED} (the turn was not saved: {e})"),
+    }
+}
+
 /// The `message.complete` payload of a turn that failed with `error`, when the error is
 /// [`STOPPED`] alone or followed by ` (<why the save failed>)`, as `Turn::ask` writes it: what
 /// streamed, and that reason whole as the warning.
