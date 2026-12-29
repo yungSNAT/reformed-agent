@@ -35,6 +35,10 @@ fn config_text(home: &Path) -> String {
     fs::read_to_string(home.join("config.yaml")).expect("read the config")
 }
 
+fn write_config(home: &Path, text: &str) {
+    fs::write(home.join("config.yaml"), text).expect("write the config");
+}
+
 async fn back_up() -> String {
     let archive = std::env::temp_dir().join("backup.tar.gz");
     let archive = archive.to_string_lossy().into_owned();
@@ -47,10 +51,10 @@ async fn back_up() -> String {
 /// Backs up a home with the chat `archived`, then adds the chat `new` and changes the config.
 async fn home_changed_since_its_backup() -> (PathBuf, String) {
     let home = hermes_config::hermes_home();
-    fs::write(home.join("config.yaml"), ARCHIVED).expect("write the archived config");
+    write_config(&home, ARCHIVED);
     save_chat(&home, "archived");
     let archive = back_up().await;
-    fs::write(home.join("config.yaml"), LIVE).expect("write the live config");
+    write_config(&home, LIVE);
     save_chat(&home, "new");
     (home, archive)
 }
