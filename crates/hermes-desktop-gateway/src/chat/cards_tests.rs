@@ -78,21 +78,21 @@ async fn concurrent_requests_are_independent_and_disconnect_refuses_the_rest() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_answer_cannot_follow_a_redirected_working_folder() {
-    use std::os::unix::fs::symlink;
+    use tokio::fs::symlink;
 
     let root = tempfile::tempdir().unwrap();
     let shown = root.path().join("shown");
     let other = root.path().join("other");
     let link = root.path().join("current");
-    std::fs::create_dir(&shown).unwrap();
-    std::fs::create_dir(&other).unwrap();
-    symlink(&shown, &link).unwrap();
+    tokio::fs::create_dir(&shown).await.unwrap();
+    tokio::fs::create_dir(&other).await.unwrap();
+    symlink(&shown, &link).await.unwrap();
     let (terminal, mut events) = listener();
     let params = json!({"command":"test", "workdir":link});
     let mut call = Box::pin(terminal.ask(&params));
     let id = request(&mut call, &mut events).await;
-    std::fs::remove_file(&link).unwrap();
-    symlink(&other, &link).unwrap();
+    tokio::fs::remove_file(&link).await.unwrap();
+    symlink(&other, &link).await.unwrap();
     let (status, choice) = tokio::join!(terminal.cards.answer(7, "s", &id, true), call);
     assert_eq!(status, "ended");
     assert!(matches!(choice, Some(Answer::Ended)));
@@ -102,8 +102,8 @@ async fn an_answer_cannot_follow_a_redirected_working_folder() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_redirect_after_confirmation_cannot_change_the_launch_folder() {
-    use std::os::unix::fs::symlink;
     use std::path::PathBuf;
+    use tokio::fs::symlink;
 
     use hermes_core::{AgentError, CommandOutput};
 
@@ -122,9 +122,9 @@ async fn a_redirect_after_confirmation_cannot_change_the_launch_folder() {
             _: bool,
         ) -> Result<CommandOutput, AgentError> {
             let link = self.0.join("current");
-            std::fs::remove_file(&link).unwrap();
-            symlink(self.0.join("other"), link).unwrap();
-            let cwd = std::fs::canonicalize(workdir.unwrap()).unwrap();
+            tokio::fs::remove_file(&link).await.unwrap();
+            symlink(self.0.join("other"), link).await.unwrap();
+            let cwd = tokio::fs::canonicalize(workdir.unwrap()).await.unwrap();
             Ok(CommandOutput {
                 exit_code: 0,
                 stdout: cwd.display().to_string(),
@@ -153,9 +153,11 @@ async fn a_redirect_after_confirmation_cannot_change_the_launch_folder() {
     let home = tempfile::tempdir().unwrap();
     let shown = home.path().join("shown");
     let link = home.path().join("current");
-    std::fs::create_dir(&shown).unwrap();
-    std::fs::create_dir(home.path().join("other")).unwrap();
-    symlink(&shown, &link).unwrap();
+    tokio::fs::create_dir(&shown).await.unwrap();
+    tokio::fs::create_dir(home.path().join("other"))
+        .await
+        .unwrap();
+    symlink(&shown, &link).await.unwrap();
     let (mut terminal, mut events) = listener();
     terminal.backend = Arc::new(Redirect(home.path().to_owned()));
     let params = json!({"command":"chmod 777 guarded", "workdir":link});
@@ -164,7 +166,7 @@ async fn a_redirect_after_confirmation_cannot_change_the_launch_folder() {
     let (status, result) = tokio::join!(terminal.cards.answer(7, "s", &id, true), call);
     assert_eq!(status, "allowed");
     let result = result.unwrap();
-    let expected = shown.canonicalize().unwrap();
+    let expected = tokio::fs::canonicalize(&shown).await.unwrap();
     assert!(result.contains(expected.to_str().unwrap()), "{result}");
 }
 

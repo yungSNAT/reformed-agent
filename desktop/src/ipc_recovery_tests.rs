@@ -26,7 +26,6 @@ use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::rpc::resolve_loopback_target;
 use crate::sessions::CancelTurnAck;
-use crate::sessions::ConnectOutcome;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
 use crate::sessions::StreamAccumulator;
@@ -37,11 +36,11 @@ use super::tests::build_mock_webview;
 use super::tests::invoke_ok;
 use super::tests::invoke_raw;
 
-const SHARED_RECORD: &str = "desktop-detached.json";
+pub(super) const SHARED_RECORD: &str = "desktop-detached.json";
 const OWNED_RECORD: &str = "desktop-interrupted.json";
-const SEEDED_SESSION: &str = "20261218_100000_cedar01";
+pub(super) const SEEDED_SESSION: &str = "20261218_100000_cedar01";
 
-fn write_record(home: &Path, session_id: &str) {
+pub(super) fn write_record(home: &Path, session_id: &str) {
     write_record_to(&home.join(SHARED_RECORD), session_id);
 }
 
@@ -56,7 +55,7 @@ fn write_record_to(path: &Path, session_id: &str) {
     fs::write(path, record.to_string()).expect("write record");
 }
 
-fn wait_until_absent(path: &Path) {
+pub(super) fn wait_until_absent(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while path.exists() {
         assert!(Instant::now() < deadline, "record was never retired");
@@ -64,7 +63,7 @@ fn wait_until_absent(path: &Path) {
     }
 }
 
-fn attached_app(
+pub(super) fn attached_app(
     home: &Path,
     server: &BlockingMockGateway,
 ) -> tauri::WebviewWindow<tauri::test::MockRuntime> {
@@ -76,7 +75,7 @@ fn attached_app(
     ))
 }
 
-fn notice(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
+pub(super) fn notice(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
     invoke_ok(webview, "recovery_notice", json!({}))
 }
 
@@ -190,234 +189,6 @@ fn a_sent_turn_is_recorded_before_submit_and_retired_when_it_completes() {
     );
     assert_eq!(again.status, "started");
     wait_until_absent(&path);
-}
-
-#[test]
-fn a_silent_gateway_cannot_hold_the_next_card() {
-    let home = TempDir::new().expect("profile");
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
-    let app = attached_app(home.path(), &server);
-    tauri::async_runtime::block_on(async {
-        let target = resolve_loopback_target(&server.url).expect("loopback");
-        let config = RpcConfig {
-            request_timeout: Duration::from_millis(200),
-            ..RpcConfig::default()
-        };
-        let (client, _events, _) = RpcClient::connect(&target, None, config)
-            .await
-            .expect("connect");
-        app.state::<AppState>()
-            .install_client(client, server.url.clone())
-            .await;
-        let answer = |id: &str| {
-            super::answer_approval(
-                app.app_handle().clone(),
-                super::ApprovalArgs {
-                    session_id: SEEDED_SESSION.to_owned(),
-                    request_id: id.to_owned(),
-                    allow: false,
-                },
-            )
-        };
-        let result = tokio::time::timeout(Duration::from_secs(3), answer("silent")).await;
-        assert!(result.expect("approval deadline").is_err());
-        assert_eq!(
-            answer("live").await.expect("next answer"),
-            json!({"status":"refused"})
-        );
-    });
-}
-
-#[test]
-fn approval_replies_confirm_only_the_answered_request() {
-    let home = TempDir::new().expect("profile directory");
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
-    let webview = attached_app(home.path(), &server);
-    invoke_raw(&webview, "connect_gateway", json!({})).expect("connected");
-    for (request, allow, status) in [
-        ("live", true, "allowed"),
-        ("live", false, "refused"),
-        ("old", true, "ended"),
-    ] {
-        let reply: serde_json::Value = invoke_ok(
-            &webview,
-            "answer_approval",
-            json!({"sessionId":SEEDED_SESSION, "requestId":request, "allow":allow}),
-        );
-        assert_eq!(reply, json!({"status":status}));
-    }
-    let unknown = json!({"sessionId":SEEDED_SESSION, "requestId":"bad", "allow":true});
-    assert!(invoke_raw(&webview, "answer_approval", unknown).is_err());
-}
-
-#[test]
-fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
-    let home = TempDir::new().expect("profile directory");
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
-    let webview = attached_app(home.path(), &server);
-    invoke_raw(&webview, "connect_gateway", json!({})).expect("connect to seeded gateway");
-    let sent: SendMessageAck = invoke_ok(
-        &webview,
-        "send_message",
-        json!({ "sessionId": null, "text": "remember this chat" }),
-    );
-    wait_until_absent(&home.path().join(SHARED_RECORD));
-    let reopen = |server: &BlockingMockGateway| {
-        let app = attached_app(home.path(), server);
-        let result: ConnectOutcome = invoke_ok(&app, "connect_gateway", json!({}));
-        assert_eq!(result.sessions[0].id, SEEDED_SESSION);
-        let chat = result.active_session.expect("reopened chat");
-        let restored: Option<SessionHistory> = invoke_ok(&app, "restore_session", json!({}));
-        assert_eq!(restored.as_ref(), Some(&chat));
-        chat
-    };
-    let restored = reopen(&server);
-    assert_eq!(restored.session_id, sent.session_id);
-    assert_eq!(restored.messages.len(), 2);
-    assert_eq!(restored.messages[0].content, "remember this chat");
-
-    let select = |id: &str| {
-        let _: SessionHistory =
-            invoke_ok(&webview, "load_session_history", json!({ "sessionId": id }));
-    };
-    select(SEEDED_SESSION);
-    assert_eq!(reopen(&server).session_id, SEEDED_SESSION);
-    select(&sent.session_id);
-    let fresh = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
-    assert_eq!(reopen(&fresh).session_id, SEEDED_SESSION);
-    assert_eq!(
-        reopen(&server).session_id,
-        sent.session_id,
-        "fallback must not replace the selection"
-    );
-}
-
-fn with_recovered_chat(check: impl FnOnce(&tauri::WebviewWindow<tauri::test::MockRuntime>, &str)) {
-    let home = TempDir::new().expect("profile directory");
-    let faults = MockFaults {
-        submitted: Some("started"),
-        ..MockFaults::default()
-    };
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
-    let app = attached_app(home.path(), &server);
-    invoke_raw(&app, "connect_gateway", json!({})).expect("first connection");
-    let sent: SendMessageAck = invoke_ok(
-        &app,
-        "send_message",
-        json!({"sessionId": null, "text": "another chat"}),
-    );
-    wait_until_absent(&home.path().join(SHARED_RECORD));
-    let _: SessionHistory = invoke_ok(
-        &app,
-        "load_session_history",
-        json!({"sessionId": SEEDED_SESSION}),
-    );
-    write_record(home.path(), &sent.session_id);
-    let window = attached_app(home.path(), &server);
-    let result: ConnectOutcome = invoke_ok(&window, "connect_gateway", json!({}));
-    assert_eq!(
-        result.active_session.expect("recovered turn").session_id,
-        sent.session_id
-    );
-    let before = notice(&window);
-    let restored: SessionHistory = invoke_ok(&window, "restore_session", json!({}));
-    assert_eq!(restored.session_id, sent.session_id);
-    assert_eq!(notice(&window), before);
-    assert_eq!(
-        TurnLedger::last_session(Some(home.path())).as_deref(),
-        Some(SEEDED_SESSION)
-    );
-    check(&window, &sent.session_id);
-}
-
-fn restored_id(window: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> String {
-    let chat: SessionHistory = invoke_ok(window, "restore_session", json!({}));
-    chat.session_id
-}
-
-#[test]
-fn a_recovered_turn_beats_the_saved_chat_until_another_chat_opens() {
-    with_recovered_chat(|window, recovered| {
-        invoke_raw(
-            window,
-            "load_session_history",
-            json!({"sessionId": "missing"}),
-        )
-        .expect_err("unavailable chat");
-        assert_eq!(restored_id(window), recovered);
-        let opened: SessionHistory = invoke_ok(
-            window,
-            "load_session_history",
-            json!({"sessionId": SEEDED_SESSION}),
-        );
-        assert_eq!(opened.session_id, SEEDED_SESSION);
-        assert_eq!(restored_id(window), SEEDED_SESSION);
-    });
-}
-
-#[test]
-fn a_late_success_after_a_failed_selection_keeps_the_recovered_chat() {
-    with_recovered_chat(|window, recovered| {
-        let state = window.state::<AppState>();
-        let ledger = window.state::<TurnLedger>();
-        let client = tauri::async_runtime::block_on(state.active_client()).expect("connected");
-        let earlier = ledger.start_selection();
-        invoke_raw(
-            window,
-            "load_session_history",
-            json!({"sessionId": "missing"}),
-        )
-        .expect_err("the newer choice failed");
-        ledger.confirm_selection(&state, &client, earlier, SEEDED_SESSION);
-        assert_eq!(restored_id(window), recovered);
-    });
-}
-
-#[test]
-fn a_confirmed_send_supersedes_the_recovered_chat_on_the_same_connection() {
-    with_recovered_chat(|window, recovered| {
-        window.state::<TurnLedger>().complete(&GatewayNotification {
-            kind: "message.complete".to_owned(),
-            session_id: Some(recovered.to_owned()),
-            seq: None,
-            replay_epoch: None,
-            admission_id: Some("adm-1".to_owned()),
-            payload: json!({"text": "reply"}),
-        });
-        invoke_raw(
-            window,
-            "send_message",
-            json!({"sessionId": SEEDED_SESSION, "text": "__fail_submit__"}),
-        )
-        .expect_err("busy session");
-        assert_eq!(restored_id(window), recovered);
-        let sent: SendMessageAck = invoke_ok(
-            window,
-            "send_message",
-            json!({"sessionId": null, "text": "fresh chat"}),
-        );
-        assert_eq!(sent.status, "started");
-        assert_ne!(sent.session_id, recovered);
-        assert_eq!(restored_id(window), sent.session_id);
-    });
-}
-
-#[test]
-fn restore_session_returns_null_for_an_empty_profile_and_reports_disconnection() {
-    let home = TempDir::new().expect("profile directory");
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
-    let app = attached_app(home.path(), &server);
-    let error = invoke_raw(&app, "restore_session", json!({})).expect_err("closed connection");
-    let load = invoke_raw(
-        &app,
-        "load_session_history",
-        json!({"sessionId": SEEDED_SESSION}),
-    )
-    .expect_err("closed connection");
-    assert_eq!(error, load);
-    invoke_raw(&app, "connect_gateway", json!({})).expect("connect to empty gateway");
-    let restored: Option<SessionHistory> = invoke_ok(&app, "restore_session", json!({}));
-    assert!(restored.is_none());
 }
 
 #[test]

@@ -544,5 +544,13 @@ mod background_tests;
 mod mode_tests;
 
 #[cfg(test)]
+#[path = "ipc_approval_tests.rs"]
+mod approval_tests;
+
+#[cfg(test)]
 #[path = "ipc_recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+#[path = "ipc_restore_tests.rs"]
+mod restore_tests;

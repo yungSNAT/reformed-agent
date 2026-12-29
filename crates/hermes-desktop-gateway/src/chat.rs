@@ -72,6 +72,8 @@ mod project_facts;
 #[cfg(test)]
 mod project_facts_tests;
 mod prompt_recovery;
+#[cfg(test)]
+mod prompt_recovery_tests;
 mod proposals;
 mod pty_buffer;
 #[cfg(test)]
