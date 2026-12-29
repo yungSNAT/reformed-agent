@@ -18,6 +18,7 @@ pub mod recovery;
 pub mod rpc;
 pub mod sessions;
 pub mod state;
+mod unsent;
 
 use std::ffi::OsString;
 use std::fmt;

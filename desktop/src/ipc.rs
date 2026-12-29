@@ -48,6 +48,7 @@ use crate::state::AppInfo;
 use crate::state::AppState;
 use crate::state::FirstFrameAck;
 use crate::state::RUNTIME_NAME;
+use crate::unsent;
 
 #[path = "ipc_connect.rs"]
 mod connect;
@@ -512,6 +513,8 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "plan_migration" => dispatch_async(invoke, migration::plan),
                 "apply_migration" => dispatch_async(invoke, migration::apply),
                 "answer_approval" => dispatch_async(invoke, answer_approval),
+                "load_unsent" => dispatch_async(invoke, unsent::load),
+                "save_unsent" => dispatch_async(invoke, unsent::save),
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {

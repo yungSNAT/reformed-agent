@@ -63,6 +63,8 @@ function nativeHost(commands, calls, errors) {
     recovery_notice: () => ({ lines: [], dismissible: false }),
     restore_session: () => null,
     session_settings: () => settings(),
+    load_unsent: () => ({ text: "", messages: [] }),
+    save_unsent: () => {},
     "plugin:event|listen": ({ event, handler }) => {
       listeners.set(event, callbacks.get(handler));
       return handler;
