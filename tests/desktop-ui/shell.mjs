@@ -63,8 +63,10 @@ function nativeHost(commands, calls, errors) {
     recovery_notice: () => ({ lines: [], dismissible: false }),
     restore_session: () => null,
     session_settings: () => settings(),
-    load_unsent: () => ({ text: "", messages: [] }),
-    save_unsent: () => {},
+    // Most tests need no file of unsent text, and a page that cannot read it never saves one.
+    load_unsent() {
+      throw "Not available";
+    },
     "plugin:event|listen": ({ event, handler }) => {
       listeners.set(event, callbacks.get(handler));
       return handler;

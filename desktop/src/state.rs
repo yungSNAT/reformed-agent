@@ -69,6 +69,8 @@ pub struct AppState {
     pending_ticket: Box<Mutex<Option<GatewayToken>>>,
     launch_id: Box<str>,
     op_counter: AtomicU64,
+    /// The newest state of the unsent text that the page asked to keep.
+    pub(crate) unsent_revision: Box<Mutex<u64>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -136,6 +138,7 @@ impl AppState {
             pending_ticket: Box::new(Mutex::new(None)),
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
+            unsent_revision: Box::new(Mutex::new(0)),
         }
     }
 

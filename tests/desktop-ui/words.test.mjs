@@ -64,7 +64,7 @@ test("each message names its writer, and its status only when there is one to te
   get("chat-input").value = "Draft";
   sending.reject(new Error("no answer"));
   await settle();
-  assert.equal(heads().at(-1), "You: May not have been sent");
+  assert.equal(heads().at(-1), "You: Not sent");
 
   emit(stream, { kind: "gateway_disconnected" });
   assert.equal(heads()[3], "Assistant: Not finished");

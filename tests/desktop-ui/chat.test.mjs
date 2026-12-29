@@ -315,9 +315,9 @@ for (const newText of ["", "next message"]) {
     assert.equal(get("chat-error").hidden, false);
     assert.match(get("chat-error").textContent, /could not send/);
     assert.equal(get("chat-send-btn").disabled, false);
-    const failed = get("chat-transcript").querySelector(".role-user.status-failed");
-    if (newText) assert.match(failed.textContent, /May not have been sent.*original/);
-    else assert.equal(failed, null);
+    const [refused] = get("chat-transcript").children;
+    if (newText) assert.match(refused.textContent, /^YouNot sent.*original/);
+    else assert.equal(refused, undefined);
   });
 }
 
@@ -388,7 +388,7 @@ for (const [when, target, leave] of [
     const [reason, unsent] = notice.querySelectorAll("p");
     assert.equal(
       reason.textContent,
-      `Your message to ${target} may not have been sent. The gateway refused it.`
+      `Your message to ${target} was not sent. The gateway refused it.`
     );
     assert.equal(reason.getAttribute("role"), "alert");
     assert.equal(unsent.textContent, text);

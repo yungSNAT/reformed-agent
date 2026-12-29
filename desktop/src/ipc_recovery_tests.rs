@@ -417,7 +417,14 @@ fn send_unanswered_with_mode(
         let state = webview.state::<AppState>();
         state.install_client(client, server.url.clone()).await;
         let sid = Some(SEEDED_SESSION.to_owned());
-        super::send_message(webview.app_handle().clone(), sid, "hello".to_owned(), false).await
+        super::send_message(
+            webview.app_handle().clone(),
+            sid,
+            "hello".to_owned(),
+            false,
+            None,
+        )
+        .await
     });
     (webview, sent, server)
 }

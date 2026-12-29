@@ -300,7 +300,7 @@ test("a message keeps its chat when the person opens another one", async (t) => 
   await end({ status: "interrupted" });
   assert.deepEqual(gateway.sent, ["One", "Two"]);
   assert.deepEqual(unsent(desktop), [
-    ["Your message to \u2018current\u2019 waited for its turn and was not sent.", "Three"],
+    ["Your message to \u2018current\u2019 was not sent.", "Three"],
   ]);
 });
 
@@ -368,7 +368,7 @@ test("a refused message stays with the ones behind it", async (t) => {
   assert.deepEqual(unsent(desktop).map(([, text]) => text), ["Two", "Three", "Five"]);
   assert.equal(
     unsent(desktop)[2][0],
-    "Your message to \u2018current\u2019 waited for its turn and was not sent. The gateway refused it.",
+    "Your message to \u2018current\u2019 was not sent. The gateway refused it.",
   );
 });
 
