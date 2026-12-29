@@ -431,7 +431,7 @@ fn closing_signs_at(run: &[char]) -> usize {
     let body = run
         .iter()
         .rposition(|ch| ch.is_ascii_alphanumeric())
-        .map_or(run.len(), |last| last + 1);
+        .unwrap_or(run.len());
     let (address, tail) = run.split_at(body);
     tail.iter()
         .position(|ch| EMPHASIS.contains(*ch))

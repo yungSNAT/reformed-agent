@@ -86,6 +86,9 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
         ("***a* b**", "bi<a>b< b>"),
         ("*a*** ***b*", "i<a>** **i<b>"),
         ("**a* b", "**a* b"),
+        ("*a * b*", "i<a * b>"),
+        ("*a 2*3 b*", "i<a 2*3 b>"),
+        ("'**/a**' :**[x](u)**", "'**/a**' :bu<x>b< (u)>"),
         ("**API**s and **tools**", "b<API>s and b<tools>"),
         (
             "“*a*” —*b*— *Hamlet*'s *x*`y`",
@@ -102,6 +105,8 @@ fn replies_show_emphasis_code_and_links_without_their_markers() {
     let long = |len: usize| format!("*{}*", "a".repeat(len));
     assert!(inline_looks(&long(998)).starts_with("i<a"));
     assert_eq!(inline_looks(&long(999)), long(999));
+    let late = "a ".repeat(600);
+    assert_eq!(inline_looks(&format!("{late}*b*")), format!("{late}i<b>"));
 }
 
 #[test]
@@ -199,7 +204,7 @@ fn links_show_their_real_address() {
             "https://bad.example",
         ),
         ("[same](same)", "same"),
-        ("[](https://a.example)", "https://a.example"),
+        ("[](https://a.example/(b)/c)", "https://a.example/(b)/c"),
         (
             "[x](https://a\u{200b}b\u{202e}c.example)",
             "u<x> (https://a\u{fffd}b\u{fffd}c.example)",
@@ -296,6 +301,7 @@ fn an_address_shows_exactly_as_it_is() {
         ),
         ("**a://** b", "b<a://> b"),
         ("://*x* y", "://*x* y"),
+        ("https://a.example/(*`x`*", "https://a.example/(*c<x>*"),
         (
             "[w](https://a.example/(b)/*c*) e",
             "u<w> (https://a.example/(b)/*c*) e",
