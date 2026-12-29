@@ -59,7 +59,7 @@ Save the picture to a file, type `/image` and its full path, press Enter, then a
 Type `/` to see all built-in commands (`/compress`, `/model`, `/save`), then press **Tab** to complete the one you want. You don't need to memorize anything — Tab completion has you covered.
 
 :::tip
-Press **Ctrl+E** to expand or collapse the tool cards. Expanded cards are great for watching what the agent does; collapsed cards are cleanest for simple Q&A.
+Press **Ctrl+E** with an empty input box to expand or collapse the tool cards. Expanded cards are great for watching what the agent does; collapsed cards are cleanest for simple Q&A.
 :::
 
 ## Context Files

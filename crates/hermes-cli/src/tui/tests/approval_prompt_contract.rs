@@ -573,6 +573,7 @@ fn stopping_or_closing_refuses_every_command() {
         (ctrl_c(), false, false),
         (ctrl_c(), true, true),
         (TerminalEvent::Shutdown, false, true),
+        (TerminalEvent::Interrupt, false, true),
     ] {
         // Even before the prompt is drawn.
         let mut screen = Screen::new(80, 24);
@@ -588,6 +589,31 @@ fn stopping_or_closing_refuses_every_command() {
     let mut answered = screen.ask_command(COMMAND);
     drop(screen);
     assert_eq!(outcome(&mut answered), "refused");
+}
+
+#[test]
+fn text_that_comes_together_counts_as_typing() {
+    let text = "ab".to_string();
+    for event in [
+        TerminalEvent::Typed(text.clone()),
+        TerminalEvent::Paste(text),
+    ] {
+        let mut screen = Screen::new(80, 24);
+        let mut answered = screen.ask_command(COMMAND);
+        screen.draw();
+        screen.press(KeyCode::Tab);
+        assert!(screen.shows("▶ Allow once"));
+        // The text takes the choice back, and an Enter that comes with it or soon after it answers
+        // nothing.
+        screen.now += REST;
+        assert!(screen.send(event).is_none());
+        assert!(screen.shows("▶ Refuse"));
+        screen.press_after(Duration::ZERO, KeyCode::Enter);
+        screen.press_after(REST - MILLI, KeyCode::Enter);
+        assert_eq!(outcome(&mut answered), "waiting");
+        screen.press(KeyCode::Enter);
+        assert_eq!(outcome(&mut answered), "refused");
+    }
 }
 
 #[test]

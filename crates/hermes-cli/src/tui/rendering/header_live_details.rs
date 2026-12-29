@@ -11,7 +11,7 @@ pub(super) fn render_header(
 ) {
     let session_short = &app.session_id[..app.session_id.floor_char_boundary(8)];
     let chrome = format!(
-        "  ·  Printing press 2.0  ·  session {}  ·  Enter send  ·  Shift+Enter/Ctrl+J newline  ·  / commands  ·  Ctrl+L lane  ·  Ctrl+O cockpit  ·  Ctrl+G refresh-tail",
+        "  ·  Printing press 2.0  ·  session {}  ·  Enter send  ·  Ctrl+J newline  ·  / commands  ·  Ctrl+L lane  ·  Ctrl+O cockpit  ·  Ctrl+G refresh-tail",
         session_short
     );
     let name = crate::banner::startup_banner();

@@ -356,19 +356,24 @@ pub(in crate::tui) fn render_input(
         ));
     }
 
+    let inner = block.inner(area);
+    let text_width = message_box::input_text_width(area.width);
+    let (row, col) = state.input_cursor(text_width);
+    // The rows above these make room for the one with the cursor.
+    let hidden = (row + 1).saturating_sub(usize::from(inner.height));
     let input_text = if state.input.is_empty()
         && state.mode == InputMode::Insert
         && !state.history_search_active
     {
         Text::from(Line::from(Span::styled(
-            "Type a message (Enter sends, Shift+Enter/Ctrl+J inserts newline)",
+            "Type a message (Enter sends, Ctrl+J adds a line)",
             Style::default()
                 .fg(colors.status_bar_dim)
                 .bg(colors.background)
                 .add_modifier(Modifier::ITALIC),
         )))
     } else {
-        Text::from(state.input_line_text())
+        Text::from(state.input_line_text(text_width).split_off(hidden))
     };
     let input = Paragraph::new(input_text)
         .block(block.clone())
@@ -382,14 +387,12 @@ pub(in crate::tui) fn render_input(
         return None;
     }
 
-    let inner = block.inner(area);
     if inner.width == 0 || inner.height == 0 {
         return None;
     }
-    let (row, col) = TuiState::cursor_row_col(&state.input, state.cursor_position);
     Some(Position {
         x: inner.x + (col as u16).min(inner.width.saturating_sub(1)),
-        y: inner.y + (row as u16).min(inner.height.saturating_sub(1)),
+        y: inner.y + (row - hidden) as u16,
     })
 }
 

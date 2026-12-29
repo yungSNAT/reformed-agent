@@ -1054,6 +1054,9 @@ mod tests {
     include!("tests/queued_messages_contract.rs");
     include!("tests/queued_messages_settle_contract.rs");
     include!("tests/path_message_contract.rs");
+    include!("tests/message_box_contract.rs");
+    include!("tests/message_box_draft_contract.rs");
+    include!("tests/message_box_editor_contract.rs");
 
     #[test]
     fn test_animated_processing_bar_width_and_motion() {
@@ -1198,10 +1201,13 @@ mod tests {
         assert_eq!(persist, None);
         assert!(state.show_timestamps);
 
-        assert!(state
-            .handle_insert_control_chord(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL)));
-        assert!(state.expanded_tool_cards.contains("__all__"));
+        // With text in the box, Ctrl+E goes to the end of the line instead.
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert!(!state.handle_insert_control_chord(ctrl_e));
         assert_eq!(state.input, "keep me");
+        state.input.clear();
+        assert!(state.handle_insert_control_chord(ctrl_e));
+        assert!(state.expanded_tool_cards.contains("__all__"));
     }
 
     #[test]
@@ -2161,7 +2167,8 @@ mod tests {
             app.ui_messages
         );
         assert!(app.messages.is_empty());
-        assert!(app.input_history.is_empty());
+        // The box is empty by now, so Up must bring the prompt back.
+        assert_eq!(app.input_history, ["hello"]);
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 

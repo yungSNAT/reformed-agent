@@ -317,11 +317,11 @@ fn timestamps_command_toggles_and_returns_the_value_to_persist() {
 #[test]
 fn input_lines_preserve_empty_rows_and_vertical_movement_stays_on_boundaries() {
     let mut state = TuiState::default();
-    assert_eq!(state.input_line_text(), [Line::from("")]);
+    assert_eq!(state.input_line_text(20), [Line::from("")]);
 
     state.input = "é界\nβ\n\n".to_string();
     assert_eq!(
-        state.input_line_text(),
+        state.input_line_text(20),
         [
             Line::from("é界"),
             Line::from("β"),

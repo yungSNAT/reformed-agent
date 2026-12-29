@@ -17,6 +17,15 @@ pub struct TuiState {
     pub input: String,
     /// Cursor position within the input buffer (byte offset).
     pub cursor_position: usize,
+    /// The box before each edit, oldest first, and what an undo replaced.
+    pub(super) undo: Vec<message_box::BoxText>,
+    pub(super) redo: Vec<message_box::BoxText>,
+    /// Unsent text that other text in the box hides for now.
+    pub(super) set_aside: message_box::SetAside,
+    /// The next Esc clears the box.
+    pub(super) clear_primed: bool,
+    /// The columns for text in the box when it was last drawn. No line wraps before that.
+    pub(super) input_width: usize,
     /// Auto-completion suggestions (populated in Command mode).
     pub completions: Vec<String>,
     /// Currently selected completion index (if any).
@@ -176,6 +185,11 @@ impl Default for TuiState {
             mode: InputMode::Insert,
             input: String::new(),
             cursor_position: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            set_aside: message_box::SetAside::default(),
+            clear_primed: false,
+            input_width: usize::MAX,
             completions: Vec::new(),
             completion_index: None,
             scroll_offset: 0,
