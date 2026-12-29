@@ -431,6 +431,14 @@ pub struct DisplayConfig {
     )]
     pub tool_progress_command: bool,
 
+    /// Show the time of each message in the terminal app. `/timestamps` saves it.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_boolish",
+        skip_serializing_if = "is_false"
+    )]
+    pub timestamps: bool,
+
     /// Global tool-progress display mode: `off`, `new`, `all`, or `verbose`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_progress: Option<String>,
@@ -480,6 +488,7 @@ impl Default for DisplayConfig {
     fn default() -> Self {
         Self {
             tool_progress_command: false,
+            timestamps: false,
             tool_progress: None,
             busy_input_mode: None,
             busy_ack_enabled: None,

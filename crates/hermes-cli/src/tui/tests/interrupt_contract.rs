@@ -104,9 +104,11 @@ async fn interrupt_app(replies: Vec<wiremock::ResponseTemplate>) -> (App, wiremo
         ),
     )
     .unwrap();
-    let app = App::new(crate::cli::Cli::try_parse_from(["hermes"]).unwrap())
+    let mut app = App::new(crate::cli::Cli::try_parse_from(["hermes"]).unwrap())
         .await
         .unwrap();
+    let (events, _) = mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(events)));
     (app, server)
 }
 

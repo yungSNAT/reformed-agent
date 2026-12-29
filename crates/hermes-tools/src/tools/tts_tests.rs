@@ -190,7 +190,19 @@ impl OutputPathFs for StubFs {
 #[tokio::test]
 async fn test_tts_schema_and_execute() {
     let handler = TextToSpeechHandler::new(Arc::new(MockTtsBackend));
-    assert_eq!(handler.schema().name, "text_to_speech");
+    let schema = handler.schema();
+    assert_eq!(schema.name, "text_to_speech");
+    let properties = schema.parameters.properties.unwrap();
+    let provider = &properties["provider"];
+    assert!(provider.get("default").is_none());
+    assert!(provider["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("openai")));
+    assert!(provider["description"]
+        .as_str()
+        .unwrap()
+        .contains("gateway"));
     let result = handler
         .execute(json!({
             "text": "Hello world",

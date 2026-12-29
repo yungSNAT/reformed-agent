@@ -689,6 +689,7 @@ jobs:
                 'background_mission_sessions_and_browser_launch_cover_edges',
                 'background_queue_cancellation_and_recovery_use_persisted_status',
                 'ending_a_job_on_windows_ends_what_it_started_and_spares_other_programs',
+                'typed_commands_run_in_the_shell_of_a_usual_git_install',
                 'triage_background_terminate_finish_and_subconscious_clear_edges',
                 'staged_plugin_security_reports_warnings_and_hard_blocks',
                 'scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_toggle',

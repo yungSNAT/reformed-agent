@@ -131,6 +131,7 @@ fn every_setting() -> GatewayConfig {
         },
         display: DisplayConfig {
             tool_progress_command: true,
+            timestamps: true,
             tool_progress: text("new"),
             busy_input_mode: text("queue"),
             busy_ack_enabled: Some(false),

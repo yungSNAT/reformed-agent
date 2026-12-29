@@ -410,6 +410,9 @@ fn handle_config_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
                     emit_command_output(app, "Usage: /config set <key> <value>");
                 } else {
                     let key = args[1];
+                    if key == "personality" {
+                        return handle_personality_command(app, &args[2..]);
+                    }
                     let value = args[2..].join(" ");
                     if set_config_value(app, key, &value) {
                         emit_command_output(app, format!("Set {} = {}", key, value));
@@ -433,7 +436,7 @@ fn handle_config_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
 fn get_config_value(app: &App, key: &str) -> Option<String> {
     match key {
         "model" => app.config.model.clone(),
-        "personality" => app.config.personality.clone(),
+        "personality" => app.current_personality.clone(),
         "max_turns" => Some(app.config.max_turns.to_string()),
         "system_prompt" => app.config.system_prompt.clone(),
         _ => None,
@@ -452,15 +455,6 @@ fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
             app.switch_model(value);
             true
         }
-        "personality" => {
-            app.config = Arc::new({
-                let mut cfg = (*app.config).clone();
-                cfg.personality = Some(value.to_string());
-                cfg
-            });
-            app.switch_personality(value);
-            true
-        }
         "max_turns" => {
             if let Ok(turns) = value.parse::<u32>() {
                 app.config = Arc::new({
@@ -468,6 +462,8 @@ fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
                     cfg.max_turns = turns;
                     cfg
                 });
+                // The agent reads it only when it is built.
+                app.rebuild_agent_for_active_session();
                 true
             } else {
                 false

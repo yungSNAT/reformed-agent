@@ -1245,6 +1245,7 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 display:
   tool_progress: all      # off | new | all | verbose
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
+  timestamps: false       # Terminal app: show the time of each message (`/timestamps` saves it)
   platforms: {}           # Per-platform display overrides (see below)
   tool_progress_overrides: {}  # DEPRECATED — use display.platforms instead
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
@@ -1576,13 +1577,9 @@ The browser toolset supports multiple providers. See the [Browser feature page](
 
 ## Timezone
 
-Override the server-local timezone with an IANA timezone string. Affects timestamps in logs, cron scheduling, and system prompt time injection.
+There is no timezone setting. Cron schedules and log times are in UTC. The date the model sees at the start of a chat is in your computer's timezone.
 
-```yaml
-timezone: "America/New_York"   # IANA timezone (default: "" = server-local time)
-```
-
-Supported values: any IANA timezone identifier (e.g. `America/New_York`, `Europe/London`, `Asia/Kolkata`, `UTC`). Leave empty or omit for server-local time.
+Convert your local time to UTC when you write a schedule. For example, 9:00 AM in Sydney is 22:00 UTC the day before (`0 22 * * *`), or 23:00 UTC outside daylight saving.
 
 ## Discord
 

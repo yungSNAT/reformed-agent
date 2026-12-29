@@ -68,6 +68,15 @@ async fn query_is_local_slash_command_detects_prefixed_queries() {
         let ran = handle_local_slash_query(cli.clone(), query).await.unwrap();
         assert_eq!(ran, runs, "{query}");
     }
+
+    // `--allow-tools` outranks the setting that turns tools off, as for a plain query.
+    let setting = hermes_app_runtime::QUERY_DISABLE_TOOLS_ENV_KEY;
+    std::env::set_var(setting, "1");
+    for allow_tools in [false, true] {
+        let cli = Cli { allow_tools, ..cli.clone() };
+        handle_local_slash_query(cli, "/help").await.unwrap();
+        assert_eq!(std::env::var_os(setting).is_none(), allow_tools);
+    }
 }
 
 #[test]

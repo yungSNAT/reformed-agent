@@ -83,7 +83,7 @@ Skill conflicts are handled by `--skill-conflict`: `skip` leaves the existing He
 | Compression model | `agents.defaults.compaction.model` | `compression.summary_model` | Direct string copy |
 | Human delay | `agents.defaults.humanDelay.mode` | `human_delay.mode` | "natural" / "custom" / "off" |
 | Human delay timing | `agents.defaults.humanDelay.minMs` / `.maxMs` | `human_delay.min_ms` / `.max_ms` | Direct copy |
-| Timezone | `agents.defaults.userTimezone` | `timezone` | Direct string copy |
+| Timezone | `agents.defaults.userTimezone` | `timezone` | Copied but not used: schedules and log times are in UTC |
 | Exec timeout | `tools.exec.timeoutSec` | `terminal.timeout` | Direct copy (field is `timeoutSec`, not `timeout`) |
 | Docker sandbox | `agents.defaults.sandbox.backend` | `terminal.backend` | "docker" → "docker" |
 | Docker image | `agents.defaults.sandbox.docker.image` | `terminal.docker_image` | Direct copy |

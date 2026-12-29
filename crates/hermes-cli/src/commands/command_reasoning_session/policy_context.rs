@@ -517,6 +517,14 @@ fn handle_profile_command(app: &mut App) -> Result<CommandResult, AgentError> {
     Ok(CommandResult::Handled)
 }
 
+/// `/fast`: the service tier that requests ask for, which only `config.yaml` sets.
+fn service_tier_reply(app: &App) -> String {
+    match app.config.agent.normalized_service_tier() {
+        Some(tier) => format!("Requests ask for the `{tier}` service tier, from `agent.service_tier` in config.yaml."),
+        None => "`agent.service_tier` is not set in config.yaml. To ask for priority processing, set it to `priority`, then use `/reload`. Some providers refuse it, and it can cost more.".to_string(),
+    }
+}
+
 fn handle_runtime_ui_mode_command(
     app: &mut App,
     cmd: &str,
@@ -569,11 +577,7 @@ fn handle_runtime_ui_mode_command(
                 }
             }
         }
-        "/fast" => format!(
-            "Fast mode compatibility command received (`{}`).\nCurrent model: {}\nTip: switch to a lower-latency model via `/model`.",
-            args.first().copied().unwrap_or("status"),
-            app.current_model
-        ),
+        "/fast" => service_tier_reply(app),
         "/timestamps" => "Transcript timestamps are controlled by the interactive TUI. Use `/timestamps [on|off|toggle|status]` or Ctrl+T while the TUI is active.".to_string(),
         "/voice" => "Voice mode uses provider/platform capabilities; no separate TUI voice engine is active in this session.".to_string(),
         _ => "Unsupported runtime UI mode command.".to_string(),
