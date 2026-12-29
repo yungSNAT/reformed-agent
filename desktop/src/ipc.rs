@@ -95,6 +95,8 @@ struct SendMessageArgs {
     #[serde(default)]
     session_id: Option<String>,
     text: String,
+    #[serde(default)]
+    waited: bool,
 }
 
 #[derive(Deserialize)]
@@ -246,12 +248,7 @@ pub async fn load_session_history<R: Runtime>(
     Ok(history)
 }
 
-/// Submits a user prompt to an existing session or creates a new canonical session first.
-pub async fn send_message<R: Runtime>(
-    app: AppHandle<R>,
-    session_id: Option<String>,
-    text: String,
-) -> Result<SendMessageAck, String> {
+fn check_text(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("message text must not be empty".to_owned());
     }
@@ -261,12 +258,28 @@ pub async fn send_message<R: Runtime>(
             MAX_INPUT_BYTES / 1024
         ));
     }
+    Ok(())
+}
+
+/// Submits a user prompt to an existing session or creates a new canonical session first. One that
+/// has `waited` goes by itself, so its chat does not become the last one that the person used.
+pub async fn send_message<R: Runtime>(
+    app: AppHandle<R>,
+    session_id: Option<String>,
+    text: String,
+    waited: bool,
+) -> Result<SendMessageAck, String> {
+    check_text(&text)?;
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
     let ledger = app.state::<TurnLedger>();
-    let selection = ledger.start_selection();
+    let selection = (!waited).then(|| ledger.start_selection()).flatten();
     let sid = resolve_or_create_session(&client, &state, session_id).await?;
     let submission_id = state.next_op_id("sub");
+    if ledger.is_replying_in(&sid) {
+        let held = json!({ "status": sessions::HELD });
+        return Ok(sessions::parse_submit_ack(sid, submission_id, &held));
+    }
     let canonical = client.has_session_authority();
     ledger.begin(
         &state,
@@ -507,7 +520,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 }
                 "send_message" => {
                     dispatch_async(invoke, |app, args: SendMessageArgs| {
-                        send_message(app, args.session_id, args.text)
+                        send_message(app, args.session_id, args.text, args.waited)
                     });
                 }
                 "cancel_turn" => {

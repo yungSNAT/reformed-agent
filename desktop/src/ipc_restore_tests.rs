@@ -75,6 +75,31 @@ fn reopening_prefers_the_selected_chat_and_falls_back_when_it_is_gone() {
     );
 }
 
+#[test]
+fn a_message_that_waited_does_not_choose_the_chat_that_reopens() {
+    let home = TempDir::new().expect("profile directory");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let window = attached_app(home.path(), &server);
+    invoke_raw(&window, "connect_gateway", json!({})).expect("connect to seeded gateway");
+    let send = |body| -> String {
+        let sent: SendMessageAck = invoke_ok(&window, "send_message", body);
+        assert_eq!(sent.status, "started");
+        wait_until_absent(&home.path().join(SHARED_RECORD));
+        sent.session_id
+    };
+    let earlier = send(json!({ "sessionId": null, "text": "first" }));
+    let _: SessionHistory = invoke_ok(
+        &window,
+        "load_session_history",
+        json!({ "sessionId": SEEDED_SESSION }),
+    );
+    let remembered = || TurnLedger::last_session(Some(home.path()));
+    send(json!({ "sessionId": earlier, "text": "next", "waited": true }));
+    assert_eq!(remembered().as_deref(), Some(SEEDED_SESSION));
+    send(json!({ "sessionId": earlier, "text": "typed" }));
+    assert_eq!(remembered(), Some(earlier));
+}
+
 fn with_recovered_chat(check: impl FnOnce(&tauri::WebviewWindow<tauri::test::MockRuntime>, &str)) {
     let home = TempDir::new().expect("profile directory");
     let faults = MockFaults {

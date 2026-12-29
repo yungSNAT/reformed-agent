@@ -104,6 +104,8 @@ pub struct SessionHistory {
 
 /// The status of a message whose arrival the gateway did not confirm.
 pub(crate) const UNCONFIRMED: &str = "unconfirmed";
+/// The status of a message that was not sent, because its chat still replies. The page keeps it.
+pub(crate) const HELD: &str = "held";
 
 /// Receipt returned by `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,7 +113,7 @@ pub struct SendMessageAck {
     pub session_id: String,
     pub submission_id: String,
     pub admission_id: Option<String>,
-    /// The gateway's own status, or `unconfirmed`.
+    /// The gateway's own status, `unconfirmed` or `held`.
     pub status: String,
 }
 
