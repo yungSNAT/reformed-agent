@@ -64,6 +64,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   content: string;
  *   blocks?: Array<Record<string, unknown>>;
  *   status?: string;
+ *   admission_id?: string;
  *   toolCalls?: ToolCall[];
  *   el?: HTMLElement;
  *   drawn?: unknown[];
@@ -110,6 +111,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   onboarding: { visible: boolean; blocking: boolean; reason: string; dismissed?: boolean };
  *   sessions: SessionSummary[];
  *   startedChats: SessionSummary[];
+ *   replyingChats: Set<string>;
  *   replayEpoch: string;
  *   sessionsNextOffset: number | null;
  *   sessionsLoadingMore: boolean;
@@ -153,6 +155,7 @@ const appState = {
   sessions: [],
   // The chats in `sessions` that the gateway does not list, because their first reply still runs.
   startedChats: [],
+  replyingChats: new Set(),
   // Names the gateway process, which forgets those chats when it ends.
   replayEpoch: "",
   sessionsNextOffset: null,
@@ -776,7 +779,17 @@ function renderSessionSidebar() {
       .filter(Boolean)
       .join(", ");
 
-    btn.appendChild(titleSpan);
+    const headSpan = document.createElement("span");
+    headSpan.className = "session-item-head";
+    headSpan.appendChild(titleSpan);
+    if (appState.replyingChats.has(session.id)) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      setBadge(badge, "Replying", "badge-external");
+      headSpan.appendChild(badge);
+    }
+
+    btn.appendChild(headSpan);
     if (!hasEvery(words, titleSpan.textContent)) {
       const previewSpan = document.createElement("span");
       previewSpan.className = "session-item-meta";
@@ -794,6 +807,14 @@ function renderSessionSidebar() {
   // Scrolling to the row would take the reader away from the reply.
   if (focusedId !== null) focusTarget.focus({ preventScroll: true });
   renderSessionPagination();
+}
+
+// The gateway tells this window about the replies in chats that it has opened or sent to.
+function setReplying(id, replying) {
+  if (!id || appState.replyingChats.has(id) === replying) return;
+  if (replying) appState.replyingChats.add(id);
+  else appState.replyingChats.delete(id);
+  renderSessionSidebar();
 }
 
 function openingChat() {
@@ -1032,6 +1053,7 @@ function toolCallLabel(msg, { state }) {
 function messageStatusLabel({ role, status }, ended) {
   if (status === "streaming") return ended ? "Not finished" : "Replying";
   if (status === "interrupted") return "Stopped";
+  if (status === "queued") return "Waiting for its turn";
   if (status !== "failed" || role === "error") return "";
   // The gateway may have received a message even when sending it reported an error.
   return role === "user" ? "May not have been sent" : "Failed";
@@ -1108,7 +1130,7 @@ function renderTranscript(toEnd = false) {
   if (emptyEl) emptyEl.hidden = true;
   transcriptEl.hidden = false;
 
-  for (const msg of appState.messages) {
+  for (const [index, msg] of appState.messages.entries()) {
     // Moving a tool list would drop its focus and any click under way, so its message stays put.
     msg.el ??= document.createElement("article");
     const article = msg.el;
@@ -1145,15 +1167,17 @@ function renderTranscript(toEnd = false) {
         p.textContent = msg.content || "";
         body.appendChild(p);
       }
-      // A screen reader reads the reply once it has ended, not again with each piece.
-      if (!canCopy) for (const part of [head, body]) part.setAttribute("aria-live", "off");
+      // A screen reader reads the reply once it has ended, not again with each piece, and a
+      // person's own message once, not again when it stops waiting.
+      const reread = article.isConnected && msg.role === "user" && msg.status !== "failed";
+      if (!canCopy || reread) for (const part of [head, body]) part.setAttribute("aria-live", "off");
 
       if (article.isConnected) {
         article.children[0].replaceWith(head);
         article.children[1].replaceWith(body);
       } else {
         article.replaceChildren(head, body);
-        transcriptEl.appendChild(article);
+        transcriptEl.insertBefore(article, transcriptEl.children[index] ?? null);
       }
     }
     // A call that starts or ends makes a new list, so the same list needs no comparison.
@@ -1183,6 +1207,7 @@ function applySessionHistory(history, toEnd = true) {
   if (history.running) listStartedChat(history.session_id, appState.messages);
   else listRestoredChat(history.session_id, appState.messages);
   updateStreamingControls(Boolean(history.running));
+  setReplying(history.session_id, Boolean(history.running));
   renderSessionSidebar();
   renderTranscript(toEnd);
   void loadChatSettings();
@@ -1219,11 +1244,21 @@ function canApplyStreamEvent(event) {
   return false;
 }
 
+// Puts a message below the chat so far and above the messages that still wait for their turn.
+function addAboveWaiting(message) {
+  const at = appState.messages.findIndex(({ status }) => status === "queued");
+  appState.messages.splice(at === -1 ? appState.messages.length : at, 0, message);
+}
+
 function getOrCreateAssistantMessage(messageId, initialStatus) {
   const existing = appState.messages.find((m) => m.id === messageId);
   if (existing) {
     return existing;
   }
+  const prompt = appState.messages.find(
+    (m) => m.status === "queued" && m.admission_id === messageId
+  );
+  if (prompt) prompt.status = "complete";
   const created = {
     id: messageId,
     role: "assistant",
@@ -1231,7 +1266,7 @@ function getOrCreateAssistantMessage(messageId, initialStatus) {
     blocks: [],
     status: initialStatus,
   };
-  appState.messages.push(created);
+  addAboveWaiting(created);
   return created;
 }
 
@@ -1246,16 +1281,7 @@ function claimPendingSend(sendContext) {
 function applyMessageStreamEvent(event, options = {}) {
   switch (event.kind) {
     case "message_start": {
-      const existing = appState.messages.find((m) => m.id === event.message_id);
-      if (!existing) {
-        appState.messages.push({
-          id: event.message_id,
-          role: "assistant",
-          content: "",
-          blocks: [],
-          status: "streaming",
-        });
-      }
+      getOrCreateAssistantMessage(event.message_id, "streaming");
       updateStreamingControls(true);
       renderTranscript();
       break;
@@ -1301,7 +1327,7 @@ function applyMessageStreamEvent(event, options = {}) {
         appState.pendingSend.completed = true;
       }
       if (event.error) {
-        appState.messages.push({
+        addAboveWaiting({
           id: `err-${event.message_id}`,
           role: "error",
           content: event.error,
@@ -1315,7 +1341,7 @@ function applyMessageStreamEvent(event, options = {}) {
           ? "This reply was not saved. Copy it now if you want to keep it."
           : "");
       if (persistenceWarning) {
-        appState.messages.push({
+        addAboveWaiting({
           id: `warn-${event.message_id}`,
           role: "system",
           content: persistenceWarning,
@@ -1348,6 +1374,11 @@ function setGatewayConnected(connected) {
 function dropGatewayWork() {
   appState.selectionGen += 1;
   invalidateSessionRequests();
+  // Whether they still reply is not known until each chat opens again.
+  appState.replyingChats.clear();
+  for (const msg of appState.messages) {
+    if (msg.status === "queued") msg.status = "failed";
+  }
   updateStreamingControls(false);
   renderSessionSidebar();
   renderTranscript();
@@ -1521,6 +1552,9 @@ function handleStreamEvent(event) {
       // A recovered turn may finish in a session this window is not showing.
       if (event.kind === "message_complete") {
         void refreshRecoveryNotice();
+      }
+      if (event.kind !== "tool_call") {
+        setReplying(event.session_id, event.kind !== "message_complete");
       }
       if (event.kind === "message_complete" && event.session_id) {
         appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
@@ -1929,6 +1963,12 @@ async function handleSendMessage(event) {
         sendContext.completed ||
         Boolean(ackedReply && ackedReply.status && ackedReply.status !== "streaming");
       if (!alreadyDone) {
+        // Another program is replying in this chat. The reply to this message starts after that.
+        if (ack.status === "queued" && !ackedReply) {
+          optimisticMsg.status = "queued";
+          optimisticMsg.admission_id = ack.admission_id;
+          announce("Your message is waiting for its turn.");
+        }
         updateStreamingControls(true);
       }
       renderSessionSidebar();
@@ -2037,6 +2077,7 @@ function applyConnectOutcome(outcome) {
   const used = openId !== null || appState.messages.length > 0;
   const stay = keepsNewChat() || (appState.connectionLost && used);
   appState.connectionLost = false;
+  appState.replyingChats.clear();
   // An older chat is not among the newest ones, so keep its name.
   const open = stay ? appState.sessions.filter(({ id }) => id === openId) : [];
   const newest = Array.isArray(outcome.sessions) ? outcome.sessions : [];

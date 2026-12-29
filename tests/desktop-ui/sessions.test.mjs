@@ -822,3 +822,45 @@ test("a targeted chat whose reply completed before ack is not reinserted into st
   await settle();
   assert.deepEqual(titles(get), ["old"]);
 });
+
+test("the list marks every chat that still replies", async (t) => {
+  const chats = page([session("a"), session("b"), session("c")]);
+  const { document, emit, get } = await openDesktop(t, {
+    list_sessions: () => chats,
+    load_session_history: ({ sessionId }) => ({ ...history(sessionId), running: sessionId === "c" }),
+  });
+  const rows = () => [...get("session-list").querySelectorAll("button")];
+  const marked = () => rows()
+    .filter((row) => row.querySelector(".badge.badge-external")?.textContent === "Replying")
+    .map((row) => row.dataset.sessionId);
+  const reply = (kind, session_id, more) =>
+    emit(stream, { kind, session_id, message_id: `reply-${session_id}`, ...more });
+  emit(attached, outcome({ ...chats, active_session: history("a") }));
+  assert.deepEqual(marked(), []);
+
+  rows()[1].focus();
+  reply("message_start", "b");
+  reply("message_start", "a");
+  assert.deepEqual(marked(), ["a", "b"]);
+  assert.equal(document.activeElement.dataset.sessionId, "b");
+  const row = rows()[1];
+  reply("message_delta", "b", { delta: "More", blocks: [] });
+  assert.equal(rows()[1], row, "a row that says the same is not drawn again");
+
+  // A failed or stopped reply has ended too, and a late tool result does not start it again.
+  reply("message_complete", "a", { status: "interrupted" });
+  reply("message_complete", "b", { status: "failed", error: "It broke" });
+  reply("tool_call", "b", { tool_id: "x", state: "done" });
+  assert.deepEqual(marked(), []);
+
+  // A chat that opens says whether it still replies.
+  rows()[2].click();
+  await settle();
+  assert.deepEqual(marked(), ["c"]);
+  reply("message_start", "b");
+  emit(stream, { kind: "gateway_disconnected" });
+  assert.deepEqual(marked(), []);
+  reply("message_start", "b");
+  emit(attached, outcome(chats));
+  assert.deepEqual(marked(), [], "a new connection knows only what it hears");
+});

@@ -469,3 +469,98 @@ test("Ctrl+Enter and Command+Enter still send, and the hint names the keys", asy
     "To send, choose Send or press Enter. Shift+Enter starts a new line."
   );
 });
+
+const articles = (get) =>
+  [...get("chat-transcript").children].map((article) => {
+    const [, status] = article.querySelectorAll(".chat-message-head > span");
+    return [article.querySelector(".prose").textContent, status?.textContent ?? ""];
+  });
+
+test("a message sent during another program's reply waits, then its reply goes below it", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, event("message_delta", { message_id: "other", delta: "Theirs", blocks: [] }));
+  get("chat-input").value = "Mine";
+  get("chat-send-btn").click();
+  await settle();
+  assert.deepEqual(articles(get), [["Theirs", "Replying"], ["Mine", "Waiting for its turn"]]);
+  assert.equal(get("sr-live").textContent, "Your message is waiting for its turn.");
+
+  // What the first reply still reports stays above the waiting message.
+  emit(stream, completed({
+    message_id: "other", content: "Theirs", status: "failed", error: "It broke", warning: "Not saved",
+  }));
+  await settle();
+  assert.deepEqual(
+    articles(get).map(([text]) => text),
+    ["Theirs", "It broke", "Not saved", "Mine"],
+  );
+  assert.equal(articles(get).at(-1)[1], "Waiting for its turn");
+
+  const mine = get("chat-transcript").lastElementChild;
+  emit(stream, event("message_start"));
+  assert.deepEqual(articles(get).slice(-2), [["Mine", ""], ["", "Replying"]]);
+  assert.equal(get("chat-transcript").children[3], mine, "the message keeps its place");
+  for (const part of mine.children) assert.equal(part.getAttribute("aria-live"), "off");
+});
+
+test("a reopened chat starts its waiting messages one by one, in order", async (t) => {
+  const { emit, get } = await openDesktop(t, { list_sessions: list });
+  const waits = (id, content) => ({
+    id: `user-${id}`, role: "user", content, blocks: [], status: "queued", admission_id: id,
+  });
+  const messages = [{ ...message("user-0", "Now"), role: "user" }, waits("a1", "Next"), waits("a2", "Last")];
+  emit(attached, outcome({
+    ...list(), active_session: { ...history("current", messages), running: true },
+  }));
+  const waiting = "Waiting for its turn";
+  assert.deepEqual(articles(get), [["Now", ""], ["Next", waiting], ["Last", waiting]]);
+  emit(stream, event("message_delta", { message_id: "a0", delta: "One", blocks: [] }));
+  emit(stream, completed({ message_id: "a0", content: "One" }));
+  // A turn that fails before it starts sends only its end.
+  emit(stream, completed({ message_id: "a1", content: "", status: "failed", error: "It broke" }));
+  await settle();
+  assert.deepEqual(articles(get), [
+    ["Now", ""], ["One", ""], ["Next", ""], ["", "Failed"], ["It broke", ""], ["Last", waiting],
+  ]);
+  emit(stream, event("message_start", { message_id: "a2" }));
+  assert.deepEqual(articles(get).slice(-2), [["Last", ""], ["", "Replying"]]);
+});
+
+test("a message whose reply began before the answer to sending does not wait", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list, send_message: () => sending.promise,
+  });
+  attach(emit);
+  get("chat-input").value = "Mine";
+  get("chat-send-btn").click();
+  emit(stream, event("message_start"));
+  sending.resolve({ ...ack, status: "queued" });
+  await settle();
+  assert.deepEqual(articles(get), [["Mine", ""], ["", "Replying"]]);
+});
+
+for (const held of [true, false]) {
+  test(`after a lost connection a waiting message is ${held ? "shown once" : "kept as unsent"}`, async (t) => {
+    const row = { ...message("user-sub", "Mine"), role: "user", status: "queued", admission_id: "reply" };
+    const { emit, get } = await openDesktop(t, {
+      list_sessions: list,
+      load_session_history: ({ sessionId }) => history(sessionId, held ? [row] : []),
+      send_message: () => ({ ...ack, status: "queued" }),
+    });
+    attach(emit);
+    get("chat-input").value = "Mine";
+    get("chat-send-btn").click();
+    await settle();
+    emit(stream, { kind: "gateway_disconnected" });
+    assert.deepEqual(articles(get), [["Mine", "May not have been sent"]]);
+    emit(attached, outcome(list()));
+    await settle();
+    const status = held ? "Waiting for its turn" : "May not have been sent";
+    assert.deepEqual(articles(get), [["Mine", status]]);
+  });
+}

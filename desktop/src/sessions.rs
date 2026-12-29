@@ -75,6 +75,8 @@ pub enum MessageStatus {
     Complete,
     Interrupted,
     Failed,
+    /// A person's message that waits for an earlier reply to end.
+    Queued,
 }
 
 /// Transcript message pre-rendered in Rust into XSS-safe Markdown AST blocks. A message from the
@@ -86,6 +88,9 @@ pub struct ChatMessageView {
     pub content: String,
     pub blocks: Vec<MarkdownBlock>,
     pub status: MessageStatus,
+    /// Names the reply that a waiting message will get.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_id: Option<String>,
 }
 
 /// Full loaded session transcript returned by `load_session_history`.
@@ -283,6 +288,7 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
         content: bounded.to_owned(),
         blocks,
         status: MessageStatus::Complete,
+        admission_id: None,
     }
 }
 
@@ -291,16 +297,20 @@ fn parse_pending_row(row: &Value) -> Option<ChatMessageView> {
     if !matches!(row["status"].as_str(), Some("started" | "queued")) {
         return None;
     }
+    let admission_id = row["admission_id"].as_str().filter(|id| !id.is_empty());
     let id = row["input_id"]
         .as_str()
         .filter(|id| !id.is_empty())
-        .or_else(|| row["admission_id"].as_str().filter(|id| !id.is_empty()))?;
+        .or(admission_id)?;
+    // Without an admission, nothing would say that its reply has started.
+    let waiting = admission_id.filter(|_| row["status"] == "queued");
     Some(ChatMessageView {
         id: format!("user-{id}"),
         role: MessageRole::User,
         content: bound_utf8(row["text"].as_str()?, MAX_INPUT_BYTES).to_owned(),
         blocks: Vec::new(),
-        status: MessageStatus::Complete,
+        status: waiting.map_or(MessageStatus::Complete, |_| MessageStatus::Queued),
+        admission_id: waiting.map(str::to_owned),
     })
 }
 
