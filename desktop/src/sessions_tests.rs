@@ -96,9 +96,6 @@ fn parses_session_history_roles_and_sanitizes_markdown_blocks() {
     assert!(!has_js_link, "javascript: link must be stripped from AST");
 
     assert!(parse_session_history("fallback", json!({})).is_err());
-    assert!(
-        parse_session_history("selected", json!({"session_id":"other", "messages":[]})).is_err()
-    );
 }
 
 #[test]
@@ -142,28 +139,6 @@ fn parses_submit_ack_and_setup_status_variants() {
         Some((false, "no_model".to_owned(), false))
     );
     assert_eq!(parse_setup_status(&json!({})), None);
-}
-
-#[test]
-fn only_the_started_prompt_with_a_matching_history_row_is_already_visible() {
-    let mut snapshot = json!({
-        "messages": [{"id": 1, "role": "user", "content": "again"}],
-        "pending": [
-            {"status": "started", "input_id": "second", "text": "again", "prompt_message_id": 2},
-            {"status": "queued", "input_id": "third", "text": "again", "prompt_message_id": 2}
-        ]
-    });
-    let before = parse_session_history("s", snapshot.clone()).expect("pending history");
-    assert_eq!(before.messages.len(), 3);
-    assert_eq!(before.messages[1].id, "user-second");
-    snapshot["messages"]
-        .as_array_mut()
-        .expect("message list")
-        .push(json!({"id": 2, "role": "user", "content": "again"}));
-    let after = parse_session_history("s", snapshot).expect("saved history");
-    assert_eq!(after.messages.len(), 3);
-    assert_eq!(after.messages[1].id, "msg-1");
-    assert_eq!(after.messages[2].id, "user-third");
 }
 
 #[test]
@@ -221,32 +196,6 @@ fn make_note(
         admission_id: admission_id.map(str::to_owned),
         payload,
     }
-}
-
-#[test]
-fn approval_events_retain_the_exact_call_and_close_only_the_matching_card() {
-    let mut stream = StreamAccumulator::for_connection("connected".to_owned());
-    let payload = json!({"command":"echo  hello ", "folder":"folder", "request_id":"id",
-        "reasons":["confirmation"], "settings":r#"{"timeout":10}"#});
-    let mut note = make_note("approval.request", 1, None, payload.clone());
-    note.seq = None;
-    let event =
-        serde_json::to_value(stream.translate(&note).expect("approval event")).expect("wire value");
-    for field in ["command", "folder", "reasons", "request_id", "settings"] {
-        assert_eq!(event[field], payload[field]);
-    }
-    assert_eq!(event["kind"], "approval_request");
-    assert_eq!(event["replay_epoch"], "connected");
-    assert_eq!(event["session_id"], "s1");
-    note.payload = json!({"request_id":"id"});
-    assert!(stream.translate(&note).is_none());
-    note.kind = "approval.closed".to_owned();
-    let event =
-        serde_json::to_value(stream.translate(&note).expect("approval event")).expect("wire value");
-    assert_eq!(
-        event,
-        json!({"kind":"approval_closed","session_id":"s1","request_id":"id"})
-    );
 }
 
 #[test]

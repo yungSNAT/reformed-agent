@@ -20,6 +20,7 @@ use crate::sessions::ConnectOutcome;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
 use crate::sessions::SessionListPage;
+use crate::sessions::parse_session_history;
 use crate::state::AppState;
 
 use super::connect::load_latest_session;
@@ -263,4 +264,32 @@ fn an_older_gateway_is_asked_only_for_a_chat_that_it_lists() {
         ..MockFaults::default()
     };
     assert_eq!(open(&start(faults, false)).1, None);
+}
+
+#[test]
+fn only_the_started_prompt_with_a_matching_history_row_is_already_visible() {
+    let mut snapshot = json!({
+        "messages": [{"id": 1, "role": "user", "content": "again"}],
+        "pending": [
+            {"status": "started", "input_id": "second", "text": "again", "prompt_message_id": 2},
+            {"status": "queued", "input_id": "third", "text": "again", "prompt_message_id": 2}
+        ]
+    });
+    let before = parse_session_history("s", snapshot.clone()).expect("pending history");
+    assert_eq!(before.messages.len(), 3);
+    assert_eq!(before.messages[1].id, "user-second");
+    snapshot["messages"]
+        .as_array_mut()
+        .expect("message list")
+        .push(json!({"id": 2, "role": "user", "content": "again"}));
+    let after = parse_session_history("s", snapshot).expect("saved history");
+    assert_eq!(after.messages.len(), 3);
+    assert_eq!(after.messages[1].id, "msg-1");
+    assert_eq!(after.messages[2].id, "user-third");
+}
+
+#[test]
+fn the_history_of_another_chat_is_not_opened() {
+    let other = json!({"session_id":"other", "messages":[]});
+    assert!(parse_session_history("selected", other).is_err());
 }

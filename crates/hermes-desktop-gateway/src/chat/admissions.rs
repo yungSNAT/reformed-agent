@@ -25,6 +25,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use super::defaults::{DefaultsStoreError, FieldPatch, SessionDefaults, TurnModelConfig};
+use super::prompt_recovery::recorded_images;
 use super::session::Queued;
 use crate::attach::StagedImage;
 
@@ -111,15 +112,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a gateway waits for the lock of one that is stopping as it starts.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-
-/// The image types a staged image can have (`attach::image_kind`).
-const IMAGE_TYPES: [&str; 5] = [
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/bmp",
-];
 
 /// The admissions of the home this gateway owns.
 pub(super) struct Admissions {
@@ -521,22 +513,6 @@ impl Admissions {
         }
     }
 
-    /// Only a running turn can leave a recovery marker. Only a restart can consume it.
-    pub(super) fn set_prompt_base(&self, receipt: &str, base: Option<&str>) -> Result<(), String> {
-        let status = if base.is_some() { "started" } else { "unknown" };
-        let changed = self.with(|db| {
-            db.execute(
-                "UPDATE desktop_admissions SET prompt_base = ?2
-                 WHERE admission_id = ?1 AND status = ?3",
-                params![receipt, base, status],
-            )
-        })?;
-        if changed != 1 {
-            return Err("the admission changed during prompt recovery".into());
-        }
-        Ok(())
-    }
-
     /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's) and clear
     /// any prior reasoning-effort override so queued turns never pair a new model with an
     /// incompatible effort level.
@@ -637,16 +613,6 @@ impl Admissions {
             Ok(recovered)
         })
     }
-}
-
-/// The images a row records, or `None` when they cannot be read back.
-fn recorded_images(saved: &str) -> Option<Vec<StagedImage>> {
-    let images: Vec<(PathBuf, String, usize)> = serde_json::from_str(saved).ok()?;
-    let known = |(path, mime, bytes)| {
-        let mime = IMAGE_TYPES.into_iter().find(|t| *t == mime)?;
-        Some(StagedImage { path, mime, bytes })
-    };
-    images.into_iter().map(known).collect()
 }
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {

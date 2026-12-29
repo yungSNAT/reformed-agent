@@ -10,12 +10,14 @@ use serde_json::json;
 use tauri::Manager;
 use tempfile::TempDir;
 
+use crate::rpc::GatewayNotification;
 use crate::rpc::RpcClient;
 use crate::rpc::RpcConfig;
 use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::rpc::resolve_loopback_target;
+use crate::sessions::StreamAccumulator;
 use crate::state::AppState;
 
 use super::recovery_tests::SEEDED_SESSION;
@@ -79,4 +81,36 @@ fn approval_replies_confirm_only_the_answered_request() {
     }
     let unknown = json!({"sessionId":SEEDED_SESSION, "requestId":"bad", "allow":true});
     assert!(invoke_raw(&webview, "answer_approval", unknown).is_err());
+}
+
+#[test]
+fn approval_events_retain_the_exact_call_and_close_only_the_matching_card() {
+    let mut stream = StreamAccumulator::for_connection("connected".to_owned());
+    let payload = json!({"command":"echo  hello ", "folder":"folder", "request_id":"id",
+        "reasons":["confirmation"], "settings":r#"{"timeout":10}"#});
+    let mut note = GatewayNotification {
+        kind: "approval.request".to_owned(),
+        session_id: Some("s1".to_owned()),
+        seq: None,
+        replay_epoch: Some("ep".to_owned()),
+        admission_id: None,
+        payload: payload.clone(),
+    };
+    let event =
+        serde_json::to_value(stream.translate(&note).expect("approval event")).expect("wire value");
+    for field in ["command", "folder", "reasons", "request_id", "settings"] {
+        assert_eq!(event[field], payload[field]);
+    }
+    assert_eq!(event["kind"], "approval_request");
+    assert_eq!(event["replay_epoch"], "connected");
+    assert_eq!(event["session_id"], "s1");
+    note.payload = json!({"request_id":"id"});
+    assert!(stream.translate(&note).is_none());
+    note.kind = "approval.closed".to_owned();
+    let event =
+        serde_json::to_value(stream.translate(&note).expect("approval event")).expect("wire value");
+    assert_eq!(
+        event,
+        json!({"kind":"approval_closed","session_id":"s1","request_id":"id"})
+    );
 }

@@ -4,10 +4,12 @@
 //! Keep a prompt across a restart when the sessions database cannot save it before the model runs,
 //! and put back the prompts a restart left waiting.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use hermes_agent::SessionPersistence;
 use hermes_core::Message;
+use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use super::defaults::TurnModelConfig;
@@ -15,6 +17,15 @@ use super::{
     with_images, with_markers, Admission, Admissions, Chat, Queued, Row, StagedImage, Turn,
     NO_CONNECTION,
 };
+
+/// The image types a staged image can have (`attach::image_kind`).
+const IMAGE_TYPES: [&str; 5] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+];
 
 /// What the model gets once the prompt is `kept`: its words and images. The session keeps the
 /// words, also when an image can no longer be read.
@@ -59,6 +70,34 @@ impl Queued {
                 settings_revision: row.settings_revision,
             }),
         }
+    }
+}
+
+/// The images a row records, or `None` when they cannot be read back.
+pub(super) fn recorded_images(saved: &str) -> Option<Vec<StagedImage>> {
+    let images: Vec<(PathBuf, String, usize)> = serde_json::from_str(saved).ok()?;
+    let known = |(path, mime, bytes)| {
+        let mime = IMAGE_TYPES.into_iter().find(|t| *t == mime)?;
+        Some(StagedImage { path, mime, bytes })
+    };
+    images.into_iter().map(known).collect()
+}
+
+impl Admissions {
+    /// Only a running turn can leave a recovery marker. Only a restart can consume it.
+    pub(super) fn set_prompt_base(&self, receipt: &str, base: Option<&str>) -> Result<(), String> {
+        let status = if base.is_some() { "started" } else { "unknown" };
+        let changed = self.with(|db| {
+            db.execute(
+                "UPDATE desktop_admissions SET prompt_base = ?2
+                 WHERE admission_id = ?1 AND status = ?3",
+                params![receipt, base, status],
+            )
+        })?;
+        if changed != 1 {
+            return Err("the admission changed during prompt recovery".into());
+        }
+        Ok(())
     }
 }
 
