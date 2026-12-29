@@ -196,6 +196,8 @@ fn every_kind_of_reply_line_is_formatted() {
             "    p q",
         ]
     );
+    let heading = reply_lines("# A").remove(0).spans.pop().unwrap();
+    assert!(heading.style.add_modifier.contains(Modifier::BOLD));
     let address = "https://a.example/a/long/way/down";
     assert_eq!(
         text(&format!(
