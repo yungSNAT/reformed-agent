@@ -106,6 +106,7 @@ fn names_patterns_and_sums_keep_their_signs() {
         "\\\\srv\\_share\\x_ d:\\~~a~~",
         "имя_файла_новое 数据_备份_新 café_été_à _é_é",
         "the __init__ method of __main__",
+        "_X_/ _x_.y z",
         "handlers[key](event) f()[0](x) a_[b](c)",
     ] {
         assert_eq!(inline_looks(text), text);
@@ -123,7 +124,7 @@ fn names_patterns_and_sums_keep_their_signs() {
         ("a\\\\b\\_c \\[ x^2 \\]", "a\\\\b_c [ x^2 ]"),
         ("~~/a/~~ __x_Y__", "s</a/> b<x_Y>"),
         ("see[1](https://a.example)", "seeu<1> (https://a.example)"),
-        ("*a* `*`b", "i<a> c<*>b"),
+        ("*a* `*`b _c_ d", "i<a> c<*>b i<c> d"),
     ] {
         assert_eq!(inline_looks(text), shown, "{text:?}");
     }
@@ -283,6 +284,7 @@ fn an_address_stays_whole_in_and_out_of_tables() {
         ["x", "https://a.example/?q=a|b"]
     );
     assert_eq!(cells("a|https://a.example"), ["a", "https://a.example"]);
+    assert_eq!(cells("https://a.example | b"), ["https://a.example", "b"]);
     assert_eq!(
         cells("|https://a.example|https://b.example|"),
         ["https://a.example", "https://b.example"]
