@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Real TTS backends: ElevenLabs and OpenAI TTS.
-//!
-//! Zero-Python: Edge TTS (which required the `edge-tts` Python CLI) is no
-//! longer supported. Callers that want free / no-key TTS should use local
-//! ONNX models via the forthcoming `LocalOnnxTtsBackend` (Sprint 6) or
-//! OpenAI's cheap `tts-1` endpoint.
+//! Speech synthesis via ElevenLabs, MiniMax, local Piper and compatible gateways.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -553,9 +548,8 @@ async fn save_tts_audio_response(
     Ok((path, bytes.len()))
 }
 
-/// TTS backend that dispatches to ElevenLabs, OpenAI, or MiniMax based on
-/// the `provider` argument. Defaults to `openai` when no API keys hint at a
-/// preferred provider.
+/// Routes speech to the chosen provider. The `openai` route supports managed
+/// and compatible gateways and reports retirement on OpenAI's own hosts.
 pub struct MultiTtsBackend {
     client: OnceLock<Client>,
     elevenlabs_key: Option<String>,
@@ -643,7 +637,7 @@ impl MultiTtsBackend {
     ) -> Result<String, ToolError> {
         // Resolve transport in priority order:
         // 1. Managed Nous gateway (HERMES_ENABLE_NOUS_MANAGED_TOOLS + Nous token)
-        // 2. Direct OpenAI with VOICE_TOOLS_OPENAI_KEY override, then
+        // 2. Compatible endpoint with VOICE_TOOLS_OPENAI_KEY override, then
         //    HERMES_OPENAI_API_KEY, then legacy OPENAI_API_KEY.
         // `tts.use_gateway: true` allows only the managed gateway.
         let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
@@ -658,6 +652,16 @@ impl MultiTtsBackend {
                 ));
             }
             None => {
+                if reqwest::Url::parse(&self.openai_base_url).is_ok_and(|url| {
+                    url.host_str().is_some_and(|host| {
+                        let host = host.trim_end_matches('.');
+                        host == "api.openai.com" || host.ends_with(".api.openai.com")
+                    })
+                }) {
+                    return Err(ToolError::ExecutionFailed(
+                        "OpenAI is retiring tts-1 on 6 January 2027. Set tts.provider to elevenlabs, minimax or piper.".into(),
+                    ));
+                }
                 let key = resolve_openai_audio_api_key();
                 if key.is_empty() {
                     return Err(ToolError::ExecutionFailed(
@@ -975,7 +979,7 @@ impl TtsBackend for MultiTtsBackend {
     ) -> Result<String, ToolError> {
         // Default provider preference:
         // 1. ELEVENLABS_API_KEY set → elevenlabs (highest quality)
-        // 2. Otherwise OpenAI (cheapest HTTP-only path)
+        // 2. Otherwise the OpenAI-compatible route.
         // Zero-Python: edge_tts removed entirely — callers asking for
         // "edge_tts" receive a clear migration error.
         let resolved_provider_key =
@@ -1025,13 +1029,13 @@ impl TtsBackend for MultiTtsBackend {
             "edge" | "edge_tts" | "edge-tts" | "neutts" | "kittentts" => {
                 Err(ToolError::InvalidParams(format!(
                     "{resolved_provider} is not supported in hermes-agent-rust (zero-Python). \
-                 Use provider='openai' (HERMES_OPENAI_API_KEY or OPENAI_API_KEY), \
-                 'elevenlabs' (ELEVENLABS_API_KEY), 'minimax' (MINIMAX_API_KEY), \
+                 Use provider='elevenlabs' (ELEVENLABS_API_KEY), 'minimax' (MINIMAX_API_KEY), \
                  or 'piper' (local piper binary + PIPER_MODEL)."
                 )))
             }
             other => Err(ToolError::InvalidParams(format!(
-                "Unknown TTS provider: '{other}'. Use 'openai', 'elevenlabs', 'minimax', or 'piper'.",
+                "Unknown TTS provider: '{other}'. Use 'elevenlabs', 'minimax', 'piper' \
+                 or 'openai' (gateways only).",
             ))),
         }
     }
@@ -1286,7 +1290,8 @@ mod tests {
             .unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("not supported") || msg.contains("zero-Python"));
-        assert!(msg.contains("openai") || msg.contains("elevenlabs"));
+        assert!(msg.contains("elevenlabs"));
+        assert!(!msg.contains("openai"));
     }
 
     #[tokio::test]
@@ -1307,7 +1312,10 @@ mod tests {
             .synthesize("hello", None, Some("bogus"), None, None)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("Unknown"));
+        let message = err.to_string();
+        assert!(message.contains("Unknown TTS provider: 'bogus'"));
+        assert!(message.contains("elevenlabs"));
+        assert!(message.contains("'openai' (gateways only)"), "{message}");
     }
 
     #[tokio::test]

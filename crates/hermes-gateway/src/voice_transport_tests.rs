@@ -36,35 +36,8 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
         );
 
         let root = std::env::var(SPEECH_ROOT).unwrap();
-        voice.openai_speech_url = format!("{root}/openai/v1/audio/speech").into();
-        assert_eq!(
-            voice.synthesize("Park survey").await.unwrap(),
-            b"fixture audio"
-        );
-        let error = voice.synthesize("Service unavailable").await.unwrap_err();
-        assert!(
-            matches!(error, AgentError::LlmApi(message) if message == "TTS error: fixture unavailable")
-        );
-
-        voice.openai_speech_url = Cow::Borrowed("http://[");
         let error = voice.synthesize("Park survey").await.unwrap_err();
-        assert!(
-            matches!(error, AgentError::LlmApi(message) if message.starts_with("TTS API error:"))
-        );
-
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        voice.openai_speech_url =
-            format!("http://{}/speech", listener.local_addr().unwrap()).into();
-        let (result, ()) = tokio::join!(
-            voice.synthesize("Incomplete audio"),
-            serve_incomplete_audio(listener)
-        );
-        let error = result.unwrap_err();
-        assert!(
-            matches!(error, AgentError::LlmApi(message) if message.starts_with("TTS read error:"))
-        );
+        assert!(matches!(error, AgentError::Config(message) if message.contains("tts-1")));
 
         voice.config.stt_provider = SttProvider::DeepgramNova;
         voice.config.tts_provider = TtsProvider::ElevenLabs;
@@ -147,27 +120,6 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
         .expect(1)
         .mount(&server)
         .await;
-    for (text, response) in [
-        (
-            "Park survey",
-            ResponseTemplate::new(200).set_body_bytes(b"fixture audio".to_vec()),
-        ),
-        (
-            "Service unavailable",
-            ResponseTemplate::new(503).set_body_string("fixture unavailable"),
-        ),
-    ] {
-        Mock::given(method("POST"))
-            .and(path("/openai/v1/audio/speech"))
-            .and(body_json(
-                serde_json::json!({"model": "tts-1", "input": text, "voice": "alloy"}),
-            ))
-            .respond_with(response)
-            .expect(1)
-            .mount(&server)
-            .await;
-    }
-
     for (audio, response) in [
         (
             "Speech sample",
@@ -280,7 +232,10 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
     );
 
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 11);
+    assert_eq!(requests.len(), 9);
+    assert!(requests
+        .iter()
+        .all(|request| !request.url.path().ends_with("/audio/speech")));
     let bearer = format!("Bearer {fixture_value}");
     let token = format!("Token {fixture_value}");
     for request in &requests {

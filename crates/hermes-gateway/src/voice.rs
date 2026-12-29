@@ -38,6 +38,7 @@ impl Default for VoiceConfig {
         Self {
             state: VoiceState::Disabled,
             stt_provider: SttProvider::Whisper,
+            // Report the retirement until the user chooses where to send speech.
             tts_provider: TtsProvider::OpenAi,
             auto_detect_voice: false,
             language: None,
@@ -210,7 +211,6 @@ fn gateway_transcription_response_format(provider: &str, model: &str) -> &'stati
 /// `hermes_tools::cloud_guard::client_for`, so that a profile that forbids the cloud holds here too.
 pub struct VoiceManager {
     config: VoiceConfig,
-    openai_speech_url: Cow<'static, str>,
     deepgram_listen_url: Cow<'static, str>,
     elevenlabs_speech_url: Cow<'static, str>,
     joined_channels: Mutex<HashMap<String, HashSet<String>>>,
@@ -222,7 +222,6 @@ impl VoiceManager {
     pub fn new(config: VoiceConfig) -> Self {
         Self {
             config,
-            openai_speech_url: Cow::Borrowed("https://api.openai.com/v1/audio/speech"),
             deepgram_listen_url: Cow::Borrowed("https://api.deepgram.com/v1/listen"),
             elevenlabs_speech_url: Cow::Borrowed("https://api.elevenlabs.io/v1/text-to-speech"),
             joined_channels: Mutex::new(HashMap::new()),
@@ -257,8 +256,18 @@ impl VoiceManager {
 
     /// Synthesize text to speech (TTS).
     pub async fn synthesize(&self, text: &str) -> Result<Vec<u8>, AgentError> {
-        match &self.config.tts_provider {
-            TtsProvider::OpenAi => self.tts_openai(text).await,
+        self.synthesize_with(text, &self.config.tts_provider).await
+    }
+
+    async fn synthesize_with(
+        &self,
+        text: &str,
+        provider: &TtsProvider,
+    ) -> Result<Vec<u8>, AgentError> {
+        match provider {
+            TtsProvider::OpenAi => Err(AgentError::Config(
+                "OpenAI is retiring tts-1 on 6 January 2027. Choose ElevenLabs or a custom TTS endpoint.".into(),
+            )),
             TtsProvider::ElevenLabs => self.tts_elevenlabs(text).await,
             TtsProvider::Custom(url) => self.tts_custom(url, text).await,
         }
@@ -297,12 +306,8 @@ impl VoiceManager {
             return Ok(Vec::new());
         }
 
-        let provider = tts_backend.unwrap_or(&self.config.tts_provider);
-        match provider {
-            TtsProvider::OpenAi => self.tts_openai(text).await,
-            TtsProvider::ElevenLabs => self.tts_elevenlabs(text).await,
-            TtsProvider::Custom(url) => self.tts_custom(url, text).await,
-        }
+        self.synthesize_with(text, tts_backend.unwrap_or(&self.config.tts_provider))
+            .await
     }
 
     /// Join a voice channel on a platform (e.g., Discord voice channel).
@@ -866,42 +871,6 @@ impl VoiceManager {
         }
     }
 
-    async fn tts_openai(&self, text: &str) -> Result<Vec<u8>, AgentError> {
-        let api_key = resolve_openai_audio_api_key();
-        if api_key.is_empty() {
-            return Err(AgentError::Config(
-                "VOICE_TOOLS_OPENAI_KEY / HERMES_OPENAI_API_KEY (or OPENAI_API_KEY) not set for TTS"
-                    .into(),
-            ));
-        }
-
-        let client = reqwest::Client::new();
-        let body = serde_json::json!({
-            "model": "tts-1",
-            "input": text,
-            "voice": "alloy",
-        });
-
-        let resp = client
-            .post(self.openai_speech_url.as_ref())
-            .header("Authorization", format!("Bearer {}", api_key))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("TTS API error: {e}")))?;
-
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(AgentError::LlmApi(format!("TTS error: {body}")));
-        }
-
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AgentError::LlmApi(format!("TTS read error: {e}")))?;
-        Ok(bytes.to_vec())
-    }
-
     async fn tts_elevenlabs(&self, text: &str) -> Result<Vec<u8>, AgentError> {
         let api_key = std::env::var("ELEVENLABS_API_KEY").map_err(|_| {
             AgentError::Config("ELEVENLABS_API_KEY not set for ElevenLabs TTS".into())
@@ -1349,7 +1318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn openai_tts_missing_key_and_custom_auth_headers_and_env_restore() {
+    async fn openai_tts_retirement_and_custom_auth_headers_and_env_restore() {
         {
             let _g = EnvGuard::new();
             let vm = VoiceManager::new(VoiceConfig::default());
@@ -1357,7 +1326,20 @@ mod tests {
                 .handle_voice_output("hello", Some(&TtsProvider::OpenAi))
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("OPENAI"));
+            for hint in ["tts-1", "ElevenLabs", "custom"] {
+                assert!(err.to_string().contains(hint), "{err}");
+            }
+            assert_eq!(
+                vm.synthesize("hello").await.unwrap_err().to_string(),
+                err.to_string()
+            );
+            assert_eq!(
+                vm.handle_voice_output("hello", None)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                err.to_string()
+            );
 
             let server = mount_auth_post_mock("Bearer stt-tok", b"ok").await;
             std::env::set_var("HERMES_CUSTOM_STT_AUTH_HEADER", "Bearer stt-tok");
