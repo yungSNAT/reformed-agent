@@ -281,7 +281,7 @@ and the messaging commands in `crates/hermes-gateway/src/commands.rs`.
 /reload              Reload the environment (CLI) or list subcommands (messaging)
 /reload mcp          Refresh registered tools (CLI) or record a request (messaging)
                      Restart the CLI to reconnect MCP servers. Chats do not connect to them.
-/cron                Show the cron data directory and job count (CLI)
+/cron                List scheduled jobs (CLI)
 /kanban [sub]        Kanban board (CLI, same subcommands as `reformed kanban`)
 /plugins             List plugins (CLI)
 ```
@@ -298,7 +298,7 @@ and the messaging commands in `crates/hermes-gateway/src/commands.rs`.
 ### Utility
 ```
 /branch (/fork)      Save a branch checkpoint of the session (CLI)
-/fast [fast|off]     Turn priority processing on or off (messaging)
+/fast [fast|off]     Turn priority processing on or off
 /browser [status|connect|launch|disconnect]  Manage the CDP browser connection (CLI)
 /history             Show conversation history (CLI)
 /save                Save conversation to file (CLI)

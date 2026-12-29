@@ -425,23 +425,37 @@ fn save_webhook_subscriptions(
 }
 
 async fn prompt_line(prompt: impl Into<String>) -> Result<String, AgentError> {
-    let prompt = prompt.into();
-    let line = tokio::task::spawn_blocking(move || {
-        use std::io::{self, Write};
-        print!("{}", prompt);
-        let _ = io::stdout().flush();
-        let mut buf = String::new();
-        io::stdin().read_line(&mut buf).map(|_| buf)
+    prompt_with(prompt.into(), || {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        Ok(line.trim().to_string())
+    })
+    .await
+}
+
+/// Asks like [`prompt_line`], without showing what is typed.
+async fn prompt_secret(prompt: impl Into<String>) -> Result<String, AgentError> {
+    prompt_with(prompt.into(), hermes_cli::secret_input::read_secret_line).await
+}
+
+async fn prompt_with(
+    prompt: String,
+    read: impl FnOnce() -> std::io::Result<String> + Send + 'static,
+) -> Result<String, AgentError> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        print!("{prompt}");
+        let _ = std::io::stdout().flush();
+        read()
     })
     .await
     .map_err(|e| AgentError::Io(format!("stdin task: {}", e)))?
-    .map_err(|e| AgentError::Io(format!("stdin: {}", e)))?;
-    Ok(line.trim().to_string())
+    .map_err(|e| AgentError::Io(format!("stdin: {}", e)))
 }
 
 /// Resolve API key for `hermes auth login <provider>`: env → merged config → stdin.
 async fn resolve_llm_login_token(cli: &Cli, provider: &str) -> Result<String, AgentError> {
-    resolve_llm_login_token_with_prompt(cli, provider, prompt_line).await
+    resolve_llm_login_token_with_prompt(cli, provider, prompt_secret).await
 }
 
 async fn resolve_llm_login_token_with_prompt<F, Fut>(

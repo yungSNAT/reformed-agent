@@ -49,8 +49,8 @@ fn unique_command_prefix_resolves_to_the_full_command() {
 #[test]
 fn contextual_completion_filters_nested_fragments_case_insensitively() {
     assert_eq!(
-        autocomplete_contextual("  /swarm RUN 4 SE"),
-        ["/swarm RUN 4 sequential"]
+        autocomplete_contextual("  /swarm VOTERS 7"),
+        ["/swarm VOTERS 7"]
     );
 }
 
@@ -70,7 +70,6 @@ fn tools_completion_lists_actions_and_filters_the_current_fragment() {
 
 #[test]
 fn runtime_dependent_completions_are_empty_without_runtime_context() {
-    assert!(autocomplete_contextual("/handoff ").is_empty());
     assert!(autocomplete_contextual("/tools enable ").is_empty());
 }
 
@@ -90,7 +89,6 @@ fn runtime_tools_completion_does_not_offer_tool_names_for_trust() {
 fn nested_completions_offer_values_for_the_requested_argument_position() {
     let cases: &[(&str, &str, usize, &[&str])] = &[
         ("/swarm", "RUN", 1, &["1", "2", "4", "8", "16", "32", "64"]),
-        ("/swarm", "run", 2, &["concurrent", "sequential", "graph"]),
         ("/swarm", "voters", 1, &["2", "3", "4", "5", "6", "7", "8"]),
         ("/quorum", "voters", 1, &["2", "3", "4", "5", "6", "7", "8"]),
         (
@@ -157,7 +155,7 @@ fn nested_completions_offer_values_for_the_requested_argument_position() {
         );
     }
 
-    assert!(command_nested_candidates("/swarm", "run", 3).is_empty());
+    assert!(command_nested_candidates("/swarm", "run", 2).is_empty());
 }
 
 #[test]

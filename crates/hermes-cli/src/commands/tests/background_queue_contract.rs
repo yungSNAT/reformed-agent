@@ -136,9 +136,9 @@ async fn background_status_tail_and_stop_use_persisted_job_records() {
 }
 
 #[tokio::test]
-async fn background_event_records_a_child_failure_and_clears_its_pid() {
+async fn an_event_waits_for_approval_and_its_job_records_a_child_failure() {
     if !crate::isolated_test_profile::enter(
-        "commands::tests::background_queue_contract::background_event_records_a_child_failure_and_clears_its_pid",
+        "commands::tests::background_queue_contract::an_event_waits_for_approval_and_its_job_records_a_child_failure",
     ) {
         return;
     }
@@ -152,21 +152,38 @@ async fn background_event_records_a_child_failure_and_clears_its_pid() {
     assert!(notify.contains("queue_action: notify-only"), "{notify}");
     assert!(collect_background_jobs(5).is_empty());
 
-    // The scheduler launches this test binary. Its harness rejects the CLI
-    // arguments, keeping the fixture local whilst exercising child completion.
-    let queued = command_output(
+    // The default profile blocks this earlier task, which stays pending.
+    command_output(&mut app, "/subconscious", &["add", "review prod notes"]).await;
+    let blocked = load_subconscious_state().tasks[0].id.clone();
+    command_output(&mut app, "/subconscious", &["approve", &blocked]).await;
+    let held = command_output(
         &mut app,
         "/background",
         &["event", "fixture", "fixture panic"],
     )
     .await;
+    let id = load_subconscious_state().tasks[1].id.clone();
+    assert!(
+        held.ends_with(&format!(
+            "queue_action: held for your approval as {id}\nNothing runs until you use `/subconscious approve {id}` and then `/subconscious run {id}`. To discard it, use `/subconscious reject {id}`."
+        )),
+        "{held}"
+    );
+    let early = command_output(&mut app, "/subconscious", &["run", &id]).await;
+    assert!(early.contains("reviewed=0 dispatched=0"), "{early}");
+    assert!(collect_background_jobs(5).is_empty());
+
+    // The scheduler launches this test binary. Its harness rejects the CLI
+    // arguments, keeping the fixture local whilst exercising child completion.
+    command_output(&mut app, "/subconscious", &["approve", &id]).await;
+    let started = command_output(&mut app, "/subconscious", &["run", &id]).await;
     let jobs = collect_background_jobs(5);
     let [job] = jobs.as_slice() else {
         panic!("expected one fixture job, got {jobs:?}");
     };
     assert!(
-        queued.contains(&format!("background job queued id={}", job.id)),
-        "{queued}"
+        started.contains(&format!("{id} dispatched id={}", job.id)),
+        "{started}"
     );
     assert_eq!(job.task, "fixture panic");
     let saved = tokio::time::timeout(std::time::Duration::from_secs(10), async {

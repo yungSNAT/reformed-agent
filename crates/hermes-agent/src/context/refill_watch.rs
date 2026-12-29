@@ -65,8 +65,7 @@ impl RefillWatch {
     }
 
     /// Whether elective compaction is paused.
-    #[cfg(test)]
-    pub(crate) fn tripped(&self) -> bool {
+    pub fn tripped(&self) -> bool {
         self.tripped
     }
 

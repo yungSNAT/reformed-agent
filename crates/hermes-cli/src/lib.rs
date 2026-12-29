@@ -43,6 +43,7 @@ pub mod policy_cli;
 pub mod profiles;
 pub mod providers;
 pub mod runtime_tool_wiring;
+pub mod secret_input;
 pub mod setup_key_check;
 pub mod skin_engine;
 pub(crate) mod source_tree;

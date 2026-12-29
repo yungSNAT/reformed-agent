@@ -469,10 +469,32 @@ impl App {
             0.0
         };
         let agent = self.build_agent_for_session(&session_id)?;
+        if session_id != self.session_id {
+            self.discard_current_session_if_empty();
+        }
         self.session_id = session_id;
         self.session_cost_usd = spent;
         self.agent = agent;
         Ok(())
+    }
+
+    pub(crate) fn rebuild_agent_for_active_session(&mut self) {
+        match self.build_agent_for_model(&self.current_model) {
+            Ok(agent) => {
+                self.agent = agent;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    model = %self.current_model,
+                    error = %err,
+                    "Agent rebuild failed; keeping previous agent"
+                );
+            }
+        }
+    }
+
+    fn build_agent_for_model(&self, provider_model: &str) -> Result<Arc<AgentLoop>, AgentError> {
+        self.build_agent_for_model_with_schemas(provider_model, &self.tool_schemas)
     }
 
     fn build_agent_for_session(&self, session_id: &str) -> Result<Arc<AgentLoop>, AgentError> {
@@ -508,6 +530,7 @@ impl App {
             let provider = build_provider(&self.config, provider_model);
             let mut agent_config = build_agent_config(&self.config, provider_model);
             agent_config.session_id = Some(session_id.to_owned());
+            agent_config.personality = self.current_personality.clone();
             let agent_tool_registry = Arc::new(bridge_stoppable_tools(
                 &self.tool_registry,
                 tool_schemas,
@@ -626,10 +649,30 @@ impl App {
         }
     }
 
-    /// Switch the active personality.
-    pub fn switch_personality(&mut self, name: &str) {
-        self.current_personality = Some(name.to_string());
-        tracing::info!("Switched personality to: {}", name);
+    /// Switch the active personality; `none` clears it. The agent reads it only
+    /// when it is built, so a failed rebuild leaves the old one in place.
+    pub fn switch_personality(&mut self, name: &str) -> Result<(), AgentError> {
+        let next = (!name.eq_ignore_ascii_case("none")).then(|| name.to_string());
+        let previous = std::mem::replace(&mut self.current_personality, next);
+        match self.build_agent_for_model(&self.current_model) {
+            Ok(agent) => {
+                self.agent = agent;
+                Ok(())
+            }
+            Err(err) => {
+                self.current_personality = previous;
+                Err(err)
+            }
+        }
+    }
+
+    /// Use the personality a saved chat had, or the configured one if it had none.
+    /// Call it before the agent is rebuilt, which reads it.
+    pub fn restore_personality(&mut self, saved: Option<&str>) {
+        let saved = saved.map(str::trim).filter(|name| !name.is_empty());
+        self.current_personality = saved
+            .map(str::to_string)
+            .or_else(|| self.config.personality.clone());
     }
 
     /// Return the normalized runtime provider for the active model.
@@ -700,6 +743,9 @@ impl App {
         stream_enabled: bool,
         include_tools: bool,
     ) -> Result<hermes_core::AgentResult, AgentError> {
+        // `/init` and skills sent as a query follow the same tool setting as a plain query.
+        let include_tools = include_tools
+            && hermes_app_runtime::query_mode_tools_enabled(self.stream_handle.is_none(), false);
         self.check_tool_snapshot_sync(include_tools)?;
         self.agent.set_session_spent_usd(self.session_cost_usd);
         let result = self

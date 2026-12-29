@@ -720,6 +720,9 @@ mod tests {
         assert!(memory_setup_label_is_secret("OpenViking root API key"));
         assert!(!memory_setup_label_is_secret("Mem0 base_url"));
         assert!(!memory_setup_label_is_secret("Deployment shape"));
+        assert!(!memory_setup_label_is_secret(
+            "OpenViking key type (none|user|root)"
+        ));
     }
 
     #[test]
@@ -1427,7 +1430,11 @@ note the fixtures"));
             jobs[0].deliver.as_ref().map(|d| &d.target),
             Some(&DeliverTarget::Local)
         );
-        assert!(latest_ui_assistant_text(&app).contains("Scheduled `Custom reminder`"));
+        let scheduled = latest_ui_assistant_text(&app);
+        assert!(scheduled.contains("Scheduled `Custom reminder`"));
+        assert!(scheduled.ends_with(
+            "\nTo see it, use `/cron`. To change or remove it, use `reformed cron` in a shell."
+        ));
     }
 
     #[tokio::test]
@@ -1542,13 +1549,12 @@ note the fixtures"));
         }
         let result = handle_slash_command(&mut app, "/config", &[]).await.unwrap();
         assert_eq!(result, CommandResult::Handled);
-        let snapshot: serde_json::Value =
-            serde_json::from_str(&latest_ui_assistant_text(&app)).expect("configuration JSON");
+        let reply = latest_ui_assistant_text(&app);
+        let (json, note) = reply.split_once("\n\n").expect("note on masked values");
+        assert!(note.ends_with("show as ***."), "{note}");
+        let snapshot: serde_json::Value = serde_json::from_str(json).expect("configuration JSON");
         assert_eq!(snapshot["model"].as_str(), Some("fixture-model"));
-        assert_eq!(
-            snapshot["system_prompt"].as_str(),
-            Some("Synthetic system prompt.")
-        );
+        assert_eq!(snapshot["system_prompt"].as_str(), Some("***"));
 
         for (args, expected) in [
             (&["get", "model"][..], "model = fixture-model"),
@@ -1572,7 +1578,7 @@ note the fixtures"));
             (&["set", "personality"], "Usage: /config set <key> <value>"),
             (
                 &["set", "personality", "concise"],
-                "Set personality = concise",
+                "Switched personality to `concise`.",
             ),
             (&["get", "personality"], "personality = concise"),
             (&["set", "max_turns", "42"], "Set max_turns = 42"),
@@ -1599,7 +1605,9 @@ note the fixtures"));
             assert_eq!(latest_ui_assistant_text(&app), expected);
         }
         assert_eq!(app.current_personality.as_deref(), Some("concise"));
+        assert_eq!(app.agent.config.personality.as_deref(), Some("concise"));
         assert_eq!(app.config.max_turns, 42);
+        assert_eq!(app.agent.config.max_turns, 42);
         assert_eq!(
             app.config.model.as_deref(),
             Some("coverage-local:deterministic")
@@ -1619,13 +1627,6 @@ note the fixtures"));
         let mut app = build_test_app_with_stream(tmp.path()).await;
         {
             let config = Arc::make_mut(&mut app.config);
-            config.platforms.insert(
-                "telegram".to_string(),
-                hermes_config::PlatformConfig {
-                    enabled: true,
-                    ..Default::default()
-                },
-            );
             config.tools_config.disabled.push("read_file".to_string());
         }
         app.tool_schemas = hermes_tool_planning::resolve_platform_tool_schemas(
@@ -1634,8 +1635,6 @@ note the fixtures"));
             &app.tool_registry,
         );
 
-        let handoff = autocomplete_contextual_for_app("/handoff ", &app);
-        assert!(handoff.contains(&"/handoff telegram ".to_string()));
         let enable = autocomplete_contextual_for_app("/tools enable ", &app);
         assert!(enable.contains(&"/tools enable read_file ".to_string()));
         let disable = autocomplete_contextual_for_app("/tools disable ", &app);

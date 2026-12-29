@@ -667,7 +667,7 @@ async fn run_authenticated_setup(
 
 /// Opens a terminal for a child's input and returns the end the test types into.
 #[cfg(unix)]
-fn terminal_input() -> (std::fs::File, Stdio) {
+fn terminal_input() -> (std::fs::File, std::os::fd::OwnedFd) {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::ptr::null_mut;
 
@@ -686,7 +686,7 @@ fn terminal_input() -> (std::fs::File, Stdio) {
     // SAFETY: openpty succeeded, so both descriptors are open and owned only here.
     let (typing, terminal) =
         unsafe { (OwnedFd::from_raw_fd(typing), OwnedFd::from_raw_fd(terminal)) };
-    (typing.into(), terminal.into())
+    (typing.into(), terminal)
 }
 
 /// Runs quick setup with a terminal for input. Nothing can reach a real provider.
@@ -766,6 +766,100 @@ async fn an_accepted_key_keeps_its_address_when_config_is_overwritten() {
     let deepseek = &config.llm_providers["deepseek"];
     assert!(deepseek.api_key.as_deref() == Some("fixture-key"));
     assert_eq!(deepseek.base_url.as_deref(), Some(saved.as_str()));
+}
+
+/// Starts the program with `terminal` for input. Nothing can reach a real service.
+#[cfg(unix)]
+fn start_at_a_terminal(
+    home: &Path,
+    proxy: &MockServer,
+    args: &[&str],
+    terminal: std::os::fd::OwnedFd,
+) -> (tokio::process::Child, ChildStdout) {
+    let mut child = isolated_hermes::isolated_hermes(home)
+        .env("HTTPS_PROXY", proxy.uri())
+        .args(args)
+        .stdin(terminal)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let output = child.stdout.take().unwrap();
+    (child, output)
+}
+
+/// Reads until `output` ends with `text`.
+#[cfg(unix)]
+async fn read_until(output: &mut (impl tokio::io::AsyncRead + Unpin), text: &str) -> String {
+    let mut seen = Vec::new();
+    while !seen.ends_with(text.as_bytes()) {
+        let next = tokio::time::timeout(Duration::from_secs(30), output.read_u8()).await;
+        seen.push(next.expect(text).expect(text));
+    }
+    String::from_utf8(seen).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_is_not_shown_as_it_is_typed_at_a_terminal() {
+    use std::io::{Read, Write};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let proxy = MockServer::start().await;
+    let login = ["auth", "login", "telegram"];
+    let (mut typing, terminal) = terminal_input();
+    let ours = terminal.try_clone().unwrap();
+    let (mut child, mut output) = start_at_a_terminal(sandbox.path(), &proxy, &login, ours);
+    for (question, typed, reply) in [
+        (
+            "(from @BotFather): (hidden) ",
+            "fixture-first-token",
+            "19 characters read\n",
+        ),
+        ("Test this token with Telegram now?", "y", ""),
+        (
+            "keep this one: (hidden) ",
+            "\x1afixture-second-token",
+            "20 characters read\n",
+        ),
+        ("keep this one: (hidden) ", "", "\n"),
+    ] {
+        read_until(&mut output, question).await;
+        writeln!(typing, "{typed}").unwrap();
+        assert_eq!(read_until(&mut output, reply).await, reply);
+    }
+
+    let ended = tokio::time::timeout(Duration::from_secs(30), child.wait()).await;
+    assert!(ended.unwrap().unwrap().success());
+    let modes = rustix::termios::tcgetattr(&terminal).unwrap().local_modes;
+    assert!(modes.contains(rustix::termios::LocalModes::ECHO));
+
+    // The terminal showed the only visible answer, and shows what is typed next.
+    writeln!(typing, "z").unwrap();
+    let mut shown = [0; 6];
+    typing.read_exact(&mut shown).unwrap();
+    assert_eq!(String::from_utf8_lossy(&shown), "y\r\nz\r\n");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_and_the_vault_hide_a_key_typed_at_a_terminal() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let proxy = MockServer::start().await;
+    let vault = ["secrets", "set", "openai"];
+    let (_typing, terminal) = terminal_input();
+    let (_child, mut output) = start_at_a_terminal(sandbox.path(), &proxy, &vault, terminal);
+    read_until(&mut output, "'openai': (hidden) ").await;
+
+    let (typing, terminal) = terminal_input();
+    let (_child, output) = start_at_a_terminal(sandbox.path(), &proxy, &["setup"], terminal);
+    let mut typing = tokio::fs::File::from_std(typing);
+    let mut menu = BufReader::new(output).lines();
+    select(&mut menu, &mut typing, "Quick setup").await;
+    select(&mut menu, &mut typing, "OpenAI (OAuth/API key)").await;
+    // No sign-in, so setup asks for a key.
+    typing.write_all(b"n\n").await.unwrap();
+    read_until(&mut menu.into_inner(), "to skip): (hidden) ").await;
 }
 
 /// Runs `auth login` with a terminal for input and returns what it printed.

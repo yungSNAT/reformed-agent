@@ -173,18 +173,21 @@ async fn check_failed_session_change(test: &str, command: &str) {
     let sessions = app.state_root.join("sessions");
     std::fs::create_dir_all(&sessions).expect("sessions folder");
     let snapshot = sessions.join("saved.json");
-    let saved =
-        r#"{"session_info":{"session_id":"saved"},"messages":[{"role":"User","content":"other"}]}"#;
+    let saved = r#"{"session_info":{"session_id":"saved","personality":"other"},
+        "messages":[{"role":"User","content":"other"}]}"#;
     std::fs::write(&snapshot, saved).expect("saved chat");
 
     let id = app.session_id.clone();
     let agent = app.agent.clone();
     app.messages.push(hermes_core::Message::user("keep me"));
     app.push_ui_assistant("still here");
+    app.current_personality = Some("current".into());
     app.input_history.push("typed".into());
     app.history_index = 1;
     app.session_cost_usd = 0.25;
     app.force_model_rebuild_failure_for_test(&app.current_model.clone());
+    let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(tx)));
 
     let error = app
         .handle_command(command)
@@ -195,12 +198,17 @@ async fn check_failed_session_change(test: &str, command: &str) {
     assert!(Arc::ptr_eq(&app.agent, &agent));
     assert_eq!(app.messages, [hermes_core::Message::user("keep me")]);
     assert_eq!(app.input_history, ["typed"]);
+    assert_eq!(app.current_personality.as_deref(), Some("current"));
     assert_eq!(app.history_index, 1);
     assert_eq!(app.session_cost_usd, 0.25);
-    assert_eq!(app.ui_messages.len(), 1);
+    assert_eq!(app.ui_messages.len(), 2);
     assert_eq!(
         app.ui_messages[0].message,
         hermes_core::Message::assistant("still here")
+    );
+    assert_eq!(
+        app.ui_messages[1].message,
+        hermes_core::Message::user(command)
     );
     assert_eq!(
         std::fs::read_to_string(&snapshot).expect("read chat"),
@@ -233,6 +241,15 @@ async fn failed_resume_preserves_the_active_chat() {
     check_failed_session_change(
         "app::tests::failed_resume_preserves_the_active_chat",
         "/resume saved",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_load_preserves_the_active_chat() {
+    check_failed_session_change(
+        "app::tests::failed_load_preserves_the_active_chat",
+        "/load saved",
     )
     .await;
 }
@@ -978,6 +995,12 @@ fn discard_current_session_if_empty_removes_current_stub_snapshot() {
         .persist_session_snapshot(None)
         .expect("persist current empty snapshot");
 
+    // Its unsent draft would be lost with it.
+    assert!(app.composer_draft("unsent".to_string()).save());
+    assert!(!app.discard_current_session_if_empty());
+    assert!(snapshot_path.exists());
+
+    assert!(app.composer_draft(String::new()).save());
     assert!(app.discard_current_session_if_empty());
 
     assert!(!snapshot_path.exists());
@@ -3136,6 +3159,8 @@ async fn test_app_interaction_remediation_quorum_and_lock_edge_branches() {
     assert!(Arc::ptr_eq(&app.agent, &previous_agent));
     app.messages.push(hermes_core::Message::user("hello"));
     let _ = app.persist_session_snapshot(None);
+    app.force_model_rebuild_failure_for_test(&app.current_model.clone());
+    app.rebuild_agent_for_active_session();
 
     // verify_runtime_auth with present env key.
     let prev_key = std::env::var("OPENAI_API_KEY").ok();

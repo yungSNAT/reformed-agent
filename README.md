@@ -796,7 +796,7 @@ Key operator commands:
 /model why-not --cap tools,reasoning --min-context 200000
 /swarm status
 /swarm plan graph
-/swarm run 4 sequential
+/swarm run 4
 
 # Deterministic trace controls
 /raw trace status

@@ -81,6 +81,8 @@
             .map(|i| hermes_core::Message::user(format!("message-{i} {}", "x".repeat(80))))
             .collect();
         pause_automatic_compaction(&app);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
         block_on_test(crate::commands::handle_slash_command(&mut app, "/compress", &[]))
             .expect("compress command");
         assert_eq!(app.messages.len(), 3, "compressed");
@@ -91,6 +93,7 @@
     /// schemas) offers the model no tools, not every tool the agent holds.
     #[test]
     fn a_turn_run_without_tools_offers_none() {
+        let _guard = env_test_lock();
         let mut app = build_minimal_test_app();
         register_test_tool(&app.tool_registry, "planned_tool");
         register_test_tool(&app.tool_registry, "other_tool");
@@ -126,6 +129,24 @@
         let offered = recorder.offered.lock().unwrap().clone();
         assert_eq!(offered.first(), Some(&Vec::<String>::new()));
         assert_eq!(offered.last(), Some(&vec!["planned_tool".to_string()]));
+
+        // The setting that turns tools off for a query counts only without the screen.
+        std::env::set_var(hermes_app_runtime::QUERY_DISABLE_TOOLS_ENV_KEY, "1");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        for (screen, expected) in [
+            (None, Vec::new()),
+            (Some(StreamHandle::from(tx)), vec!["planned_tool".to_string()]),
+        ] {
+            app.set_stream_handle(screen);
+            let run = block_on_test(app.run_messages_with_current_agent_tools(
+                vec![hermes_core::Message::user("hi")],
+                false,
+                true,
+            ));
+            run.expect("turn with the setting");
+            assert_eq!(recorder.offered.lock().unwrap().last(), Some(&expected));
+        }
+        std::env::remove_var(hermes_app_runtime::QUERY_DISABLE_TOOLS_ENV_KEY);
     }
 
     /// The image tool follows the model. Tools turned on or off, and a saved
@@ -196,7 +217,9 @@
 
         let mut resumed = build_minimal_test_app_with_state_root(tmp.path().into());
         Arc::make_mut(&mut resumed.config).agent.max_session_cost_usd = Some(0.01);
-        resumed.resume_session_id(id.clone()).expect("resume session");
+        resumed
+            .resume_session_id(id.clone())
+            .expect("resume session");
         assert!((resumed.session_cost_usd - 0.004).abs() < 1e-9);
         // Keep the production resume builder's session id and state root, replacing only its provider.
         let registry = Arc::clone(&resumed.agent.tool_registry);

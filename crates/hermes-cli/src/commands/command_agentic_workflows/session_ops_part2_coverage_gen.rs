@@ -23,7 +23,8 @@ async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
                 lines.next(),
                 Some(format!("Recent log files in {}:", logs.display()).as_str())
             );
-            for index in (2..14).rev() {
+            // The newest file comes first, whatever its name.
+            for index in 0..12 {
                 assert_eq!(lines.next(), Some(format!("  - {index:02}.log").as_str()));
             }
             assert_eq!(
@@ -52,7 +53,10 @@ async fn logs_are_limited_and_feedback_appends_only_nonempty_notes() {
 
     fs::create_dir_all(logs.join("zzz-directory")).expect("create logs fixture");
     for index in 0..14 {
-        fs::write(logs.join(format!("{index:02}.log")), b"fixture").expect("write log fixture");
+        let log = fs::File::create(logs.join(format!("{index:02}.log"))).expect("write log fixture");
+        let written = std::time::SystemTime::now() - std::time::Duration::from_secs(60 * index);
+        log.set_times(fs::FileTimes::new().set_modified(written))
+            .expect("date log fixture");
     }
     handled(handle_log_command(&mut app));
 
@@ -261,6 +265,10 @@ async fn quota_diagnostics_report_credential_names_without_values() {
         |_, output| {
             assert_eq!(output.len(), 2);
             let report = output[0];
+            assert!(report.starts_with("Gemini sign-in check\n"), "{report}");
+            assert!(report.contains(
+                "  - quota: not shown here; see your Google account for what you have left."
+            ));
             assert!(report.contains("  - active provider: google-gemini-cli\n"));
             assert!(report.contains("  - gemini creds in env: yes (GOOGLE_API_KEY)\n"));
             assert!(report.contains("  - oauth state file: missing\n"));

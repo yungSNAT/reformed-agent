@@ -244,6 +244,9 @@ async fn handle_local_slash_query(cli: Cli, query: &str) -> Result<bool, AgentEr
         &cli,
         "do not apply to a slash command, which runs in the app runtime",
     );
+    if cli.allow_tools {
+        std::env::remove_var(hermes_app_runtime::QUERY_DISABLE_TOOLS_ENV_KEY);
+    }
     let mut app = App::new(cli).await?;
     app.handle_input(query).await?;
     Ok(true)
