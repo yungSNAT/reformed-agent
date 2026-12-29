@@ -449,6 +449,9 @@ mod isolated_cli {
             let fields = line.split_whitespace().collect::<Vec<_>>();
             fields == ["fixture-model", "2", "session(s)"]
         }));
+        assert!(output
+            .lines()
+            .any(|line| line.contains("damaged (") && line.ends_with("0 msgs, invalid)")));
     }
 
     include!("command_cli_sessions_acp_part2_coverage_gen.rs");

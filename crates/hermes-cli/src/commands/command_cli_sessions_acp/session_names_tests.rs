@@ -175,6 +175,58 @@ async fn a_rename_takes_a_prefix_and_can_change_only_the_case() {
 }
 
 #[tokio::test]
+async fn a_change_of_case_refuses_the_name_of_a_chat_that_has_only_rows() {
+    if !entered("a_change_of_case_refuses_the_name_of_a_chat_that_has_only_rows") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    save_file(&home, "notes", "a1");
+    save_rows(&home, "Notes");
+
+    let refused = sessions("rename", "notes", Some("Notes"))
+        .await
+        .expect_err("another chat is stored as 'Notes'")
+        .to_string();
+
+    assert!(refused.contains("another chat already has"), "{refused}");
+    assert_eq!(file_names(&home), ["notes.json"]);
+}
+
+#[tokio::test]
+async fn a_rename_can_make_a_path_longer_than_260_characters() {
+    if !entered("a_rename_can_make_a_path_longer_than_260_characters") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    save_file(&home, "first", "first");
+    let long = "n".repeat(240);
+
+    sessions("rename", "first", Some(&long))
+        .await
+        .expect("rename to a long name");
+
+    assert_eq!(file_names(&home), [format!("{long}.json")]);
+}
+
+#[tokio::test]
+async fn an_exact_stored_id_does_not_rename_a_file_that_starts_with_it() {
+    if !entered("an_exact_stored_id_does_not_rename_a_file_that_starts_with_it") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    save_file(&home, "websocket-chat-notes", "b2");
+    save_rows(&home, "websocket-chat");
+
+    let refused = sessions("rename", "websocket-chat", Some("work"))
+        .await
+        .expect_err("the chat has no file")
+        .to_string();
+
+    assert!(refused.contains("has only stored messages"), "{refused}");
+    assert_eq!(file_names(&home), ["websocket-chat-notes.json"]);
+}
+
+#[tokio::test]
 async fn a_rename_refuses_the_name_of_a_chat_that_has_only_rows_in_any_case() {
     if !entered("a_rename_refuses_the_name_of_a_chat_that_has_only_rows_in_any_case") {
         return;
@@ -182,8 +234,9 @@ async fn a_rename_refuses_the_name_of_a_chat_that_has_only_rows_in_any_case() {
     let home = hermes_config::hermes_home();
     save_file(&home, "first", "first");
     save_rows(&home, "Notes");
+    save_rows(&home, "\u{c9}t\u{e9}");
 
-    for name in ["Notes", "NOTES"] {
+    for name in ["Notes", "NOTES", "\u{e9}t\u{e9}"] {
         let refused = sessions("rename", "first", Some(name))
             .await
             .expect_err(name)
@@ -209,18 +262,39 @@ fn a_chat_saved_after_the_name_check_is_not_replaced() {
     assert_eq!(after, before);
 }
 
+/// Only here, as 2 names that differ in case are 1 file on Windows and macOS.
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_differ_only_in_case_stay_2_chats() {
+    let home = tempfile::tempdir().expect("create a home");
+    let lower = save_file(home.path(), "notes", "a1");
+    let upper = save_file(home.path(), "Notes", "b2");
+
+    // Both, as the folder can list either first.
+    assert_eq!(entry(home.path(), "notes").path, lower);
+    assert_eq!(entry(home.path(), "Notes").path, upper);
+
+    let before = [&lower, &upper].map(|path| fs::read(path).expect("read a chat"));
+    move_to_free_name(&lower, &upper).expect_err("a change of case replaces no other chat");
+    let after = [&lower, &upper].map(|path| fs::read(path).expect("read a chat"));
+    assert_eq!(after, before);
+}
+
 #[tokio::test]
 async fn a_renamed_chat_can_take_its_first_name_back() {
     if !entered("a_renamed_chat_can_take_its_first_name_back") {
         return;
     }
     let home = hermes_config::hermes_home();
-    save_file(&home, "first", "first");
-    save_rows(&home, "first");
+    for first in ["first", "oneshot-3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3"] {
+        let file = save_file(&home, first, first);
+        save_rows(&home, first);
 
-    for (from, to) in [("first", "notes"), ("notes", "first")] {
-        sessions("rename", from, Some(to)).await.expect(to);
-        assert_eq!(file_names(&home), [format!("{to}.json")]);
+        for (from, to) in [(first, "notes"), ("notes", first)] {
+            sessions("rename", from, Some(to)).await.expect(to);
+            assert_eq!(file_names(&home), [format!("{to}.json")]);
+        }
+        fs::remove_file(file).expect("remove the chat's file");
     }
 }
 
@@ -309,6 +383,23 @@ async fn deleting_a_copy_keeps_the_rows_of_its_original() {
         assert!(stored(&store, "a1"));
         assert!(!stored(&store, "notes"));
     }
+}
+
+#[tokio::test]
+async fn deleting_an_exact_stored_id_keeps_a_file_that_starts_with_it() {
+    if !entered("deleting_an_exact_stored_id_keeps_a_file_that_starts_with_it") {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    save_file(&home, "a1-backup", "a1");
+    save_rows(&home, "a1-backup");
+    let store = save_rows(&home, "a1");
+
+    sessions("delete", "a1", None).await.expect("delete");
+
+    assert!(!stored(&store, "a1"));
+    assert!(stored(&store, "a1-backup"));
+    assert_eq!(file_names(&home), ["a1-backup.json"]);
 }
 
 #[tokio::test]

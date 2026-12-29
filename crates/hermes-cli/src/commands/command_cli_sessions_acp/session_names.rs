@@ -17,16 +17,25 @@ use super::{
     SessionSnapshotEntry,
 };
 
-/// Renames the saved chat that `query` names, by its name or a unique prefix. Refuses a name that
-/// is not a plain file name, is reserved or already has a chat, and then renames nothing.
+/// Renames the saved chat that `query` names, by its name or a unique prefix. Refuses a chat that
+/// has no file, and a name that is not a plain file name, is reserved or already has a chat.
 pub(super) fn rename(home: &Path, query: &str, new_name: &str) -> Result<(), AgentError> {
     let sessions_dir = home.join("sessions");
+    // Both paths start from the resolved folder, which on Windows also lifts the length limit.
+    let sessions_dir = sessions_dir.canonicalize().unwrap_or(sessions_dir);
+    let query = query.trim();
+    if has_only_rows(home, query)? {
+        return Err(AgentError::Config(format!(
+            "Nothing was renamed: chat '{query}' has only stored messages and no file of that name \
+             to rename."
+        )));
+    }
     let Some(source) = resolve_unique_session_snapshot(&sessions_dir, query)? else {
         println!("Session '{query}' not found.");
         return Ok(());
     };
     let new_name = new_name.trim();
-    let refusal = match name_fault(new_name) {
+    let refusal = match name_fault(&source, new_name) {
         Some(fault) => Some(fault),
         None => is_taken(home, &source, new_name)?.then_some("another chat already has that name"),
     };
@@ -35,20 +44,19 @@ pub(super) fn rename(home: &Path, query: &str, new_name: &str) -> Result<(), Age
             "Nothing was renamed: '{new_name}' cannot be the new name because {reason}."
         )));
     }
-    let target = sessions_dir.join(format!("{new_name}.json"));
-    if source.id.to_lowercase() == new_name.to_lowercase() {
-        // Where case is ignored, the target is the chat itself.
-        std::fs::rename(&source.path, target)?;
-    } else {
-        move_to_free_name(&source.path, &target)?;
-    }
+    move_to_free_name(&source.path, &sessions_dir.join(format!("{new_name}.json")))?;
     println!("Session renamed: {} -> {new_name}", source.id);
     Ok(())
 }
 
-/// Moves the chat at `from` to `to`. Fails, and moves nothing, when a save has written `to` since
-/// the name was checked.
+/// Moves the chat at `from`, a resolved path, to `to`. Fails, and moves nothing, when a save has
+/// written `to` since the name was checked.
 fn move_to_free_name(from: &Path, to: &Path) -> Result<(), AgentError> {
+    // Where case is ignored, a change of case finds the chat itself at `to`.
+    if to.canonicalize().is_ok_and(|found| found == from) {
+        std::fs::rename(from, to)?;
+        return Ok(());
+    }
     let mut chat = TempPath::try_from_path(from)?;
     // Unlike a temporary file, the chat must outlive a failed move.
     chat.disable_cleanup(true);
@@ -59,12 +67,28 @@ fn move_to_free_name(from: &Path, to: &Path) -> Result<(), AgentError> {
     })
 }
 
-/// Why `name` cannot name a saved chat on any system, as `/save` refuses it.
-fn name_fault(name: &str) -> Option<&'static str> {
+/// Whether `id` is the exact ID of a chat that the store holds and no file is named after. Such an
+/// ID names that chat, and not a file whose name merely starts with it.
+pub(super) fn has_only_rows(home: &Path, id: &str) -> Result<bool, AgentError> {
+    Ok(SessionPersistence::new(home).has_session(id)?
+        && !list_session_snapshot_entries(&home.join("sessions"))?
+            .iter()
+            .any(|entry| entry.id.eq_ignore_ascii_case(id)))
+}
+
+/// Whether `name` is the exact name of the file `source` or a chat ID in it.
+fn is_own(source: &SessionSnapshotEntry, name: &str) -> bool {
+    source.id == name || source.linked_ids.iter().flatten().any(|id| id == name)
+}
+
+/// Why `source` cannot be saved as `name` on any system. As with `/save`, the form of a one-shot
+/// run is reserved, except that such a run can take its own name back.
+fn name_fault(source: &SessionSnapshotEntry, name: &str) -> Option<&'static str> {
     if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(['/', '\\', ':']) {
         return Some("it must be a plain file name");
     }
-    crate::app::is_oneshot_session_id(name).then_some("that form is reserved for one-shot runs")
+    (crate::app::is_oneshot_session_id(name) && !is_own(source, name))
+        .then_some("that form is reserved for one-shot runs")
 }
 
 /// Whether a chat other than `source` has `name`, ignoring case, as a file or, for a chat held
@@ -74,26 +98,25 @@ fn is_taken(home: &Path, source: &SessionSnapshotEntry, name: &str) -> Result<bo
     let wanted = name.to_lowercase();
     let has_file = list_session_snapshot_entries(&home.join("sessions"))?
         .iter()
-        .any(|entry| entry.path != source.path && entry.id.to_lowercase() == wanted);
-    if has_file || source.id.to_lowercase() == wanted {
-        return Ok(has_file);
-    }
-    let is_own = |id: &String| source.linked_ids.iter().flatten().any(|own| own == id);
-    Ok(!stored_ids(home, name)?.iter().all(is_own))
+        .any(|entry| entry.id != source.id && entry.id.to_lowercase() == wanted);
+    Ok(has_file
+        || stored_ids(home)?
+            .iter()
+            .any(|id| id.to_lowercase() == wanted && !is_own(source, id)))
 }
 
-/// The IDs in the chat store that are `name`, ignoring the case of ASCII letters.
-fn stored_ids(home: &Path, name: &str) -> Result<Vec<String>, AgentError> {
+/// The ID of every chat in the store.
+fn stored_ids(home: &Path) -> Result<Vec<String>, AgentError> {
     let store = SessionPersistence::new(home);
-    // Creates the tables of an older or empty store, so the query below finds them.
-    store.has_session(name)?;
     if !store.db_path().exists() {
         return Ok(Vec::new());
     }
+    // Creates the tables of an older or empty store, so the query below finds them.
+    store.ensure_db()?;
     let read = || -> rusqlite::Result<Vec<String>> {
         rusqlite::Connection::open(store.db_path())?
-            .prepare("SELECT id FROM sessions WHERE id = ?1 COLLATE NOCASE")?
-            .query_map([name], |row| row.get(0))?
+            .prepare("SELECT id FROM sessions")?
+            .query_map([], |row| row.get(0))?
             .collect()
     };
     read().map_err(|e| AgentError::Io(format!("Failed to look up session: {e}")))

@@ -191,7 +191,7 @@ hermes sessions delete 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3
 hermes sessions delete 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --yes
 ```
 
-This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows. A running gateway still holds a chat's current conversation and saves it again with the next message, so send `/new` in the chat or stop the gateway before you delete it.
+This also deletes conversations held through the gateway, which are stored only in the database. Give their full ID: a unique prefix works only for sessions that `hermes sessions list` shows. A conversation's full ID always means that conversation, even if a saved session's name starts with it. A running gateway still holds a chat's current conversation and saves it again with the next message, so send `/new` in the chat or stop the gateway before you delete it.
 
 If a conversation was compressed, its older turns are deleted with it, unless another session also continues from them.
 
@@ -204,7 +204,7 @@ Deleting a renamed session or a copy made with `/save` removes that file but kee
 hermes sessions rename --id 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3 --name debugging-auth-flow
 ```
 
-Give the current name or ID, or the start of it. The new name must be a plain file name without `/`, `\` or `:`. If another session already has that name, in any mix of capitals, nothing is renamed.
+Give the current name or ID, or the start of it. The new name must be a plain file name without `/`, `\` or `:`. If another session already has that name, in any mix of capitals, nothing is renamed. A conversation stored only in the database has no file, so it cannot be renamed.
 
 ### Prune Old Sessions
 

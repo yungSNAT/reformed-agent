@@ -116,12 +116,14 @@ fn resolve_unique_session_snapshot(
         return Ok(None);
     }
     let entries = list_session_snapshot_entries(sessions_dir)?;
-    if let Some(exact) = entries
-        .iter()
-        .find(|entry| entry.id.eq_ignore_ascii_case(query))
-        .cloned()
-    {
-        return Ok(Some(exact));
+    // Where case matters, 2 chats can have names that differ only in case.
+    let named = entries.iter().find(|entry| entry.id == query).or_else(|| {
+        entries
+            .iter()
+            .find(|entry| entry.id.eq_ignore_ascii_case(query))
+    });
+    if let Some(named) = named {
+        return Ok(Some(named.clone()));
     }
 
     let matches: Vec<_> = entries
@@ -1185,7 +1187,11 @@ pub async fn handle_cli_sessions(
                             .and_then(|m| m.modified())
                             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                         let integrity = inspect_snapshot_integrity(&path);
-                        chats.push((stem.clone(), integrity.session_id));
+                        // A damaged file is not a session, whatever ID it holds.
+                        chats.push((
+                            stem.clone(),
+                            integrity.session_id.filter(|_| integrity.valid),
+                        ));
                         entries.push((
                             stem,
                             size,
@@ -1313,11 +1319,16 @@ pub async fn handle_cli_sessions(
                 )
             })?;
             let store = SessionPersistence::new(&home);
-            let snapshot = resolve_unique_session_snapshot(&sessions_dir, &session_id)?;
+            // Conversations held through the gateway have no snapshot, only rows in sessions.db.
+            let only_rows = session_names::has_only_rows(&home, &session_id)?;
+            let snapshot = if only_rows {
+                None
+            } else {
+                resolve_unique_session_snapshot(&sessions_dir, &session_id)?
+            };
             let resolved_id = match &snapshot {
                 Some(snapshot) => snapshot.id.clone(),
-                // Conversations held through the gateway have no snapshot, only rows in sessions.db.
-                None if store.has_session(&session_id)? => session_id,
+                None if only_rows => session_id,
                 None => {
                     println!("Session '{}' not found.", session_id);
                     return Ok(());
@@ -1337,9 +1348,10 @@ pub async fn handle_cli_sessions(
             hermes_desktop_gateway::chat::forget_admissions(&home, &resolved_id)
                 .map_err(hermes_core::AgentError::Io)?;
             store.delete_session(&resolved_id)?;
-            let deleted = delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?
-                .unwrap_or(resolved_id);
-            println!("Deleted session '{}'.", deleted);
+            if snapshot.is_some() {
+                delete_session_snapshot_by_query(&sessions_dir, &resolved_id)?;
+            }
+            println!("Deleted session '{resolved_id}'.");
             if let Some(snapshot) = &snapshot {
                 for note in session_names::kept_messages(&store, snapshot)? {
                     println!("{note}");

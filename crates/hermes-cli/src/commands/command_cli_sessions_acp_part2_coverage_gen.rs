@@ -50,6 +50,12 @@ async fn reports(home: &Path) {
             "messages": [{"role": "User", "content": "hi"}]
         }),
     );
+    // Its ID can be read, but it holds no messages.
+    write_snapshot(
+        &dir,
+        "damaged",
+        &json!({"session_info": {"session_id": "damaged"}}),
+    );
     handle_cli_sessions(options("list")).await.unwrap();
 }
 
