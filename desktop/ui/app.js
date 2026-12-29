@@ -2099,9 +2099,9 @@ function updateGatewayCard(status) {
     setGatewayNotice("", "");
   } else {
     const reopen = status.state === "stopped" && !status.can_reattach;
-    // A shared gateway's reason already ends with this step, and may put another one first.
+    // A shared gateway's reason ends with its own step, which works even when that gateway is gone.
     const said = status.detail?.includes("reopen the app");
-    setGatewayNotice(status.detail, !reopen ? CHOOSE_CONNECT : said ? "" : REOPEN_APP);
+    setGatewayNotice(status.detail, said ? "" : reopen ? REOPEN_APP : CHOOSE_CONNECT);
   }
   if (status.background_error) {
     const notice = document.getElementById("background-error");

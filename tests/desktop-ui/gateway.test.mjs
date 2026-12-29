@@ -73,12 +73,15 @@ const stopped = { ...standby, mode: "owned", state: "stopped", detail: "<img src
 
 test("a reason that already says to reopen the app is followed by no other step", async (t) => {
   const { emit, get } = await openDesktop(t);
-  const detail =
-    "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again.";
-  emit(status, { ...stopped, mode: "attached", can_reattach: false, detail });
-  assert.equal(get("gateway-reason").textContent, detail);
-  assert.equal(get("gateway-next-step").hidden, true);
-  assert.equal(get("sr-live").textContent, detail);
+  for (const [can_reattach, detail] of [
+    [false, "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."],
+    [true, "Could not connect to the shared gateway after 7 attempts. Close and reopen the app to try again."],
+  ]) {
+    emit(status, { ...stopped, mode: "attached", can_reattach, detail });
+    assert.equal(get("gateway-reason").textContent, detail);
+    assert.equal(get("gateway-next-step").hidden, true);
+    assert.equal(get("sr-live").textContent, detail);
+  }
 
   emit(status, { ...stopped, mode: "attached", can_reattach: false });
   assert.equal(get("gateway-next-step").hidden, false);
