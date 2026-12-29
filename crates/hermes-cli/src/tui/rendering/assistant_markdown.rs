@@ -3,6 +3,8 @@
 
 use super::*;
 
+use hermes_tools::ansi_strip::{strip_ansi, unfinished_escape_at};
+
 pub(in crate::tui) fn render_assistant_markdown_lines(
     content: &str,
     styles: &crate::theme::ResolvedStyles,
@@ -32,7 +34,18 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         .bg(colors.background)
         .add_modifier(Modifier::BOLD);
 
+    let inline_line = |prefix: Span<'static>, text: &str, style: Style| {
+        let mut spans = vec![prefix];
+        push_inline_spans(
+            &mut spans,
+            inline_markdown_chars(text, style, inline_code_style),
+        );
+        Line::from(spans)
+    };
+
     let strict_gate = strict_default_language_output_enabled();
+    // A running reply can end in the middle of a terminal code.
+    let content = strip_ansi(&content[..unfinished_escape_at(content)]);
     for raw in content.lines() {
         let trimmed = raw.trim();
         let bare_fence = (trimmed.starts_with("```") && trimmed.trim_matches('`').is_empty())
@@ -94,25 +107,25 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
             // Avoid byte-index slicing with a char-count offset on multibyte text.
             let rest = trimmed.trim_start_matches('#').trim_start();
             if !rest.is_empty() {
-                rendered.push(Line::from(vec![
+                rendered.push(inline_line(
                     Span::styled(
                         format!("    {} ", "#".repeat(heading_level)),
                         Style::default()
                             .fg(colors.status_bar_dim)
                             .bg(colors.background),
                     ),
-                    Span::styled(rest.to_string(), heading_style),
-                ]));
+                    rest,
+                    heading_style,
+                ));
                 continue;
             }
         }
 
         if let Some(quote) = trimmed.strip_prefix('>').map(str::trim_start) {
-            rendered.push(render_inline_with_code(
-                "    ▎ ",
+            rendered.push(inline_line(
+                Span::styled("    ▎ ", quote_style),
                 quote,
                 quote_style,
-                inline_code_style,
             ));
             continue;
         }
@@ -122,10 +135,21 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
             .or_else(|| trimmed.strip_prefix("* "))
             .or_else(|| trimmed.strip_prefix("+ "))
         {
-            rendered.push(Line::from(vec![
-                Span::styled("    • ", bullet_style),
-                Span::styled(body.to_string(), styles.assistant_response),
-            ]));
+            let (bullet, body) = if let Some(open_task) = body.strip_prefix("[ ] ") {
+                ("    ☐ ", open_task)
+            } else if let Some(done_task) = body
+                .strip_prefix("[x] ")
+                .or_else(|| body.strip_prefix("[X] "))
+            {
+                ("    ☑ ", done_task)
+            } else {
+                ("    • ", body)
+            };
+            rendered.push(inline_line(
+                Span::styled(bullet, bullet_style),
+                body,
+                styles.assistant_response,
+            ));
             continue;
         }
 
@@ -160,12 +184,16 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
                             .bg(colors.background),
                     ));
                 }
-                row_spans.push(Span::styled(
-                    truncate_chars(cell, 24),
-                    Style::default()
-                        .fg(colors.status_bar_text)
-                        .bg(colors.background),
-                ));
+                let cell_style = Style::default()
+                    .fg(colors.status_bar_text)
+                    .bg(colors.background);
+                let mut shown = inline_markdown_chars(cell, cell_style, inline_code_style);
+                // A shortened link would show a wrong address.
+                if shown.len() > 24 && !cell.contains("](") && !names_address(cell) {
+                    shown.truncate(23);
+                    shown.push(('…', cell_style));
+                }
+                push_inline_spans(&mut row_spans, shown);
             }
             row_spans.push(Span::styled(
                 " │",
@@ -178,21 +206,19 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         }
 
         if let Some((marker, body)) = parse_markdown_numbered_marker(trimmed) {
-            rendered.push(Line::from(vec![
+            rendered.push(inline_line(
                 Span::styled(format!("    {marker} "), bullet_style),
-                Span::styled(body.to_string(), styles.assistant_response),
-            ]));
+                body,
+                styles.assistant_response,
+            ));
             continue;
         }
 
-        for segment in hard_wrap_segments(trimmed, TRANSCRIPT_CONTENT_WRAP_COLS) {
-            rendered.push(render_inline_with_code(
-                "    ",
-                &segment,
-                styles.assistant_response,
-                inline_code_style,
-            ));
-        }
+        rendered.extend(wrap_inline_markdown(
+            Span::styled("    ", styles.assistant_response),
+            &inline_markdown_chars(trimmed, styles.assistant_response, inline_code_style),
+            TRANSCRIPT_CONTENT_WRAP_COLS,
+        ));
     }
 
     if in_code_block {

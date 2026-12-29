@@ -7,6 +7,8 @@ mod header_live_details;
 mod inline_markdown;
 mod message_window;
 mod modals_events;
+#[cfg(test)]
+mod reply_format_tests;
 mod tool_messages;
 mod transcript_lines;
 

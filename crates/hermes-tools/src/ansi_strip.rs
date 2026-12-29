@@ -60,6 +60,28 @@ pub fn sanitize_display_text(text: &str) -> String {
         .collect()
 }
 
+/// Where a sequence that `text` ends in the middle of starts, or the length of
+/// `text`. Text that arrives in chunks can end so; [`strip_ansi`] would leave
+/// the sequence's own text behind. A string sequence, such as a link's address,
+/// is not taken to go past the end of its line.
+pub fn unfinished_escape_at(text: &str) -> usize {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?:\x1b(?:",
+            r"\[[\x30-\x3f]*[\x20-\x2f]*",                     // CSI
+            r"|\](?:[^\x07\x1b\n]|\x1b[^\x07\x1b\n\\])*\x1b?", // OSC
+            r"|[PX^_](?:[^\x1b\n]|\x1b[^\x1b\n\\])*\x1b?",     // DCS, SOS, PM, APC
+            r"|[\x20-\x2f]*",                                  // nF or a lone ESC
+            r")|\x{9b}[\x30-\x3f]*[\x20-\x2f]*",               // 8-bit CSI
+            r"|\x{9d}[^\x07\x{9c}\n]*)$",                      // 8-bit OSC
+        ))
+        .expect("unfinished ANSI escape regex")
+    })
+    .find(text)
+    .map_or(text.len(), |found| found.start())
+}
+
 /// Strip escape sequences from every string in `value`, such as a process
 /// poll's output, before it is serialised: in JSON text they are escaped and
 /// [`strip_ansi`] would no longer see them.
@@ -78,7 +100,7 @@ pub fn strip_ansi_in_value(value: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{sanitize_display_text, strip_ansi, strip_ansi_in_value};
+    use super::{sanitize_display_text, strip_ansi, strip_ansi_in_value, unfinished_escape_at};
 
     /// Cases from upstream `tests/tools/test_ansi_strip.py`.
     #[test]
@@ -167,6 +189,40 @@ mod tests {
             value,
             serde_json::json!({"status": "running", "output": "build ok", "lines": ["warn", 3]})
         );
+    }
+
+    #[test]
+    fn finds_a_sequence_that_the_text_ends_inside() {
+        for (whole, unfinished) in [
+            ("", ""),
+            ("plain", ""),
+            ("line\n", ""),
+            ("a\x1b[31mb", ""),
+            ("a\x1b]8;;https://hid\x07b", ""),
+            ("a\x1b]8;;https://hid\x1b\\b", ""),
+            ("a\x1bPq\x1b\\b", ""),
+            ("a\x1b(B", ""),
+            ("a", "\x1b"),
+            ("a", "\x1b["),
+            ("a", "\x1b[38;2 "),
+            ("a", "\x1b("),
+            ("a", "\x1b]"),
+            ("a", "\x1b]8;;https://hid"),
+            ("a", "\x1b]8;;https://hid\x1b"),
+            ("a", "\x1b]8;;https://hid\x1b[0m"),
+            ("a", "\x1bPq"),
+            ("a", "\x1bPq\x1b"),
+            ("a", "\u{9b}31"),
+            ("a", "\u{9d}8;;https://hid"),
+            ("\x1b]8;;https://hid\x1b\\docs", "\x1b]8;;"),
+            // A sequence that never ends hides no later line.
+            ("a\x1b]8;;https://hid\nb", ""),
+            ("a\x1bPq\nb", ""),
+            ("a\u{9d}8;;https://hid\nb", ""),
+        ] {
+            let text = format!("{whole}{unfinished}");
+            assert_eq!(unfinished_escape_at(&text), whole.len(), "{text:?}");
+        }
     }
 
     #[test]

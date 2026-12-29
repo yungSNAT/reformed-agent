@@ -3,6 +3,8 @@
 
 use super::*;
 
+use hermes_tools::ansi_strip::strip_ansi;
+
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
 #[allow(clippy::too_many_arguments)]
@@ -96,7 +98,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
                 }
             }
             _ => {
-                for line in content.lines() {
+                for line in strip_ansi(content).lines() {
                     for segment in hard_wrap_segments(line, TRANSCRIPT_CONTENT_WRAP_COLS) {
                         lines.push(render_inline_with_code(
                             "    ",
@@ -125,7 +127,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
                         .fg(colors.status_bar_dim)
                         .bg(colors.background),
                 )]));
-                for line in reasoning.lines() {
+                for line in strip_ansi(reasoning).lines() {
                     lines.push(Line::from(vec![Span::styled(
                         format!("      {}", line.trim_end()),
                         Style::default()
