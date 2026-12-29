@@ -61,6 +61,7 @@ function nativeHost(commands, calls, errors) {
     gateway_status: () => standby,
     first_frame_ready: () => {},
     recovery_notice: () => ({ lines: [], dismissible: false }),
+    restore_session: () => null,
     session_settings: () => settings(),
     "plugin:event|listen": ({ event, handler }) => {
       listeners.set(event, callbacks.get(handler));

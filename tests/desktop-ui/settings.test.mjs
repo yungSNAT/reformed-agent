@@ -276,18 +276,18 @@ test("the Effort list stays on during its own save and saves the newest choice",
   assert.equal(model.disabled, false);
 });
 
-for (const [name, slow] of [["list", "list_sessions"], ["history", "load_session_history"]]) {
+for (const [name, slow] of [["list", "list_sessions"], ["history", "restore_session"]]) {
   test(`a choice made whilst the saved chat's ${name} loads keeps its new chat`, async (t) => {
     const waiting = Promise.withResolvers();
     const saving = Promise.withResolvers();
     const answers = {
       list_sessions: { sessions: [session("old")], next_offset: null },
-      load_session_history: history("old"),
+      restore_session: history("old"),
     };
     const { calls, get, window } = await openDesktop(t, {
       gateway_status: () => connected,
       list_sessions: () => answers.list_sessions,
-      load_session_history: () => answers.load_session_history,
+      restore_session: () => answers.restore_session,
       session_settings: () => loaded(),
       update_session_settings: () => saving.promise,
       send_message: () => ({ session_id: "made", submission_id: "sub", admission_id: "reply" }),

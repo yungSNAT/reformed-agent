@@ -17,7 +17,47 @@ test("scrollbars and lists follow the theme, and a wide window keeps Send in vie
   // jsdom has no layout, so read the rules that let the messages give way to the message box.
   const wide = css.slice(css.indexOf("@media (min-width: 721px)"));
   assert.match(wide, /\.chat-transcript,\s*\.session-list \{\s*flex: 1 1 0;\s*min-height: 6rem;\s*max-height: none;/);
+  // The focus ring is 2px wide and 2px out, and the chat list would cut it off at its own edge.
+  assert.match(css, /--space-1: 4px;/);
+  assert.match(rule(".session-list {"), /padding: var\(--space-1\);\s*scroll-padding: var\(--space-1\);/);
   assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
+});
+
+test("a contrast theme still shows which page and chat are open", () => {
+  // jsdom has no contrast themes, so read the rule itself.
+  const [, forced] = css.match(/@media \(forced-colors: active\) \{\s*([^}]*\})/);
+  for (const open of ['.nav-btn[aria-current="page"]', '.session-item[aria-current="true"]']) {
+    assert.ok(forced.includes(`${open},`));
+  }
+  assert.match(forced, /forced-color-adjust: none;\s*background-color: Highlight;\s*color: HighlightText;/);
+});
+
+test("a waiting command stays in view, one at a time, and hides nothing past its edge", async (t) => {
+  const { document, window } = await openDesktop(t);
+  const sheet = document.createElement("style");
+  sheet.textContent = css;
+  document.head.append(sheet);
+  const style = (el) => window.getComputedStyle(el);
+  const waiting = document.getElementById("approval-requests");
+  const { firstElementChild } = document.getElementById("approval-template").content;
+  const [first, second] = [firstElementChild.cloneNode(true), firstElementChild.cloneNode(true)];
+  waiting.append(first, second);
+  assert.equal(style(waiting).position, "sticky");
+  // Any other scrolling box around it would hold it instead of the window.
+  for (let el = waiting; el !== document.documentElement; el = el.parentElement) {
+    assert.match(style(el).overflowX, /^(visible)?$/);
+    assert.match(style(el).overflowY, /^(visible)?$/);
+  }
+  assert.equal(style(first).display, "block");
+  assert.equal(style(second).display, "none");
+  // A press on Allow once whilst it is off must still reach the page, which times presses.
+  const [refuse, allow] = first.querySelectorAll("button");
+  assert.equal(style(refuse).pointerEvents, "auto");
+  assert.equal(style(allow).pointerEvents, "none");
+  const value = document.createElement("dd");
+  first.querySelector("dl").append(value);
+  assert.equal(style(value).whiteSpace, "break-spaces");
+  assert.equal(style(value).overflowWrap, "anywhere");
 });
 
 test("the message box starts low, and its placeholder is easy to read in both themes", async (t) => {

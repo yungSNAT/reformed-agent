@@ -99,7 +99,7 @@ struct Admission {
 }
 
 /// Classifies a `session.resume` reply for `record` on a connection announcing `epoch`, with the
-/// session history to stream a still-running turn into.
+/// session history for a running turn or an interrupted turn saved before a restart.
 pub(super) fn classify(
     record: &TurnRecord,
     reply: Result<Value, RpcError>,
@@ -119,9 +119,16 @@ pub(super) fn classify(
     let outcome = Snapshot::deserialize(&value).map_or(Outcome::Unconfirmed, |snapshot| {
         snapshot.assess(record, epoch)
     });
-    let history = outcome
-        .running_admission()
-        .and_then(|_| sessions::parse_session_history(&record.session_id, value).ok());
+    let history = match &outcome {
+        Outcome::Interrupted { running, .. } => {
+            sessions::parse_session_history(&record.session_id, value)
+                .ok()
+                .filter(|history| {
+                    running.is_some() || (!history.running && !history.messages.is_empty())
+                })
+        }
+        _ => None,
+    };
     (outcome, history)
 }
 
