@@ -101,7 +101,7 @@ pub struct SessionHistory {
     pub messages: Vec<ChatMessageView>,
     pub message_count: usize,
     pub running: bool,
-    /// This window's recovered reply, even when it is waiting behind another client's.
+    /// This window's own reply whilst it runs, or waits behind another client's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovered_admission_id: Option<String>,
 }

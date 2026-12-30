@@ -104,6 +104,12 @@ impl Held {
     fn is_live(&self, submission_id: &str) -> bool {
         self.live && self.submission_id.as_deref() == Some(submission_id)
     }
+
+    /// The admission of the reply, whilst it runs or waits in `session_id`.
+    fn reply_in(&self, session_id: &str) -> Option<&String> {
+        let here = self.live && self.session_id.as_deref() == Some(session_id);
+        self.admission_id.as_ref().filter(|_| here)
+    }
 }
 
 /// Clears the held record. A record that changed on disk stays held, so nothing is sent over it.
@@ -242,13 +248,14 @@ impl TurnLedger {
     /// being answered, as another client's turn may be running: Stop then ends whatever runs.
     pub(crate) fn stop_target(&self, session_id: &str) -> Option<String> {
         let held = self.lock();
-        let turn = held.as_ref()?;
-        let ours = turn.live
-            && !turn.queued
-            && turn.admission_id.is_some()
-            && turn.session_id.as_deref() == Some(session_id);
-        let record = turn.record.as_ref().filter(|_| ours)?;
-        Some(record.submission_id.clone())
+        let turn = held.as_ref().filter(|turn| !turn.queued)?;
+        turn.reply_in(session_id)?;
+        Some(turn.record.as_ref()?.submission_id.clone())
+    }
+
+    /// The admission of this window's own reply in `session_id`, whilst it runs or waits there.
+    pub(crate) fn own_reply(&self, session_id: &str) -> Option<String> {
+        self.lock().as_ref()?.reply_in(session_id).cloned()
     }
 
     /// Notes from `message.start` that a message which waited is now being answered.
@@ -545,7 +552,10 @@ impl TurnLedger {
             }
             if is_absent(&target.path) {
                 // The previous connection retired the turn. Keep its chat without reviving it.
-                return history;
+                return history.map(|mut chat| {
+                    chat.recovered_admission_id = None;
+                    chat
+                });
             }
             // Another writer replaced the record. Never act on the old reply
             // or let an unverified turn be bypassed by a shared connection.
