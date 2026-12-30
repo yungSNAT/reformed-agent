@@ -64,6 +64,29 @@ for (const [how, data] of [
   });
 }
 
+test("2 quick messages keep their order", async (t) => {
+  const answer = Promise.withResolvers();
+  let late = false;
+  const desktop = await openChat(t, {
+    send_message(args) {
+      if (!late) return desktop.accept(args);
+      late = false;
+      return answer.promise;
+    },
+  });
+  const { accept, end, gateway, rows, send } = desktop;
+  await send("One");
+  late = true;
+  await send("Two");
+  await send("Three");
+  answer.resolve(accept({ sessionId: "current", text: "Two" }));
+  await settle();
+  assert.deepEqual(rows().slice(-2), [["Two", WAITS], ["Three", WAITS]]);
+  await end();
+  await end();
+  assert.deepEqual(gateway.sent, ["One", "Two", "Three"]);
+});
+
 test("nothing goes after Stop, even if the reply ends by itself first", async (t) => {
   const { button, end, gateway, get, rows, send } = await openChat(t);
   await send("One");
