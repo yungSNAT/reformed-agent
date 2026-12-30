@@ -77,5 +77,6 @@ export async function openChat(t, commands = {}) {
 }
 
 export const said = ({ get }) => get("sr-live").textContent;
+export const saidNotSent = ({ get }) => get("sr-live-unsent").textContent;
 export const unsent = ({ get }) =>
   [...get("unsent-messages").children].map((box) => [...box.querySelectorAll("p")].map((p) => p.textContent));

@@ -109,13 +109,12 @@ test("a save that is under way cannot be cancelled or sent twice", async (t) => 
   button.click();
   await save("BAS notes");
   assert.equal(input.readOnly, true);
+  assert.equal(get("chat-rename-hint").hidden, false, "it says that it is saving");
   await save("Twice");
   for (const leave of [() => get("chat-rename-cancel-btn").click(), () => key("Escape", {}, input)]) {
     get("sr-live").textContent = "";
-    get("chat-rename-hint").hidden = true;
     leave();
     assert.equal(form.hidden, false);
-    assert.equal(get("chat-rename-hint").hidden, false);
     assert.equal(get("sr-live").textContent, "Saving the name.");
   }
   saving.resolve("BAS notes");

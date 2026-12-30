@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { history, message, outcome, settle } from "./shell.mjs";
-import { attached, chats, ended, openChat, said, stream, unsent, WAITS } from "./waiting.mjs";
+import { attached, chats, ended, openChat, said, saidNotSent, stream, unsent, WAITS } from "./waiting.mjs";
 
 test("messages sent during a reply wait, then go one by one, oldest first", async (t) => {
   const desktop = await openChat(t);
@@ -50,7 +50,7 @@ for (const [how, data] of [
     await end(data);
     assert.deepEqual(gateway.sent, ["One"]);
     assert.deepEqual(rows().slice(-2), [["Two", "Not sent"], ["Three", "Not sent"]]);
-    assert.equal(said(desktop), "Your waiting message was not sent.");
+    assert.equal(saidNotSent(desktop), "Your waiting message was not sent.");
 
     button("Two", "Send message").click();
     assert.equal(document.activeElement, get("chat-input"));
@@ -65,10 +65,14 @@ for (const [how, data] of [
 }
 
 test("nothing goes after Stop, even if the reply ends by itself first", async (t) => {
-  const { button, end, gateway, get, rows, send } = await openChat(t);
+  const desktop = await openChat(t);
+  const { button, end, gateway, get, rows, send } = desktop;
   await send("One");
   await send("Two");
   get("chat-stop-btn").click();
+  await settle();
+  // Each in its own area, or the second would replace the first.
+  assert.deepEqual([said(desktop), saidNotSent(desktop)], ["Stopping the reply.", "Your waiting message was not sent."]);
   await end();
   assert.deepEqual(gateway.sent, ["One"]);
   assert.deepEqual(rows().at(-1), ["Two", "Not sent"]);

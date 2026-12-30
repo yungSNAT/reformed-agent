@@ -209,7 +209,7 @@
 
           <div class="card chat-pane">
             <div class="panel-header">
-              <h2 id="workspace-heading">New chat</h2>
+              <h2 id="workspace-heading" tabindex="-1">New chat</h2>
               <button type="button" id="chat-rename-btn" class="btn-secondary" hidden>Rename</button>
               <span id="chat-stream-badge" class="badge badge-neutral" role="status">Not connected</span>
             </div>
@@ -568,6 +568,7 @@
     <footer class="app-footer">
       <p>This app connects only to a gateway on this computer. Web links open in your browser, and only after you agree.</p>
       <div id="sr-live" class="sr-only" aria-live="polite"></div>
+      <div id="sr-live-unsent" class="sr-only" aria-live="polite"></div>
     </footer>
   </body>
 </html>

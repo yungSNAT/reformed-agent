@@ -282,8 +282,9 @@ async function listenTauriEvent(eventName, onPayload) {
   });
 }
 
-function announce(message) {
-  const live = document.getElementById("sr-live");
+// News in one area replaces what it said, perhaps before a screen reader has read it out.
+function announce(message, area = "sr-live") {
+  const live = document.getElementById(area);
   if (live) {
     live.textContent = message;
   }
@@ -887,13 +888,14 @@ function updateStreamingControls(isStreaming) {
   if (stopBtn) {
     const focused = document.activeElement === stopBtn;
     stopBtn.disabled = !isStreaming || !appState.activeSessionId;
-    // A button that turns off loses the focus, so give it to the message box, as Send does.
-    if (focused && stopBtn.disabled) document.getElementById("chat-input").focus();
+    // A button that turns off loses the focus. In the message box, an Enter meant for Stop would
+    // send the text there, so the chat's name gets it.
+    if (focused && stopBtn.disabled) document.getElementById("workspace-heading").focus();
   }
   if (openingChat()) {
     setBadge(badge, "Opening", "badge-neutral");
   } else if (isStreaming) {
-    setBadge(badge, "Replying", "badge-external");
+    setBadge(badge, appState.stopping.has(appState.activeSessionId) ? "Stopping" : "Replying", "badge-external");
   } else if (appState.gatewayConnected) {
     setBadge(badge, "Connected", "badge-ok");
   } else {
@@ -1234,9 +1236,7 @@ function cancelRename() {
     return;
   }
   // The gateway may have the new name by now.
-  const hintEl = document.getElementById("chat-rename-hint");
-  hintEl.hidden = false;
-  announce(hintEl.textContent);
+  announce(document.getElementById("chat-rename-hint").textContent);
 }
 
 async function saveChatName(event) {
@@ -1255,6 +1255,7 @@ async function saveChatName(event) {
   // The field cannot change during a save, so that the name on screen is the one that is saved.
   form.saving = true;
   input.readOnly = true;
+  document.getElementById("chat-rename-hint").hidden = false;
   try {
     const saved = await invokeCommand("chat_name", { sessionId: form.id, title });
     if (appState.renaming === form) endRename();
@@ -2275,7 +2276,7 @@ function stopWaiting(sessionId = null, upTo = Infinity) {
   appState.waiting = appState.waiting.filter((entry) => !stopped.includes(entry));
   for (const { sessionId: chat, message } of stopped) {
     message.status = "unsent";
-    if (appState.messages.includes(message)) announce("Your waiting message was not sent.");
+    if (appState.messages.includes(message)) announce("Your waiting message was not sent.", "sr-live-unsent");
     else showUnsentMessage(chat, message.content, "", true);
   }
   if (stopped.length > 0) renderTranscript();
@@ -2521,12 +2522,14 @@ async function handleCancelTurn() {
 
 async function stopReply(sessionId) {
   appState.stopping.add(sessionId);
+  updateStreamingControls(appState.streaming);
   const errorEl = document.getElementById("chat-error");
   try {
     const { cancelled } = await invokeCommand("cancel_turn", { sessionId });
     announce(cancelled ? "Stopping the reply." : "The reply had already ended.");
   } catch (err) {
     appState.stopping.delete(sessionId);
+    updateStreamingControls(appState.streaming);
     if (errorEl) {
       errorEl.textContent = String(err);
       errorEl.hidden = false;
