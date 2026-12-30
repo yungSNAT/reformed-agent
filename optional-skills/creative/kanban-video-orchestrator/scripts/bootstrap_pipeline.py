@@ -522,6 +522,10 @@ def main():
     brief = render_brief(plan)
     team = render_team_md(plan)
     setup = render_setup_sh(plan, brief, team)
+    # Bash discards NUL bytes when reading heredocs, which can turn a body
+    # line into a delimiter that _heredoc did not see.
+    if "\x00" in setup:
+        ap.error("plan content used in setup.sh must not contain NUL bytes")
 
     Path(args.out).write_text(setup, encoding="utf-8")
     os.chmod(args.out, 0o755)
