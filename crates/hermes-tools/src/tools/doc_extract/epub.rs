@@ -63,6 +63,8 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
         }
     })?;
     let package_path = package_path.ok_or("EPUB container names no package document")?;
+    // The container names the package document by URI, like a manifest href.
+    let package_path = part_path("", &package_path);
     let (mut manifest, mut spine) = (HashMap::new(), Vec::new());
     walk_xml(
         &package.member(&package_path)?,

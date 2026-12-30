@@ -78,3 +78,29 @@ fn epub_errors_name_the_problem() {
         "{error}"
     );
 }
+
+#[test]
+fn epub_reads_chapters_named_by_percent_encoded_hrefs() {
+    let data = zip_of(&[
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfile full-path="OEBPS/content.opf"/></container>"#,
+        ),
+        (
+            "OEBPS/content.opf",
+            r#"<package><manifest><item id="c1" href="text/Chapter%201.xhtml"/><item id="c2" href="text/caf%C3%A9.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/text/Chapter 1.xhtml",
+            "<html><body><p>First chapter</p></body></html>",
+        ),
+        (
+            "OEBPS/text/café.xhtml",
+            "<html><body><p>Second chapter</p></body></html>",
+        ),
+    ]);
+    assert_eq!(
+        epub(&data).unwrap(),
+        "First chapter\n\nSecond chapter\n"
+    );
+}

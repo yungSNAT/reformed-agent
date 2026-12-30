@@ -56,6 +56,21 @@ fn part_paths_resolve_relative_absolute_and_prefixed_targets() {
     assert_eq!(part_path("ppt", "../media/x.xml"), "media/x.xml");
     assert_eq!(part_path("", "a/./b.xml"), "a/b.xml");
     assert_eq!(part_path("x", "../../a"), "a");
+    // Hrefs and targets are URIs: percent-encoded segments name the
+    // decoded member, an encoded `..` still normalizes, and a stray `%`
+    // stays as written.
+    assert_eq!(
+        part_path("OEBPS", "text/Chapter%201.xhtml"),
+        "OEBPS/text/Chapter 1.xhtml"
+    );
+    assert_eq!(
+        part_path("OEBPS", "text/caf%C3%A9.xhtml"),
+        "OEBPS/text/café.xhtml"
+    );
+    assert_eq!(part_path("a/b", "%2e%2e/c.xml"), "a/c.xml");
+    assert_eq!(part_path("", "100%25.xml"), "100%.xml");
+    assert_eq!(part_path("", "100%.xml"), "100%.xml");
+    assert_eq!(part_path("", "100%zz.xml"), "100%zz.xml");
 }
 
 #[test]

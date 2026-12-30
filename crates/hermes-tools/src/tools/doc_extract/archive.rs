@@ -87,9 +87,10 @@ pub(super) fn part_path(dir: &str, target: &str) -> String {
     } else {
         format!("{dir}/{bare}")
     };
-    let mut parts: Vec<&str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     for part in joined.split('/') {
-        match part {
+        let part = percent_decoded(part);
+        match part.as_str() {
             "" | "." => {}
             ".." => {
                 parts.pop();
@@ -98,4 +99,40 @@ pub(super) fn part_path(dir: &str, target: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+/// One URI path segment as the archive member name it denotes: manifest
+/// hrefs and relationship targets are URIs, so a name with a space or a
+/// non-ASCII character arrives percent-encoded (`Chapter%201.xhtml`,
+/// `caf%C3%A9.xhtml`) while the member carries the decoded name. A `%`
+/// that does not start a valid escape, or escapes that are not UTF-8,
+/// leave the segment as written.
+fn percent_decoded(part: &str) -> String {
+    if !part.contains('%') {
+        return part.to_owned();
+    }
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' && at + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_digit(bytes[at + 1]), hex_digit(bytes[at + 2])) {
+                out.push(hi * 16 + lo);
+                at += 3;
+                continue;
+            }
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| part.to_owned())
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
