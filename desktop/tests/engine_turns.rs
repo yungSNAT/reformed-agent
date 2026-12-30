@@ -94,8 +94,8 @@ fn send_prompt(app: &App<MockRuntime>, webview: &WebviewWindow<MockRuntime>) -> 
     wait_for("the start of the reply", || {
         let events = events.lock().expect("stream lock");
         events.iter().any(|event| {
-            matches!(event, StreamEvent::MessageDelta { message_id, delta, .. }
-                if Some(message_id) == ack.admission_id.as_ref() && delta.trim_start() == PREFIX)
+            matches!(event, StreamEvent::MessageDelta { message_id, content, .. }
+                if Some(message_id) == ack.admission_id.as_ref() && content.trim_start() == PREFIX)
         })
     });
     ack
@@ -285,6 +285,13 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
     let admission_id = ack.admission_id.expect("an admission");
     let reply = wait_for_reply(&events, &admission_id);
     assert_eq!(reply, (ANSWER.to_owned(), true));
+    let pieces = events.lock().expect("stream lock");
+    let whole = pieces.iter().all(|event| match event {
+        StreamEvent::MessageDelta { content, .. } => content.trim_start().starts_with(PREFIX),
+        _ => true,
+    });
+    assert!(whole, "each piece comes with the start: {pieces:?}");
+    drop(pieces);
     assert!(!record.exists(), "a finished turn is no longer recorded");
     assert_saved_once(&webview, &ack.session_id);
     owned::shutdown(app.handle());

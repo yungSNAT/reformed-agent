@@ -173,7 +173,8 @@ pub enum StreamEvent {
     MessageDelta {
         session_id: String,
         message_id: String,
-        delta: String,
+        /// The whole reply so far, because the page can miss a piece whilst it opens the chat.
+        content: String,
         blocks: Vec<MarkdownBlock>,
         seq: Option<u64>,
     },
@@ -456,11 +457,11 @@ impl StreamAccumulator {
         self.ensure_capacity(&message_id);
         self.remember_active_turn(&session_id, &message_id);
         let streamed = self.in_flight.entry(message_id.clone()).or_default();
-        let delta = self.so_far.add(&message_id, offset, raw_delta, streamed)?;
-        Some(StreamEvent::MessageDelta {
+        let new = self.so_far.add(&message_id, offset, raw_delta, streamed);
+        new.then(|| StreamEvent::MessageDelta {
             session_id,
             message_id,
-            delta: delta.to_owned(),
+            content: streamed.text.clone(),
             blocks: markdown::parse_blocks(&streamed.text),
             seq: note.seq,
         })

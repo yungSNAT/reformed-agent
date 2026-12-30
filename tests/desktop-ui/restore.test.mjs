@@ -89,7 +89,7 @@ test("a restored chat that still answers goes on in place and is not sent again"
   });
   assert.equal(get("workspace-heading").textContent, "Compare the budgets");
   assert.equal(get("chat-stop-btn").disabled, false);
-  emit(stream, { kind: "message_delta", session_id: "last", message_id: "reply", delta: "match." });
+  emit(stream, { kind: "message_delta", session_id: "last", message_id: "reply", content: "They match." });
   listed = [session("last", "Budgets")];
   emit(stream, {
     kind: "message_complete", session_id: "last", message_id: "reply", content: "They match.",
@@ -252,4 +252,60 @@ test("a first message that was lost stays when the connection comes back", async
   await settle();
   assert.match(get("chat-transcript").textContent, /Hello/);
   assert.doesNotMatch(get("chat-transcript").textContent, /They match/);
+});
+
+const replied = (get) => Array.from(
+  get("chat-transcript").querySelectorAll(".role-assistant p"), (row) => row.textContent,
+);
+const piece = (content, message_id = "reply") =>
+  ({ kind: "message_delta", session_id: "last", message_id, content, blocks: [] });
+const running = (...said) => last({
+  messages: [asked("1", "Go on"), ...said.map((text) => ({ ...message("reply", text), status: "streaming" }))],
+  running: true,
+});
+
+test("a piece that arrives whilst its chat opens shows once, unless the chat has it", async (t) => {
+  let answer;
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => page([session("last"), session("other")]),
+    load_session_history: ({ sessionId }) =>
+      sessionId === "other" ? history("other") : (answer = Promise.withResolvers()).promise,
+  });
+  emit(attached, outcome({ ...page([session("last"), session("other")]), active_session: history("other") }));
+  for (const [early, known, shown] of [
+    ["One two three", ["One two"], "One two three"],
+    ["One", ["One two"], "One two"],
+    ["One", [], "One"],
+  ]) {
+    rows(get)[0].click();
+    emit(stream, piece(early));
+    answer.resolve(running(...known));
+    await settle();
+    assert.deepEqual(replied(get), [shown]);
+    assert.equal(get("chat-stream-badge").textContent, "Replying");
+    rows(get)[1].click();
+    await settle();
+  }
+  // What the page still knows of an earlier reply does not belong to the next one.
+  emit(stream, { ...piece("One two"), kind: "message_complete", status: "complete" });
+  rows(get)[0].click();
+  answer.resolve(running());
+  await settle();
+  assert.deepEqual(replied(get), []);
+});
+
+test("a piece that arrives before the app says it is connected is kept, and an older one is not", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => page([session("last")]), load_session_history: () => running(),
+  });
+  const connects = () =>
+    emit(attached, outcome({ ...page([session("last")]), active_session: running("One two") }));
+  emit(stream, piece("One two three"));
+  connects();
+  assert.deepEqual(replied(get), ["One two three"]);
+  // The app loads the chat again, and says nothing of the reply that has ended since.
+  emit(stream, { kind: "gateway_disconnected" });
+  connects();
+  await settle();
+  assert.deepEqual(replied(get), []);
 });

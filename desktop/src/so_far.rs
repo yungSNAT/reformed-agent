@@ -50,16 +50,16 @@ impl RepliesSoFar {
         streamed.text
     }
 
-    /// Adds a piece of a reply to `streamed`, behind the start if that is known by now. Returns what
-    /// it added, or `None` for a piece that the start already holds. The gateway counts `offset`,
-    /// the place of the piece in its reply, in UTF-16 units.
-    pub(crate) fn add<'a>(
+    /// Adds a piece of a reply to `streamed`, behind the start if that is known by now. Returns
+    /// `false` for a piece that the start already holds. The gateway counts `offset`, the place of
+    /// the piece in its reply, in UTF-16 units.
+    pub(crate) fn add(
         &self,
         message_id: &str,
         offset: Option<u64>,
-        piece: &'a str,
+        piece: &str,
         streamed: &mut Streamed,
-    ) -> Option<&'a str> {
+    ) -> bool {
         let start = self.lock().remove(message_id);
         // Without a place, nothing says how much of the start is missing.
         if let Some(place) = offset.and_then(|units| usize::try_from(units).ok()) {
@@ -70,12 +70,12 @@ impl RepliesSoFar {
                 streamed.prepend(&start);
             }
             if place < streamed.joined_at + units(&streamed.text) {
-                return None;
+                return false;
             }
         }
         let piece = bound_utf8(piece, MAX_INPUT_BYTES.saturating_sub(streamed.text.len()));
         streamed.text.push_str(piece);
-        Some(piece)
+        true
     }
 }
 

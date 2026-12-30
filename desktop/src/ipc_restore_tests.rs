@@ -360,4 +360,5 @@ fn a_reply_that_ends_whilst_its_chat_opens_does_not_show_twice() {
     let connected: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
     let chat = connected.active_session.expect("a chat");
     assert!(chat.running, "the end of the reply is still on its way");
+    assert!(chat.messages.iter().all(|row| row.id != "adm-9"));
 }

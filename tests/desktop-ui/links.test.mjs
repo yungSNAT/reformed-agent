@@ -14,7 +14,7 @@ const reply = (id, ...children) => ({
   ...message(id, "content"), blocks: [{ kind: "paragraph", children }],
 });
 const delta = (data = {}) => ({
-  kind: "message_delta", session_id: "current", message_id: "reply", seq: null, delta: "More",
+  kind: "message_delta", session_id: "current", message_id: "reply", seq: null, content: "More",
   blocks: [], ...data,
 });
 
@@ -226,7 +226,7 @@ test("a finished reply keeps its nodes, and lost focus moves to the page", async
   assert.equal(document.activeElement, first);
 
   choose(links()[1]);
-  emit(stream, delta({ blocks: [{ kind: "paragraph", children: text("Changed") }] }));
+  emit(stream, delta({ content: "Changed", blocks: [{ kind: "paragraph", children: text("Changed") }] }));
   assert.equal(transcript.textContent.includes("Changed"), true);
   get("link-cancel-btn").click();
   assert.equal(document.activeElement, get("main-content"));

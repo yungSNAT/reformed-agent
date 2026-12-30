@@ -132,6 +132,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   savedUnsent: string | null;
  *   chatChosen: boolean;
  *   staleChat: string | null;
+ *   lastPieces: Map<string, any>;
  *   replayEpoch: string;
  *   sessionsNextOffset: number | null;
  *   sessionsLoadingMore: boolean;
@@ -205,6 +206,8 @@ const appState = {
   chatChosen: false,
   // A chat that got a message whilst a history loaded, so that history may be older.
   staleChat: null,
+  // The newest piece of each chat's running reply, which can arrive before that chat is drawn.
+  lastPieces: new Map(),
   // Names the gateway process, which forgets those chats when it ends.
   replayEpoch: "",
   sessionsNextOffset: null,
@@ -1457,6 +1460,9 @@ function applySessionHistory(history, toEnd = true) {
   }
   updateStreamingControls(Boolean(history.running));
   setReplying(history.session_id, Boolean(history.running));
+  const piece = history.running && appState.lastPieces.get(history.session_id);
+  const shown = piece && appState.messages.find(({ id }) => id === piece.message_id);
+  if (piece && !(shown?.content.length >= piece.content.length)) applyMessageStreamEvent(piece);
   renderSessionSidebar();
   renderTranscript(toEnd);
   void loadChatSettings();
@@ -1550,7 +1556,7 @@ function applyMessageStreamEvent(event, options = {}) {
     }
     case "message_delta": {
       const target = getOrCreateAssistantMessage(event.message_id, "streaming");
-      target.content += event.delta || "";
+      target.content = event.content;
       target.blocks = Array.isArray(event.blocks) ? event.blocks : [];
       target.status = "streaming";
       updateStreamingControls(true);
@@ -1642,6 +1648,7 @@ function dropGatewayWork() {
   invalidateSessionRequests();
   // Whether they still reply is not known until each chat opens again.
   forgetReplies();
+  appState.lastPieces.clear();
   for (const msg of appState.messages) {
     if (msg.status === "queued") msg.status = "failed";
   }
@@ -1823,6 +1830,7 @@ function handleStreamEvent(event) {
       if (event.kind !== "tool_call") {
         setReplying(event.session_id, event.kind !== "message_complete");
       }
+      if (event.kind === "message_delta") appState.lastPieces.set(event.session_id, event);
       if (event.kind === "message_complete" && event.session_id) {
         // What waits behind a reply that the person stopped was sent after that.
         const normally =
@@ -1831,6 +1839,7 @@ function handleStreamEvent(event) {
         const ends = new Map(appState.replyEnds.get(event.session_id)).set(event.message_id, normally);
         appState.replyEnds.set(event.session_id, ends);
         appState.turnsEnded += 1;
+        appState.lastPieces.delete(event.session_id);
         appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
         endApprovals(({ sessionId }) => sessionId === event.session_id);
         const chat = appState.sessions.find(({ id }) => id === event.session_id);
