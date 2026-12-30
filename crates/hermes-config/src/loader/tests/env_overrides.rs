@@ -1105,6 +1105,26 @@ fn an_entry_without_an_address_leaves_a_local_tag_with_the_settings() {
     }
 }
 
+#[test]
+fn a_provider_is_local_or_custom_unless_a_catalogue_covers_it() {
+    let entries = "llm_providers:
+  anthropic: {base_url: 'http://127.0.0.1:1/v1'}
+  qwen: {base_url: 'https://qwen.invalid/v1'}
+";
+    let config: GatewayConfig = serde_yaml::from_str(entries).unwrap();
+    for (provider, expected) in [
+        ("custom", true),
+        ("my-lab", true),
+        ("ollama", true),
+        ("anthropic", true),
+        ("qwen", false),
+        ("openai", false),
+    ] {
+        let actual = config.is_local_or_custom_provider(provider);
+        assert_eq!(actual, expected, "{provider}");
+    }
+}
+
 /// `HERMES_MODEL=typed` with Ollama and `settings` in the profile gives `expected`.
 fn assert_env_model(settings: &str, key: Option<&str>, typed: &str, expected: &str) {
     let home = tempfile::tempdir().unwrap();
