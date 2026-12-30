@@ -417,19 +417,19 @@ fn an_image_goes_with_its_own_message_and_a_refused_one_sends_nothing() {
     };
     let home = TempDir::new().expect("tempdir");
     let model = Model::serve(home.path(), false);
+    let settings = home.path().join("config.yaml");
+    let mut text = std::fs::read_to_string(&settings).expect("the settings");
+    text.push_str("agent:\n  image_input_mode: native\n");
+    std::fs::write(&settings, text).expect("write the settings");
+    // Nothing here has to wait, so that a request for a chat's title takes no reply's turn.
+    (0..8).for_each(|_| model.release());
     let (app, webview, _) = open_owned_window(&engine, home.path());
     let events = watch_stream(&app);
     let send = |chat: &Value, images: &[&str]| {
         let body = json!({ "sessionId": chat, "text": PROMPT, "images": images });
         let ack: SendMessageAck = invoke(&webview, "send_message", body);
-        model.release();
-        wait_for("the end of the reply", || {
-            let events = events.lock().expect("stream lock");
-            events.iter().any(|event| {
-                matches!(event, StreamEvent::MessageComplete { message_id, .. }
-                    if Some(message_id) == ack.admission_id.as_ref())
-            })
-        });
+        let admission = ack.admission_id.expect("the message goes now");
+        assert_eq!(wait_for_reply(&events, &admission).0, ANSWER);
         json!(ack.session_id)
     };
     let chat = send(&Value::Null, &[PNG, PNG]);
@@ -440,7 +440,7 @@ fn an_image_goes_with_its_own_message_and_a_refused_one_sends_nothing() {
     send(&chat, &[]);
 
     assert_eq!(images_kept(&webview, &chat), [2, 0]);
-    assert_eq!(model.counts().first_requests, 2);
+    assert_eq!(model.images(), [2]);
     let left = std::fs::read_dir(home.path().join("images")).expect("the images");
     assert_eq!(left.count(), 2, "the refused message left its image behind");
     owned::shutdown(app.handle());
