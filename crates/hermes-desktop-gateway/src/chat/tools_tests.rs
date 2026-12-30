@@ -18,7 +18,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 #[cfg(unix)]
 use super::admissions_tests::next_event;
-use super::admissions_tests::{canonical, create, gateway, submit, CLOSED};
+use super::admissions_tests::{canonical, create, gateway, submit, CLOSED, EVENT_WAIT};
 use super::*;
 
 /// One scripted model reply.
@@ -161,9 +161,9 @@ pub(super) async fn turn_events(events: &mut UnboundedReceiver<Outgoing>) -> Vec
         .last()
         .is_none_or(|e: &Value| e["type"] != "message.complete")
     {
-        let frame = tokio::time::timeout(Duration::from_secs(10), events.recv())
+        let frame = tokio::time::timeout(EVENT_WAIT, events.recv())
             .await
-            .expect("an event within 10 s")
+            .unwrap_or_else(|_| panic!("an event within {EVENT_WAIT:?}"))
             .expect("the session streams");
         seen.push(serde_json::from_str::<Value>(&frame.text).unwrap()["params"].clone());
     }
@@ -171,15 +171,16 @@ pub(super) async fn turn_events(events: &mut UnboundedReceiver<Outgoing>) -> Vec
 }
 
 #[cfg(unix)]
-/// Waits until `done` holds, for up to 10 seconds.
+/// Waits until `done` holds, for up to [`EVENT_WAIT`].
 pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..500 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < EVENT_WAIT {
         if done() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("{what} within 10 s");
+    panic!("{what} within {EVENT_WAIT:?}");
 }
 
 #[cfg(unix)]
