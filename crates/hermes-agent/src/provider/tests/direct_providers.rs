@@ -158,7 +158,7 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
     // These would be sent the `reasoning` object as it is, or have no switch in this client.
     for provider in [
         "openai", "openai-codex", "anthropic", "bedrock", "gemini", "vertex", "qwen", "copilot",
-        "xai", "nvidia", "together", "coreweave", "bf16", "custom", "ollama-local", "moa",
+        "xai", "nvidia", "together", "coreweave", "bf16", "trustedrouter", "custom", "ollama-local", "moa",
     ] {
         assert!(!can_turn_reasoning_off(provider, "m", Some(ANY)), "{provider}");
     }
@@ -276,6 +276,12 @@ fn fireworks_requests_carry_upstreams_attribution_headers() {
     }
     for profile in ["deepinfra", "upstage", "openrouter"] {
         assert_eq!(header_of(profile, "X-Title"), None, "{profile}");
+    }
+    // TrustedRouter gets this app's own name and nothing else.
+    for profile in ["trustedrouter", "trusted-router"] {
+        assert_eq!(header_of(profile, "X-Title").as_deref(), Some("Reformed Agent"));
+        assert_eq!(header_of(profile, "HTTP-Referer"), None);
+        assert_eq!(header_of(profile, "User-Agent"), None);
     }
 }
 
@@ -441,10 +447,13 @@ fn reka_sends_a_top_level_effort_only_for_hermes_levels() {
 #[test]
 fn coreweave_and_together_pass_reasoning_through_unchanged() {
     let extra = serde_json::json!({"reasoning_effort": "high"});
-    for profile in ["coreweave", "together", "bf16", "bf16.ai", "bf16-ai"] {
+    for profile in ["coreweave", "together", "bf16", "bf16.ai", "bf16-ai", "trustedrouter"] {
         let sent = direct_provider_body(profile, "m", Some(&extra));
         assert_eq!(sent["reasoning_effort"], "high", "{profile}");
     }
+    let nested = serde_json::json!({"reasoning": {"effort": "high"}});
+    let sent = direct_provider_body("trustedrouter", "m", Some(&nested));
+    assert_eq!(sent["reasoning"], nested["reasoning"]);
 }
 
 #[test]

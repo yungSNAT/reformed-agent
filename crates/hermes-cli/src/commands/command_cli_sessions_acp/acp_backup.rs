@@ -610,10 +610,12 @@ pub async fn handle_cli_acp(
 
 #[path = "backup_external_restore.rs"]
 mod backup_external_restore;
+#[path = "import_guard.rs"]
+mod import_guard;
 
 use backup_external_restore::{
     append_file, append_home, collect_memory_provider_external_backup_files,
-    refuse_running_gateway, restore_backup_archive,
+    refuse_running_gateway, restore_backup_archive, size_note,
 };
 #[cfg(test)]
 use backup_external_restore::{restore_archive_entry_target, ExternalRestoreRoots};
@@ -644,7 +646,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
     println!("Backing up {} -> {}", hermes_dir.display(), out);
 
     let target = std::path::absolute(&out)?;
-    let (size, external_count) = tokio::task::spawn_blocking(move || {
+    let (size, external_count, note) = tokio::task::spawn_blocking(move || {
         let parent = target.parent().unwrap_or(&target);
         if parent
             .canonicalize()?
@@ -672,21 +674,22 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
         let size = staged.as_file().metadata()?.len();
         staged.as_file().sync_all()?;
+        let note = size_note(staged.as_file())?;
         staged.persist(&target).map_err(|e| e.error)?;
-        Ok((size, external_files.len()))
+        Ok((size, external_files.len(), note))
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
 
-    println!("Backup complete: {} ({} KB)", out, size / 1024);
+    println!("Backup complete: {} ({} KB){note}", out, size / 1024);
     if external_count != 0 {
         println!("Included {external_count} memory-provider file(s) stored outside HERMES_HOME.");
     }
     Ok(())
 }
 
-/// Handle `hermes import <path>`.
-pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentError> {
+/// Handle `hermes import <path>`. `yes` skips the question asked before files are replaced.
+pub async fn handle_cli_import(path: String, yes: bool) -> Result<(), hermes_core::AgentError> {
     let src = std::path::Path::new(&path);
     if !src.exists() {
         return Err(hermes_core::AgentError::Io(format!(
@@ -707,7 +710,11 @@ pub async fn handle_cli_import(path: String) -> Result<(), hermes_core::AgentErr
         let dec = flate2::read::GzDecoder::new(file);
         let archive = tar::Archive::new(dec);
         let homes = crate::account_homes();
-        restore_backup_archive(archive, &restore_dir, &homes)
+        restore_backup_archive(archive, &restore_dir, &homes, |replaced| {
+            import_guard::confirm(&restore_dir, replaced.len(), yes, import_guard::ask)?;
+            println!("{}", import_guard::keep_replaced(&restore_dir, replaced)?);
+            Ok(())
+        })
     })
     .await
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
