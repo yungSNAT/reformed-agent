@@ -177,9 +177,31 @@ fn a_running_chat_shows_the_messages_that_are_not_saved_yet() {
     let running = &history.messages[1];
     assert_eq!(running.content, "*now*");
     assert_eq!(running.role, MessageRole::User);
-    assert_eq!(running.status, MessageStatus::Complete);
     assert!(running.blocks.is_empty(), "shown as it was typed");
+    assert_eq!(running.status, MessageStatus::Complete);
     assert_eq!(history.message_count, 1, "only saved messages count");
+}
+
+#[test]
+fn a_waiting_message_names_the_reply_that_it_will_get() {
+    let history = parse_session_history(
+        "s1",
+        json!({
+            "running": true,
+            "messages": [],
+            "pending": [
+                { "status": "started", "admission_id": "a1", "input_id": "i1", "text": "now" },
+                { "status": "queued", "admission_id": "a2", "input_id": "i2", "text": "next" },
+                { "status": "queued", "admission_id": "", "input_id": "i3", "text": "no reply id" }
+            ]
+        }),
+    )
+    .expect("valid history must parse");
+    let page = serde_json::to_value(&history.messages).expect("the page's view");
+    let shown = |at: usize| (&page[at]["status"], page[at].get("admission_id"));
+    assert_eq!(shown(0), (&json!("complete"), None));
+    assert_eq!(shown(1), (&json!("queued"), Some(&json!("a2"))));
+    assert_eq!(shown(2), (&json!("complete"), None));
 }
 
 fn make_note(

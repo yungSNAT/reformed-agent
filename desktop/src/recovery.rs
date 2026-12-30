@@ -305,6 +305,14 @@ impl TurnLedger {
         RecoveryView { lines, dismissible }
     }
 
+    /// Whether this window's recorded turn runs in the chat. Its completion, or the end of the
+    /// connection, always follows.
+    pub(crate) fn is_replying_in(&self, session_id: &str) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|turn| turn.live && turn.session_id.as_deref() == Some(session_id))
+    }
+
     /// Every connection waits for a held turn. Only a gateway with session authority
     /// accepts a submission ID and can recover a new record.
     pub(crate) fn begin(

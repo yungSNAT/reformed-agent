@@ -762,7 +762,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    ```bash
    HERMES_HOME="$HOME/.hermes" reformed backup ./home-backup.tar.gz
    ```
-   Keep the archive private. It includes configuration, credentials, memories, skills, sessions and profiles. Save it outside the directory you are backing up.
+   Keep the archive private. It includes configuration, credentials, memories, skills, sessions and profiles. Save it outside the directory you are backing up. `reformed import` takes at most 10,000 entries and 512 MiB unpacked. The backup says so if it is larger, and you must then unpack it by hand.
 
 3. Copy the archive to the new machine. Stop its gateways and close any open sessions before importing.
    ```bash
@@ -772,6 +772,13 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
    # On the new machine
    reformed import ~/home-backup.tar.gz
    ```
+   If the import would replace files the new machine already has, it says how many and asks first. In a script, add `--yes` (or `--force`), because without a terminal to ask on the import stops before it replaces anything. A home that has been opened once, or that the installer set up with `HERMES_HOME`, can already have such files.
+
+   Before an import replaces any file, it copies every file it will replace to `state-snapshots/before-import-<time>.tar.gz` in that home and prints the `reformed import` command that puts them back. The copy includes other profiles and any memory-provider files outside the home. Putting it back does not remove files the import added. If a file cannot be copied, the import names it and stops before it replaces anything. If that file is damaged, move it somewhere safe and import again. The import checks the files again after it makes the copy. It stops if the list or contents have changed. Close all sessions before importing and leave the home idle until the import finishes.
+
+   Keep the copy private, because it can hold your keys. On Linux and macOS, only your account can read it. `reformed backup` leaves it out and `/backup snapshot` neither lists nor prunes it, so delete it yourself once you no longer need it.
+
+   A copy over the same limits is still kept, but you must unpack it by hand. Its `hermes` folder holds the files from the home. Its `external` folder holds the files from your user folder.
 
 4. On the new machine, run `reformed setup` to check the provider settings.
 

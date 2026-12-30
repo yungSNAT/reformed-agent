@@ -949,8 +949,8 @@ async fn run_prepared_cli(
             println!("{}", hermes_cli::commands::handle_cli_storage(json));
             Ok(())
         }
-        CliCommand::Import(ImportArgs { path }) => {
-            hermes_cli::commands::handle_cli_import(path).await
+        CliCommand::Import(ImportArgs { path, yes }) => {
+            hermes_cli::commands::handle_cli_import(path, yes).await
         }
         CliCommand::Policy(PolicyArgs {
             action,

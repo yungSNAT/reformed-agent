@@ -188,7 +188,7 @@ fn provider_base_url_from_env_separates_gemini_oauth_and_api_key_aliases() {
 fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
     use super::{
         provider_default_base_url, BF16_BASE_URL, COREWEAVE_BASE_URL, REKA_BASE_URL,
-        TOGETHER_BASE_URL,
+        TOGETHER_BASE_URL, TRUSTEDROUTER_BASE_URL,
     };
     for (raw, canonical, default_url) in [
         ("coreweave", "coreweave", COREWEAVE_BASE_URL),
@@ -200,6 +200,9 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
         ("bf16", "bf16", BF16_BASE_URL),
         ("bf16.ai", "bf16", BF16_BASE_URL),
         (" BF16-AI ", "bf16", BF16_BASE_URL),
+        ("trustedrouter", "trustedrouter", TRUSTEDROUTER_BASE_URL),
+        (" Trusted-Router ", "trustedrouter", TRUSTEDROUTER_BASE_URL),
+        ("trustedrouter.com", "trustedrouter", TRUSTEDROUTER_BASE_URL),
     ] {
         assert_eq!(normalize_runtime_provider_name(raw), canonical, "{raw}");
         assert_eq!(provider_default_base_url(raw), Some(default_url), "{raw}");
@@ -212,6 +215,7 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
         "reka-ai",
         "bf16",
         "bf16.ai",
+        "trusted-router",
         "coreweave",
     ];
     let read = {
@@ -219,6 +223,10 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
         let _together = ScopedEnv::set("TOGETHER_BASE_URL", " https://together.example/v1 ");
         let _reka = ScopedEnv::set("REKA_BASE_URL", "https://reka.example/v1");
         let _bf16 = ScopedEnv::set("BF16_BASE_URL", " https://bf16.example/v1 ");
+        let _trustedrouter = ScopedEnv::set(
+            "TRUSTEDROUTER_BASE_URL",
+            " https://trustedrouter.example/v1 ",
+        );
         raws.map(provider_base_url_from_env)
     };
     assert_eq!(
@@ -229,6 +237,7 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
             Some("https://reka.example/v1".to_string()),
             Some("https://bf16.example/v1".to_string()),
             Some("https://bf16.example/v1".to_string()),
+            Some("https://trustedrouter.example/v1".to_string()),
             // Upstream's CoreWeave profile declares no base URL variable.
             None,
         ]

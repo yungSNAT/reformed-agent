@@ -44,7 +44,7 @@ mod db_guard_tests;
 const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup storage [--json]\n  /backup status [--json]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
 const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
-const SNAPSHOTS: &str = "state-snapshots";
+pub(super) const SNAPSHOTS: &str = "state-snapshots";
 const MANIFEST: &str = "manifest.json";
 const READ: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY;
 /// Where `restore` stages files, inside `state-snapshots`; hidden from `list` and `prune`.
@@ -434,6 +434,14 @@ pub(super) fn copy_db_file(src: &Path, dst: &Path) -> io::Result<()> {
     db_into(src, read_write, dst, read_write)
 }
 
+/// A same-size save can share the previous write's timestamp on a coarse filesystem.
+pub(super) fn import_file_stamp(path: &Path) -> io::Result<(std::time::SystemTime, String)> {
+    let mut file = integrity::open_regular_no_follow(path)?.file;
+    let modified = file.metadata()?.modified()?;
+    let digest = integrity::copy_stream_with_sha256(&mut file, &mut io::sink())?;
+    Ok((modified, digest.sha256))
+}
+
 /// Copies one file, a database through SQLite's online backup so an open WAL is captured
 /// consistently. The copy is a new file, owner-only from creation on Unix. Returns its byte size
 /// and SHA-256 hex digest. A database is read through a read-write connection (read-only when the
@@ -475,7 +483,7 @@ fn new_dirs(dir: &Path) -> io::Result<()> {
 
 /// Creates `dir` and its missing parents owner-only and narrows an existing `dir`. A symlink or
 /// a file there is refused, so nothing is written through a link.
-fn private_dir(dir: &Path) -> io::Result<()> {
+pub(super) fn private_dir(dir: &Path) -> io::Result<()> {
     if fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
         return Err(io::Error::other(format!(
             "{} is not a plain folder",

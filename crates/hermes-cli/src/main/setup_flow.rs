@@ -102,6 +102,7 @@ const SETUP_ANTHROPIC_ENV_KEYS: &[&str] = &[
     "CLAUDE_CODE_OAUTH_TOKEN",
 ];
 const SETUP_OPENROUTER_ENV_KEYS: &[&str] = &["OPENROUTER_API_KEY"];
+const SETUP_TRUSTEDROUTER_ENV_KEYS: &[&str] = &["TRUSTEDROUTER_API_KEY"];
 const SETUP_GOOGLE_GEMINI_CLI_ENV_KEYS: &[&str] = &["HERMES_GEMINI_OAUTH_API_KEY"];
 const SETUP_GEMINI_ENV_KEYS: &[&str] = &["GOOGLE_API_KEY", "GEMINI_API_KEY"];
 const SETUP_NOUS_ENV_KEYS: &[&str] = &["NOUS_API_KEY"];
@@ -320,6 +321,11 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
         provider: "openrouter",
         model: "openrouter:auto",
         label: "OpenRouter auto (multi-provider)",
+    },
+    SetupModelOption {
+        provider: "trustedrouter",
+        model: "trustedrouter:trustedrouter/auto",
+        label: "TrustedRouter auto (multi-provider)",
     },
     SetupModelOption {
         provider: "openai-codex",
@@ -680,6 +686,7 @@ fn setup_provider_display(provider: &str) -> &'static str {
         "google-gemini-cli" => "Google Gemini CLI",
         "gemini" => "Google AI Studio",
         "openrouter" => "OpenRouter",
+        "trustedrouter" => "TrustedRouter",
         "nous-api" => "Nous Portal API",
         "qwen" => "Alibaba DashScope",
         "alibaba" => "Alibaba Cloud DashScope",
@@ -737,6 +744,7 @@ fn setup_provider_env_keys(provider: &str) -> &'static [&'static str] {
         "google-gemini-cli" => SETUP_GOOGLE_GEMINI_CLI_ENV_KEYS,
         "gemini" => SETUP_GEMINI_ENV_KEYS,
         "openrouter" => SETUP_OPENROUTER_ENV_KEYS,
+        "trustedrouter" => SETUP_TRUSTEDROUTER_ENV_KEYS,
         "qwen" | "alibaba" => SETUP_QWEN_ENV_KEYS,
         "qwen-oauth" => SETUP_QWEN_OAUTH_ENV_KEYS,
         "alibaba-coding-plan" => SETUP_ALIBABA_CODING_PLAN_ENV_KEYS,
@@ -828,6 +836,7 @@ fn setup_provider_default_base_url(provider: &str) -> Option<&'static str> {
         "xiaomi" => Some("https://api.xiaomimimo.com/v1"),
         "tencent-tokenhub" => Some("https://tokenhub.tencentmaas.com/v1"),
         "zai" => Some("https://api.z.ai/api/paas/v4"),
+        "trustedrouter" => Some(provider_profiles::TRUSTEDROUTER_BASE_URL),
         _ => catalogue_plugin_setup(provider).map(|setup| setup.base_url),
     }
 }

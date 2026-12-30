@@ -8,6 +8,10 @@ use it for older HTML selectors. Update both lockfiles together and run
 the site and [sidecar tests](../plugins/platforms/photon/sidecar/metadata.test.mjs)
 when changing it.
 
+Docusaurus loads its HTML minifier through [html-minifier-compat](html-minifier-compat/),
+because `html-minifier-terser` has security faults with no fixed release. Remove the adapter
+when Docusaurus uses a maintained minifier itself.
+
 From `website/`, install the locked dependencies and start the local site.
 
 ```sh

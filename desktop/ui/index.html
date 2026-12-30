@@ -136,7 +136,14 @@
         aria-labelledby="recovery-title"
         hidden
       >
-        <div class="onboarding-copy" aria-live="polite">
+        <div
+          id="recovery-copy"
+          class="onboarding-copy"
+          role="group"
+          aria-labelledby="recovery-title"
+          aria-live="polite"
+          tabindex="0"
+        >
           <h2 id="recovery-title">Previous reply</h2>
           <p class="onboarding-text" hidden></p>
           <p class="onboarding-text" hidden></p>
@@ -175,7 +182,6 @@
               </button>
             </div>
 
-            <p id="sessions-loading" class="status-note" hidden>Loading saved chats...</p>
             <p id="sessions-error" class="field-error" role="alert" hidden></p>
             <p id="sessions-empty" class="empty-state">
               No saved chats to show. They appear here when the app is connected to a gateway.
@@ -191,6 +197,8 @@
               </div>
             </div>
             <ul id="session-list" class="session-list" aria-labelledby="sessions-heading"></ul>
+            <!-- Below the rows, so that they stay where they are. -->
+            <p id="sessions-loading" class="status-note" hidden>Loading saved chats...</p>
             <div id="sessions-pagination" class="sidebar-pagination" hidden>
               <button type="button" id="sessions-load-more-btn" class="btn-secondary">
                 Load more chats

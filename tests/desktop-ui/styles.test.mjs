@@ -23,6 +23,18 @@ test("scrollbars and lists follow the theme, and a wide window keeps Send in vie
   assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
 });
 
+test("a bar marks the open page and chat, whose purple is hard to tell from black", () => {
+  // jsdom drops a shadow with a named colour, so read the rules themselves.
+  assert.match(css, /\.nav-btn\[aria-current="page"\] \{\s*box-shadow: inset 0 -4px 0 var\(--color-bright-gold\);/);
+  assert.match(css, /\.session-item\[aria-current="true"\] \{\s*box-shadow: inset 4px 0 0 var\(--color-bright-gold\);/);
+});
+
+test("a wide table scrolls instead of breaking its words", () => {
+  assert.match(css, /\.table-scroll \{\s*overflow-x: auto;/);
+  assert.match(css, /\.prose table \{\s*max-width: none;/);
+  assert.match(css, /\.prose th,\s*\.prose td \{[^}]*min-width: 6rem;/);
+});
+
 test("a contrast theme still shows which page and chat are open", () => {
   // jsdom has no contrast themes, so read the rule itself.
   const [, forced] = css.match(/@media \(forced-colors: active\) \{\s*([^}]*\})/);
@@ -135,6 +147,12 @@ test("the stylesheet marks fields that are off, cut names and separate tool call
   gateway.hidden = true;
   assert.equal(style(setup).backgroundColor, style(gateway).backgroundColor);
   assert.equal(outline(setup), strong);
+
+  // It can hold a whole reply, which must not push the chat away or run together.
+  const copy = get("recovery-copy");
+  assert.equal(copy.tabIndex, 0);
+  assert.deepEqual([style(copy).maxHeight, style(copy).overflowY], ["192px", "auto"]);
+  assert.ok(Array.from(lines).every((line) => style(line).whiteSpace === "pre-wrap"));
 
   const reason = style(get("gateway-reason"));
   assert.equal(reason.overflowWrap, "anywhere");

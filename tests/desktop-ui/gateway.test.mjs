@@ -290,11 +290,31 @@ test("validation distinguishes empty, rejected and valid endpoints from connecti
   assert.deepEqual(calls("connect_gateway"), []);
   get("gateway-connect-btn").click();
   assert.equal(get("gateway-connect-btn").disabled, true);
+  assert.equal(result.textContent, "Connecting...");
+  assert.equal(result.className, "validation-result");
   await settle();
   assert.equal(get("gateway-connect-btn").disabled, false);
   assert.deepEqual(calls("connect_gateway"), [{ url: connected.endpoint }]);
   assert.equal(result.textContent, `Connected to ${connected.endpoint}. Loaded 0 chats.`);
   assert.equal(get("sr-live").textContent, "Connected to the gateway.");
+});
+
+test("Connect takes the focus back, unless the person has moved it", async (t) => {
+  for (const moved of [false, true]) {
+    const { document, get } = await openDesktop(t, {
+      connect_gateway() {
+        // A browser takes the focus from a button that is turned off.
+        document.activeElement.blur();
+        if (moved) get("gateway-url-input").focus();
+        throw new Error("offline");
+      },
+    });
+    document.querySelector('[data-view="gateway"]').click();
+    get("gateway-connect-btn").focus();
+    get("gateway-connect-btn").click();
+    await settle();
+    assert.equal(document.activeElement.id, moved ? "gateway-url-input" : "gateway-connect-btn");
+  }
 });
 
 test("late validation cannot replace a newer rejection", async (t) => {

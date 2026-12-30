@@ -113,7 +113,8 @@ test("with no chat to restore the app shows a new chat", async (t) => {
   assert.equal(get("workspace-heading").textContent, "New chat");
   assert.equal(get("chat-error").hidden, true);
   assert.equal(get("chat-stream-badge").textContent, "Connected");
-  assert.equal(get("sr-live").textContent, "New chat started.");
+  // Nobody asked for a chat, so nothing says that one opened or started.
+  assert.equal(get("sr-live").textContent, "");
 });
 
 test("a chat that cannot be restored says why and opens no other chat", async (t) => {

@@ -363,6 +363,8 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
         ("REKA_BASE_URL", "https://reka.example/v1"),
         ("BF16_API_KEY", "  bf16-token  "),
         ("BF16_BASE_URL", "  https://bf16.example/v1  "),
+        ("TRUSTEDROUTER_API_KEY", "trustedrouter-token"),
+        ("TRUSTEDROUTER_BASE_URL", "https://trustedrouter.example/v1"),
     ];
     unsafe {
         for (name, value) in vars {
@@ -400,6 +402,14 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
     assert_eq!(
         provider("bf16").base_url.as_deref(),
         Some("https://bf16.example/v1")
+    );
+    assert_eq!(
+        provider("trustedrouter").api_key.as_deref(),
+        Some("trustedrouter-token")
+    );
+    assert_eq!(
+        provider("trustedrouter").base_url.as_deref(),
+        Some("https://trustedrouter.example/v1")
     );
 }
 

@@ -60,7 +60,7 @@ async fn back_up() {
 }
 
 async fn import() -> Result<(), AgentError> {
-    handle_cli_import(archive_path().to_string_lossy().into_owned()).await
+    handle_cli_import(archive_path().to_string_lossy().into_owned(), true).await
 }
 
 /// Writes an archive holding `files` as earlier versions did.
@@ -342,6 +342,7 @@ async fn an_import_is_refused_whilst_a_gateway_owns_the_home_or_a_profile() {
         std::fs::write(home.join(owner), "4242\n").unwrap();
         let refused = import().await.expect_err(owner).to_string();
         assert!(refused.contains("a gateway owns this home"), "{refused}");
+        assert!(!home.join("state-snapshots").exists());
         std::fs::remove_file(home.join(owner)).unwrap();
         assert_eq!(
             std::fs::read_to_string(home.join("config.yaml")).unwrap(),
@@ -401,6 +402,20 @@ async fn an_import_that_stops_part_way_says_what_it_already_restored() {
     let stopped = import()
         .await
         .expect_err("a folder is in the way")
+        .to_string();
+
+    assert!(stopped.contains("Nothing was restored"), "{stopped}");
+    assert!(!home.join("config.yaml").exists());
+
+    // Nothing is in the way until the import itself writes the first of these.
+    write_archive(&[
+        ("hermes/plan", b"a file\n"),
+        ("hermes/plan/step", b"in a folder of the same name\n"),
+    ]);
+
+    let stopped = import()
+        .await
+        .expect_err("a file is in the way")
         .to_string();
 
     assert!(
