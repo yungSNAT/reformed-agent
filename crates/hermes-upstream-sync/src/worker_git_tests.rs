@@ -377,7 +377,8 @@ fn a_failed_command_is_a_named_error_not_an_empty_answer() {
     let slow = work.bin().join("slow");
     write_script(&slow, "#!/bin/sh\nexec sleep 30\n");
     work.tools.gh = Some(slow.clone());
-    work.tools.timeout = Duration::from_millis(300);
+    // The real `git` runs under this limit too, so it leaves room for a busy machine.
+    work.tools.timeout = Duration::from_secs(3);
     let started = Instant::now();
     // A `gh` that times out counts as a `gh` that failed: the check carries
     // on, with the artefact written and no seen file.
@@ -390,6 +391,8 @@ fn a_failed_command_is_a_named_error_not_an_empty_answer() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     assert_eq!(names, ["cli-surface-drift-d-1.json"]);
+
+    work.tools.timeout = Duration::from_millis(300);
     assert!(github::gh_issue_comment(&work.tools, root.path(), 7, "b").is_ok_and(|ok| !ok));
     assert_eq!(
         github::gh_issue_create(&work.tools, root.path(), "t", "b", &[]).unwrap(),
