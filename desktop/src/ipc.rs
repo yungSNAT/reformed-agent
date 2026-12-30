@@ -29,6 +29,7 @@ use crate::gateway::ValidatedGatewayUrl;
 use crate::links;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::onboarding::OnboardingStatus;
+use crate::recovery::RESUME_ERROR;
 use crate::recovery::RecoveryView;
 use crate::recovery::TurnLedger;
 use crate::rpc;
@@ -337,6 +338,23 @@ pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger
     view
 }
 
+/// Moves aside a turn record that cannot be read, and returns what still shows, with the reason
+/// when the record stays. A record that can be read by now is checked instead.
+#[tauri::command]
+pub async fn move_recovery_file<R: Runtime>(app: AppHandle<R>) -> RecoveryView {
+    let (state, ledger) = (app.state::<AppState>(), app.state::<TurnLedger>());
+    let mut failed = ledger.set_aside();
+    if failed == Ok(true) {
+        match state.active_client().await {
+            Ok(client) => drop(ledger.recover(&state, &client).await),
+            Err(_) => failed = Err(RESUME_ERROR.to_owned()),
+        }
+    }
+    let mut view = ledger.view(state.is_connected());
+    view.lines.extend(failed.err());
+    view
+}
+
 async fn answer_approval<R: Runtime>(
     app: AppHandle<R>,
     args: ApprovalArgs,
@@ -358,7 +376,8 @@ async fn answer_approval<R: Runtime>(
     }
 }
 
-/// Requests interruption (`session.interrupt`) of the active turn for `session_id`.
+/// Requests interruption (`session.interrupt`) of the active turn for `session_id`, naming the
+/// message when the turn is this window's own.
 pub async fn cancel_turn<R: Runtime>(
     app: AppHandle<R>,
     session_id: String,
@@ -367,14 +386,20 @@ pub async fn cancel_turn<R: Runtime>(
     if trimmed.is_empty() {
         return Err("session_id must not be empty".to_owned());
     }
+    // Before the wait, in which this reply may end and the next one start.
+    let target = app.state::<TurnLedger>().stop_target(trimmed);
     let client = app.state::<AppState>().active_client().await?;
-    let _: Value = client
-        .request("session.interrupt", json!({ "session_id": trimmed }))
+    let mut params = json!({ "session_id": trimmed });
+    if let Some(submission_id) = target {
+        params["submission_id"] = json!(submission_id);
+    }
+    let reply: Value = client
+        .request("session.interrupt", params)
         .await
         .map_err(|err| err.to_string())?;
     Ok(CancelTurnAck {
         session_id: trimmed.to_owned(),
-        cancelled: true,
+        cancelled: reply["stop_requested"] != json!(false),
     })
 }
 
@@ -453,8 +478,14 @@ async fn forward_rpc_event<R: Runtime>(
             if let Some(stream_event) = accumulator.translate(&note) {
                 state
                     .with_current_connection(generation, || {
-                        if matches!(stream_event, StreamEvent::MessageComplete { .. }) {
-                            app.state::<TurnLedger>().complete(&note);
+                        match stream_event {
+                            StreamEvent::MessageStart { .. } => {
+                                app.state::<TurnLedger>().started(&note);
+                            }
+                            StreamEvent::MessageComplete { .. } => {
+                                app.state::<TurnLedger>().complete(&note);
+                            }
+                            _ => {}
                         }
                         let _ = app.emit(CHAT_STREAM_EVENT, &stream_event);
                     })
@@ -492,6 +523,7 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
         dismiss_onboarding,
         recovery_notice,
         dismiss_recovery,
+        move_recovery_file,
     ];
     handler(invoke)
 }

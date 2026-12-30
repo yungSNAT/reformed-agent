@@ -82,6 +82,7 @@ fn a_running_turn_on_the_same_gateway_is_rejoined_without_resubmitting() {
         outcome,
         interrupted(Some(Running {
             admission_id: "adm-1".to_owned(),
+            queued: false,
             streamed: Some("partial".to_owned()),
         }))
     );
@@ -94,6 +95,7 @@ fn a_running_turn_on_the_same_gateway_is_rejoined_without_resubmitting() {
         outcome_of(&shared, queued),
         interrupted(Some(Running {
             admission_id: "adm-1".to_owned(),
+            queued: true,
             streamed: None,
         }))
     );

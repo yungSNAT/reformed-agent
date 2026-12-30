@@ -86,7 +86,7 @@ pub(super) struct ServerState {
     pub(super) held_turn: Arc<StdMutex<Option<Value>>>,
 }
 
-/// The method and parameters of each provider key request, in order.
+/// The method and parameters of each provider key request and each Stop, in order.
 pub(super) type KeyCalls = Arc<StdMutex<Vec<(String, Value)>>>;
 
 #[derive(Clone)]

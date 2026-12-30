@@ -21,6 +21,8 @@ const SESSION_NOT_FOUND: i64 = 4001;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Running {
     pub(super) admission_id: String,
+    /// It still waits behind another client's turn.
+    pub(super) queued: bool,
     pub(super) streamed: Option<String>,
 }
 
@@ -46,11 +48,11 @@ pub(super) enum Outcome {
 }
 
 impl Outcome {
-    pub(super) fn running_admission(&self) -> Option<String> {
+    pub(super) fn running(&self) -> Option<&Running> {
         match self {
             Self::Interrupted {
                 running: Some(run), ..
-            } => Some(run.admission_id.clone()),
+            } => Some(run),
             _ => None,
         }
     }
@@ -210,6 +212,7 @@ impl Admission {
             .map(bounded);
         let running = active.then_some(Running {
             admission_id: self.admission_id,
+            queued: self.status == "queued",
             streamed,
         });
         Outcome::Interrupted {

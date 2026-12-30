@@ -153,6 +153,8 @@ fn a_record_changed_on_disk_is_left_alone_and_stays_held() {
         b"replaced by another writer"
     );
     assert!(is_held(&ledger));
+    let view = ledger.view(true);
+    assert!(view.movable && !view.dismissible, "{view:?}");
     assert!(
         ledger.dismiss().is_err(),
         "a replaced record is never removed"

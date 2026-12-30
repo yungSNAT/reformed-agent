@@ -599,7 +599,7 @@ function renderOnboardingBanner(status) {
   hideNotice(banner, !status.visible);
 }
 
-// Rust builds the notice's lines and says whether Dismiss can clear it; both commands return it.
+// Rust builds the notice's lines and says which of its buttons can help; each command returns it.
 async function refreshRecoveryNotice(command = "recovery_notice") {
   const generation = ++appState.recoveryNoticeGen;
   const view = await invokeCommand(command, {}).catch(() => null);
@@ -611,10 +611,14 @@ async function refreshRecoveryNotice(command = "recovery_notice") {
     if (line.textContent !== text) line.textContent = text;
     line.hidden = !text;
   });
+  const recoveryDialog = document.getElementById("recovery-dialog");
+  // The file can be used by now, or it is gone. Closing first gives the focus back to the notice.
+  if (!view.movable && recoveryDialog.open) recoveryDialog.close();
   // Whilst the open chat is replying, its badge already says to wait.
   const ownReply = appState.streaming && !view.dismissible && view.lines.length === 1;
   hideNotice(section, view.lines.length === 0 || ownReply);
   hideNotice(dismissBtn, !view.dismissible);
+  hideNotice(document.getElementById("recovery-move-btn"), !view.movable);
 }
 
 async function dismissOnboardingBanner() {
@@ -1576,7 +1580,7 @@ function showApproval(event) {
   let read = false;
   approval.update = () => {
     // It has no height until the requests before it are gone.
-    const covered = details.clientHeight === 0 || document.getElementById("link-dialog").open;
+    const covered = details.clientHeight === 0 || document.querySelector("dialog[open]");
     if (approval.answered || covered) return;
     if (drawnAt === null) {
       drawnAt = performance.now();
@@ -2139,9 +2143,12 @@ function holdMessage(message, sessionId, first) {
   if (!first) announce("Your message is waiting for its turn.");
 }
 
-// After a reply that stopped or failed, or a lost connection, nothing goes by itself.
-function stopWaiting(sessionId = null) {
-  const stopped = appState.waiting.filter((entry) => (sessionId ?? entry.sessionId) === entry.sessionId);
+// After a reply that stopped or failed, or a lost connection, nothing goes by itself. `upTo` leaves
+// out what the person sent after Stop.
+function stopWaiting(sessionId = null, upTo = Infinity) {
+  const stopped = appState.waiting.filter(
+    (entry) => (sessionId ?? entry.sessionId) === entry.sessionId && entry.message.order <= upTo,
+  );
   appState.waiting = appState.waiting.filter((entry) => !stopped.includes(entry));
   for (const { sessionId: chat, message } of stopped) {
     message.status = "unsent";
@@ -2243,16 +2250,21 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       }
       if (ack.status === "held_elsewhere") appState.behindOthers.set(chat, turnsEnded);
       holdMessage(optimisticMsg, chat, !typed);
-      if (sendContext.stopped || connection !== appState.gatewayEventEpoch) stopWaiting(chat);
+      if (connection !== appState.gatewayEventEpoch) stopWaiting(chat);
+      else if (sendContext.stopped) stopWaiting(chat, sendContext.stopped);
       return;
     }
     appState.admissions.set(ack.session_id, ack.admission_id);
     const over = ack.status === "terminal";
+    // Its end is not still to come.
+    if (over) appState.stopping.delete(ack.session_id);
     const ends = appState.replyEnds.get(ack.session_id);
     // Nothing said how this reply ended, so the person decides about the messages behind it.
     if (over && !ends) appState.replyEnds.set(ack.session_id, new Map([[null, false]]));
     // A reply that ended before this answer kept the other chats waiting until now.
     if (over || ends?.has(ack.admission_id)) appState.turnsEnded += 1;
+    // Stop can reach the gateway before the message that the person sent just before it.
+    else if (sendContext.stopped && ack.status === "started") void stopReply(ack.session_id);
     if (openingChat()) appState.staleChat = ack.session_id;
     if (ack.status === "unconfirmed") {
       sentTo = ack.session_id;
@@ -2380,12 +2392,16 @@ async function handleCancelTurn() {
   // The reply can end by itself just before it stops, and nothing may go after Stop.
   stopWaiting(sessionId);
   const sending = appState.sendingTo.get(sessionId);
-  if (sending) sending.stopped = true;
+  if (sending) sending.stopped = appState.typedCount;
+  await stopReply(sessionId);
+}
+
+async function stopReply(sessionId) {
   appState.stopping.add(sessionId);
   const errorEl = document.getElementById("chat-error");
   try {
-    await invokeCommand("cancel_turn", { sessionId });
-    announce("Stopping the reply.");
+    const { cancelled } = await invokeCommand("cancel_turn", { sessionId });
+    announce(cancelled ? "Stopping the reply." : "The reply had already ended.");
   } catch (err) {
     appState.stopping.delete(sessionId);
     if (errorEl) {
@@ -3008,6 +3024,21 @@ function wireEvents() {
   document.getElementById("recovery-dismiss-btn")?.addEventListener("click", () => {
     void refreshRecoveryNotice("dismiss_recovery");
   });
+  const recoveryDialog = document.getElementById("recovery-dialog");
+  document.getElementById("recovery-move-btn").addEventListener("click", () => {
+    recoveryDialog.showModal();
+    // Not on a button, so a held Enter key cannot choose Move file.
+    document.getElementById("recovery-dialog-text").focus();
+  });
+  document.getElementById("recovery-move-cancel-btn").addEventListener("click", () => {
+    recoveryDialog.close();
+  });
+  document.getElementById("recovery-move-confirm-btn").addEventListener("click", (event) => {
+    // The second click of a double-click can land here, before the warning is read.
+    if (event.detail > 1) return;
+    recoveryDialog.close();
+    void refreshRecoveryNotice("move_recovery_file");
+  });
   const obDismissBtn = document.getElementById("onboarding-dismiss-btn");
   if (obDismissBtn) {
     obDismissBtn.addEventListener("click", () => {
@@ -3116,14 +3147,16 @@ function wireEvents() {
     backBtn.addEventListener("click", () => switchView("workspace"));
   }
 
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialog.addEventListener("close", () => {
+      const [waiting] = appState.approvals;
+      if (!waiting || waiting.answered) return;
+      // A screen reader hears nothing from the page behind this window.
+      announce("A command is waiting for your answer.");
+      waiting.update();
+    });
+  }
   const linkDialog = document.getElementById("link-dialog");
-  linkDialog.addEventListener("close", () => {
-    const [waiting] = appState.approvals;
-    if (!waiting || waiting.answered) return;
-    // A screen reader hears nothing from the page behind this window.
-    announce("A command is waiting for your answer.");
-    waiting.update();
-  });
   document.getElementById("link-open-btn").addEventListener("click", (event) => {
     // The second click of a double-click on a link can land here, before the address is read.
     if (event.detail > 1) return;

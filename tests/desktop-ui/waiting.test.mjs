@@ -229,6 +229,81 @@ test("a Stop that did not arrive does not count", async (t) => {
   assert.deepEqual(gateway.sent, ["One"]);
 });
 
+test("a Stop that came after the reply ended says so, and what follows it goes", async (t) => {
+  const { end, gateway, get, send } = await openChat(t, { cancel_turn: () => ({ cancelled: false }) });
+  await send("One");
+  get("chat-stop-btn").click();
+  await settle();
+  assert.equal(get("sr-live").textContent, "The reply had already ended.");
+  // The page hears of the end after the answer to Stop.
+  await send("Two");
+  await end({ status: "failed" });
+  assert.deepEqual(gateway.sent, ["One", "Two"]);
+});
+
+// A chat in which the gateway answers the second message late.
+async function answersLate(t) {
+  const answer = Promise.withResolvers();
+  let count = 0;
+  const desktop = await openChat(t, {
+    send_message: (args) => (++count === 2 ? answer.promise : desktop.accept(args)),
+  });
+  await desktop.send("One");
+  await desktop.send("Two");
+  return { ...desktop, answer };
+}
+
+test("a message that the gateway takes only after Stop is stopped too", async (t) => {
+  const { accept, answer, calls, emit, end, gateway, get, send } = await answersLate(t);
+  get("chat-stop-btn").click();
+  await send("Three");
+  gateway.replies = null;
+  emit(stream, ended("r1"));
+  answer.resolve(accept({ sessionId: "current", text: "Two" }));
+  await settle();
+  assert.deepEqual(calls("cancel_turn"), [{ sessionId: "current" }, { sessionId: "current" }]);
+  await end({ status: "interrupted" });
+  assert.deepEqual(gateway.sent, ["One", "Two", "Three"]);
+});
+
+test("Stop does not count for the next reply when its message had already ended", async (t) => {
+  const answer = Promise.withResolvers();
+  let first = true;
+  const desktop = await openChat(t, {
+    send_message(args) {
+      if (!first) return desktop.accept(args);
+      first = false;
+      return answer.promise;
+    },
+  });
+  const { end, gateway, get, open, send } = desktop;
+  await send("One");
+  gateway.replies = "current";
+  await open("other");
+  await open("current");
+  get("chat-stop-btn").click();
+  gateway.replies = null;
+  answer.resolve({ session_id: "current", submission_id: "sub", admission_id: null, status: "terminal" });
+  await settle();
+  await send("Two");
+  await send("Three");
+  await end({ status: "failed" });
+  assert.deepEqual(gateway.sent, ["Two"]);
+});
+
+test("a late answer stops only what the person sent before Stop", async (t) => {
+  const { accept, answer, calls, end, gateway, get, rows, send } = await answersLate(t);
+  const held = accept({ sessionId: "current", text: "Two" });
+  get("chat-stop-btn").click();
+  await send("Three");
+  answer.resolve(held);
+  await settle();
+  await end({ status: "interrupted" });
+  assert.deepEqual(gateway.sent, ["One", "Three"]);
+  assert.equal(calls("cancel_turn").length, 1);
+  assert.ok(rows().some(([text, status]) => text === "Two" && status === "Not sent"));
+});
+
 test("a message keeps its chat when the person opens another one", async (t) => {
   const desktop = await openChat(t);
   const { end, gateway, get, open, rows, send } = desktop;

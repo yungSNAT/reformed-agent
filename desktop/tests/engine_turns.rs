@@ -35,6 +35,7 @@ use reformed_desktop_tauri::rpc::RpcClient;
 use reformed_desktop_tauri::rpc::RpcConfig;
 use reformed_desktop_tauri::rpc::resolve_loopback_target;
 use reformed_desktop_tauri::sessions::CHAT_STREAM_EVENT;
+use reformed_desktop_tauri::sessions::CancelTurnAck;
 use reformed_desktop_tauri::sessions::MessageRole;
 use reformed_desktop_tauri::sessions::MessageStatus;
 use reformed_desktop_tauri::sessions::SendMessageAck;
@@ -106,7 +107,7 @@ fn assert_sending_is_refused(webview: &WebviewWindow<MockRuntime>, session_id: &
     let refused = invoke_raw(webview, "send_message", body).expect_err("the turn is not settled");
     assert_eq!(
         refused,
-        "Wait for the previous reply to finish, or dismiss its notice, before you send another message."
+        "Follow the notice about the previous reply before you send another message."
     );
 }
 
@@ -285,6 +286,46 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
     assert_eq!(model.counts(), once);
     let ended = gateway.0.try_wait().expect("gateway status");
     assert_eq!(ended, None, "closing a window stopped the shared gateway");
+}
+
+/// Whether the window heard that the turn `admission_id` was stopped.
+fn was_stopped(events: &Stream, admission_id: &str) -> bool {
+    let events = events.lock().expect("stream lock");
+    events.iter().any(|event| {
+        matches!(
+            event,
+            StreamEvent::MessageComplete { message_id, status: MessageStatus::Interrupted, .. }
+                if message_id == admission_id
+        )
+    })
+}
+
+#[test]
+fn stop_ends_a_reply_that_a_reopened_window_rejoined() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let _model = Model::serve(home.path(), false);
+    let _gateway = start_shared_gateway(&engine, home.path());
+    let (app, webview, _) = open_attached_window(home.path());
+    let ack = send_prompt(&app, &webview);
+    owned::shutdown(app.handle());
+
+    let (app, webview, _) = open_attached_window(home.path());
+    let events = watch_stream(&app);
+    let chat = json!({ "sessionId": ack.session_id });
+    let stop: CancelTurnAck = invoke(&webview, "cancel_turn", chat);
+    assert!(stop.cancelled, "the gateway knows the message by its name");
+    let admission_id = ack.admission_id.expect("an admission");
+    wait_for("the end of the stopped reply", || {
+        was_stopped(&events, &admission_id)
+    });
+    assert!(!home.path().join("desktop-detached.json").exists());
+    let body = json!({ "sessionId": ack.session_id, "text": "Another message" });
+    let another: SendMessageAck = invoke(&webview, "send_message", body);
+    assert_eq!(another.status, "started");
+    owned::shutdown(app.handle());
 }
 
 /// Starts a reply in a new chat of the shared gateway, as another program does, and returns its

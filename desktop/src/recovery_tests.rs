@@ -28,6 +28,8 @@ use super::TurnRecord;
 use super::assess::Running;
 use super::read_saved;
 
+#[path = "recovery_aside_tests.rs"]
+mod aside;
 #[path = "recovery_race_tests.rs"]
 mod races;
 
@@ -180,6 +182,84 @@ fn the_submit_reply_settles_refused_and_finished_turns_only() {
         !path.exists() && !is_held(&ledger),
         "a refused turn never ran"
     );
+}
+
+/// A ledger holding `sub-1` in `s-1`, with the gateway's answer applied when there is one.
+fn sent_to(home: &TempDir, status: Option<&str>) -> TurnLedger {
+    let ledger = TurnLedger::default();
+    ledger
+        .begin(&owned_state(home.path()), "s-1", "sub-1", Some("e"))
+        .expect("records");
+    if let Some(status) = status {
+        let ack = json!({ "status": status, "admission_id": "adm-1" });
+        ledger.settle_submit("sub-1", &Ok(ack));
+    }
+    ledger
+}
+
+#[test]
+fn stop_names_only_this_windows_running_message() {
+    let ours = Some("sub-1".to_owned());
+    assert_eq!(TurnLedger::default().stop_target("s-1"), None, "not sent");
+
+    let home = TempDir::new().expect("tempdir");
+    let ledger = sent_to(&home, None);
+    assert_eq!(ledger.stop_target("s-1"), None, "not acknowledged yet");
+
+    let home = TempDir::new().expect("tempdir");
+    let ledger = sent_to(&home, Some("started"));
+    assert_eq!(ledger.stop_target("s-1"), ours);
+    assert_eq!(ledger.stop_target("s-2"), None, "another chat");
+    ledger.complete(&complete("s-1", Some("adm-1")));
+    assert_eq!(ledger.stop_target("s-1"), None, "the turn ended");
+}
+
+#[test]
+fn stop_names_a_message_that_waited_once_it_is_answered() {
+    let start = |admission: Option<&str>| GatewayNotification {
+        kind: "message.start".to_owned(),
+        ..complete("s-1", admission)
+    };
+    let home = TempDir::new().expect("tempdir");
+    let ledger = sent_to(&home, Some("queued"));
+    for other in [None, Some("adm-0")] {
+        ledger.started(&start(other));
+        assert_eq!(ledger.stop_target("s-1"), None, "{other:?} runs");
+    }
+    ledger.started(&start(Some("adm-1")));
+    assert_eq!(ledger.stop_target("s-1").as_deref(), Some("sub-1"));
+
+    let home = TempDir::new().expect("tempdir");
+    let early = sent_to(&home, None);
+    early.started(&start(Some("adm-1")));
+    let queued = json!({ "status": "queued", "admission_id": "adm-1" });
+    early.settle_submit("sub-1", &Ok(queued));
+    assert_eq!(early.stop_target("s-1").as_deref(), Some("sub-1"));
+    TurnLedger::default().started(&start(Some("adm-1")));
+}
+
+#[test]
+fn a_late_acknowledgement_says_whether_the_message_still_waits() {
+    for (queued, target) in [(true, None), (false, Some("sub-1"))] {
+        let home = TempDir::new().expect("tempdir");
+        let ledger = sent_to(&home, None);
+        let sent = TurnRecord {
+            profile: String::new(),
+            session_id: "s-1".to_owned(),
+            submission_id: "sub-1".to_owned(),
+            gateway_epoch: Some("e".to_owned()),
+        };
+        let running = Outcome::Interrupted {
+            prompt: "hello".to_owned(),
+            running: Some(Running {
+                admission_id: "adm-1".to_owned(),
+                queued,
+                streamed: None,
+            }),
+        };
+        ledger.settle_unanswered(&sent, running);
+        assert_eq!(ledger.stop_target("s-1").as_deref(), target);
+    }
 }
 
 #[test]
@@ -408,10 +488,11 @@ fn sending_is_never_blocked_without_a_visible_reason() {
         prompt: "run the tool".to_owned(),
         running: Some(Running {
             admission_id: "adm-1".to_owned(),
+            queued: false,
             streamed: Some("partial".to_owned()),
         }),
     };
-    assert_eq!(running.running_admission().as_deref(), Some("adm-1"));
+    assert_eq!(running.running().expect("runs").admission_id, "adm-1");
     let (ledger, view) = settle(home.path(), running);
     let interrupted = "The previous reply was interrupted. A tool may already have run.";
     let waiting = "A message that you send now waits until the previous reply finishes.";
@@ -486,6 +567,7 @@ fn a_turn_the_gateway_did_not_accept_in_time_never_blocks_for_good() {
         prompt: "hello".to_owned(),
         running: Some(Running {
             admission_id: id.to_owned(),
+            queued: false,
             streamed: None,
         }),
     };

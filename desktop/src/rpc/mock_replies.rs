@@ -455,6 +455,12 @@ async fn reply_interrupt(
     id: u64,
     params: &Value,
 ) {
+    let stop = ("session.interrupt".to_owned(), params.clone());
+    state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .push(stop);
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     if sid == "fail-cancel" {
         let err = json!({
@@ -464,7 +470,10 @@ async fn reply_interrupt(
         let _ = ws.send(Message::text(err.to_string())).await;
         return;
     }
-    let ok = json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}});
+    let mut ok = json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}});
+    if sid == "reply-ended" {
+        ok["result"]["stop_requested"] = json!(false);
+    }
     let _ = ws.send(Message::text(ok.to_string())).await;
     let held = state
         .held_turn

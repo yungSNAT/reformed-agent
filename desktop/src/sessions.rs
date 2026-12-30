@@ -123,6 +123,7 @@ pub struct SendMessageAck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelTurnAck {
     pub session_id: String,
+    /// `false` when the reply had ended before the request arrived.
     pub cancelled: bool,
 }
 

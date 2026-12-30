@@ -456,6 +456,12 @@ fn mock_builder_handles_rpc_error_paths() {
         )
         .is_err()
     );
+    let late: CancelTurnAck = invoke_ok(
+        &webview,
+        "cancel_turn",
+        json!({ "sessionId": "reply-ended" }),
+    );
+    assert!(!late.cancelled, "there was no reply left to stop");
 }
 
 #[test]
