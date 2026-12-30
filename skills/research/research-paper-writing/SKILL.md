@@ -2221,7 +2221,7 @@ Schedules are 5-field cron expressions in UTC, so convert a local time first. Th
 cronjob(action="create",
   name="paper-deadline",
   schedule="0 9 * * *",  # Daily at 9am UTC
-  task="NeurIPS 2025 deadline: May 22. Today is {date}. 
+  task="NeurIPS 2025 deadline: May 22. Today is {date}.
     Days remaining: {compute}. 
     Check todo list — are we on track? 
     If <7 days: warn user about remaining tasks.")
