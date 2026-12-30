@@ -372,6 +372,33 @@ fn answering(submitted: &'static str) -> BlockingMockGateway {
     BlockingMockGateway::start(None, SetupMode::Ready, faults, true)
 }
 
+/// Records a message that is being answered, then damages its file.
+fn damage_a_live_record(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>, path: &Path) {
+    let id = "desktop-sub-live-00000002";
+    let state = webview.state::<AppState>();
+    webview
+        .state::<TurnLedger>()
+        .begin(&state, SEEDED_SESSION, id, Some("epoch-mock-1"))
+        .expect("records");
+    fs::write(path, "{ corrupt").expect("damaged");
+}
+
+#[test]
+fn a_damaged_record_stays_when_the_gateway_cannot_say_whether_its_reply_runs() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    damage_a_live_record(&webview, &path);
+
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("reconnects");
+    let view = notice(&webview);
+    assert!(view.lines[0].contains("Could not check the previous chat"));
+    assert!(!view.dismissible && !view.movable, "it may run: {view:?}");
+    assert_eq!(fs::read(&path).expect("stays"), b"{ corrupt");
+}
+
 #[test]
 fn a_damaged_record_is_let_go_only_once_its_reply_has_ended() {
     for (submitted, runs) in [("started", true), ("completed", false)] {
@@ -380,14 +407,8 @@ fn a_damaged_record_is_let_go_only_once_its_reply_has_ended() {
         let server = answering(submitted);
         let webview = attached_app(home.path(), &server);
         invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
-        let app = webview.app_handle();
-        let ledger = app.state::<TurnLedger>();
-        let state = app.state::<AppState>();
-        let id = "desktop-sub-live-00000002";
-        ledger
-            .begin(&state, SEEDED_SESSION, id, Some("epoch-mock-1"))
-            .expect("records");
-        fs::write(&path, "{ corrupt").expect("damaged");
+        let ledger = webview.state::<TurnLedger>();
+        damage_a_live_record(&webview, &path);
 
         invoke_raw(&webview, "connect_gateway", json!({})).expect("reconnects");
         let view = notice(&webview);
@@ -427,6 +448,27 @@ fn a_record_that_can_be_read_by_now_is_checked_with_the_gateway() {
     assert!(!view.dismissible, "its reply still runs: {view:?}");
     let target = webview.state::<TurnLedger>().stop_target(SEEDED_SESSION);
     assert!(target.is_some(), "Stop names the reply that it rejoined");
+}
+
+#[test]
+fn a_record_that_can_be_read_by_now_stays_without_a_connection() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    fs::create_dir(&path).expect("a folder in the record's place");
+    let server = answering("started");
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    fs::remove_dir(&path).expect("remove");
+    write_record(home.path(), SEEDED_SESSION);
+    let state = webview.state::<AppState>();
+    assert!(tauri::async_runtime::block_on(
+        state.close_client_for_generation(1)
+    ));
+
+    let view = move_file(&webview);
+    let why = view.lines.last().expect("why");
+    assert!(why.contains("Reconnect to check again"), "{view:?}");
+    assert!(path.exists() && !view.dismissible, "{view:?}");
 }
 
 #[test]

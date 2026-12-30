@@ -34,8 +34,10 @@ pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger
 
 /// Moves aside a turn record that cannot be read, and returns what still shows, with the reason
 /// when the record stays. A record that can be read by now is checked instead.
-#[tauri::command]
-pub async fn move_recovery_file<R: Runtime>(app: AppHandle<R>) -> RecoveryView {
+pub async fn move_recovery_file<R: Runtime>(
+    app: AppHandle<R>,
+    _: Value,
+) -> Result<RecoveryView, String> {
     let (state, ledger) = (app.state::<AppState>(), app.state::<TurnLedger>());
     let mut failed = ledger.set_aside();
     if failed == Ok(true) {
@@ -46,7 +48,7 @@ pub async fn move_recovery_file<R: Runtime>(app: AppHandle<R>) -> RecoveryView {
     }
     let mut view = ledger.view(state.is_connected());
     view.lines.extend(failed.err());
-    view
+    Ok(view)
 }
 
 /// Requests interruption (`session.interrupt`) of the active turn for `session_id`, naming the

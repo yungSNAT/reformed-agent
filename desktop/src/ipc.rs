@@ -459,7 +459,6 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
         dismiss_onboarding,
         turns::recovery_notice,
         turns::dismiss_recovery,
-        turns::move_recovery_file,
     ];
     handler(invoke)
 }
@@ -486,6 +485,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "plan_migration" => dispatch_async(invoke, migration::plan),
                 "apply_migration" => dispatch_async(invoke, migration::apply),
                 "answer_approval" => dispatch_async(invoke, answer_approval),
+                "move_recovery_file" => dispatch_async(invoke, turns::move_recovery_file),
                 "load_unsent" | "save_unsent" => unsent::dispatch(invoke),
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {

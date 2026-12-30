@@ -136,23 +136,21 @@ impl Held {
 /// Clears the held record. A record that changed on disk stays held, so nothing is sent over it.
 /// When its turn has just ended, what is on disk now is no longer about that turn.
 fn retire(held: &mut Option<Held>) {
-    let cleared = held.as_ref().is_none_or(|turn| {
-        let path = &turn.target.path;
-        let removed = turn
-            .bytes
-            .as_deref()
-            .is_some_and(|bytes| remove_if_same(path, bytes));
-        removed || is_absent(path)
-    });
-    if cleared {
+    let Some(turn) = held else { return };
+    let path = &turn.target.path;
+    let removed = turn
+        .bytes
+        .as_deref()
+        .is_some_and(|bytes| remove_if_same(path, bytes));
+    if removed || is_absent(path) {
         *held = None;
-    } else if let Some(turn) = held {
-        if turn.live {
-            turn.bytes = None;
-            turn.unreadable = true;
-        }
-        turn.live = false;
+        return;
     }
+    if turn.live {
+        turn.bytes = None;
+        turn.unreadable = true;
+    }
+    turn.live = false;
 }
 
 /// The one recorded turn of this window, managed as Tauri state.
