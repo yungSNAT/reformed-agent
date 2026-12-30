@@ -17,7 +17,7 @@ use crate::config::{
 use crate::merge::{config_as_json, deep_merge, use_current_names};
 use crate::paths;
 
-const MANAGED_SCOPE_ENV: &str = "HERMES_MANAGED_DIR";
+const MANAGED_SCOPE_ENV: &str = MANAGED_DIR_ENV;
 #[cfg(not(test))]
 const DEFAULT_MANAGED_SCOPE_DIR: &str = "/etc/hermes";
 
@@ -1552,6 +1552,14 @@ fn load_dotenv_in(home: &Path) {
                 env_file.display()
             );
         }
+        if names_ignored_managed_dir(&env_file) {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Ignored {MANAGED_DIR_ENV} in {}, so the managed settings it points to do not \
+                 apply. Only the environment you start from can set it.",
+                env_file.display()
+            );
+        }
     });
 
     // What the files give the proxy variables, applied together below.
@@ -1778,6 +1786,7 @@ pub const STARTUP_ONLY_ENV: &[&str] = &[
     REQUIRE_RECORDED_PLUGINS_ENV,
     ENABLE_PROJECT_ENV,
     WORKTREE_ENV,
+    MANAGED_DIR_ENV,
 ];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
@@ -1786,6 +1795,8 @@ pub const ENABLE_PROJECT_ENV: &str = "HERMES_ENABLE_PROJECT_ENV";
 /// The worktree that `--worktree` started this process or its parent in. Whilst it is set, no
 /// `.env` file or managed setting replaces `TERMINAL_CWD`.
 pub const WORKTREE_ENV: &str = "HERMES_WORKTREE";
+/// Administrator-managed policy directory; must come only from the startup environment.
+pub const MANAGED_DIR_ENV: &str = "HERMES_MANAGED_DIR";
 
 /// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
 /// any letter case where variable names ignore it. Each dropped key is
@@ -1801,6 +1812,20 @@ fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
                 tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
             }
             !startup_only
+        })
+}
+
+/// Whether the `.env` file at `path` names a managed folder other than the one that the
+/// environment Hermes starts with names.
+fn names_ignored_managed_dir(path: &Path) -> bool {
+    let in_force = PathBuf::from(std::env::var_os(MANAGED_DIR_ENV).unwrap_or_default());
+    let contents = read_env_text(path).unwrap_or_default();
+    sanitize_env_lines(&contents)
+        .lines()
+        .filter_map(dotenv_assignment)
+        .any(|(key, value)| {
+            let dir = strip_quotes(value.trim());
+            env_name_key(key) == MANAGED_DIR_ENV && !dir.is_empty() && in_force != Path::new(dir)
         })
 }
 

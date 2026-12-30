@@ -65,6 +65,19 @@ mod tests {
     }
 
     #[test]
+    fn verify_event_rejects_empty_verification_token() {
+        let event = FeishuEvent {
+            schema: None,
+            header: None,
+            event: None,
+            challenge: None,
+            token: Some(String::new()),
+            event_type: Some("url_verification".to_string()),
+        };
+        assert!(!FeishuAdapter::verify_event(&event, ""));
+    }
+
+    #[test]
     fn parse_message_event_basic() {
         let event = sample_event_v2();
         let msg = FeishuAdapter::parse_message_event(event.event.as_ref().unwrap())

@@ -7,9 +7,9 @@ use super::{sensitive, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES};
 
 #[test]
 fn sensitive_constants_stay_lowercase_and_complete() {
-    assert_eq!(SENSITIVE_FILES.len(), 32);
-    assert_eq!(SENSITIVE_EXTENSIONS.len(), 8);
-    assert_eq!(SENSITIVE_DIRS.len(), 27);
+    assert_eq!(SENSITIVE_FILES.len(), 56);
+    assert_eq!(SENSITIVE_EXTENSIONS.len(), 9);
+    assert_eq!(SENSITIVE_DIRS.len(), 39);
     for ext in SENSITIVE_EXTENSIONS {
         assert!(!ext.starts_with('.'), "unexpected leading dot in {ext}");
         assert_eq!(ext, ext.to_ascii_lowercase(), "non-lowercase {ext}");
@@ -79,6 +79,43 @@ fn sensitive_extension_components_and_windows_trailing_variants_are_blocked() {
         "/h/proj/:stream.pem",
         "/h/proj/auth.json::$DATA",
         "/h/.ssh:stream/notes.txt",
+        "/h/.hermes/lumio.json",
+        "/h/.hermes/mcp_auth.json",
+        "/h/.hermes/hub_token",
+        "/h/.hermes/honcho.json",
+        "/h/.hermes/auth/tokens.json",
+        "/h/.reformed-agent/auth/pool.json",
+        "/h/proj/secrets.yaml",
+        "/h/proj/oauth_creds.json",
+        "/h/proj/service_account.json",
+        "/h/proj/service-account.json",
+        "/h/.gitconfig",
+        "/h/.bashrc",
+        "/h/.zsh_history",
+        "/h/.config/git/config",
+        "/h/.hermes/vault/store.bin",
+        "/h/.hermes/webhooks.json",
+        "/h/.hermes/.nous_oauth.json",
+        "/h/.hermes/pairing/device.bin",
+        "/h/.hermes/browser-profile/state.bin",
+        "/h/.reformed-agent/vault/store.bin",
+        "/h/.reformed-agent/pairing/device.bin",
+        "/h/.reformed-agent/browser-profile/state.bin",
+        "/h/.hermes/skills/.hub/index.bin",
+        "/h/.honcho/state.bin",
+        "/h/.hindsight/state.bin",
+        "/h/proj/release.keystore",
+        "/h/proj/secrets.yml",
+        "/h/proj/secrets.json",
+        "/h/proj/credentials.json",
+        "/h/.claude/.credentials.json",
+        "/h/_netrc",
+        "/h/.bash_profile",
+        "/h/.zshrc",
+        "/h/.zprofile",
+        "/h/.profile",
+        "/h/.bash_history",
+        "/h/keys/authorized_keys",
     ] {
         assert!(sensitive(Path::new(blocked)), "expected blocked: {blocked}");
     }
@@ -115,6 +152,34 @@ fn safe_paths_with_key_like_stems_or_benign_suffixes_are_allowed() {
         "/h/.config/nvim/init.lua",
         "/h/proj/cookie-banner.tsx",
         "/h/envelope.txt",
+        // Near misses for the names and folders in the lists.
+        "/h/proj/credentials.json.example",
+        "/h/proj/oauth_creds.rs",
+        "/h/proj/service_account.md",
+        "/h/proj/secrets.md",
+        "/h/proj/webhooks.ts",
+        "/h/proj/lumio.rs",
+        "/h/proj/profile",
+        "/h/proj/gitconfig.md",
+        "/h/proj/authorized_keys.md",
+        "/h/proj/id_rsa.pub",
+        "/h/proj/bashrc",
+        "/h/.config/gitui/theme.ron",
+        "/h/.config/ghostty/config",
+        "/h/.config/opera-notes/a.txt",
+        "/h/proj/docker/compose.yaml",
+        "/h/proj/git/config",
+        "/h/.hermes/skills/x/SKILL.md",
+        "/h/.hermes/authors.md",
+        "/h/proj/auth/login.rs",
+        "/h/proj/vault/readme.md",
+        "/h/proj/pairing/readme.md",
+        "/h/proj/browser-profile/readme.md",
+        "/h/proj/skills/hub/a.md",
+        "/h/proj/whatsapp/sessions/a.rs",
+        "/h/.local/share/fonts/a.ttf",
+        "/h/proj/library/books/a.md",
+        "/h/Library/Application Support/Notes/a.txt",
     ] {
         assert!(!sensitive(Path::new(allowed)), "false positive: {allowed}");
     }

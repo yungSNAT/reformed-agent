@@ -456,14 +456,20 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     if let Ok(case) = env::var(CHILD_CASE) {
-        assert!(matches!(case.as_str(), "accepted" | "rejected"));
-        let expected = case == "accepted";
         assert_loopback_service();
         let (home, config) = isolated_paths();
         assert!(!home.exists(), "the fixture profile starts empty");
-        let configured = setup(None, false).await.unwrap();
-        assert_eq!(configured, expected);
-        if configured {
+        let configured = setup(None, false).await;
+        match case.as_str() {
+            "accepted" => assert!(configured.unwrap()),
+            "rejected" => assert!(!configured.unwrap()),
+            _ => {
+                assert_eq!(case, "unstorable");
+                let err = configured.unwrap_err().to_string();
+                assert!(err.contains("as one value"), "{err}");
+            }
+        }
+        if case == "accepted" {
             let stored = load_token().expect("successful setup saves the fixture account");
             assert!(
                 stored.token == "fixture-account-value",
@@ -502,6 +508,14 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
             "rejected",
             ResponseTemplate::new(403).set_body_string("fixture provider error"),
             "Token exchange failed: HTTP 403 Forbidden",
+        ),
+        // No header can hold this token either, so no account name is asked for.
+        (
+            "unstorable",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "fixture\nEVIL_VAR=1",
+            })),
+            "Authorization Successful",
         ),
     ] {
         let home = tempfile::tempdir().unwrap();

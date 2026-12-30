@@ -102,6 +102,7 @@ fn edge_cases_for_anchors_github_skills_symbols_subagent_and_kernels() {
                 &format!("http://{addr}"),
                 "pulls",
                 "o/r/1",
+                WEB_RESOURCE_TIMEOUT,
             ))
         });
     let _ = rt.block_on(async {
@@ -126,7 +127,7 @@ fn edge_cases_for_anchors_github_skills_symbols_subagent_and_kernels() {
     assert!(extract_symbols(Path::new("notes.txt"), "fn a() {}").is_empty());
     let bad_rs = tmp.path().join("bad.rs");
     fs::write(&bad_rs, [0xff_u8, 0xfe]).unwrap();
-    assert!(find_references(&bad_rs, "foo", 10).is_empty());
+    assert!(find_references(&HostReadGuard::new(), &bad_rs, "foo", 10).is_empty());
 
     // ast_replace skipping file with 0 matches (1644).
     let ast_dir = tmp.path().join("ast_dir");

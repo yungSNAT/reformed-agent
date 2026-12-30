@@ -238,8 +238,8 @@ async fn manager_operations_report_the_unknown_server_by_name() {
     assert!(manager.get_status().is_empty());
 }
 
-/// Enables every level and keeps each event's message.
-struct CaptureMessages(Arc<Mutex<Vec<String>>>);
+/// Enables every level and keeps each event's level and message.
+pub(super) struct CaptureMessages(pub(super) Arc<Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for CaptureMessages {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -254,7 +254,7 @@ impl tracing::Subscriber for CaptureMessages {
         let mut message = String::new();
         event.record(
             &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
-                message = format!("{value:?}");
+                message = format!("{} {value:?}", event.metadata().level());
             },
         );
         self.0.lock().unwrap().push(message);
@@ -300,7 +300,7 @@ async fn tools_changed_logs_how_many_tools_it_rediscovered() {
     assert!(
         messages
             .iter()
-            .any(|m| m == "Re-discovered 1 tools from server 'fixture'"),
+            .any(|m| m == "DEBUG Re-discovered 1 tools from server 'fixture'"),
         "{messages:?}"
     );
 }

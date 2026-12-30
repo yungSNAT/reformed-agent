@@ -441,7 +441,10 @@ mod shell_differential {
         let stubs = dir.path().join("bin");
         let log = dir.path().join("ran.log");
         fs::create_dir(&stubs).unwrap();
-        let inputs: Vec<&str> = [SHARED, BASH_SH, FISH].into_iter().flat_map(|s| s.split('\x1e')).collect();
+        let inputs: Vec<&str> = [SHARED, BASH_SH, FISH]
+            .into_iter()
+            .flat_map(|s| s.split('\x1e'))
+            .collect();
         let lines: Vec<String> = inputs
             .iter()
             .filter_map(|input| command_lines(input).ok())
@@ -462,15 +465,19 @@ mod shell_differential {
                 fs::write(&log, "").unwrap();
                 let stderr = run(&path, options, input, dir.path(), &stubs);
                 let ran = fs::read_to_string(&log).unwrap();
-                let lacks = LACKS
-                    .iter()
-                    .any(|&(name, inputs)| name == shell && inputs.split('\x1e').any(|s| s == input));
-                let unexpected = ran.is_empty() != RUNS_NOTHING.contains(&input)
-                    && !(lacks && ran.is_empty());
-                let failure = format!("{shell} ran {ran:?} for {input:?}, unexpectedly; stderr: {stderr}");
+                let lacks = LACKS.iter().any(|&(name, inputs)| {
+                    name == shell && inputs.split('\x1e').any(|s| s == input)
+                });
+                let unexpected =
+                    ran.is_empty() != RUNS_NOTHING.contains(&input) && !(lacks && ran.is_empty());
+                let failure =
+                    format!("{shell} ran {ran:?} for {input:?}, unexpectedly; stderr: {stderr}");
                 failures.extend(unexpected.then_some(failure));
                 // A person decides what the lines may not show.
-                let Ok(Lines { lines, ask: None }) = command_lines(input) else {
+                let Ok(Lines {
+                    lines, ask: None, ..
+                }) = command_lines(input)
+                else {
                     continue;
                 };
                 let missed: Vec<&str> = ran

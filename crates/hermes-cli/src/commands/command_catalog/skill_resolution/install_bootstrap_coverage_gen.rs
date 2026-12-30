@@ -932,7 +932,7 @@ fn bootstrap_display_escaping_and_quoted_deny_checks() {
     );
 
     let quoted_deny = parse_bootstrap_command("\"python3\" \"-c\" \"os.remove('x')\"").unwrap();
-    assert!(!matches!(
+    assert!(matches!(
         hermes_tools::check_approval(&quoted_deny.display),
         hermes_tools::ApprovalDecision::Denied
     ));

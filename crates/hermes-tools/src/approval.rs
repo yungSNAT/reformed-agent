@@ -17,6 +17,7 @@ use std::time::Duration;
 mod authority_guards;
 mod pipe_shell;
 mod saved_mode;
+mod token_checks;
 
 pub use authority_guards::{detect_ship_code_command, detect_windows_dangerous_command};
 pub(crate) use pipe_shell::stdin_code::{
@@ -24,6 +25,7 @@ pub(crate) use pipe_shell::stdin_code::{
 };
 pub(crate) use saved_mode::local_yolo_requested;
 pub use saved_mode::{approval_state_from_env, persistent_approval_mode, ApprovalState};
+use token_checks::{dangerous_tokens_finding, denied_tokens_match, hardline_tokens_reason};
 
 // ---------------------------------------------------------------------------
 // ApprovalDecision
@@ -934,17 +936,28 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
         pipe_shell::command_lines::command_lines(command).map_or_else(Some, |read| {
             read.lines
                 .iter()
-                .find_map(|line| hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE))
+                .enumerate()
+                .find_map(|(at, line)| {
+                    // In a script `-a` and `-s` are mostly options of the program that sudo
+                    // starts (`sudo usermod -aG docker me`), and every sudo asks.
+                    let sudo = sudo || read.heredoc.contains(&at);
+                    hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE)
+                })
+                .or_else(|| {
+                    read.commands
+                        .iter()
+                        .find_map(|tokens| hardline_tokens_reason(tokens))
+                })
         })
     })
 }
 
-/// Whether the commands in `text` can be read; if not, the checks refuse it or ask.
-pub(crate) fn is_readable_shell(text: &str) -> bool {
-    use hermes_core::authority::TargetDescriptor::WinFloorUnparsedCommand;
-    pipe_shell::command_lines::command_lines(text).is_ok()
-        && detect_windows_dangerous_command(text)
-            .is_none_or(|(target, _)| target != WinFloorUnparsedCommand)
+/// Whether to judge `text`, which may be shell code, whole and whether to judge its lines.
+/// It is 1 of the 2, or both where a command is a danger and another is unclear.
+pub(crate) fn shell_readings(text: &str) -> (bool, bool) {
+    let (clear, danger) = authority_guards::reads_as_commands(text);
+    let whole = (clear || danger) && pipe_shell::command_lines::command_lines(text).is_ok();
+    (whole, !(whole && clear))
 }
 
 fn hardline_text_reason(
@@ -1012,6 +1025,11 @@ fn dangerous_command_findings(command: &str) -> Vec<DangerousCommandFinding> {
         }
         if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(&text) {
             add(target.as_str(), desc);
+        }
+    }
+    for tokens in &read.commands {
+        if let Some(danger) = dangerous_tokens_finding(tokens, true) {
+            add(danger, danger);
         }
     }
     if let Some(reason) = read.ask {
@@ -1134,6 +1152,7 @@ pub fn check_all_command_guards_with_authority(
     // containerised/remote backends do not prevent external repo/registry mutations.
     if let Some(blocked) = authority_guards::evaluate_unattended_ship_code(
         command,
+        true,
         context.authority.as_ref(),
         context.cron_session,
         decision_sink,
@@ -1155,6 +1174,7 @@ pub fn check_all_command_guards_with_authority(
 
     if let Some(blocked) = authority_guards::evaluate_unattended_windows_floor(
         command,
+        true,
         context.authority.as_ref(),
         context.cron_session,
         decision_sink,
@@ -1574,10 +1594,8 @@ impl ApprovalManager {
         if hardline_reason(command, sudo_password_configured).is_some() {
             return ApprovalDecision::Denied;
         }
-        for re in DENIED_PATTERNS.iter().chain(self.denied_patterns.iter()) {
-            if re.is_match(command) {
-                return ApprovalDecision::Denied;
-            }
+        if self.matches_denied_patterns(command) {
+            return ApprovalDecision::Denied;
         }
         if authority_guards::detect_windows_dangerous_command(command).is_some() {
             return ApprovalDecision::RequiresConfirmation;
@@ -1585,21 +1603,58 @@ impl ApprovalManager {
         self.evaluate_confirmation_patterns(command)
     }
 
+    fn matches_denied_patterns(&self, command: &str) -> bool {
+        let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
+        if read
+            .commands
+            .iter()
+            .any(|tokens| denied_tokens_match(tokens))
+        {
+            return true;
+        }
+        std::iter::once(command)
+            .chain(read.lines.iter().map(String::as_str))
+            .any(|text| {
+                DENIED_PATTERNS
+                    .iter()
+                    .chain(self.denied_patterns.iter())
+                    .any(|re| re.is_match(text))
+            })
+    }
+
     fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
-        let normalized = collapse_command(command);
-        if delete_without_where(&normalized)
-            || pipe_shell::pipes_remote_content_to_shell(command)
+        let read = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
+        if pipe_shell::pipes_remote_content_to_shell(command)
             || pipe_shell::sources_remote_process_substitution(command)
             || pipe_shell::runs_downloaded_script(command)
-            || pipe_shell::command_lines::command_lines(command).is_ok_and(|read| {
-                read.ask.is_some() || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
-            })
+            || read.ask.is_some()
+            || read.lines.iter().any(|line| FORMAT_DISK.is_match(line))
+            || read
+                .partial
+                .iter()
+                .any(|&at| ENV_FILE_BELOW_EXPANSION.is_match(&read.lines[at]))
+            || read
+                .commands
+                .iter()
+                .any(|tokens| dangerous_tokens_finding(tokens, false).is_some())
         {
             return ApprovalDecision::RequiresConfirmation;
         }
-        for re in CONFIRM_PATTERNS.iter().chain(self.confirm_patterns.iter()) {
-            if re.is_match(&normalized) {
+        // The path of a partial line is not the one written to.
+        let lines = read.lines.iter().enumerate();
+        let whole = lines.filter(|(at, _)| !read.partial.contains(at));
+        for text in std::iter::once(command).chain(whole.map(|(_, line)| line.as_str())) {
+            let normalized = collapse_command(text);
+            // SQL on lines of its own, where only `command` shows the `WHERE` of the next line.
+            let first = normalized.split_whitespace().next();
+            let sql = text != command && first.is_some_and(|w| w.eq_ignore_ascii_case("delete"));
+            if !sql && delete_without_where(&normalized) {
                 return ApprovalDecision::RequiresConfirmation;
+            }
+            for re in CONFIRM_PATTERNS.iter().chain(self.confirm_patterns.iter()) {
+                if re.is_match(&normalized) {
+                    return ApprovalDecision::RequiresConfirmation;
+                }
             }
         }
         ApprovalDecision::Approved
@@ -1614,10 +1669,26 @@ impl ApprovalManager {
         sudo_password_configured: bool,
         authority: &hermes_core::authority::ExecutionAuthority,
     ) -> ApprovalDecision {
+        let sudo = sudo_password_configured;
+        self.check_text(command, environment, yolo_mode, sudo, authority, true)
+    }
+
+    /// As [`Self::check_approval_with_authority`]. Text that may be prose is not `posix`, as
+    /// its backticks and brackets then run nothing (``Use `git push` now``).
+    pub(crate) fn check_text(
+        &self,
+        command: &str,
+        environment: &str,
+        yolo_mode: bool,
+        sudo_password_configured: bool,
+        authority: &hermes_core::authority::ExecutionAuthority,
+        posix: bool,
+    ) -> ApprovalDecision {
         let cron_session = authority.origin() == hermes_core::authority::ExecutionOrigin::Cron;
         let sink = self.decision_sink.as_deref();
         if authority_guards::evaluate_unattended_ship_code(
             command,
+            posix,
             Some(authority),
             cron_session,
             sink,
@@ -1637,6 +1708,7 @@ impl ApprovalManager {
 
         if authority_guards::evaluate_unattended_windows_floor(
             command,
+            posix,
             Some(authority),
             cron_session,
             sink,
@@ -1646,17 +1718,15 @@ impl ApprovalManager {
             return ApprovalDecision::Denied;
         }
 
-        // Check denied patterns first (built-in then custom)
-        for re in DENIED_PATTERNS.iter().chain(self.denied_patterns.iter()) {
-            if re.is_match(command) {
-                return ApprovalDecision::Denied;
-            }
+        // Check denied patterns first (built-in then custom), on both raw and shell-unwrapped lines.
+        if self.matches_denied_patterns(command) {
+            return ApprovalDecision::Denied;
         }
 
-        let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
-        let bypass_authorized =
+        let windows_floor_hit = authority_guards::detect_windows_floor(command, posix);
+        let bypass =
             (yolo_mode && authority.allows_yolo()) || authority.allows_cron_recoverable_approve();
-        if bypass_authorized && windows_floor_hit.is_none() {
+        if bypass && windows_floor_hit.is_none() {
             if authority_guards::record_protected_approval(
                 Some(authority),
                 sink,
@@ -1680,7 +1750,8 @@ impl ApprovalManager {
     }
 
     /// As [`Self::check_approval_with_authority`], for text that need not read as shell: each line
-    /// counts as a command, and one that cannot be read asks only if `ask_unread`.
+    /// counts as a command, and one that cannot be read asks only if `ask_unread`. Lines are not
+    /// read as a POSIX shell does, as `(git push now waits)` may be prose.
     pub(crate) fn check_lines_with_authority(
         &self,
         text: &str,
@@ -1694,18 +1765,18 @@ impl ApprovalManager {
         let sink = self.decision_sink.as_deref();
         let mut strictest = ApprovalDecision::Approved;
         for line in text.lines() {
-            if hardline_text_reason(line, sudo_password_configured, &HARDLINE_STOP_SYSTEM).is_some()
-            {
+            let sudo = sudo_password_configured;
+            if hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM).is_some() {
                 return ApprovalDecision::Denied;
             }
-            let ship_code = authority_guards::detect_ship_code_command(line)
-                .filter(|(target, _)| {
-                    ask_unread || *target != TargetDescriptor::ShipCodeUnparsedWrapper
-                })
+            let ship_code = authority_guards::detect_ship_code(line, false)
+                // The Windows check below decides on a line that cannot be read.
+                .filter(|(target, _)| *target != TargetDescriptor::ShipCodeUnparsedWrapper)
                 .filter(|_| unattended);
-            let windows = detect_windows_dangerous_command(line).filter(|(target, _)| {
-                ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand
-            });
+            let windows =
+                authority_guards::detect_windows_floor(line, false).filter(|(target, _)| {
+                    ask_unread || *target != TargetDescriptor::WinFloorUnparsedCommand
+                });
             if ship_code.is_none() && windows.is_none() {
                 continue;
             }
@@ -1714,6 +1785,7 @@ impl ApprovalManager {
                 if ship_code.is_some() {
                     authority_guards::evaluate_unattended_ship_code(
                         line,
+                        false,
                         Some(authority),
                         cron,
                         sink,
@@ -1721,6 +1793,7 @@ impl ApprovalManager {
                 } else {
                     authority_guards::evaluate_unattended_windows_floor(
                         line,
+                        false,
                         Some(authority),
                         cron,
                         sink,

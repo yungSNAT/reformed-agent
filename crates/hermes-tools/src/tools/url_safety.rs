@@ -29,7 +29,7 @@ const METADATA_HOSTNAMES: [&str; 3] = [
     "metadata.goog",
     "metadata.internal",
 ];
-const QQ_MULTIMEDIA_HOST: &str = "multimedia.nt.qq.com.cn";
+pub(crate) const QQ_MULTIMEDIA_HOST: &str = "multimedia.nt.qq.com.cn";
 
 static ALLOW_PRIVATE_URLS_CACHE: Mutex<Option<bool>> = Mutex::new(None);
 
@@ -190,7 +190,7 @@ pub(crate) fn is_metadata_hostname(host: &str) -> bool {
     METADATA_HOSTNAMES.contains(&trimmed)
 }
 
-fn qq_multimedia_benchmark_exception(host: &str, scheme: &str, ip: &IpAddr) -> bool {
+pub(crate) fn qq_multimedia_benchmark_exception(host: &str, scheme: &str, ip: &IpAddr) -> bool {
     if host != QQ_MULTIMEDIA_HOST || scheme != "https" {
         return false;
     }

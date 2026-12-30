@@ -534,10 +534,8 @@ impl PlatformAdapter for SignalAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         if let Some(path) = image_url.strip_prefix("file://") {
-            let decoded_path = urlencoding::decode(path)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| path.to_string());
-            return self.send_file(chat_id, &decoded_path, caption).await;
+            let validated_path = super::helpers::validate_file_image_url(path)?;
+            return self.send_file(chat_id, &validated_path, caption).await;
         }
 
         let downloaded = download_media_url(&self.base, image_url).await;
@@ -589,6 +587,7 @@ impl PlatformAdapter for SignalAdapter {
 mod tests {
     use super::*;
     use crate::link_fallback_tests::check_link_fallback;
+    use crate::platforms::helpers::file_image_check::check_file_images;
     use crate::platforms::send_limit::{counted_from, limit_send};
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path};
@@ -873,6 +872,19 @@ mod tests {
             ("a**b".into(), vec!["0:4:ITALIC".into()])
         );
         assert_eq!(markdown_to_signal("_a__").0, "_a__");
+    }
+
+    #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        check_file_images("/v2/send", |url, proxy| {
+            SignalAdapter::new(SignalConfig {
+                phone_number: "+15551234567".into(),
+                api_url: url,
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
     }
 
     #[tokio::test]
