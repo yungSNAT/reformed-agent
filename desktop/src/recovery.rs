@@ -564,8 +564,8 @@ impl TurnLedger {
         let turn = held
             .as_mut()
             .filter(|turn| turn.live && turn.record.as_ref() == Some(&known))?;
-        if let Some(run) = outcome.running() {
-            turn.admission_id = Some(run.admission_id.clone());
+        if let Some(id) = outcome.running_admission() {
+            turn.admission_id = Some(id);
         } else if !matches!(outcome, Outcome::Unconfirmed) {
             return self.settle(&mut held, target, bytes, None, (lost, None));
         }
