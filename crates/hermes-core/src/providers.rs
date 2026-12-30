@@ -5,6 +5,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "openai",
     "anthropic",
     "openrouter",
+    "trustedrouter",
     "moa",
     "codex",
     "openai-codex",
@@ -115,6 +116,7 @@ pub fn oauth_capable_providers() -> Vec<&'static str> {
 /// Providers whose aliases every provider-name normaliser shares: the
 /// canonical id, then its aliases. Each normaliser falls back to this table.
 pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
+    ("trustedrouter", &["trusted-router", "trustedrouter.com"]),
     ("alibaba-cn", &["dashscope-cn", "alibaba-cloud-cn"]),
     ("alibaba-token-plan", &["dashscope-token-plan"]),
     ("alibaba-token-plan-cn", &["dashscope-token-plan-cn"]),
@@ -315,6 +317,7 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
             "GEMINI_API_KEY",
         ],
         "openrouter" => &["OPENROUTER_API_KEY"],
+        "trustedrouter" => &["TRUSTEDROUTER_API_KEY"],
         "qwen" | "alibaba-cn" => &["DASHSCOPE_API_KEY"],
         "alibaba-token-plan" => &["ALIBABA_TOKEN_PLAN_API_KEY"],
         "alibaba-token-plan-cn" => ALIBABA_TOKEN_PLAN_CN_KEYS,
@@ -416,6 +419,13 @@ mod tests {
             ("bf16", "bf16", "BF16_API_KEY"),
             ("bf16.ai", "bf16", "BF16_API_KEY"),
             ("bf16-ai", "bf16", "BF16_API_KEY"),
+            ("trustedrouter", "trustedrouter", "TRUSTEDROUTER_API_KEY"),
+            ("trusted-router", "trustedrouter", "TRUSTEDROUTER_API_KEY"),
+            (
+                "trustedrouter.com",
+                "trustedrouter",
+                "TRUSTEDROUTER_API_KEY",
+            ),
         ] {
             assert_eq!(canonical_provider_id(configured), canonical, "{configured}");
             assert_eq!(
@@ -426,7 +436,13 @@ mod tests {
             assert!(known_providers().contains(&canonical), "{canonical}");
         }
         // Their pickers list each provider's own catalogue, not models.dev's.
-        for provider in ["coreweave", "togetherai", "reka", "bf16.ai"] {
+        for provider in [
+            "coreweave",
+            "togetherai",
+            "reka",
+            "bf16.ai",
+            "trustedrouter",
+        ] {
             let capability = provider_capability_for(provider).expect("capability");
             assert!(!capability.models_dev_merged, "{provider}");
         }

@@ -1949,6 +1949,25 @@ mod tests {
             server.verify().await;
         }
 
+        // Each provider's low-cost check model; a gateway's carries its vendor's name.
+        for (provider, runtime, model) in [
+            ("gemini", "gemini", "gemini-2.5-flash"),
+            ("trusted-router", "trustedrouter", "openai/gpt-4o-mini"),
+        ] {
+            let res = verify_api_key(&ApiKeyVerificationRequest {
+                provider: provider.to_string(),
+                api_key: secret.to_string(),
+                model: None,
+                base_url: None,
+                allow_custom_base_url: false,
+                timeout_seconds: None,
+                cloud_escalation: CloudEscalationPolicy::Never,
+            })
+            .await;
+            assert_eq!(res.status, ApiKeyVerificationStatus::BlockedByPolicy, "{provider}");
+            assert_eq!((res.provider.as_str(), res.model.as_str()), (runtime, model));
+        }
+
         // Anthropic, openrouter (with loopback base_url under Allow), and other providers
         for provider_id in [
             "anthropic",

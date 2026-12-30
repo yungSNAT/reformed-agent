@@ -198,6 +198,11 @@ fn openai_compatible_catalog_endpoint(provider: &str) -> Option<CatalogEndpoint>
             "https://api.bf16.ai/v1",
             &["BF16_API_KEY"],
         ),
+        "trustedrouter" => (
+            Some("TRUSTEDROUTER_BASE_URL"),
+            hermes_agent::provider_profiles::TRUSTEDROUTER_BASE_URL,
+            &["TRUSTEDROUTER_API_KEY"],
+        ),
         "xiaomi" => (
             Some("XIAOMI_BASE_URL"),
             "https://api.xiaomimimo.com/v1",
@@ -270,6 +275,9 @@ fn is_catalogue_plugin_provider(provider: &str) -> bool {
 }
 
 const LIVE_CATALOG_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// TrustedRouter's listing carries prices and parameters for every route, and
+/// its text models alone come close to the usual limit.
+const TRUSTEDROUTER_CATALOG_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const LIVE_CATALOG_USER_AGENT: &str = concat!("hermes-agent/", env!("CARGO_PKG_VERSION"));
 
 fn live_catalog_http_policy() -> crate::auth_http::AuthHttpPolicy {
@@ -279,6 +287,14 @@ fn live_catalog_http_policy() -> crate::auth_http::AuthHttpPolicy {
         LIVE_CATALOG_MAX_BODY_BYTES,
         LIVE_CATALOG_USER_AGENT,
     )
+}
+
+fn live_catalog_http_policy_for(provider: &str) -> crate::auth_http::AuthHttpPolicy {
+    let mut policy = live_catalog_http_policy();
+    if provider == "trustedrouter" {
+        policy.max_response_bytes = TRUSTEDROUTER_CATALOG_MAX_BODY_BYTES;
+    }
+    policy
 }
 
 fn validated_catalog_endpoint(
@@ -295,6 +311,8 @@ fn openai_compatible_models_endpoint(
 ) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
     let query: &[(&str, &str)] = if is_catalogue_plugin_provider(provider) {
         &[]
+    } else if provider == "trustedrouter" {
+        &[("output_modalities", "text")]
     } else {
         &[("output_modalities", "all")]
     };
@@ -441,7 +459,7 @@ async fn fetch_validated_live_models(
 ) -> Vec<String> {
     match endpoint {
         Ok(endpoint) => {
-            let policy = live_catalog_http_policy();
+            let policy = live_catalog_http_policy_for(provider);
             fetch_model_catalog_ids_with_policy(provider, &endpoint, api_key, &policy).await
         }
         Err(err) => {
@@ -492,11 +510,12 @@ async fn fetch_model_catalog_ids_with_policy(
 
 /// The model ids a `/models` payload (`{"data": [...]}` or a bare array) offers
 /// `provider`'s picker, without repeats. Together keeps only chat models (a row
-/// without a `type` counts as chat) and Reka only models that can run an agent
-/// turn, with its preferred models first. The catalogue plugin providers keep
-/// ids exactly as listed; other providers' ids are trimmed and de-duplicated
-/// ignoring case. A Reka listing also records each model's declared reasoning
-/// levels for its requests.
+/// without a `type` counts as chat), Reka only models that can run an agent turn,
+/// with its preferred models first, and TrustedRouter leaves out models that
+/// declare no tool support and also puts its bundled models first. The catalogue
+/// plugin providers keep ids exactly as listed; other providers' ids are trimmed
+/// and de-duplicated ignoring case. A Reka listing also records each model's
+/// declared reasoning levels for its requests.
 fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
     let rows = match payload {
         Value::Array(rows) => rows.as_slice(),
@@ -513,6 +532,7 @@ fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
             Some(kind) => matches!(kind.as_str(), Some("chat" | "")),
         },
         "reka" => reka_agent_capable(row),
+        "trustedrouter" => !declares_no_tool_support(row),
         _ => true,
     };
     let mut models: Vec<String> = rows
@@ -535,9 +555,11 @@ fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
                 hermes_agent::provider_profiles::record_reka_reasoning_levels(id, &levels);
             }
         }
-        // Reka's bundled models lead in their own order (upstream's picker
-        // order); a stable sort keeps the listing's order for the rest.
-        let preferred = provider_curated_models("reka");
+    }
+    if matches!(provider, "reka" | "trustedrouter") {
+        // The bundled models lead in their own order (for Reka, upstream's
+        // picker order); a stable sort keeps the listing's order for the rest.
+        let preferred = provider_curated_models(provider);
         models.sort_by_key(|id| {
             preferred
                 .iter()
@@ -554,6 +576,14 @@ fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
         })
     });
     models
+}
+
+/// Whether a row lists its request parameters and `tools` is not one of them. An
+/// agent turn always sends tools, so such a model could not run one.
+fn declares_no_tool_support(row: &Value) -> bool {
+    row.get("supported_parameters")
+        .and_then(Value::as_array)
+        .is_some_and(|parameters| !parameters.iter().any(|name| name == "tools"))
 }
 
 /// Upstream Reka plugin's `agent_capable`: an exact, well-formed id, not marked

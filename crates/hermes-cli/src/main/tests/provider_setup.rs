@@ -1761,6 +1761,12 @@
             ("together", "Together AI", "TOGETHER_API_KEY", "https://api.together.ai/v1"),
             ("reka", "Reka", "REKA_API_KEY", "https://api.reka.ai/v1"),
             ("bf16", "bf16.ai", "BF16_API_KEY", "https://api.bf16.ai/v1"),
+            (
+                "trustedrouter",
+                "TrustedRouter",
+                "TRUSTEDROUTER_API_KEY",
+                "https://api.trustedrouter.com/v1",
+            ),
         ];
         for (provider, display, key_var, base_url) in cases {
             assert_eq!(setup_provider_display(provider), display);
@@ -1784,6 +1790,10 @@
         assert_eq!(
             secret_provider_aliases("bf16.ai"),
             vec!["bf16", "bf16.ai", "bf16-ai"]
+        );
+        assert_eq!(
+            secret_provider_aliases("trusted-router"),
+            vec!["trustedrouter", "trusted-router", "trustedrouter.com"]
         );
         assert_eq!(provider_env_var("fw"), Some("FIREWORKS_API_KEY"));
         assert_eq!(
@@ -1810,6 +1820,13 @@
         assert_eq!(
             offered("bf16"),
             Some(("bf16:deepseek/deepseek-v4.1-flash-uncensored", "bf16.ai"))
+        );
+        assert_eq!(
+            offered("trustedrouter"),
+            Some((
+                "trustedrouter:trustedrouter/auto",
+                "TrustedRouter auto (multi-provider)"
+            ))
         );
         assert_eq!(setup_provider_display("fixture-unknown"), "Provider");
         assert!(setup_provider_env_keys("fixture-unknown").is_empty());
@@ -1849,6 +1866,7 @@
             ("TOGETHER_API_KEY", "together"),
             ("REKA_API_KEY", "reka"),
             ("BF16_API_KEY", "bf16"),
+            ("TRUSTEDROUTER_API_KEY", "trustedrouter"),
         ];
         let manager = AuthManager::new(
             FileTokenStore::new(secret_vault_path_for_cli(&cli))
@@ -1890,6 +1908,7 @@
                 Some("vault-together-key".to_string()),
                 Some("vault-reka-key".to_string()),
                 Some("vault-bf16-key".to_string()),
+                Some("vault-trustedrouter-key".to_string()),
             ]
         );
     }
