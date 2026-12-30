@@ -318,20 +318,57 @@ fn skills_response_body() -> serde_json::Value {
     })
 }
 
-fn collect_api_toolset_names(
-    manager: &ToolsetManager,
-    roots: &[String],
-    disabled: &HashSet<&str>,
-) -> HashSet<String> {
+const TOOLSET_ALIASES: &[(&str, &str)] = &[
+    ("image-gen", "image_gen"),
+    ("imagegen", "image_gen"),
+    ("video-gen", "video_gen"),
+    ("videogen", "video_gen"),
+    ("code-execution", "code_execution"),
+    ("code", "code_execution"),
+    ("session-search", "session_search"),
+    ("home-assistant", "homeassistant"),
+    ("home_assistant", "homeassistant"),
+    ("ha", "homeassistant"),
+    ("mixture-of-agents", "mixture_of_agents"),
+    ("mixture-of-agent", "mixture_of_agents"),
+    ("mixture", "mixture_of_agents"),
+    ("moa", "mixture_of_agents"),
+    ("browser-use", "browser"),
+    ("browser_use", "browser"),
+    ("voice-mode", "voice"),
+    ("voice_mode", "voice"),
+    ("hermes_cli", "hermes-cli"),
+    ("hermes_acp", "hermes-acp"),
+    ("hermes_api_server", "hermes-api-server"),
+    ("hermes_cron", "hermes-cron"),
+    ("hermes_telegram", "hermes-telegram"),
+    ("hermes_discord", "hermes-discord"),
+    ("hermes_whatsapp", "hermes-whatsapp"),
+    ("hermes_slack", "hermes-slack"),
+];
+
+fn canonical_api_toolset_token(token: &str) -> String {
+    let lower = token.trim().to_ascii_lowercase();
+    let stripped = lower
+        .strip_suffix("_tools")
+        .or_else(|| lower.strip_suffix("-tools"))
+        .unwrap_or(&lower);
+    TOOLSET_ALIASES
+        .iter()
+        .find_map(|(alias, canonical)| (*alias == stripped).then_some(*canonical))
+        .unwrap_or(stripped)
+        .to_string()
+}
+
+fn collect_api_toolset_names(manager: &ToolsetManager, roots: &[String]) -> HashSet<String> {
     let mut collected = HashSet::new();
     let mut queue: VecDeque<String> = roots
         .iter()
-        .map(|name| name.trim())
+        .map(|name| canonical_api_toolset_token(name))
         .filter(|name| !name.is_empty())
-        .map(ToString::to_string)
         .collect();
     while let Some(name) = queue.pop_front() {
-        if disabled.contains(name.as_str()) || !collected.insert(name.clone()) {
+        if !collected.insert(name.clone()) {
             continue;
         }
         if let Some(toolset) = manager.get_toolset(&name) {
@@ -343,6 +380,31 @@ fn collect_api_toolset_names(
     collected
 }
 
+fn disabled_api_tools(manager: &ToolsetManager, disabled_toolsets: &[String]) -> HashSet<String> {
+    let core: HashSet<String> = manager
+        .resolve_toolset_unfiltered("hermes-cli")
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut disabled = HashSet::new();
+    for raw in disabled_toolsets {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canonical = canonical_api_toolset_token(trimmed);
+        let Ok(resolved) = manager.resolve_toolset_unfiltered(&canonical) else {
+            continue;
+        };
+        if canonical.starts_with("hermes-") {
+            disabled.extend(resolved.into_iter().filter(|tool| !core.contains(tool)));
+        } else {
+            disabled.extend(resolved);
+        }
+    }
+    disabled
+}
+
 fn toolsets_response_body_for_config(cfg: &hermes_config::GatewayConfig) -> serde_json::Value {
     let registry = Arc::new(ToolRegistry::new());
     let manager = ToolsetManager::new(registry);
@@ -351,15 +413,8 @@ fn toolsets_response_body_for_config(cfg: &hermes_config::GatewayConfig) -> serd
         .get("api_server")
         .cloned()
         .unwrap_or_else(|| vec!["hermes-api-server".to_string()]);
-    let disabled: HashSet<&str> = cfg
-        .agent
-        .disabled_toolsets
-        .iter()
-        .map(|name| name.trim())
-        .filter(|name| !name.is_empty())
-        .collect();
-    let configured = collect_api_toolset_names(&manager, &roots, &HashSet::new());
-    let enabled = collect_api_toolset_names(&manager, &roots, &disabled);
+    let configured = collect_api_toolset_names(&manager, &roots);
+    let disabled_tools = disabled_api_tools(&manager, &cfg.agent.disabled_toolsets);
     let data: Vec<serde_json::Value> = manager
         .list_toolsets()
         .into_iter()
@@ -368,12 +423,15 @@ fn toolsets_response_body_for_config(cfg: &hermes_config::GatewayConfig) -> serd
                 .resolve_toolset_unfiltered(&name)
                 .unwrap_or_else(|_| Vec::new());
             tools.retain(|tool| !hermes_tools::WITHHELD_TOOLS.contains(&tool.as_str()));
+            let is_configured = configured.contains(&name);
+            let is_enabled =
+                is_configured && tools.iter().any(|tool| !disabled_tools.contains(tool));
             serde_json::json!({
                 "name": name,
                 "title": name.replace('-', " "),
                 "description": "Built-in Hermes toolset",
-                "enabled": enabled.contains(&name),
-                "configured": configured.contains(&name),
+                "enabled": is_enabled,
+                "configured": is_configured,
                 "tools": tools,
             })
         })
@@ -505,6 +563,51 @@ mod catalog_listing_tests {
         assert_eq!(find_toolset(&custom_body, "file")["enabled"], true);
         assert_eq!(find_toolset(&custom_body, "hermes-api-server")["configured"], false);
         assert_eq!(find_toolset(&custom_body, "hermes-api-server")["enabled"], false);
+    }
+
+    #[test]
+    fn toolsets_canonicalise_aliases_and_preserve_core_on_disabled_bundles() {
+        let mut alias_cfg = hermes_config::GatewayConfig::default();
+        alias_cfg.platform_toolsets.insert(
+            "api_server".to_string(),
+            vec!["  HERMES_API_SERVER ".to_string(), " ".to_string()],
+        );
+        alias_cfg.agent.disabled_toolsets = vec![
+            "browser-use".to_string(),
+            "WEB_TOOLS".to_string(),
+            "unknown-disabled".to_string(),
+            "   ".to_string(),
+        ];
+        let alias_body = toolsets_response_body_for_config(&alias_cfg);
+        assert_eq!(find_toolset(&alias_body, "hermes-api-server")["configured"], true);
+        assert_eq!(find_toolset(&alias_body, "hermes-api-server")["enabled"], true);
+        assert_eq!(find_toolset(&alias_body, "terminal")["enabled"], true);
+        assert_eq!(find_toolset(&alias_body, "browser")["configured"], true);
+        assert_eq!(find_toolset(&alias_body, "browser")["enabled"], false);
+        assert_eq!(find_toolset(&alias_body, "web")["configured"], true);
+        assert_eq!(find_toolset(&alias_body, "web")["enabled"], false);
+
+        let mut bundle_cfg = hermes_config::GatewayConfig::default();
+        bundle_cfg.agent.disabled_toolsets = vec!["hermes-api-server".to_string()];
+        let bundle_body = toolsets_response_body_for_config(&bundle_cfg);
+        for name in ["hermes-api-server", "terminal", "file", "web", "browser"] {
+            assert_eq!(find_toolset(&bundle_body, name)["configured"], true, "{name}");
+            assert_eq!(find_toolset(&bundle_body, name)["enabled"], true, "{name}");
+        }
+    }
+
+    #[test]
+    fn disabled_api_tools_strips_only_non_core_from_hermes_bundles() {
+        let mut manager = ToolsetManager::new(Arc::new(ToolRegistry::new()));
+        manager.register(hermes_tools::Toolset::new(
+            "hermes-extra",
+            vec!["web_search".to_string(), "extra_only_tool".to_string()],
+        ));
+        assert_eq!(canonical_api_toolset_token("browser-tools"), "browser");
+        assert_eq!(canonical_api_toolset_token("browser_use"), "browser");
+        let disabled = disabled_api_tools(&manager, &["hermes-extra".to_string()]);
+        assert!(disabled.contains("extra_only_tool"));
+        assert!(!disabled.contains("web_search"));
     }
 }
 
