@@ -496,10 +496,7 @@ async fn reply_interrupt(
             "seq": 99,
             "replay_epoch": "epoch-mock-1",
             "admission_id": "adm-cancelled",
-            "payload": {
-                "text": "Partial reply",
-                "status": "interrupted"
-            }
+            "payload": { "text": "Partial reply", "status": "interrupted" }
         }
     });
     let _ = ws.send(Message::text(interrupted.to_string())).await;
