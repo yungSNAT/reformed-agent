@@ -45,10 +45,52 @@ test("a background completion refreshes recovery and the list without changing a
   assert.equal(get("chat-input").value, "new draft");
 });
 
+test("a running reply shows its notice only in other chats", async (t) => {
+  let lines = [];
+  const chats = { sessions: [session("current"), session("other")], next_offset: null };
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: () => chats,
+    load_session_history: ({ sessionId }) => ({
+      ...history(sessionId), running: sessionId === "current",
+    }),
+    recovery_notice: () => ({ lines, dismissible: false }),
+    send_message() {
+      lines = ["You can send again when the previous reply finishes."];
+      return { ...ack, status: "started" };
+    },
+  });
+  emit(attached, outcome({ ...chats, active_session: history("current") }));
+  await settle();
+  const notice = get("recovery-notice");
+  get("chat-input").value = "hello";
+  get("chat-send-btn").click();
+  await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  assert.equal(notice.hidden, true);
+  const open = async (id) => {
+    [...get("session-list").querySelectorAll(".session-item")]
+      .find((item) => item.textContent.includes(id)).click();
+    await settle();
+  };
+  await open("other");
+  assert.equal(notice.hidden, false);
+  await open("current");
+  assert.equal(notice.hidden, true);
+  // An earlier reply's outcome is not on the badge, so it stays.
+  lines = ["The previous reply was interrupted.", ...lines];
+  await open("other");
+  await open("current");
+  assert.equal(notice.hidden, false);
+  lines = [];
+  emit(stream, completed());
+  await settle();
+  assert.equal(notice.hidden, true);
+});
+
 test("a late recovery read cannot restore a dismissed notice", async (t) => {
   const delayed = Promise.withResolvers();
   let stale = false;
-  const { calls, emit, get } = await openDesktop(t, {
+  const { calls, document, emit, get } = await openDesktop(t, {
     list_sessions: list,
     recovery_notice: () => stale ? delayed.promise : { lines: ["Done"], dismissible: true },
     dismiss_recovery: () => ({ lines: [], dismissible: false }),
@@ -60,10 +102,12 @@ test("a late recovery read cannot restore a dismissed notice", async (t) => {
   stale = true;
   emit(stream, completed());
   assert.equal(calls("recovery_notice").length, reads + 1);
+  get("recovery-dismiss-btn").focus();
   get("recovery-dismiss-btn").click();
   await settle();
   assert.equal(calls("dismiss_recovery").length, 1);
   assert.equal(get("recovery-notice").hidden, true);
+  assert.equal(document.activeElement, get("main-content"));
   delayed.resolve({ lines: ["Done"], dismissible: true });
   await settle();
   assert.equal(get("recovery-notice").hidden, true);
@@ -185,7 +229,8 @@ test("a finished reply before admission never reopens streaming on the current c
 test("choosing Send moves the keyboard to the message box", async (t) => {
   const pending = Promise.withResolvers();
   const { document, emit, get } = await openDesktop(t, { send_message: () => pending.promise });
-  attach(emit);
+  emit(attached, outcome());
+  await settle();
   get("chat-input").value = "question";
   get("chat-send-btn").focus();
   get("chat-send-btn").click();
@@ -220,6 +265,27 @@ test("deltas without a start accumulate and show a persistence warning on comple
   assert.equal(get("chat-transcript").querySelector("code").textContent, "safe");
   assert.match(get("chat-transcript").querySelector(".role-system").textContent, /This reply was not saved\. Copy it now if you want to keep it\./);
   assert.match(get("sr-live").textContent, /^This reply was not saved\./);
+});
+
+test("a screen reader is given a reply once, when it has ended", async (t) => {
+  const { emit, get, window } = await openDesktop(t, { list_sessions: list });
+  attach(emit);
+  let badges = 0;
+  new window.MutationObserver((changes) => { badges += changes.length; })
+    .observe(get("chat-stream-badge"), { childList: true });
+  const live = () => Array.from(
+    get("chat-transcript").querySelector(".role-assistant").children, (el) => el.getAttribute("aria-live"),
+  );
+  for (const delta of ["The", " quick", " fox"]) {
+    emit(stream, event("message_delta", { delta, blocks: [] }));
+    await settle();
+    assert.deepEqual(live(), ["off", "off"]);
+  }
+  assert.equal(get("chat-stream-badge").textContent, "Replying");
+  assert.equal(badges, 1);
+  emit(stream, completed({ content: "The quick fox" }));
+  await settle();
+  assert.deepEqual(live(), [null, null]);
 });
 
 test("completion keeps a specific warning and a failed reply visible", async (t) => {
@@ -361,6 +427,7 @@ test("the message box gets the focus when Stop turns off", async (t) => {
 test("requesting a stop names the active chat and surfaces cancellation errors", async (t) => {
   let stopped = false;
   const { emit, get, calls } = await openDesktop(t, {
+    list_sessions: () => ({ sessions: [], next_offset: null }),
     cancel_turn() {
       if (stopped) throw new Error("already stopping");
       stopped = true;
@@ -377,6 +444,10 @@ test("requesting a stop names the active chat and surfaces cancellation errors",
   await settle();
   assert.equal(get("chat-error").hidden, false);
   assert.match(get("chat-error").textContent, /already stopping/);
+  // The problem is over once the reply is.
+  emit(stream, event("message_complete"));
+  assert.deepEqual([get("chat-error").hidden, get("chat-error").textContent], [true, ""]);
+  emit(stream, event("message_start"));
   emit(stream, { kind: "gateway_disconnected" });
   assert.equal(get("chat-stop-btn").disabled, true);
   assert.equal(get("chat-stream-badge").textContent, "Not connected");
@@ -398,4 +469,199 @@ test("Ctrl+Enter and Command+Enter still send, and the hint names the keys", asy
     get("chat-hint").textContent.replace(/\s+/g, " ").trim(),
     "To send, choose Send or press Enter. Shift+Enter starts a new line."
   );
+});
+
+const articles = (get) =>
+  [...get("chat-transcript").children].map((article) => {
+    const [, status] = article.querySelectorAll(".chat-message-head > span");
+    return [article.querySelector(".prose").textContent, status?.textContent ?? ""];
+  });
+
+test("a message sent during another program's reply waits, then its reply goes below it", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, event("message_delta", { message_id: "other", delta: "Theirs", blocks: [] }));
+  get("chat-input").value = "Mine";
+  get("chat-send-btn").click();
+  await settle();
+  assert.deepEqual(articles(get), [["Theirs", "Replying"], ["Mine", "Waiting for its turn"]]);
+  assert.equal(get("sr-live").textContent, "Your message is waiting for its turn.");
+
+  // What the first reply still reports stays above the waiting message.
+  emit(stream, completed({
+    message_id: "other", content: "Theirs", status: "failed", error: "It broke", warning: "Not saved",
+  }));
+  await settle();
+  assert.deepEqual(
+    articles(get).map(([text]) => text),
+    ["Theirs", "It broke", "Not saved", "Mine"],
+  );
+  assert.equal(articles(get).at(-1)[1], "Waiting for its turn");
+
+  const mine = get("chat-transcript").lastElementChild;
+  emit(stream, event("message_start"));
+  assert.deepEqual(articles(get).slice(-2), [["Mine", ""], ["", "Replying"]]);
+  assert.equal(get("chat-transcript").children[3], mine, "the message keeps its place");
+  for (const part of mine.children) assert.equal(part.getAttribute("aria-live"), "off");
+});
+
+test("a reopened chat starts its waiting messages one by one, in order", async (t) => {
+  const { emit, get } = await openDesktop(t, { list_sessions: list });
+  const waits = (id, content) => ({
+    id: `user-${id}`, role: "user", content, blocks: [], status: "queued", admission_id: id,
+  });
+  const messages = [{ ...message("user-0", "Now"), role: "user" }, waits("a1", "Next"), waits("a2", "Last")];
+  emit(attached, outcome({
+    ...list(), active_session: { ...history("current", messages), running: true },
+  }));
+  const waiting = "Waiting for its turn";
+  assert.deepEqual(articles(get), [["Now", ""], ["Next", waiting], ["Last", waiting]]);
+  emit(stream, event("message_delta", { message_id: "a0", delta: "One", blocks: [] }));
+  emit(stream, completed({ message_id: "a0", content: "One" }));
+  // A turn that fails before it starts sends only its end.
+  emit(stream, completed({ message_id: "a1", content: "", status: "failed", error: "It broke" }));
+  await settle();
+  assert.deepEqual(articles(get), [
+    ["Now", ""], ["One", ""], ["Next", ""], ["", "Failed"], ["It broke", ""], ["Last", waiting],
+  ]);
+  emit(stream, event("message_start", { message_id: "a2" }));
+  assert.deepEqual(articles(get).slice(-2), [["Last", ""], ["", "Replying"]]);
+});
+
+test("a message whose reply began before the answer to sending does not wait", async (t) => {
+  const sending = Promise.withResolvers();
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list, send_message: () => sending.promise,
+  });
+  attach(emit);
+  get("chat-input").value = "Mine";
+  get("chat-send-btn").click();
+  emit(stream, event("message_start"));
+  sending.resolve({ ...ack, status: "queued" });
+  await settle();
+  assert.deepEqual(articles(get), [["Mine", ""], ["", "Replying"]]);
+});
+
+for (const held of [true, false]) {
+  test(`after a lost connection a waiting message is ${held ? "shown once" : "kept as unsent"}`, async (t) => {
+    const row = { ...message("user-sub", "Mine"), role: "user", status: "queued", admission_id: "reply" };
+    const { emit, get } = await openDesktop(t, {
+      list_sessions: list,
+      load_session_history: ({ sessionId }) => history(sessionId, held ? [row] : []),
+      send_message: () => ({ ...ack, status: "queued" }),
+    });
+    attach(emit);
+    get("chat-input").value = "Mine";
+    get("chat-send-btn").click();
+    await settle();
+    emit(stream, { kind: "gateway_disconnected" });
+    assert.deepEqual(articles(get), [["Mine", "May not have been sent"]]);
+    emit(attached, outcome(list()));
+    await settle();
+    const status = held ? "Waiting for its turn" : "May not have been sent";
+    assert.deepEqual(articles(get), [["Mine", status]]);
+  });
+}
+
+const theirs = (kind, data) => event(kind, { message_id: "other", ...data });
+const send = (get, text) => {
+  get("chat-input").value = text;
+  get("chat-send-btn").click();
+};
+
+test("a queued message that has no reply to wait for says nothing and keeps its place", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, admission_id: null, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  await settle();
+  emit(stream, completed({ message_id: "other", content: "Theirs" }));
+  emit(stream, completed({ message_id: "later", content: "My reply" }));
+  await settle();
+  assert.deepEqual(articles(get), [["Theirs", ""], ["Mine", ""], ["My reply", ""]]);
+});
+
+test("a message goes below another program's reply that shows up whilst it is sent", async (t) => {
+  let sending;
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => (sending = Promise.withResolvers()).promise,
+  });
+  attach(emit);
+  send(get, "Mine");
+  emit(stream, theirs("message_start"));
+  emit(stream, completed({ message_id: "other", content: "Theirs", status: "failed", error: "It broke" }));
+  sending.resolve({ ...ack, status: "queued" });
+  await settle();
+  const before = [["Theirs", "Failed"], ["It broke", ""]];
+  assert.deepEqual(articles(get), [...before, ["Mine", "Waiting for its turn"]]);
+  assert.equal(get("chat-stop-btn").hidden || get("chat-stop-btn").disabled, false);
+  emit(stream, completed({ content: "My reply" }));
+  await settle();
+  assert.deepEqual(articles(get), [...before, ["Mine", ""], ["My reply", ""]]);
+
+  // Its own reply can start before the answer to sending, too.
+  send(get, "Again");
+  emit(stream, theirs("message_start", { message_id: "other2" }));
+  emit(stream, completed({ message_id: "other2", content: "Theirs too" }));
+  emit(stream, event("message_start", { message_id: "reply2" }));
+  sending.resolve({ ...ack, submission_id: "sub2", admission_id: "reply2", status: "queued" });
+  await settle();
+  assert.deepEqual(articles(get).slice(-3), [["Theirs too", ""], ["Again", ""], ["", "Replying"]]);
+});
+
+test("a reply goes directly below its message, above a later one that was not sent", async (t) => {
+  let sending;
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => (sending = Promise.withResolvers()).promise,
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  sending.resolve({ ...ack, status: "queued" });
+  await settle();
+  send(get, "Second");
+  get("chat-input").value = "typing on";
+  sending.reject("The gateway refused it");
+  await settle();
+  emit(stream, event("message_start"));
+  const order = articles(get).map(([text]) => text);
+  assert.deepEqual(order, ["Theirs", "Mine", "", "Second"]);
+});
+
+test("the focus stays on a waiting message's button when its reply starts", async (t) => {
+  const { document, emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  await settle();
+  const button = () => get("chat-transcript").children[1].querySelector("button");
+  button().focus();
+  emit(stream, event("message_start"));
+  assert.equal(articles(get)[1][1], "");
+  assert.equal(document.activeElement, button());
+});
+
+test("a message that the gateway accepted is not offered for sending again", async (t) => {
+  const { emit, get } = await openDesktop(t, {
+    list_sessions: list,
+    send_message: () => ({ ...ack, status: "queued" }),
+  });
+  attach(emit);
+  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  send(get, "Mine");
+  await settle();
+  emit(stream, { kind: "gateway_disconnected" });
+  get("new-chat-btn").click();
+  assert.equal(get("unsent-messages").children.length, 0);
 });

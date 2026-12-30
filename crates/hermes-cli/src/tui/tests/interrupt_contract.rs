@@ -168,6 +168,21 @@ async fn complete_direct_turn(app: &mut App, state: &mut TuiState, prompt: &str)
     conversation(app).pop().unwrap().1
 }
 
+#[tokio::test]
+async fn each_ctrl_c_interrupts_until_the_wait_for_one_fails() {
+    let waits = std::cell::Cell::new(0);
+    let interrupts = std::cell::Cell::new(0);
+    let ctrl_c = async || {
+        waits.set(waits.get() + 1);
+        match waits.get() {
+            1 | 2 => Ok(()),
+            _ => Err(std::io::Error::other("signal unavailable")),
+        }
+    };
+    wait_for_ctrl_c(ctrl_c, || interrupts.set(interrupts.get() + 1)).await;
+    assert_eq!((waits.get(), interrupts.get()), (3, 2));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_stops_a_running_tool_and_keeps_the_chat_open() {
     use hermes_core::MessageRole::{Tool, User};

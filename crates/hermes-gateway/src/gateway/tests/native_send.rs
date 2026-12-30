@@ -363,3 +363,89 @@ async fn a_failed_notice_about_a_blocked_attachment_is_not_an_error_after_the_te
         .unwrap();
     assert_eq!(*adapter.calls.lock().unwrap(), expected);
 }
+
+/// Runs `command` with `answer` as the run's reply. Returns what the chat was sent and the log,
+/// once there have been `expected` sends or the wait is over.
+async fn run_in_background(
+    command: &str,
+    answer: Result<String, &'static str>,
+    accepted_texts: usize,
+    expected: usize,
+) -> (Vec<String>, Vec<String>) {
+    let adapter = Arc::new(FakeMediaAdapter {
+        calls: Mutex::default(),
+        accepted_texts,
+        media: |_| Ok(()),
+    });
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let gateway = Gateway::new(sessions, dm, GatewayConfig::default());
+    gateway.register_adapter("test", adapter.clone()).await;
+    gateway
+        .set_message_handler(Arc::new(move |_| {
+            let answer = answer.clone();
+            Box::pin(async move { answer.map_err(|error| GatewayError::Platform(error.into())) })
+        }))
+        .await;
+    let message = IncomingMessage {
+        platform: "test".into(),
+        chat_id: "chat1".into(),
+        user_id: "user1".into(),
+        text: format!("{command} draw the charts"),
+        message_id: None,
+        thread_id: None,
+        is_dm: true,
+    };
+
+    let (logged, guard) = crate::test_support::capture_logs();
+    gateway.route_message(&message).await.unwrap();
+    let sent = async {
+        while adapter.calls.lock().unwrap().len() < expected {
+            tokio::task::yield_now().await;
+        }
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sent).await;
+    drop(guard);
+    let calls = adapter.calls.lock().unwrap().clone();
+    let logged = logged.lock().unwrap().clone();
+    (calls, logged)
+}
+
+#[tokio::test]
+async fn a_background_result_sends_its_images_and_files_as_a_reply_does() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("notes.txt");
+    std::fs::write(&file, "fixture notes").unwrap();
+    let media = [
+        format!("image: {FIRST_IMAGE}"),
+        format!("file: {}", std::fs::canonicalize(&file).unwrap().display()),
+    ];
+    let answer = format!(
+        "{TEXT}\n![First]({FIRST_IMAGE})\nMEDIA:\"{}\"",
+        file.display()
+    );
+    for (command, heading) in [
+        ("/background", "text: \u{2705} Background task bg_"),
+        ("/btw", "text: \u{1f4ac} /btw result:\n"),
+    ] {
+        let (calls, _) = run_in_background(command, Ok(answer.clone()), usize::MAX, 4).await;
+        assert!(calls[1].starts_with(heading), "{calls:?}");
+        assert!(calls[1].ends_with(&format!(":\n{TEXT}")), "{calls:?}");
+        assert_eq!(calls[2..], media, "{command}");
+    }
+}
+
+#[tokio::test]
+async fn a_background_message_that_cannot_be_sent_is_logged() {
+    for command in ["/background", "/btw"] {
+        for answer in [Ok(TEXT.to_string()), Err("fixture failure")] {
+            let case = format!("{command}: {answer:?}");
+            // The first text says that the run has started.
+            let (calls, logged) = run_in_background(command, answer, 1, 2).await;
+            assert_eq!(calls.len(), 2, "{case}: {calls:?}");
+            let warned = logged.iter().any(|line| line.contains("was not sent"));
+            assert!(warned, "{case}: {logged:?}");
+        }
+    }
+}

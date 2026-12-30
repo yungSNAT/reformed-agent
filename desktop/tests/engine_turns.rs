@@ -8,6 +8,7 @@
 //! Finds the engine as `engine_real.rs` does.
 
 use std::env;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
@@ -17,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use serde_json::Value;
 use serde_json::json;
 use tauri::App;
 use tauri::Listener;
@@ -28,8 +30,13 @@ use reformed_desktop_tauri::attach;
 use reformed_desktop_tauri::engine;
 use reformed_desktop_tauri::owned;
 use reformed_desktop_tauri::recovery::RecoveryView;
+use reformed_desktop_tauri::rpc::GatewayToken;
+use reformed_desktop_tauri::rpc::RpcClient;
+use reformed_desktop_tauri::rpc::RpcConfig;
+use reformed_desktop_tauri::rpc::resolve_loopback_target;
 use reformed_desktop_tauri::sessions::CHAT_STREAM_EVENT;
 use reformed_desktop_tauri::sessions::MessageRole;
+use reformed_desktop_tauri::sessions::MessageStatus;
 use reformed_desktop_tauri::sessions::SendMessageAck;
 use reformed_desktop_tauri::sessions::SessionHistory;
 use reformed_desktop_tauri::sessions::StreamEvent;
@@ -93,8 +100,8 @@ fn send_prompt(app: &App<MockRuntime>, webview: &WebviewWindow<MockRuntime>) -> 
     ack
 }
 
-/// Asserts that the window holds back another message until the recorded turn is settled.
-fn assert_sending_is_held(webview: &WebviewWindow<MockRuntime>, session_id: &str) {
+/// Asserts that the window refuses another message until the recorded turn is settled.
+fn assert_sending_is_refused(webview: &WebviewWindow<MockRuntime>, session_id: &str) {
     let body = json!({ "sessionId": session_id, "text": "Another message" });
     let refused = invoke_raw(webview, "send_message", body).expect_err("the turn is not settled");
     assert_eq!(
@@ -133,7 +140,7 @@ fn a_tool_turn_cut_off_by_closing_the_window_is_reported_and_never_sent_again() 
             ]
         );
         assert!(notice.dismissible, "{notice:?}");
-        assert_sending_is_held(&webview, &ack.session_id);
+        assert_sending_is_refused(&webview, &ack.session_id);
         if dismissed {
             let left: RecoveryView = invoke(&webview, "dismiss_recovery", json!({}));
             assert_eq!(left, RecoveryView::default());
@@ -249,7 +256,12 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
         (MessageRole::User, PROMPT)
     );
     assert_waiting_for_the_reply(&webview);
-    assert_sending_is_held(&webview, &ack.session_id);
+    let body = json!({ "sessionId": ack.session_id, "text": "Another message" });
+    let another: SendMessageAck = invoke(&webview, "send_message", body);
+    assert_eq!(
+        another.status, "held",
+        "the page sends it when the reply ends"
+    );
 
     let events = watch_stream(&app);
     model.release();
@@ -262,4 +274,72 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
     assert_eq!(model.counts(), once);
     let ended = gateway.0.try_wait().expect("gateway status");
     assert_eq!(ended, None, "closing a window stopped the shared gateway");
+}
+
+/// Starts a reply in a new chat of the shared gateway, as another program does, and returns its
+/// connection, the chat and the reply's admission.
+async fn start_another_programs_reply(
+    addr: SocketAddr,
+    ticket: GatewayToken,
+) -> (RpcClient, String, String) {
+    let target = resolve_loopback_target(&format!("ws://{addr}/api/ws")).expect("target");
+    let (client, _, _) = RpcClient::connect(&target, Some(&ticket), RpcConfig::default())
+        .await
+        .expect("another program connects");
+    let made = json!({ "request_id": "another-program-00000001", "source": "cli" });
+    let made: Value = client
+        .request("session.create", made)
+        .await
+        .expect("a chat");
+    let session_id = made["session_id"].as_str().expect("its id").to_owned();
+    let prompt = json!({ "session_id": session_id, "text": "Theirs", "submission_id": "theirs-1" });
+    let receipt: Value = client
+        .request("prompt.submit", prompt)
+        .await
+        .expect("a reply starts");
+    let admission_id = receipt["admission_id"].as_str().expect("its admission");
+    (client, session_id, admission_id.to_owned())
+}
+
+#[test]
+fn a_message_sent_during_another_programs_reply_waits_and_names_its_own_reply() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let model = Model::serve(home.path(), false);
+    let _gateway = start_shared_gateway(&engine, home.path());
+    let (app, webview, _) = open_attached_window(home.path());
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (addr, ticket) = attach::resolve(home.path()).expect("the shared gateway");
+    let (other, session_id, theirs) = runtime.block_on(start_another_programs_reply(addr, ticket));
+
+    let events = watch_stream(&app);
+    let chat = json!({ "sessionId": session_id });
+    let open: SessionHistory = invoke(&webview, "load_session_history", chat.clone());
+    assert!(open.running, "{open:?}");
+    let body = json!({ "sessionId": session_id, "text": PROMPT });
+    let ack: SendMessageAck = invoke(&webview, "send_message", body);
+    assert_eq!(ack.status, "queued");
+    let mine = ack.admission_id.expect("an admission");
+
+    let reopened: SessionHistory = invoke(&webview, "load_session_history", chat);
+    let last = reopened.messages.last().expect("the waiting message");
+    assert_eq!(
+        (
+            last.content.as_str(),
+            last.status,
+            last.admission_id.as_ref()
+        ),
+        (PROMPT, MessageStatus::Queued, Some(&mine))
+    );
+    assert_eq!(last.id, format!("user-{}", ack.submission_id));
+
+    model.release();
+    wait_for_reply(&events, &theirs);
+    model.release();
+    let reply = wait_for_reply(&events, &mine);
+    assert_eq!(reply, (ANSWER.to_owned(), true));
+    other.close();
+    owned::shutdown(app.handle());
 }

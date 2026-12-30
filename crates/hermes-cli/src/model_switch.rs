@@ -166,6 +166,7 @@ pub fn provider_picker_description(provider: &str) -> &'static str {
                 "Nous Portal (Everything your agent needs, 300+ models with bundled tool use)"
             }
             "openrouter" => "OpenRouter (Pay-per-use API aggregator)",
+            "trustedrouter" => "TrustedRouter (OpenAI-compatible gateway to many providers)",
             "moa" => "Mixture of Agents (virtual provider backed by Rust quorum fan-out)",
             "novita" => "NovitaAI (Cloud: Model API, Agent Sandbox, GPU Cloud)",
             "anthropic" => "Anthropic (Claude models via API key or Claude Code)",
@@ -649,10 +650,10 @@ pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalog
 }
 
 /// Upstream's Reka plugin adopts a good listing as its whole model list, so a
-/// model Reka stops listing is not offered; other providers merge the listing
+/// model Reka or TrustedRouter stops listing is not offered; other providers merge the listing
 /// with their curated models.
 fn merge_provider_live_models(provider: &str, live: Vec<String>, curated: &[&str]) -> Vec<String> {
-    if provider == "reka" && !live.is_empty() {
+    if matches!(provider, "reka" | "trustedrouter") && !live.is_empty() {
         return live;
     }
     merge_live_and_curated_models(live, curated)
@@ -747,6 +748,8 @@ mod tests {
         "REKA_BASE_URL",
         "BF16_API_KEY",
         "BF16_BASE_URL",
+        "TRUSTEDROUTER_API_KEY",
+        "TRUSTEDROUTER_BASE_URL",
     ];
 
     struct ScopedCatalogEnv {
@@ -785,11 +788,12 @@ mod tests {
 
     #[test]
     fn scoped_catalog_env_hides_the_real_home_and_every_direct_provider_key() {
-        const KEYS: [&str; 4] = [
+        const KEYS: [&str; 5] = [
             "COREWEAVE_API_KEY",
             "TOGETHER_API_KEY",
             "REKA_API_KEY",
             "BF16_API_KEY",
+            "TRUSTEDROUTER_API_KEY",
         ];
         let _guard = env_guard();
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1854,12 +1858,14 @@ mod tests {
             "TOGETHER_API_KEY",
             "REKA_API_KEY",
             "BF16_API_KEY",
+            "TRUSTEDROUTER_API_KEY",
         ]);
         for key in [
             "COREWEAVE_API_KEY",
             "TOGETHER_API_KEY",
             "REKA_API_KEY",
             "BF16_API_KEY",
+            "TRUSTEDROUTER_API_KEY",
         ] {
             std::env::remove_var(key);
         }
@@ -1898,6 +1904,14 @@ mod tests {
                 "bf16/auto:reasoning",
             ]
         );
+        assert_eq!(
+            provider_model_ids("trusted-router").await,
+            provider_curated_models("trustedrouter")
+        );
+        assert_eq!(
+            provider_curated_models("trustedrouter").first(),
+            Some(&"trustedrouter/auto")
+        );
         // CoreWeave bundles no models: nothing to offer until a listing succeeds.
         assert!(provider_curated_models("coreweave").is_empty());
         assert!(curated_provider_slugs().contains(&"coreweave"));
@@ -1909,7 +1923,7 @@ mod tests {
         assert_eq!(provider_model_ids("coreweave").await, ["cw-listed"]);
         assert!(provider_model_ids("fixture-unlisted").await.is_empty());
 
-        // A good Reka listing replaces its bundled models; others merge.
+        // A good Reka or TrustedRouter listing replaces the bundled models; others merge.
         let live = || vec!["listed".to_string()];
         assert_eq!(
             crate::model_switch::merge_provider_live_models("reka", live(), &["bundled"]),
@@ -1918,6 +1932,10 @@ mod tests {
         assert_eq!(
             crate::model_switch::merge_provider_live_models("reka", Vec::new(), &["bundled"]),
             ["bundled"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("trustedrouter", live(), &["bundled"]),
+            ["listed"]
         );
         assert_eq!(
             crate::model_switch::merge_provider_live_models("together", live(), &["bundled"]),
@@ -1941,6 +1959,10 @@ mod tests {
             (
                 "bf16",
                 "bf16.ai (Uncensored open-weight models, 1M context)",
+            ),
+            (
+                "trustedrouter",
+                "TrustedRouter (OpenAI-compatible gateway to many providers)",
             ),
         ] {
             assert_eq!(provider_picker_description(provider), description);

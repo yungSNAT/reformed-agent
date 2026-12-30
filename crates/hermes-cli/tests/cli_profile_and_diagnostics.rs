@@ -498,3 +498,6 @@ base_url: https://ops:supersecret@api.example.com/v1
         Some("https://[REDACTED]@api.example.com/v1")
     );
 }
+
+#[path = "cli_profile_and_diagnostics/import.rs"]
+mod import;

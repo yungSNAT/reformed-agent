@@ -50,6 +50,8 @@ async fn reports(home: &Path) {
             "messages": [{"role": "User", "content": "hi"}]
         }),
     );
+    let id_only = json!({"session_info": {"session_id": "damaged"}});
+    write_snapshot(&dir, "damaged", &id_only);
     handle_cli_sessions(options("list")).await.unwrap();
 }
 
@@ -206,14 +208,14 @@ async fn mutations(home: &Path) {
     let mut args = options("rename");
     args.id = Some("before".into());
     args.name = Some("nonexistent-parent/after".into());
-    assert!(matches!(
-        handle_cli_sessions(args).await,
-        Err(hermes_core::AgentError::Io(_))
-    ));
+    assert_config_error(
+        handle_cli_sessions(args).await.unwrap_err(),
+        "Nothing was renamed",
+    );
     assert!(before.is_file());
 
     let mut args = options("rename");
-    args.id = Some("before".into());
+    args.session = Some("before".into());
     args.name = Some("after".into());
     handle_cli_sessions(args).await.unwrap();
     assert!(!before.exists());

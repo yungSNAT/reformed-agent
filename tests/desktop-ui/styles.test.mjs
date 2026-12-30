@@ -17,7 +17,59 @@ test("scrollbars and lists follow the theme, and a wide window keeps Send in vie
   // jsdom has no layout, so read the rules that let the messages give way to the message box.
   const wide = css.slice(css.indexOf("@media (min-width: 721px)"));
   assert.match(wide, /\.chat-transcript,\s*\.session-list \{\s*flex: 1 1 0;\s*min-height: 6rem;\s*max-height: none;/);
+  // The focus ring is 2px wide and 2px out, and the chat list would cut it off at its own edge.
+  assert.match(css, /--space-1: 4px;/);
+  assert.match(rule(".session-list {"), /padding: var\(--space-1\);\s*scroll-padding: var\(--space-1\);/);
   assert.match(wide, /#chat-empty,\s*\.chat-composer \{\s*flex-shrink: 0;/);
+});
+
+test("a bar marks the open page and chat, whose purple is hard to tell from black", () => {
+  // jsdom drops a shadow with a named colour, so read the rules themselves.
+  assert.match(css, /\.nav-btn\[aria-current="page"\] \{\s*box-shadow: inset 0 -4px 0 var\(--color-bright-gold\);/);
+  assert.match(css, /\.session-item\[aria-current="true"\] \{\s*box-shadow: inset 4px 0 0 var\(--color-bright-gold\);/);
+});
+
+test("a wide table scrolls instead of breaking its words", () => {
+  assert.match(css, /\.table-scroll \{\s*overflow-x: auto;/);
+  assert.match(css, /\.prose table \{\s*max-width: none;/);
+  assert.match(css, /\.prose th,\s*\.prose td \{[^}]*min-width: 6rem;/);
+});
+
+test("a contrast theme still shows which page and chat are open", () => {
+  // jsdom has no contrast themes, so read the rule itself.
+  const [, forced] = css.match(/@media \(forced-colors: active\) \{\s*([^}]*\})/);
+  for (const open of ['.nav-btn[aria-current="page"]', '.session-item[aria-current="true"]']) {
+    assert.ok(forced.includes(`${open},`));
+  }
+  assert.match(forced, /forced-color-adjust: none;\s*background-color: Highlight;\s*color: HighlightText;/);
+});
+
+test("a waiting command stays in view, one at a time, and hides nothing past its edge", async (t) => {
+  const { document, window } = await openDesktop(t);
+  const sheet = document.createElement("style");
+  sheet.textContent = css;
+  document.head.append(sheet);
+  const style = (el) => window.getComputedStyle(el);
+  const waiting = document.getElementById("approval-requests");
+  const { firstElementChild } = document.getElementById("approval-template").content;
+  const [first, second] = [firstElementChild.cloneNode(true), firstElementChild.cloneNode(true)];
+  waiting.append(first, second);
+  assert.equal(style(waiting).position, "sticky");
+  // Any other scrolling box around it would hold it instead of the window.
+  for (let el = waiting; el !== document.documentElement; el = el.parentElement) {
+    assert.match(style(el).overflowX, /^(visible)?$/);
+    assert.match(style(el).overflowY, /^(visible)?$/);
+  }
+  assert.equal(style(first).display, "block");
+  assert.equal(style(second).display, "none");
+  // A press on Allow once whilst it is off must still reach the page, which times presses.
+  const [refuse, allow] = first.querySelectorAll("button");
+  assert.equal(style(refuse).pointerEvents, "auto");
+  assert.equal(style(allow).pointerEvents, "none");
+  const value = document.createElement("dd");
+  first.querySelector("dl").append(value);
+  assert.equal(style(value).whiteSpace, "break-spaces");
+  assert.equal(style(value).overflowWrap, "anywhere");
 });
 
 test("the message box starts low, and its placeholder is easy to read in both themes", async (t) => {
@@ -95,6 +147,12 @@ test("the stylesheet marks fields that are off, cut names and separate tool call
   gateway.hidden = true;
   assert.equal(style(setup).backgroundColor, style(gateway).backgroundColor);
   assert.equal(outline(setup), strong);
+
+  // It can hold a whole reply, which must not push the chat away or run together.
+  const copy = get("recovery-copy");
+  assert.equal(copy.tabIndex, 0);
+  assert.deepEqual([style(copy).maxHeight, style(copy).overflowY], ["192px", "auto"]);
+  assert.ok(Array.from(lines).every((line) => style(line).whiteSpace === "pre-wrap"));
 
   const reason = style(get("gateway-reason"));
   assert.equal(reason.overflowWrap, "anywhere");

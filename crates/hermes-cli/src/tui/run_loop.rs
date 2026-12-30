@@ -95,9 +95,9 @@ pub(super) fn forward_terminal_events(
             .then(|| poll_and_read(wait))
             .flatten()
     };
-    !next_events(read_within, gap)
+    let events = next_events(read_within, gap).into_iter();
+    !message_box::join_typed(events.filter_map(tui_event))
         .into_iter()
-        .filter_map(tui_event)
         .any(|event| event_sender.send((event, Instant::now())).is_err())
 }
 
@@ -110,6 +110,10 @@ pub(super) enum TerminalEvent {
     Resize,
     Mouse(MouseEvent),
     Paste(String),
+    /// 2 or more typed characters that were read together.
+    Typed(String),
+    /// Ctrl+C from outside the interface.
+    Interrupt,
     Shutdown,
 }
 
@@ -143,22 +147,43 @@ pub(crate) fn draw_slash_command_frame(
     Ok(key)
 }
 
+/// Whether a Ctrl+C read at `read_at` was for an editor that closed at `closed`. The terminal sends
+/// it to both programs.
+pub(super) fn was_for_editor(closed: Option<Instant>, read_at: Instant) -> bool {
+    closed.is_some_and(|closed| read_at.saturating_duration_since(closed) < STOP_COOLDOWN)
+}
+
+/// Waits for a signal that ends the interface. `interrupted` runs for each Ctrl+C.
 #[cfg(unix)]
 pub(super) async fn wait_for_unix_signal(
     sigint: std::io::Result<tokio::signal::unix::Signal>,
     sigterm: std::io::Result<tokio::signal::unix::Signal>,
     sighup: std::io::Result<tokio::signal::unix::Signal>,
+    interrupted: impl Fn(),
 ) {
     if let (Ok(mut sigint), Ok(mut sigterm), Ok(mut sighup)) = (sigint, sigterm, sighup) {
-        tokio::select! {
-            _ = sigint.recv() => {}
-            _ = sigterm.recv() => {}
-            _ = sighup.recv() => {}
+        loop {
+            tokio::select! {
+                Some(()) = sigint.recv() => interrupted(),
+                _ = sigterm.recv() => break,
+                _ = sighup.recv() => break,
+            }
         }
     }
 }
 
-pub(super) async fn shutdown_event() -> TerminalEvent {
+/// Runs `interrupted` for each Ctrl+C until `ctrl_c`, which waits for one, fails.
+#[cfg(any(not(unix), test))]
+pub(super) async fn wait_for_ctrl_c(
+    ctrl_c: impl AsyncFn() -> std::io::Result<()>,
+    interrupted: impl Fn(),
+) {
+    while ctrl_c().await.is_ok() {
+        interrupted();
+    }
+}
+
+pub(super) async fn shutdown_event(interrupted: impl Fn()) -> TerminalEvent {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -166,11 +191,12 @@ pub(super) async fn shutdown_event() -> TerminalEvent {
             signal(SignalKind::interrupt()),
             signal(SignalKind::terminate()),
             signal(SignalKind::hangup()),
+            interrupted,
         )
         .await;
     }
     #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
+    wait_for_ctrl_c(tokio::signal::ctrl_c, interrupted).await;
     TerminalEvent::Shutdown
 }
 
@@ -182,8 +208,12 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     crate::runtime_tool_wiring::wire_tui_clarify_backend(&app.tool_registry);
     let mut tui = Tui::new().map_err(|e| AgentError::Config(e.to_string()))?;
     let mut tab = tab_status::TabStatus::new(std::io::stdout(), |key| std::env::var(key).ok());
-    let mut state = TuiState::default();
+    let mut state = TuiState {
+        show_timestamps: app.config.display.timestamps,
+        ..TuiState::default()
+    };
     restore_tui_composer_draft(&app, &mut state);
+    app.load_input_history();
     let mut last_jobs_refresh = Instant::now()
         .checked_sub(Duration::from_secs(2))
         .unwrap_or_else(Instant::now);
@@ -229,8 +259,13 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // Spawn OS signal bridge so terminal close / signal-driven shutdowns
     // unwind the TUI and return control cleanly.
     let signal_task = tokio::spawn(async move {
-        let _ = signal_sender.send((shutdown_event().await, Instant::now()));
+        let interrupted = || {
+            let _ = signal_sender.send((TerminalEvent::Interrupt, Instant::now()));
+        };
+        let shutdown = shutdown_event(interrupted).await;
+        let _ = signal_sender.send((shutdown, Instant::now()));
     });
+    let mut editor_closed = None;
 
     let mut frame_tick = tokio::time::interval(Duration::from_millis(60));
     frame_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -277,17 +312,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                     continue;
                 };
                 match event {
-                    TerminalEvent::Paste(text) => {
-                        if state.modal_active() {
-                            state.status_message = "Paste ignored while picker is open".to_string();
-                        } else {
-                            let line_count = text.lines().count().max(1);
-                            state.insert_paste_at_cursor(&text);
-                            persist_typed_composer_draft(&app, &mut state);
-                            state.status_message = format!("Pasted {} line(s)", line_count);
-                        }
+                    TerminalEvent::Paste(_) | TerminalEvent::Typed(_) => {
+                        state.add_text(event, &mut app, read_at);
                         needs_redraw = true;
-                        continue;
                     }
                     TerminalEvent::Key(key) => {
                         if is_ctrl_c(&key) {
@@ -322,13 +349,18 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                 needs_redraw = true;
                                 continue;
                             }
-                            let input = state.input.clone();
-                            state.input.clear();
-                            state.cursor_position = 0;
-                            state.completions.clear();
-                            state.completion_index = None;
+                            let mut input = state.take_message(&mut app);
                             state.jump_to_latest();
-                            let draft_saved = persist_tui_composer_draft(&app, &mut state);
+                            let mut draft_saved = persist_tui_composer_draft(&app, &mut state);
+
+                            if let Some(draft) = message_box::editor_draft(&app, &input) {
+                                let edited = tui
+                                    .hand_over(|| commands::compose_prompt_in_editor(&draft))
+                                    .map_err(|e| AgentError::Config(e.to_string()))?;
+                                editor_closed = Some(Instant::now());
+                                input = state.edited_prompt(&app, &input, edited);
+                                draft_saved = persist_tui_composer_draft(&app, &mut state);
+                            }
 
                             if !input.is_empty() {
                                 let handled_by_tui =
@@ -368,7 +400,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         let result = run_command_until_stopped(command, &stop, &mut terminal_events, &mut pending_events, &mut state.stopped_at).await;
                                         finish_slash_command(&mut app, &mut state, result, &conversation, draft_saved, Instant::now());
                                     } else if !trimmed.is_empty() {
-                                        active_agent_task = start_turn(
+                                        active_agent_task = send_typed(
                                             &mut app,
                                             &mut state,
                                             &trimmed,
@@ -407,7 +439,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         }
                         needs_redraw = true;
                     }
-                    TerminalEvent::Shutdown => {
+                    TerminalEvent::Interrupt if was_for_editor(editor_closed, read_at) => {}
+                    TerminalEvent::Interrupt | TerminalEvent::Shutdown => {
                         queued_messages::interrupt(&app, &mut state);
                         abort_and_join_task(&mut active_agent_task).await;
                         finalize_interrupted_tui_session(&mut app, &mut state, "shutdown_signal");
@@ -578,8 +611,7 @@ pub(super) fn keep_managed_prompt(app: &mut App, state: &mut TuiState) {
         // The copy that failed took the image hint of this prompt with it.
         let message = app.prepare_user_message(&prompt);
         app.messages.push(Message::user(message));
-        app.input_history.push(prompt);
-        app.history_index = app.input_history.len();
+        app.remember_input(&prompt);
         app.abandon_quorum_turn();
     }
 }
@@ -681,6 +713,10 @@ pub(super) async fn dispatch_modal_action(
         }
         ModalAction::None => {}
     }
+    // A key that is held or pressed twice in a picker must not send or clear unsent text.
+    if !state.modal_active() {
+        state.rest_if_filled(Instant::now());
+    }
     Ok(())
 }
 
@@ -701,6 +737,12 @@ pub(super) async fn try_handle_tui_slash_command(
     state: &mut TuiState,
     input: &str,
 ) -> bool {
+    let handled = run_tui_slash_command(app, state, input).await;
+    state.rest_if_filled(Instant::now());
+    handled
+}
+
+async fn run_tui_slash_command(app: &mut App, state: &mut TuiState, input: &str) -> bool {
     let Some((cmd, args)) = parse_slash_parts(input) else {
         return false;
     };
@@ -861,6 +903,22 @@ pub(super) fn start_turn(
     }))
 }
 
+/// Sends a message from the box, which gets it back when its turn cannot start.
+pub(super) fn send_typed(
+    app: &mut App,
+    state: &mut TuiState,
+    message: &str,
+    stream_tx: mpsc::UnboundedSender<Event>,
+) -> Option<JoinHandle<()>> {
+    let task = start_turn(app, state, message, stream_tx);
+    if task.is_none() {
+        state.put_before_message(message.to_string());
+        persist_tui_composer_draft(app, state);
+        state.rest_if_filled(Instant::now());
+    }
+    task
+}
+
 /// Queue a non-managed interactive prompt on a background Tokio task so stream
 /// chunks render live in the TUI event loop.
 pub(super) fn spawn_tui_direct_agent_turn(
@@ -869,14 +927,13 @@ pub(super) fn spawn_tui_direct_agent_turn(
     trimmed: &str,
     stream_tx: mpsc::UnboundedSender<Event>,
 ) -> Option<JoinHandle<()>> {
+    app.remember_input(trimmed);
     if let Err(err) = app.check_tool_snapshot_sync(true) {
         state.status_message = format!("Error: {err}");
         state.push_activity(format!("✖ {err}"));
         app.push_ui_assistant(format!("Error: {err}"));
         return None;
     }
-    app.input_history.push(trimmed.to_string());
-    app.history_index = app.input_history.len();
     let user_message = app.prepare_user_message(trimmed);
     app.messages.push(Message::user(user_message));
 

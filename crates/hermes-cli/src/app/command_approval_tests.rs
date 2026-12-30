@@ -4,6 +4,8 @@
 use std::time::Duration;
 
 use hermes_core::{AgentError, CommandOutput};
+use hermes_tools::gateway_approval::Resolution;
+use hermes_tools::waiting_command::REFUSED;
 use hermes_tools::ToolRegistry;
 use serde_json::json;
 use tokio::sync::mpsc::error::TryRecvError;

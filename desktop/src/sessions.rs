@@ -75,6 +75,8 @@ pub enum MessageStatus {
     Complete,
     Interrupted,
     Failed,
+    /// A person's message that waits for an earlier reply to end.
+    Queued,
 }
 
 /// Transcript message pre-rendered in Rust into XSS-safe Markdown AST blocks. A message from the
@@ -86,6 +88,9 @@ pub struct ChatMessageView {
     pub content: String,
     pub blocks: Vec<MarkdownBlock>,
     pub status: MessageStatus,
+    /// Names the reply that a waiting message will get.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_id: Option<String>,
 }
 
 /// Full loaded session transcript returned by `load_session_history`.
@@ -99,6 +104,8 @@ pub struct SessionHistory {
 
 /// The status of a message whose arrival the gateway did not confirm.
 pub(crate) const UNCONFIRMED: &str = "unconfirmed";
+/// The status of a message that was not sent, because its chat still replies. The page keeps it.
+pub(crate) const HELD: &str = "held";
 
 /// Receipt returned by `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +113,7 @@ pub struct SendMessageAck {
     pub session_id: String,
     pub submission_id: String,
     pub admission_id: Option<String>,
-    /// The gateway's own status, or `unconfirmed`.
+    /// The gateway's own status, `unconfirmed` or `held`.
     pub status: String,
 }
 
@@ -141,6 +148,19 @@ pub enum ToolCallState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StreamEvent {
+    ApprovalRequest {
+        replay_epoch: String,
+        session_id: String,
+        request_id: String,
+        command: String,
+        folder: String,
+        reasons: Vec<String>,
+        settings: Option<String>,
+    },
+    ApprovalClosed {
+        session_id: String,
+        request_id: String,
+    },
     MessageStart {
         session_id: String,
         message_id: String,
@@ -198,6 +218,9 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_id)
         .to_owned();
+    if session_id != fallback_id {
+        return Err("The gateway returned a different session.".to_owned());
+    }
     let running = value["running"].as_bool().unwrap_or(false);
     let raw_messages = value["messages"]
         .as_array()
@@ -216,7 +239,20 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(messages.len());
     let pending = value["pending"].as_array().into_iter().flatten();
-    for row in pending.filter_map(parse_pending_row) {
+    for admission in pending {
+        // The prompt write may still be in flight. Only its actual history row
+        // replaces the pending bubble, even if the previous prompt was identical.
+        if admission["status"] == "started"
+            && let Some(id) = admission["prompt_message_id"].as_u64()
+            && raw_messages
+                .last()
+                .is_some_and(|row| row["role"] == "user" && row["id"] == id)
+        {
+            continue;
+        }
+        let Some(row) = parse_pending_row(admission) else {
+            continue;
+        };
         if !messages.iter().any(|saved| saved.id == row.id) {
             messages.push(row);
         }
@@ -254,25 +290,29 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
         content: bounded.to_owned(),
         blocks,
         status: MessageStatus::Complete,
+        admission_id: None,
     }
 }
 
-/// The message of a turn that runs or waits, which the gateway saves only when the turn ends. The
-/// notice about the previous reply covers a turn whose state is `unknown`.
+/// A running or queued prompt absent from history. A separate notice covers unknown turns.
 fn parse_pending_row(row: &Value) -> Option<ChatMessageView> {
     if !matches!(row["status"].as_str(), Some("started" | "queued")) {
         return None;
     }
+    let admission_id = row["admission_id"].as_str().filter(|id| !id.is_empty());
     let id = row["input_id"]
         .as_str()
         .filter(|id| !id.is_empty())
-        .or_else(|| row["admission_id"].as_str().filter(|id| !id.is_empty()))?;
+        .or(admission_id)?;
+    // Without an admission, nothing would say that its reply has started.
+    let waiting = admission_id.filter(|_| row["status"] == "queued");
     Some(ChatMessageView {
         id: format!("user-{id}"),
         role: MessageRole::User,
         content: bound_utf8(row["text"].as_str()?, MAX_INPUT_BYTES).to_owned(),
         blocks: Vec::new(),
-        status: MessageStatus::Complete,
+        status: waiting.map_or(MessageStatus::Complete, |_| MessageStatus::Queued),
+        admission_id: waiting.map(str::to_owned),
     })
 }
 
@@ -321,20 +361,47 @@ pub fn parse_setup_status(value: &Value) -> Option<(bool, String, bool)> {
 /// Accumulates streaming assistant deltas and produces Rust-sanitised Markdown AST events.
 #[derive(Debug, Default)]
 pub struct StreamAccumulator {
+    replay_epoch: String,
     in_flight: HashMap<String, String>,
     active_turns: HashMap<String, String>,
 }
 
 impl StreamAccumulator {
+    /// Use the same epoch as the connection outcome, even if a card arrives first.
+    pub(crate) fn for_connection(replay_epoch: String) -> Self {
+        Self {
+            replay_epoch,
+            ..Self::default()
+        }
+    }
+
     /// Translates one gateway notification into a WebView-safe `StreamEvent`.
     pub fn translate(&mut self, note: &GatewayNotification) -> Option<StreamEvent> {
         match note.kind.as_str() {
+            "approval.request" => self.on_approval(note),
+            "approval.closed" => Some(StreamEvent::ApprovalClosed {
+                session_id: note.session_id.clone()?,
+                request_id: note.payload["request_id"].as_str()?.to_owned(),
+            }),
             "message.start" => Some(self.on_start(note)),
             "message.delta" => Some(self.on_delta(note)),
             "message.complete" => Some(self.on_complete(note)),
             "tool.start" | "tool.complete" => self.on_tool(note),
             _ => None,
         }
+    }
+
+    fn on_approval(&self, note: &GatewayNotification) -> Option<StreamEvent> {
+        let payload = &note.payload;
+        Some(StreamEvent::ApprovalRequest {
+            replay_epoch: self.replay_epoch.clone(),
+            session_id: note.session_id.clone()?,
+            request_id: payload["request_id"].as_str()?.to_owned(),
+            command: payload["command"].as_str()?.to_owned(),
+            folder: payload["folder"].as_str()?.to_owned(),
+            reasons: serde_json::from_value(payload["reasons"].clone()).ok()?,
+            settings: serde_json::from_value(payload.get("settings")?.clone()).ok()?,
+        })
     }
 
     fn ensure_capacity(&mut self, message_id: &str) {

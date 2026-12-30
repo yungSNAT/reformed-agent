@@ -3,6 +3,8 @@
 
 use super::*;
 
+use hermes_tools::ansi_strip::{strip_ansi, strip_ansi_in_value, unfinished_escape_at};
+
 // The transcript renderer threads its output buffer, render state and styles
 // through each call; bundling them into a struct would be a redesign.
 #[allow(clippy::too_many_arguments)]
@@ -96,7 +98,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
                 }
             }
             _ => {
-                for line in content.lines() {
+                for line in strip_ansi(content).lines() {
                     for segment in hard_wrap_segments(line, TRANSCRIPT_CONTENT_WRAP_COLS) {
                         lines.push(render_inline_with_code(
                             "    ",
@@ -125,9 +127,9 @@ pub(in crate::tui) fn append_transcript_message_lines(
                         .fg(colors.status_bar_dim)
                         .bg(colors.background),
                 )]));
-                for line in reasoning.lines() {
+                for line in strip_ansi(reasoning).lines() {
                     lines.push(Line::from(vec![Span::styled(
-                        format!("      {}", line.trim_end()),
+                        format!("      {}", mark_hidden(line.trim_end())),
                         Style::default()
                             .fg(colors.status_bar_dim)
                             .bg(colors.background)
@@ -138,8 +140,9 @@ pub(in crate::tui) fn append_transcript_message_lines(
         }
         if let Some(tool_calls) = msg.tool_calls.as_ref() {
             for tc in tool_calls {
-                let args = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
+                let mut args = serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
                     .unwrap_or(serde_json::Value::Null);
+                strip_ansi_in_value(&mut args);
                 let preview =
                     build_tool_preview_from_value(&tc.function.name, &args, 44).unwrap_or_default();
                 let emoji = tool_emoji(&tc.function.name);
@@ -206,7 +209,9 @@ pub(in crate::tui) fn build_transcript_lines(
                 styles.assistant_label.add_modifier(Modifier::BOLD),
             ),
         ]));
-        let stream_lines = render_assistant_markdown_lines(&state.stream_buffer, styles, colors);
+        // A running reply can end in the middle of a terminal code.
+        let arrived = &state.stream_buffer[..unfinished_escape_at(&state.stream_buffer)];
+        let stream_lines = render_assistant_markdown_lines(arrived, styles, colors);
         lines.extend(tail_render_lines_with_notice(
             stream_lines,
             MAX_STREAM_RENDER_LINES,

@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::{
+    to_telegram_markdown_v2, CallbackQuery, Chat, ChatKind, MessageEntity, TelegramAdapter,
+    TelegramMessage, Update, User,
+};
+
 impl TelegramAdapter {
     pub(crate) fn clean_bot_username(raw: &str) -> Option<&str> {
         let clean = raw.trim().trim_start_matches('@');
         (!clean.is_empty() && !clean.contains(char::is_whitespace)).then_some(clean)
     }
 
-    fn usable_bot_username(&self) -> Option<&str> {
+    pub(super) fn usable_bot_username(&self) -> Option<&str> {
         self.config
             .bot_username
             .as_deref()
@@ -82,7 +87,7 @@ impl TelegramAdapter {
         direct_mention || self.is_reply_to_bot(msg) || self.matches_mention_pattern(msg)
     }
 
-    pub(super) fn telegram_message_sender_authorized(
+    pub(in super::super) fn telegram_message_sender_authorized(
         &self,
         msg: &TelegramMessage,
         is_group: bool,
@@ -142,7 +147,7 @@ impl TelegramAdapter {
                     .any(|user| !user.trim().is_empty()))
     }
 
-    pub(super) fn is_own_bot_message(&self, msg: &TelegramMessage) -> bool {
+    pub(in super::super) fn is_own_bot_message(&self, msg: &TelegramMessage) -> bool {
         let Some(from) = msg.from.as_ref() else {
             return false;
         };
@@ -196,7 +201,7 @@ impl TelegramAdapter {
             .unwrap_or(true)
     }
 
-    pub(super) fn telegram_user_matches_allowed(user: &User, allowed: &str) -> bool {
+    pub(in super::super) fn telegram_user_matches_allowed(user: &User, allowed: &str) -> bool {
         let allowed = allowed.trim();
         if allowed.is_empty() {
             return false;
@@ -222,7 +227,7 @@ impl TelegramAdapter {
             .unwrap_or(false)
     }
 
-    pub(super) fn telegram_chat_matches_allowed(chat: &Chat, allowed: &str) -> bool {
+    pub(in super::super) fn telegram_chat_matches_allowed(chat: &Chat, allowed: &str) -> bool {
         let allowed = allowed.trim();
         if allowed.is_empty() {
             return false;
@@ -258,7 +263,11 @@ impl TelegramAdapter {
         })
     }
 
-    pub(super) fn has_direct_bot_mention(&self, msg: &TelegramMessage, is_command: bool) -> bool {
+    pub(in super::super) fn has_direct_bot_mention(
+        &self,
+        msg: &TelegramMessage,
+        is_command: bool,
+    ) -> bool {
         let Some(bot_username) = self.bot_username() else {
             return !self.config.exclusive_bot_mentions && !self.config.require_mention;
         };
@@ -308,7 +317,10 @@ impl TelegramAdapter {
         Some(&text[start..end])
     }
 
-    pub(in super::super) fn bot_mention_spans(text: &str, bot_username: &str) -> Vec<(usize, usize)> {
+    pub(in super::super::super) fn bot_mention_spans(
+        text: &str,
+        bot_username: &str,
+    ) -> Vec<(usize, usize)> {
         let Some(clean) = Self::clean_bot_username(bot_username) else {
             return Vec::new();
         };
@@ -343,11 +355,11 @@ impl TelegramAdapter {
         spans
     }
 
-    fn contains_bot_mention_boundary(text: &str, bot_username: &str) -> bool {
+    pub(super) fn contains_bot_mention_boundary(text: &str, bot_username: &str) -> bool {
         !Self::bot_mention_spans(text, bot_username).is_empty()
     }
 
-    fn strip_bot_mention_boundary(text: &str, bot_username: &str) -> String {
+    pub(super) fn strip_bot_mention_boundary(text: &str, bot_username: &str) -> String {
         let spans = Self::bot_mention_spans(text, bot_username);
         let mut out = String::with_capacity(text.len());
         let mut cursor = 0;
@@ -359,7 +371,7 @@ impl TelegramAdapter {
         out.trim().to_string()
     }
 
-    pub(super) fn is_reply_to_bot(&self, msg: &TelegramMessage) -> bool {
+    pub(in super::super) fn is_reply_to_bot(&self, msg: &TelegramMessage) -> bool {
         let Some(reply) = msg.reply_to_message.as_ref() else {
             return false;
         };
@@ -377,7 +389,7 @@ impl TelegramAdapter {
         }
     }
 
-    fn matches_mention_pattern(&self, msg: &TelegramMessage) -> bool {
+    pub(super) fn matches_mention_pattern(&self, msg: &TelegramMessage) -> bool {
         let text = msg.text.as_deref().or(msg.caption.as_deref()).unwrap_or("");
         self.config.mention_patterns.iter().any(|pattern| {
             regex::Regex::new(pattern)
@@ -386,7 +398,11 @@ impl TelegramAdapter {
         })
     }
 
-    fn outgoing_text_for_parse_mode(&self, text: &str, parse_mode: Option<&str>) -> String {
+    pub(super) fn outgoing_text_for_parse_mode(
+        &self,
+        text: &str,
+        parse_mode: Option<&str>,
+    ) -> String {
         match parse_mode {
             Some(mode) if mode.eq_ignore_ascii_case("MarkdownV2") => to_telegram_markdown_v2(text),
             _ => text.to_string(),

@@ -71,6 +71,23 @@ test("status events update accessibility, connection state and badges", async (t
 
 const stopped = { ...standby, mode: "owned", state: "stopped", detail: "<img src=x> (exit code 9)" };
 
+test("a reason that already says to reopen the app is followed by no other step", async (t) => {
+  const { emit, get } = await openDesktop(t);
+  for (const [can_reattach, detail] of [
+    [false, "Stop that gateway with `reformed gateway stop`, then close and reopen the app to try again."],
+    [true, "Could not connect to the shared gateway after 7 attempts. Close and reopen the app to try again."],
+  ]) {
+    emit(status, { ...stopped, mode: "attached", can_reattach, detail });
+    assert.equal(get("gateway-reason").textContent, detail);
+    assert.equal(get("gateway-next-step").hidden, true);
+    assert.equal(get("sr-live").textContent, detail);
+  }
+
+  emit(status, { ...stopped, mode: "attached", can_reattach: false });
+  assert.equal(get("gateway-next-step").hidden, false);
+  assert.match(get("sr-live").textContent, /To try again, close the app and open it again\.$/);
+});
+
 test("a stopped gateway says why, as plain text and once, until it is back", async (t) => {
   const { document, emit, get } = await openDesktop(t, { gateway_status: () => stopped });
   const notice = get("gateway-notice");
@@ -273,11 +290,31 @@ test("validation distinguishes empty, rejected and valid endpoints from connecti
   assert.deepEqual(calls("connect_gateway"), []);
   get("gateway-connect-btn").click();
   assert.equal(get("gateway-connect-btn").disabled, true);
+  assert.equal(result.textContent, "Connecting...");
+  assert.equal(result.className, "validation-result");
   await settle();
   assert.equal(get("gateway-connect-btn").disabled, false);
   assert.deepEqual(calls("connect_gateway"), [{ url: connected.endpoint }]);
   assert.equal(result.textContent, `Connected to ${connected.endpoint}. Loaded 0 chats.`);
   assert.equal(get("sr-live").textContent, "Connected to the gateway.");
+});
+
+test("Connect takes the focus back, unless the person has moved it", async (t) => {
+  for (const moved of [false, true]) {
+    const { document, get } = await openDesktop(t, {
+      connect_gateway() {
+        // A browser takes the focus from a button that is turned off.
+        document.activeElement.blur();
+        if (moved) get("gateway-url-input").focus();
+        throw new Error("offline");
+      },
+    });
+    document.querySelector('[data-view="gateway"]').click();
+    get("gateway-connect-btn").focus();
+    get("gateway-connect-btn").click();
+    await settle();
+    assert.equal(document.activeElement.id, moved ? "gateway-url-input" : "gateway-connect-btn");
+  }
 });
 
 test("late validation cannot replace a newer rejection", async (t) => {

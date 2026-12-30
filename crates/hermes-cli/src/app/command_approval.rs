@@ -13,7 +13,7 @@
 //! and an answer cannot reach another call. What the engine denies outright, or cannot show word
 //! for word, is refused without a question.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use hermes_agent::InterruptController;
 use hermes_core::sync::MutexExt;
@@ -21,9 +21,8 @@ use hermes_core::traits::tool_call_delegate_depth;
 use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_environments::local::resolve_path;
 use hermes_tools::approval::{approval_state_from_env, resolve_authority_from_env};
-use hermes_tools::gateway_approval::{
-    approve, clear, notify_with, GatewayApprovalBinding, Resolution, SessionGeneration, PENDING_TTL,
-};
+use hermes_tools::gateway_approval::{SessionGeneration, PENDING_TTL};
+use hermes_tools::waiting_command::{execute_waiting, Answer};
 use hermes_tools::{TerminalHandler, ToolOverrides};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -31,8 +30,6 @@ use tokio::sync::{mpsc, oneshot};
 /// The one user of a terminal interface.
 const USER: &str = "terminal-interface";
 const STOPPED: &str = "[stopped by the user before it finished]";
-const REFUSED: &str = "The user did not allow this command and it was not executed. Do NOT retry, \
-    rephrase, or achieve the same outcome via a different command.";
 
 /// A `terminal` call that waits for an answer. Dropping it refuses the call.
 pub(crate) struct ApprovalRequest {
@@ -140,48 +137,29 @@ impl CommandApproval {
     }
 
     async fn run(&self, session_key: String, params: Value) -> Result<String, ToolError> {
-        let _entry = PendingEntry(session_key.clone());
-        let answer = Arc::new(OnceLock::new());
-        let notify = {
-            let asked = (self.clone(), params.clone());
-            let (session_key, answer) = (session_key.clone(), Arc::clone(&answer));
-            notify_with(move |_| {
-                let (approval, params) = asked.clone();
-                let (session_key, answer) = (session_key.clone(), Arc::clone(&answer));
-                async move {
-                    let allowed = approval.ask(params).await
-                        && approve(&session_key, USER) == Resolution::Resolved;
-                    let _ = answer.set(allowed);
-                    allowed
-                }
-            })
-        };
+        let approval = self.clone();
+        let asked = params.clone();
+        // Keep the unattended authority even when a listener is present.
         let terminal = TerminalHandler::new(Arc::clone(&self.backend))
-            // A binding alone counts the turn as attended, and commands that unattended turns
-            // are denied, such as `git push`, would then run without a question.
-            .with_authority(resolve_authority_from_env(false, false))
-            .with_gateway_approval(GatewayApprovalBinding {
-                session_key,
-                user_id: USER.to_string(),
-                generation: SessionGeneration::default(),
-                notify,
-            });
-        let unasked = terminal.execute(params.clone()).await;
-        match answer.get() {
-            None => unasked,
-            Some(true) => terminal.execute(params).await,
-            // Not an error: repeated ones would make the registry block the tool for a while.
-            Some(false) => Ok(REFUSED.to_string()),
-        }
-    }
-}
-
-/// Removes what a call left in the approval store, also when the call is stopped.
-struct PendingEntry(String);
-
-impl Drop for PendingEntry {
-    fn drop(&mut self) {
-        clear(&self.0);
+            .with_authority(resolve_authority_from_env(false, false));
+        execute_waiting(
+            terminal,
+            session_key,
+            USER,
+            SessionGeneration::default(),
+            params,
+            move || {
+                let (approval, params) = (approval.clone(), asked.clone());
+                async move {
+                    Some(if approval.ask(params).await {
+                        Answer::Once(None)
+                    } else {
+                        Answer::Deny
+                    })
+                }
+            },
+        )
+        .await
     }
 }
 

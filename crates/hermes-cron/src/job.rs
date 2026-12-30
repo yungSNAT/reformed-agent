@@ -81,7 +81,7 @@ pub struct CronJob {
     /// Human-readable name for this job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Cron expression schedule (e.g. "0 9 * * *" for 9am daily). As in
+    /// Cron expression schedule (e.g. "0 9 * * *" for 09:00 UTC daily). As in
     /// standard cron, when day of month and day of week are both restricted
     /// (neither is `*` or `?`), a day matching either runs the job.
     pub schedule: String,

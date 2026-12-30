@@ -40,7 +40,7 @@ test("Markdown builds semantic nodes and displays literal markup as text", async
   assert.equal(pane.querySelector("ol").start, 3);
   assert.equal(content("ul li"), "Bullet");
   assert.equal(content('thead th[scope="col"]'), "Column");
-  assert.equal(content("tbody td"), "Cell");
+  assert.equal(content(".table-scroll > table > tbody td"), "Cell");
   assert.ok(pane.querySelector("hr"));
   assert.equal(pane.querySelector("script, img, b"), null);
   assert.doesNotMatch(pane.textContent, /ignore/);

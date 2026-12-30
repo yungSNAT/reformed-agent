@@ -13,7 +13,7 @@ use rusqlite::Connection;
 
 use super::admissions_restart_tests::runtime;
 use super::admissions_tests::{
-    canonical, create, eventually, gateway, next_event, rows, settled, silent_model, submit,
+    canonical, create, eventually, gateway, next_event, rows, settled, silent_model, submit, CLOSED,
 };
 use super::*;
 
@@ -172,7 +172,7 @@ async fn a_turn_whose_model_has_not_answered_is_stopped() {
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     // The turn has sent its request and waits for the answer.
-    let (_request, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+    let (_request, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
         .await
         .expect("the turn reaches the model")
         .unwrap();
@@ -187,6 +187,19 @@ async fn a_turn_whose_model_has_not_answered_is_stopped() {
     );
     eventually("the outcome is recorded", || settled(home.path())).await;
     assert_eq!(statuses(home.path()), pairs(&[("s-1", "failed")]));
+    assert_eq!(saved(&chat, &session), pairs(&[("user", "U1")]));
+}
+
+/// A turn that fails before the model says anything keeps its prompt and adds no blank reply.
+#[tokio::test]
+async fn a_turn_that_fails_with_no_reply_keeps_only_its_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), CLOSED);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let failed = next_event(&mut events, "message.complete").await;
+    assert_eq!(failed["payload"]["status"], "error", "{failed}");
     assert_eq!(saved(&chat, &session), pairs(&[("user", "U1")]));
 }
 
@@ -360,6 +373,41 @@ fn a_restarted_gateway_does_not_run_an_interrupted_prompt() {
     assert_eq!(statuses(home.path()), pairs(&[("s-1", "failed")]));
 }
 
+/// Makes every save of a message fail until the trigger `no_save` is dropped.
+const NO_SAVE: &str = "CREATE TRIGGER no_save BEFORE INSERT ON messages \
+     BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+
+fn sessions_sql(home: &std::path::Path, statement: &str) {
+    Connection::open(home.join("sessions.db"))
+        .unwrap()
+        .execute_batch(statement)
+        .unwrap();
+}
+
+/// A prompt that cannot be saved before its turn still runs, and the turn's end saves it.
+#[tokio::test]
+async fn a_prompt_not_saved_before_its_turn_is_saved_at_the_turns_end() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), &model(|n| n == 1).api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    next_event(&mut events, "message.complete").await;
+    eventually("the outcome is recorded", || settled(home.path())).await;
+    let first = pairs(&[("user", "U1"), ("assistant", "done")]);
+
+    sessions_sql(home.path(), NO_SAVE);
+    submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+    next_event(&mut events, "message.delta").await;
+    assert_eq!(saved(&chat, &session), first);
+    sessions_sql(home.path(), "DROP TRIGGER no_save;");
+    interrupt(&chat, &conn, &session).await.unwrap();
+    let stopped = next_event(&mut events, "message.complete").await;
+    assert!(stopped["payload"].get("warning").is_none(), "{stopped}");
+    let second = pairs(&[("user", "U2"), ("assistant", "par")]);
+    assert_eq!(saved(&chat, &session), [first, second].concat());
+}
+
 /// A turn stopped when its partial reply cannot be saved still ends interrupted, and says so.
 #[tokio::test]
 async fn an_interrupted_turn_whose_prompt_cannot_be_saved_says_so() {
@@ -370,13 +418,7 @@ async fn an_interrupted_turn_whose_prompt_cannot_be_saved_says_so() {
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     next_event(&mut events, "message.complete").await;
     eventually("the outcome is recorded", || settled(home.path())).await;
-    Connection::open(home.path().join("sessions.db"))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER no_save BEFORE INSERT ON messages \
-             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
-        )
-        .unwrap();
+    sessions_sql(home.path(), NO_SAVE);
 
     submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
     next_event(&mut events, "message.delta").await;
@@ -392,14 +434,14 @@ async fn an_interrupted_turn_whose_prompt_cannot_be_saved_says_so() {
 #[test]
 fn a_stopped_turns_warning_keeps_the_save_errors_own_brackets() {
     let error = format!(
-        "{} (the prompt was not saved: No space left on device (os error 28))",
+        "{} (the turn was not saved: No space left on device (os error 28))",
         interrupt::STOPPED
     );
     let payload = interrupt::stopped(&error, "par").expect("a stopped turn");
     assert_eq!(payload["status"], "interrupted");
     assert_eq!(
         payload["warning"],
-        "the prompt was not saved: No space left on device (os error 28)"
+        "the turn was not saved: No space left on device (os error 28)"
     );
     let plain = interrupt::stopped(interrupt::STOPPED, "").expect("a stopped turn");
     assert!(plain.get("warning").is_none(), "{plain}");

@@ -52,6 +52,22 @@
           <p id="gateway-next-step" class="onboarding-text"></p>
         </div>
       </section>
+      <!-- Above every page, so that a command that waits is never on a page that is not open. -->
+      <div id="approval-requests"></div>
+      <template id="approval-template">
+        <section class="card approval-request" aria-label="Command that waits for your answer">
+          <h2>Allow this command to run once?</h2>
+          <div class="approval-details" role="group" aria-label="What the command does" tabindex="0">
+            <dl></dl>
+          </div>
+          <p class="field-hint" role="status">Scroll to the end before you choose Allow once.</p>
+          <p class="field-error" role="alert" hidden></p>
+          <div class="action-row">
+            <button type="button" class="btn-primary">Refuse</button>
+            <button type="button" class="btn-secondary" disabled>Allow once</button>
+          </div>
+        </section>
+      </template>
       <div id="background-error" class="banner" role="status" hidden></div>
       <section id="background-choice" class="onboarding-banner" aria-labelledby="background-title" hidden>
         <div class="onboarding-copy">
@@ -120,7 +136,14 @@
         aria-labelledby="recovery-title"
         hidden
       >
-        <div class="onboarding-copy" aria-live="polite">
+        <div
+          id="recovery-copy"
+          class="onboarding-copy"
+          role="group"
+          aria-labelledby="recovery-title"
+          aria-live="polite"
+          tabindex="0"
+        >
           <h2 id="recovery-title">Previous reply</h2>
           <p class="onboarding-text" hidden></p>
           <p class="onboarding-text" hidden></p>
@@ -159,7 +182,6 @@
               </button>
             </div>
 
-            <p id="sessions-loading" class="status-note" hidden>Loading saved chats...</p>
             <p id="sessions-error" class="field-error" role="alert" hidden></p>
             <p id="sessions-empty" class="empty-state">
               No saved chats to show. They appear here when the app is connected to a gateway.
@@ -175,6 +197,8 @@
               </div>
             </div>
             <ul id="session-list" class="session-list" aria-labelledby="sessions-heading"></ul>
+            <!-- Below the rows, so that they stay where they are. -->
+            <p id="sessions-loading" class="status-note" hidden>Loading saved chats...</p>
             <div id="sessions-pagination" class="sidebar-pagination" hidden>
               <button type="button" id="sessions-load-more-btn" class="btn-secondary">
                 Load more chats
@@ -324,6 +348,43 @@
               <pre><code>reformed config set llm_providers.custom.api_key_env CUSTOM_API_KEY</code></pre>
             </div>
           </details>
+        </div>
+
+        <div class="card">
+          <h2 id="migration-heading">Copy from Hermes Agent</h2>
+          <p class="lead">
+            Copies its settings, saved keys, memory, skills, scheduled jobs and chats into this profile.
+            Hermes Agent stays as it is, and nothing already here is replaced. Chats are copied only
+            when this profile has none.
+          </p>
+          <form id="migration-form" aria-labelledby="migration-heading">
+            <div class="field-group">
+              <label for="migration-from">Hermes Agent folder</label>
+              <input
+                id="migration-from"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="migration-from-hint"
+              />
+              <p id="migration-from-hint" class="field-hint">Leave this empty to use its usual folder.</p>
+            </div>
+            <div class="action-row">
+              <button type="submit" id="migration-check-btn" class="btn-secondary">
+                See what would be copied
+              </button>
+              <button type="button" id="migration-apply-btn" class="btn-primary" hidden>Copy now</button>
+            </div>
+            <div id="migration-result" class="validation-result" role="status" hidden></div>
+            <pre
+              id="migration-lines"
+              class="migration-lines"
+              role="group"
+              aria-label="What is copied"
+              tabindex="0"
+              hidden
+            ></pre>
+          </form>
         </div>
 
         <div class="card">

@@ -36,11 +36,11 @@ use super::tests::build_mock_webview;
 use super::tests::invoke_ok;
 use super::tests::invoke_raw;
 
-const SHARED_RECORD: &str = "desktop-detached.json";
+pub(super) const SHARED_RECORD: &str = "desktop-detached.json";
 const OWNED_RECORD: &str = "desktop-interrupted.json";
-const SEEDED_SESSION: &str = "20261218_100000_cedar01";
+pub(super) const SEEDED_SESSION: &str = "20261218_100000_cedar01";
 
-fn write_record(home: &Path, session_id: &str) {
+pub(super) fn write_record(home: &Path, session_id: &str) {
     write_record_to(&home.join(SHARED_RECORD), session_id);
 }
 
@@ -55,7 +55,7 @@ fn write_record_to(path: &Path, session_id: &str) {
     fs::write(path, record.to_string()).expect("write record");
 }
 
-fn wait_until_absent(path: &Path) {
+pub(super) fn wait_until_absent(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while path.exists() {
         assert!(Instant::now() < deadline, "record was never retired");
@@ -63,7 +63,7 @@ fn wait_until_absent(path: &Path) {
     }
 }
 
-fn attached_app(
+pub(super) fn attached_app(
     home: &Path,
     server: &BlockingMockGateway,
 ) -> tauri::WebviewWindow<tauri::test::MockRuntime> {
@@ -75,7 +75,7 @@ fn attached_app(
     ))
 }
 
-fn notice(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
+pub(super) fn notice(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
     invoke_ok(webview, "recovery_notice", json!({}))
 }
 
@@ -206,6 +206,12 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
         json!({ "sessionId": null, "text": "__hold__" }),
     );
     assert!(path.exists(), "the turn is still running");
+    let waits: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": held.session_id, "text": "next" }),
+    );
+    assert_eq!(waits.status, "held", "the page keeps it for later");
     let stopped: CancelTurnAck = invoke_ok(
         &webview,
         "cancel_turn",
@@ -411,7 +417,7 @@ fn send_unanswered_with_mode(
         let state = webview.state::<AppState>();
         state.install_client(client, server.url.clone()).await;
         let sid = Some(SEEDED_SESSION.to_owned());
-        super::send_message(webview.app_handle().clone(), sid, "hello".to_owned()).await
+        super::send_message(webview.app_handle().clone(), sid, "hello".to_owned(), false).await
     });
     (webview, sent, server)
 }

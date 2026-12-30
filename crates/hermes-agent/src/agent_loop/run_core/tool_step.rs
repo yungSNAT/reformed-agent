@@ -101,7 +101,7 @@ impl AgentLoop {
         );
         if state.invalid_tool_retries >= self.config.invalid_tool_call_max_retries {
             self.emit_status(
-                "lifecycle",
+                "error",
                 &format!(
                     "Max invalid tool retries reached ({})",
                     self.config.invalid_tool_call_max_retries

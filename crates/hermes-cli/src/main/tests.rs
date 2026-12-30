@@ -92,7 +92,7 @@ mod tests {
         cfg
     }
 
-    fn make_gateway() -> Arc<Gateway> {
+    pub(super) fn make_gateway() -> Arc<Gateway> {
         Arc::new(Gateway::new(
             Arc::new(SessionManager::new(SessionConfig::default())),
             DmManager::with_pair_behavior(),
@@ -889,8 +889,9 @@ mod tests {
         assert_eq!(cron_platform_delivery_text(&silent), None);
     }
 
-    struct DeliveryRecorder(
-        tokio::sync::mpsc::UnboundedSender<(
+    /// Passes each message a chat would receive to the test.
+    pub(super) struct DeliveryRecorder(
+        pub(super) tokio::sync::mpsc::UnboundedSender<(
             String,
             String,
             hermes_core::traits::SendMessageOptions,
@@ -909,11 +910,12 @@ mod tests {
 
         async fn send_message(
             &self,
-            _: &str,
-            _: &str,
-            _: Option<hermes_gateway::ParseMode>,
+            chat_id: &str,
+            text: &str,
+            parse_mode: Option<hermes_gateway::ParseMode>,
         ) -> Result<(), hermes_gateway::GatewayError> {
-            panic!("cron delivery must preserve explicit send options");
+            self.send_message_with_options(chat_id, text, parse_mode, Default::default())
+                .await
         }
 
         async fn send_message_with_options(

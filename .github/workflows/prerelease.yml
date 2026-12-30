@@ -1,7 +1,7 @@
 name: Scheduled Prerelease
 
-# Publishes a signed, attested GitHub prerelease twice daily UTC when a newer
-# passing main push CI run exists. Never triggers on pull requests or per-push
+# Publishes a signed, attested GitHub prerelease twice daily UTC when the
+# triggering main commit qualifies. Never triggers on pull requests or per-push
 # events, never overwrites an existing tag or release, and never moves `latest`.
 on:
   schedule:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   qualify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
@@ -33,24 +33,67 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Select latest verified passing main build
+      - name: Qualify the triggering main commit
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success" and .path == ".github/workflows/ci.yml")][0] // empty')"
-          if [ -z "${run_json}" ]; then
-            echo "No passing main push CI run found."
-            echo "publish=false" >> "${GITHUB_OUTPUT}"
-            exit 0
+          # Attestations identify the triggering commit, even after a different checkout.
+          sha="$GITHUB_SHA"
+          if [[ $GITHUB_REF != refs/heads/main || ! $sha =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::A main commit is required for prerelease provenance."
+            exit 1
           fi
 
-          run_id="$(printf '%s' "${run_json}" | jq -r '.id')"
-          run_number="$(printf '%s' "${run_json}" | jq -r '.run_number')"
-          sha="$(printf '%s' "${run_json}" | jq -r '.head_sha')"
+          records() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/$1" |
+              jq -ces --arg key "$2" '
+                .[0].total_count as $count | [.[] | .[$key][]]
+                | if length == $count then . else error("Incomplete \($key)") end'
+          }
 
+          # Wait at most 55 minutes for this push. A missing, failed or ambiguous
+          # run must never fall back to a different commit.
+          for remaining in {55..0}; do
+            runs="$(records "runs?event=push&branch=main&head_sha=$sha&per_page=100" workflow_runs |
+              jq -er --arg sha "$sha" '
+                def valid_id: type == "number" and . > 0 and . == floor;
+                def required($file):
+                  ".github/workflows/\($file).yml" as $path
+                  | map(select(.path == $path))
+                  | if length != 1 then error("Expected one push run of \($file) for \($sha)") else .[0] end
+                  | if .event != "push" or .head_branch != "main" or .head_sha != $sha or
+                       (.id | valid_id | not) or (.run_number | valid_id | not)
+                    then error("Invalid \($file) push run for \($sha)")
+                    elif .status == "completed" and .conclusion == "success" then .
+                    elif .conclusion == null and (.status | IN("queued", "in_progress", "pending", "requested", "waiting"))
+                    then null
+                    else error("\($file) did not pass for \($sha): \(.status) / \(.conclusion)") end;
+                [required("ci"), required("ci-ready"), required("secrets")]
+                | if any(. == null) then "pending" else [.[0].run_number, .[].id] | @tsv end')"
+            [[ $runs == pending ]] || break
+            if ((remaining == 0)); then
+              echo "::error::Timed out waiting for the required push workflows for $sha."
+              exit 1
+            fi
+            sleep 60
+          done
+          read -r run_number run_id ready_run_id sec_run_id <<< "$runs"
+
+          require_job() {
+            records "runs/$1/jobs?per_page=100" jobs |
+              jq -e --arg name "$2" --arg sha "$sha" --argjson id "$1" '
+                map(select(.name == $name))
+                | if length == 1 and .[0].run_id == $id and .[0].head_sha == $sha and
+                     .[0].status == "completed" and .[0].conclusion == "success"
+                  then true else error("Expected one passing \($name) job on run \($id) for \($sha)") end' >/dev/null
+          }
+          require_job "$run_id" test
+          require_job "$ready_run_id" windows-test
+          require_job "$sec_run_id" secrets
+
+          # Recheck main after the wait so a new workflow or a removed commit cannot qualify.
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "${sha}" origin/main; then
             echo "::error::Qualified SHA ${sha} is not an ancestor of origin/main."
@@ -62,41 +105,6 @@ jobs:
           sha_ci_blob="$(git rev-parse "${sha}:.github/workflows/ci.yml")"
           if [ "${sha_ci_blob}" != "${main_ci_blob}" ]; then
             echo "::error::Qualified SHA ${sha} uses an older ci.yml revision (${sha_ci_blob} != ${main_ci_blob})."
-            exit 1
-          fi
-
-          # P1: verify required CI jobs explicitly succeeded (never skipped/neutral).
-          jobs_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" | jq -c '[.[].jobs[]]')"
-          test_conclusion="$(printf '%s' "${jobs_json}" | jq -r '[.[] | select(.name == "test")][0].conclusion // "missing"')"
-          if [ "${test_conclusion}" != "success" ]; then
-            echo "::error::Required CI job 'test' on run ${run_id} has conclusion '${test_conclusion}' (expected success)."
-            exit 1
-          fi
-          ready_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/ci-ready.yml/runs?head_sha=${sha}&event=push&status=completed" |
-            jq -r '[.[].workflow_runs[] | select(.conclusion == "success" and .path == ".github/workflows/ci-ready.yml")][0].id // empty')"
-          if [ -z "${ready_run_id}" ]; then
-            echo "::error::No passing push run of .github/workflows/ci-ready.yml found for ${sha}."
-            exit 1
-          fi
-          ready_jobs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${ready_run_id}/jobs" | jq -c '[.[].jobs[]]')"
-          win_conclusion="$(printf '%s' "${ready_jobs}" | jq -r '[.[] | select(.name == "windows-test")][0].conclusion // "missing"')"
-          if [ "${win_conclusion}" != "success" ]; then
-            echo "::error::Required CI job 'windows-test' on ci-ready run ${ready_run_id} has conclusion '${win_conclusion}' (expected success)."
-            exit 1
-          fi
-
-          # P1/P4 (R1-04): verify the exact GitHub Actions secrets workflow succeeded on push for this SHA.
-          sec_run_id="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/secrets.yml/runs?head_sha=${sha}&event=push&status=completed" |
-            jq -r '[.[].workflow_runs[] | select(.conclusion == "success" and .path == ".github/workflows/secrets.yml")][0].id // empty')"
-          if [ -z "${sec_run_id}" ]; then
-            echo "::error::No passing push run of .github/workflows/secrets.yml found for ${sha}."
-            exit 1
-          fi
-          sec_jobs="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${sec_run_id}/jobs" | jq -c '[.[].jobs[] | select(.name == "secrets")]')"
-          sec_count="$(printf '%s' "${sec_jobs}" | jq 'length')"
-          sec_conclusion="$(printf '%s' "${sec_jobs}" | jq -r '.[0].conclusion // "missing"')"
-          if [ "${sec_count}" -ne 1 ] || [ "${sec_conclusion}" != "success" ]; then
-            echo "::error::Expected 1 passing 'secrets' job on secrets.yml run ${sec_run_id} (count=${sec_count}, conclusion=${sec_conclusion})."
             exit 1
           fi
 

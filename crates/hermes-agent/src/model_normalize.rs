@@ -22,6 +22,7 @@ fn canonical_provider(provider: &str) -> String {
         "glm" | "z-ai" | "z_ai" | "zhipu" => "zai".to_string(),
         "claude" | "claude-code" => "anthropic".to_string(),
         "google" | "google-gemini" | "google-ai-studio" => "gemini".to_string(),
+        "trusted-router" | "trustedrouter.com" => "trustedrouter".to_string(),
         other => other.to_string(),
     }
 }
@@ -154,7 +155,7 @@ pub fn normalize_for_deepseek(model: &str) -> String {
     }
     match bare.to_ascii_lowercase().as_str() {
         "deepseek-chat" | "deepseek-reasoner" => "deepseek-flash".to_string(),
-        name => name.to_string(),
+        _ => bare.to_string(),
     }
 }
 
@@ -182,7 +183,7 @@ pub fn normalize_model_for_provider(model: &str, provider: &str) -> String {
 
     match provider.as_str() {
         "anthropic" => normalize_anthropic_model_name(trimmed, false),
-        "openrouter" | "nous" | "nous-api" => normalize_for_aggregator(trimmed),
+        "openrouter" | "trustedrouter" | "nous" | "nous-api" => normalize_for_aggregator(trimmed),
         "opencode-go" => strip_any_vendor(trimmed).to_string(),
         "opencode-zen" => normalize_for_opencode_zen(trimmed),
         "copilot" | "copilot-acp" => normalize_for_copilot(trimmed),
@@ -280,6 +281,17 @@ mod tests {
             normalize_model_for_provider("claude-sonnet-4.6", "openrouter"),
             "anthropic/claude-sonnet-4.6"
         );
+        for provider in ["trustedrouter", "trusted-router", "trustedrouter.com"] {
+            assert_eq!(
+                normalize_model_for_provider("claude-sonnet-4.6", provider),
+                "anthropic/claude-sonnet-4.6",
+                "{provider}"
+            );
+        }
+        assert_eq!(
+            normalize_model_for_provider("trustedrouter/auto", "trustedrouter"),
+            "trustedrouter/auto"
+        );
         assert_eq!(
             normalize_model_for_provider("gpt-5.4", "nous"),
             "openai/gpt-5.4"
@@ -360,7 +372,7 @@ mod tests {
         ] {
             assert_eq!(
                 normalize_for_deepseek(model),
-                model.split('/').next_back().unwrap().to_ascii_lowercase()
+                model.split('/').next_back().unwrap()
             );
         }
         for model in [

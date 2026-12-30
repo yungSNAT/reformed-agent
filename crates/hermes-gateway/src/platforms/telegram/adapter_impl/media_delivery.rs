@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::{
+    GatewayError, SentMessage, TelegramAdapter, TelegramMultipartRequest, TelegramResponse,
+    MAX_CAPTION_LENGTH,
+};
+
 impl TelegramAdapter {
     /// Send a document file.
     pub async fn send_document(
@@ -153,7 +158,7 @@ impl TelegramAdapter {
     }
 
     /// Shared multipart upload for all media-sending endpoints.
-    async fn send_multipart(
+    pub(super) async fn send_multipart(
         &self,
         chat_id: &str,
         file_path: &str,

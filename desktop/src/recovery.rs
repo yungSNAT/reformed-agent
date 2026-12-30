@@ -13,6 +13,7 @@
 
 mod assess;
 mod platform;
+mod selection;
 
 use std::fs;
 use std::fs::File;
@@ -59,6 +60,7 @@ const SAVE_ERROR: &str = "The message was not sent because the app could not wri
 const HELD_ERROR: &str = "Wait for the previous reply to finish, or dismiss its notice, before you send another message.";
 const WAITING: &str = "You can send again when the previous reply finishes.";
 const PAUSED: &str = "The app will check the previous reply when it connects again.";
+const DISMISS: &str = "Choose Dismiss before you send another message.";
 const KEPT: &str = "You cannot send a message whilst this file exists: ";
 
 /// The recovery notice as the window shows it, and whether Dismiss can clear it.
@@ -259,6 +261,7 @@ fn retire(held: &mut Option<Held>) {
 #[derive(Debug, Default)]
 pub struct TurnLedger {
     held: Mutex<Option<Held>>,
+    selection: Mutex<u64>,
     /// Kept until dismissed, so a page that loads after the connect still shows it. Always
     /// locked after `held`.
     notice: Mutex<Option<RecoveryNotice>>,
@@ -289,13 +292,25 @@ impl TurnLedger {
                 lines.push(if connected { WAITING } else { PAUSED }.to_owned());
                 false
             }
+            Some(turn) if turn.bytes.is_some() => {
+                lines.push(DISMISS.to_owned());
+                true
+            }
             Some(turn) => {
                 lines.push(format!("{KEPT}{}", turn.target.path.display()));
-                turn.bytes.is_some()
+                false
             }
             None => !lines.is_empty(),
         };
         RecoveryView { lines, dismissible }
+    }
+
+    /// Whether this window's recorded turn runs in the chat. Its completion, or the end of the
+    /// connection, always follows.
+    pub(crate) fn is_replying_in(&self, session_id: &str) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|turn| turn.live && turn.session_id.as_deref() == Some(session_id))
     }
 
     /// Every connection waits for a held turn. Only a gateway with session authority
@@ -456,7 +471,7 @@ impl TurnLedger {
     }
 
     /// Asks the gateway about a recorded turn after connecting, without sending it again, and
-    /// returns the history a still-running turn streams into.
+    /// returns the verified transcript of a running or interrupted turn.
     pub(crate) async fn recover(
         &self,
         state: &AppState,

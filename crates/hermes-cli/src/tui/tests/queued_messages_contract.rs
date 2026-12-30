@@ -227,6 +227,13 @@ async fn waiting_messages_can_be_taken_back_newest_first() {
     assert!(queue_shows(&state, "2 waiting"));
     queue_ctrl(&mut app, &mut state, 'r');
 
+    // Nor does the key in normal mode.
+    state.mode = InputMode::Normal;
+    queue_ctrl(&mut app, &mut state, 'x');
+    assert!(state.input.is_empty());
+    assert!(queue_shows(&state, "2 waiting"));
+    state.mode = InputMode::Insert;
+
     queue_ctrl(&mut app, &mut state, 'x');
     assert_eq!((state.input.as_str(), state.cursor_position), ("three", 5));
     assert!(queue_shows(&state, "1 waiting: two"));
@@ -407,7 +414,7 @@ async fn a_waiting_message_never_follows_the_user_to_another_conversation() {
         commands::handle_slash_command(&mut app, command, &[])
             .await
             .unwrap();
-        queued_messages::settle_conversation(&app, &mut state, &earlier, true, Instant::now());
+        queued_messages::settle_conversation(&app, &mut state, &earlier, true);
 
         let stays = command == "/status";
         assert_eq!(queue_shows(&state, "1 not sent: two"), stays, "{command}");
@@ -451,7 +458,7 @@ async fn a_waiting_message_never_follows_the_user_to_another_conversation() {
         state.begin_processing_cycle("fixture");
         queue_enter(&mut app, &mut state, "waits");
         of(&mut app, &prompts);
-        queued_messages::settle_conversation(&app, &mut state, &earlier, true, Instant::now());
+        queued_messages::settle_conversation(&app, &mut state, &earlier, true);
         assert_eq!(queue_shows(&state, "waits"), stays, "{prompts:?}");
     }
 }

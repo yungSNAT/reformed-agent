@@ -60,6 +60,7 @@ pub mod update;
 pub mod webapp_launcher;
 pub mod webhook_delivery;
 
+mod input_history;
 #[cfg(test)]
 mod isolated_test_profile;
 #[cfg(test)]

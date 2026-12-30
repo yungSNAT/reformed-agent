@@ -42,6 +42,8 @@ impl Chat {
         session
             .ok_or_else(|| (SESSION_NOT_FOUND, "session not found".into()))?
             .interrupt();
+        // A reply can arrive before the waiting turn polls its stop signal.
+        self.cards.interrupt(id);
         Ok(json!({"ok": true}))
     }
 }
@@ -72,6 +74,14 @@ pub(super) async fn unless_stopped<T>(
     }
 }
 
+/// The error a stopped turn ends with, which [`stopped`] reads; `unsaved` says why it was not saved.
+pub(super) fn stopped_error(unsaved: Option<String>) -> String {
+    match unsaved {
+        None => STOPPED.to_string(),
+        Some(e) => format!("{STOPPED} (the turn was not saved: {e})"),
+    }
+}
+
 /// The `message.complete` payload of a turn that failed with `error`, when the error is
 /// [`STOPPED`] alone or followed by ` (<why the save failed>)`, as `Turn::ask` writes it: what
 /// streamed, and that reason whole as the warning.
@@ -81,7 +91,7 @@ pub(super) fn stopped(error: &str, streamed: &str) -> Option<Value> {
         "" => None,
         _ => {
             let warning = rest.strip_prefix(" (")?.strip_suffix(')')?;
-            warning.strip_prefix("the prompt was not saved: ")?;
+            warning.strip_prefix("the turn was not saved: ")?;
             Some(warning)
         }
     };

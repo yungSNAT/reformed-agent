@@ -1495,12 +1495,12 @@ impl HttpSseTransport {
                     self.reset_legacy_stream();
                     return Err(err);
                 }
-                let text = String::from_utf8(self.legacy_bytes.drain(..event.end).collect())
-                    .map_err(|e| McpError::Protocol {
-                        code: -32700,
-                        message: format!("Invalid UTF-8 in event stream: {}", e),
-                    })?;
+                let bytes = self.legacy_bytes.drain(..event.end).collect();
                 self.legacy_events.consume(event.end);
+                let text = String::from_utf8(bytes).map_err(|e| McpError::Protocol {
+                    code: -32700,
+                    message: format!("Invalid UTF-8 in event stream: {}", e),
+                })?;
                 if let Some(fields) = sse_event_fields(&text) {
                     return Ok(Some(fields));
                 }
@@ -1662,7 +1662,8 @@ fn is_event_stream(content_type: &str) -> bool {
 }
 
 /// The name (`message` by default) and data of one SSE event, or `None`
-/// for an event with no data, such as a comment.
+/// for an event with no data, such as a comment or the empty event that a
+/// server may send first so that its client can reconnect.
 fn sse_event_fields(event: &str) -> Option<(String, String)> {
     let event = event.replace("\r\n", "\n").replace('\r', "\n");
     let mut name = None;
@@ -1678,13 +1679,11 @@ fn sse_event_fields(event: &str) -> Option<(String, String)> {
             data.push(value);
         }
     }
-    if data.is_empty() {
+    let data = data.join("\n");
+    if data.trim().is_empty() {
         return None;
     }
-    Some((
-        name.unwrap_or_else(|| "message".to_string()),
-        data.join("\n"),
-    ))
+    Some((name.unwrap_or_else(|| "message".to_string()), data))
 }
 
 /// Whether `message` is a JSON-RPC response (a result or error for an id).
@@ -1693,30 +1692,23 @@ fn is_response(message: &Value) -> bool {
 }
 
 /// The JSON-RPC messages in a POST reply: each SSE event's data, or the JSON
-/// body (an object, or an array of them).
+/// body. Either holds an object, or an array of them.
 fn http_reply_messages(body: &str, is_sse: bool) -> Result<Vec<Value>, McpError> {
-    let invalid = |e: serde_json::Error| McpError::Protocol {
-        code: -32700,
-        message: format!("Invalid JSON response: {}", e),
+    let parse = |json: &str| match serde_json::from_str(json) {
+        Ok(Value::Array(items)) => Ok(items),
+        Ok(value) => Ok(vec![value]),
+        Err(e) => Err(McpError::Protocol {
+            code: -32700,
+            message: format!("Invalid JSON response: {}", e),
+        }),
     };
     if !is_sse {
-        return Ok(match serde_json::from_str(body).map_err(invalid)? {
-            Value::Array(items) => items,
-            value => vec![value],
-        });
+        return parse(body);
     }
     let body = body.replace("\r\n", "\n").replace('\r', "\n");
     let mut messages = Vec::new();
-    let mut data: Vec<&str> = Vec::new();
-    for line in body.split('\n').chain(std::iter::once("")) {
-        if line.is_empty() {
-            if !data.is_empty() {
-                messages.push(serde_json::from_str(&data.join("\n")).map_err(invalid)?);
-                data.clear();
-            }
-        } else if let Some(value) = line.strip_prefix("data:") {
-            data.push(value.strip_prefix(' ').unwrap_or(value));
-        }
+    for (_, data) in body.split("\n\n").filter_map(sse_event_fields) {
+        messages.extend(parse(&data)?);
     }
     Ok(messages)
 }
@@ -1801,7 +1793,7 @@ impl McpTransport for HttpSseTransport {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
+            .is_some_and(is_event_stream);
 
         let bytes =
             read_http_sse_post_body(&mut response, is_sse, self.max_message_bytes, deadline)

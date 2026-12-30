@@ -186,13 +186,16 @@ for (const [reason, copy] of [
 }
 
 test("failed dismissal hides the notice for this view and reports the failure", async (t) => {
-  const { get, calls } = await openDesktop(t, {
+  const { get, calls, document } = await openDesktop(t, {
     onboarding_status: () => ({ visible: true, reason: "no_key", blocking: true }),
     dismiss_onboarding() { throw new Error("busy"); },
   });
+  get("onboarding-dismiss-btn").focus();
   get("onboarding-dismiss-btn").click();
   await settle();
   assert.equal(get("onboarding-banner").hidden, true);
+  // The button is gone, so the page has the focus.
+  assert.equal(document.activeElement, get("main-content"));
   assert.match(get("sr-live").textContent, /^Could not dismiss the setup notice: .*busy/);
   get("onboarding-dismiss-btn").click();
   assert.deepEqual(calls("dismiss_onboarding"), [{}]);
