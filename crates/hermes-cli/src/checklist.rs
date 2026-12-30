@@ -62,12 +62,13 @@ pub(crate) fn tui_event_reader() -> Option<MutexGuard<'static, ()>> {
     (!embedded_picker_active()).then_some(reader)
 }
 
-struct EmbeddedPickerGuard {
+/// Keeps the TUI from reading keys whilst something else has the terminal.
+pub(crate) struct EmbeddedPickerGuard {
     _reader: MutexGuard<'static, ()>,
 }
 
 impl EmbeddedPickerGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         EMBEDDED_PICKER_ACTIVE.store(true, Ordering::SeqCst);
         // Wait for any TUI poll and its matching read before drawing the picker.
         Self {

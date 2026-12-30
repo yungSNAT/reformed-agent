@@ -3,8 +3,7 @@
 
 //! Command approval in desktop turns: a command that needs confirmation never runs without a
 //! grant; a grant is one-use, bound to the exact parameters, lapses with a turn that began after
-//! it and belongs to one live session. The desktop has no way to give a grant yet, so the tests
-//! make their own.
+//! it and belongs to one live session. Exercise the local card and direct grants separately.
 //!
 //! The tests on a real file run on Unix only: they use `chmod`, and a Windows path holds
 //! backslashes, which an approval prompt refuses to show.
@@ -16,10 +15,12 @@ use std::os::unix::fs::PermissionsExt;
 
 use hermes_tools::gateway_approval::{self, Resolution};
 
-use super::admissions_tests::{canonical, create, gateway, submit};
 #[cfg(unix)]
-use super::tools_tests::until;
+use super::admissions_tests::next_event;
+use super::admissions_tests::{canonical, create, gateway, submit};
 use super::tools_tests::{last_tool_result, model, terminal, turn_events, Reply};
+#[cfg(unix)]
+use super::tools_tests::{until, Model};
 use super::*;
 
 /// The key `session`'s command approvals are kept under.
@@ -82,7 +83,114 @@ impl Guarded {
     }
 }
 
-/// The desktop cannot answer a request yet, so none is sent and none stays pending.
+/// A local app's turn that waits on the card for a command on `file`.
+#[cfg(unix)]
+struct Asked {
+    chat: Arc<Chat>,
+    model: Model,
+    client: Conn,
+    events: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
+    session: String,
+    card: Value,
+}
+
+#[cfg(unix)]
+impl Asked {
+    async fn new(home: &std::path::Path, file: &Guarded) -> Self {
+        let model = model(vec![
+            terminal(file.command().trim_end()),
+            Reply::Text("done"),
+        ]);
+        let chat = gateway(home, &model.api);
+        let (mut client, mut events) = canonical(1);
+        client.origin = Origin::Local;
+        client.host_read = true;
+        let session = create(&chat, &client).await;
+        let prompt = json!({
+            "session_id":session, "submission_id":"a", "text":"test", "approval_cards":true
+        });
+        chat.call(&client, "prompt.submit", prompt).await.unwrap();
+        let mut asked = next_event(&mut events, "approval.request").await;
+        let card = asked["payload"].take();
+        Self {
+            chat,
+            model,
+            client,
+            events,
+            session,
+            card,
+        }
+    }
+
+    /// Answers the card from `conn`: allow once, with `key` set to `value` instead.
+    async fn answer(&self, conn: &Conn, key: &str, value: Value) -> Result<Value, RpcError> {
+        let id = &self.card["request_id"];
+        let mut answer = json!({"session_id":self.session, "request_id":id, "choice":"once"});
+        answer[key] = value;
+        let mut reply = self.chat.call(conn, "approval.respond", answer).await?;
+        Ok(reply["status"].take())
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_local_submitter_can_approve_the_waiting_call_once() {
+    let home = tempfile::tempdir().unwrap();
+    let file = Guarded::new(home.path());
+    let mut asked = Asked::new(home.path(), &file).await;
+    assert!(file.untouched());
+    assert_eq!(asked.card["command"], file.command().trim_end());
+    assert!(asked.card["settings"].is_null());
+    let id = asked.card["request_id"].clone();
+    assert!(uuid::Uuid::parse_str(id.as_str().unwrap()).is_ok());
+
+    let (other, _unused) = canonical(2);
+    let once = || json!("once");
+    let elsewhere = asked.answer(&other, "choice", once()).await;
+    assert_eq!(elsewhere.unwrap(), "ended");
+    let wrong_chat = asked.answer(&asked.client, "session_id", json!("other"));
+    assert_eq!(wrong_chat.await.unwrap(), "ended");
+    assert!(file.untouched());
+    for status in ["allowed", "ended"] {
+        let answered = asked.answer(&asked.client, "choice", once()).await;
+        assert_eq!(answered.unwrap(), status);
+    }
+    let seen = turn_events(&mut asked.events).await;
+    assert!(seen
+        .iter()
+        .any(|event| event["type"] == "approval.closed" && event["payload"]["request_id"] == id));
+    assert!(!file.untouched(), "the original call ran");
+}
+
+/// Refusing the card runs nothing, and the model is told that the user refused. Before that, an
+/// answer that asks for more than this one command is turned away and leaves the card waiting.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wider_answer_is_turned_away_and_a_refused_card_runs_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let file = Guarded::new(home.path());
+    let mut asked = Asked::new(home.path(), &file).await;
+    for (key, value) in [
+        ("choice", json!("always")),
+        ("choice", json!("session")),
+        ("workdir", json!("other")),
+        ("all", json!(true)),
+        ("all", json!(false)),
+        ("reason", json!("unused")),
+    ] {
+        let error = asked.answer(&asked.client, key, value).await.unwrap_err();
+        assert_eq!(error.0, INVALID_PARAMS, "{key}");
+        assert!(file.untouched());
+    }
+    let refused = asked.answer(&asked.client, "choice", json!("deny")).await;
+    assert_eq!(refused.unwrap(), "refused");
+    turn_events(&mut asked.events).await;
+    let told = last_tool_result(&asked.model, 1);
+    assert!(told.contains("did not allow this command"), "{told}");
+    assert!(file.untouched());
+}
+
+/// Without an opted-in listener no request is sent or kept, even to a local app that may answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_needs_confirmation_is_refused_and_leaves_no_request() {
     let home = tempfile::tempdir().unwrap();
@@ -92,7 +200,9 @@ async fn a_command_that_needs_confirmation_is_refused_and_leaves_no_request() {
         Reply::Text("done"),
     ]);
     let chat = gateway(home.path(), &model.api);
-    let (conn, mut events) = canonical(1);
+    let (mut conn, mut events) = canonical(1);
+    conn.origin = Origin::Local;
+    conn.host_read = true;
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
 

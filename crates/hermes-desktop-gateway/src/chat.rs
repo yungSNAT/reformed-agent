@@ -6,13 +6,13 @@
 //! the sessions database the CLI uses.
 //!
 //! Turns run the configured model with the gateway's tools for the `desktop` platform's
-//! toolsets ([`tools`]): the terminal refuses a command that needs confirmation (only one
-//! matching the approval patterns does), and each call is reported with `tool.start` and
+//! toolsets ([`tools`]): the terminal waits for a local card or refuses when confirmation
+//! is required, and each call is reported with `tool.start` and
 //! `tool.complete`. Besides what its
 //! tools write, a request writes only an attachment under `<working folder>/.hermes/attachments`
 //! and an image (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the
 //! model. The agent expands a prompt's `@file:` references, confined to the working folder, so
-//! the model reads an attachment's text. Answering an approval comes with a later change.
+//! the model reads an attachment's text.
 //!
 //! Every connection that creates, resumes or prompts a session gets its events (see
 //! [`session`]); a prompt sent during a turn waits for it.
@@ -48,6 +48,7 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
+mod cards;
 pub(crate) mod catalog_mcp_rpc;
 #[cfg(test)]
 mod catalog_mcp_rpc_tests;
@@ -70,6 +71,9 @@ pub(crate) mod profiles;
 mod project_facts;
 #[cfg(test)]
 mod project_facts_tests;
+mod prompt_recovery;
+#[cfg(test)]
+mod prompt_recovery_tests;
 mod proposals;
 mod pty_buffer;
 #[cfg(test)]
@@ -334,6 +338,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    cards::METHODS,
     catalog_mcp_rpc::METHODS,
     defaults::METHODS,
     hello_catalog::METHODS,
@@ -458,6 +463,10 @@ const MAX_TURNS: usize = 8;
 /// the turn's end however slowly the client reads.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Longest a turn waits for its prompt to be saved before it asks the model, so another
+/// process's hold on the sessions database (an index rebuild) does not hold up the turn.
+const PROMPT_SAVE_WAIT: Duration = Duration::from_secs(1);
+
 /// Longest session id a request may name.
 const MAX_SESSION_ID: usize = 128;
 
@@ -498,6 +507,7 @@ pub struct Chat {
     revocation_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Gateway-owned PTY terminal sessions for local native desktop clients.
     pty: pty_manager::PtyManager,
+    cards: Arc<cards::Cards>,
     /// Connections subscribed to `model_catalog.changed` notifications.
     catalog_watchers: hello_catalog::CatalogWatchers,
     /// The code index turns' agents reuse ([`AgentLoop::reuse_code_index`]), so a turn reads
@@ -581,6 +591,7 @@ impl Chat {
             tools: OnceLock::new(),
             revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             pty: pty_manager::PtyManager::default(),
+            cards: Arc::default(),
             catalog_watchers: hello_catalog::CatalogWatchers::default(),
             code_index: Mutex::default(),
         }
@@ -656,33 +667,12 @@ impl Chat {
             for row in rows {
                 admitted = admitted.max(row.sequence);
                 generation = generation.max(row.highest);
-                let admission = row.canonical.then(|| {
-                    let mut admission = Admission::new(
-                        self,
-                        row.admission_id.clone(),
-                        row.input_id,
-                        row.text.clone(),
-                    );
-                    admission.sequence = row.sequence;
-                    admission.generation = row.generation.unwrap_or_default();
-                    admission
-                });
+                self.recover_unsaved(store, &row);
+                let admission = row.canonical.then(|| Admission::recovered(self, &row));
                 if row.status == "unknown" {
                     unknown.extend(admission);
                 } else {
-                    queue.push_back(Queued {
-                        owner: NO_CONNECTION,
-                        allow_workspace_instructions: false,
-                        text: row.text,
-                        images: row.images.unwrap_or_default(),
-                        admission: admission.map(Box::new),
-                        receipt: row.admission_id,
-                        turn_config: Box::new(defaults::TurnModelConfig {
-                            model: row.model,
-                            reasoning_effort: row.reasoning_effort,
-                            settings_revision: row.settings_revision,
-                        }),
-                    });
+                    queue.push_back(Queued::recovered(row, admission));
                 }
             }
             let session = self.restore_session(&id);
@@ -743,6 +733,7 @@ impl Chat {
     /// Stops streaming to connection `id`, which has closed.
     pub(crate) fn disconnect(&self, id: u64) {
         self.pty.detach_conn(id);
+        self.cards.disconnect(id);
         self.catalog_watchers.detach(id);
         let sessions: Vec<Arc<LiveSession>> = self.lock_sessions().values().cloned().collect();
         for session in sessions {
@@ -1581,29 +1572,60 @@ impl Turn {
         }
     }
 
+    /// Saves `transcript` as the session's rows.
+    async fn save(&self, transcript: Arc<Vec<Message>>, model: String) -> Result<(), String> {
+        let id = self.id.clone();
+        self.chat
+            .write_store(move |store| {
+                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
+            })
+            .await
+            .and_then(|saved| saved.map_err(|e| e.to_string()))
+    }
+
+    /// Saves what the agent did, over the session's history.
+    async fn save_result(
+        &self,
+        result: AgentResult,
+        model: String,
+        allow_ctx: bool,
+    ) -> Result<(), String> {
+        let id = self.id.clone();
+        self.chat
+            .write_store(move |store| {
+                if allow_ctx {
+                    store.persist_agent_result(&id, &result, Some(&model), Some("desktop"))
+                } else {
+                    // Restricted turns must not overwrite a session's pinned privileged system prompt.
+                    store.persist_session_after_compression(
+                        &id,
+                        &result.compressed_transcripts,
+                        &result.messages,
+                        Some(&model),
+                        Some("desktop"),
+                        None,
+                    )
+                }
+            })
+            .await?
+            .map_err(|e| e.to_string())
+    }
+
     // Keep the prompt and any reply already streamed, even on failure. The
     // caller holds the publication lock until the terminal event is recorded.
     async fn save_failed_turn(
         &self,
-        mut transcript: Vec<Message>,
+        mut transcript: Arc<Vec<Message>>,
         model: String,
         partial: String,
         error: String,
     ) -> String {
         if !partial.is_empty() {
-            transcript.push(Message::assistant(partial));
+            Arc::make_mut(&mut transcript).push(Message::assistant(partial));
         }
-        let id = self.id.clone();
-        let saved = self
-            .chat
-            .write_store(move |store| {
-                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
-            })
-            .await
-            .and_then(|saved| saved.map_err(|e| e.to_string()));
-        match saved {
+        match self.save(transcript, model).await {
             Ok(()) => error,
-            Err(e) => format!("{error} (the prompt was not saved: {e})"),
+            Err(e) => format!("{error} (the turn was not saved: {e})"),
         }
     }
 
@@ -1642,22 +1664,33 @@ impl Turn {
             .count();
         let mut messages = transcript[prompt_rows..].to_vec();
         transcript.push(Message::user(text.clone()));
-        // The model gets the images; the session keeps the prompt's words, also when an image
-        // can no longer be read.
-        let content = if sent_images {
-            tokio::task::spawn_blocking(move || with_images(text, &images))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
+        // History numbers all transcript rows from 1. Publish the association before
+        // the write so even a resume racing the save can recognise the prompt.
+        session.mark_prompt_row(transcript.len());
+        // Share the transcript with the writer until we know whether the turn needs it again.
+        let transcript = Arc::new(transcript);
+        let mut prompt_save = std::pin::pin!(self.save(Arc::clone(&transcript), model.clone()));
+        let saved = tokio::time::timeout(PROMPT_SAVE_WAIT, prompt_save.as_mut()).await;
+        let ready = if matches!(saved, Ok(Ok(()))) {
+            Ok(())
         } else {
-            Ok(text)
+            self.mark_unsaved_prompt(Arc::clone(&transcript)).await
         };
-        let answered = match content {
+        let answered = match prompt_recovery::model_content(ready, text, images).await {
             Ok(content) => {
                 messages.push(Message::user(content));
                 self.run_agent(&model, messages, session).await
             }
             Err(error) => Err(error),
         };
+        // A save still under way ends first: run last, it would cut the reply from the history.
+        let saved = match saved {
+            Ok(result) => result,
+            Err(_) => prompt_save.await,
+        };
+        if let Err(error) = saved {
+            tracing::warn!("a desktop prompt was not saved before its turn: {error}");
+        }
         // A partial reply is also saved on failure. Keep the transcript, the
         // admission receipt and the replay cursor together through finish().
         *publication = Some(session.publication.lock().await);
@@ -1680,40 +1713,12 @@ impl Turn {
             without_blank_reply(&mut result.messages);
         }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
-        let id = self.id.clone();
         let allow_ctx =
             self.allow_workspace_instructions && session.allows_workspace_instructions();
-        let unsaved = self
-            .chat
-            .write_store(move |store| {
-                if allow_ctx {
-                    store
-                        .persist_agent_result(&id, &result, Some(&model), Some("desktop"))
-                        .map_err(|e| e.to_string())
-                } else {
-                    // Restricted turns must not overwrite a session's pinned privileged system prompt.
-                    store
-                        .persist_session_after_compression(
-                            &id,
-                            &result.compressed_transcripts,
-                            &result.messages,
-                            Some(&model),
-                            Some("desktop"),
-                            None,
-                        )
-                        .map_err(|e| e.to_string())
-                }
-            })
-            .await
-            .and_then(|saved| saved)
-            .err();
-        // Stopped where the agent could end: what it did is saved with the prompt, in the form
-        // `interrupt::stopped` reads.
+        let unsaved = self.save_result(result, model, allow_ctx).await.err();
+        // Stopped where the agent could end: what it did is saved with the prompt.
         if stopped {
-            return Err(match unsaved {
-                None => interrupt::STOPPED.to_string(),
-                Some(e) => format!("{} (the prompt was not saved: {e})", interrupt::STOPPED),
-            });
+            return Err(interrupt::stopped_error(unsaved));
         }
         Ok((
             reply,
@@ -2449,7 +2454,7 @@ mod tests {
                 .ask("hello".into(), Vec::new(), &bsession, &mut None)
                 .await
                 .unwrap_err();
-            assert!(err.contains("the prompt was not saved:"), "{err}");
+            assert!(err.contains("the turn was not saved:"), "{err}");
         }
     }
 }

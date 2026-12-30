@@ -40,6 +40,31 @@ fn gateway_registry_and_method_policies_match_bidirectionally_without_duplicates
 }
 
 #[test]
+fn an_approval_needs_its_own_scope_and_its_session() {
+    let session = |id: &str| Map::from_iter([("session_id".to_owned(), json!(id))]);
+    let answer = |params: &Map<String, Value>, scope: RpcScope| {
+        let caller = caller(&[scope], Some(&["sess-1"]));
+        authorize_rpc("approval.respond", params, &caller, 500, 2)
+    };
+    assert!(answer(&session("sess-1"), RpcScope::ApprovalRespond).is_ok());
+    assert!(matches!(
+        answer(&Map::new(), RpcScope::ApprovalRespond),
+        Err(RpcAuthError::MissingSessionId(_))
+    ));
+    assert!(matches!(
+        answer(&session("sess-2"), RpcScope::ApprovalRespond),
+        Err(RpcAuthError::UnauthorizedSession { .. })
+    ));
+    assert!(matches!(
+        answer(&session("sess-1"), RpcScope::SessionWrite),
+        Err(RpcAuthError::MissingScope {
+            required: RpcScope::ApprovalRespond,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn authorize_rpc_enforces_scopes_canonical_sessions_expiry_and_exact_revocation() {
     let mut params = Map::new();
     params.insert("session_id".into(), json!("sess-1"));
@@ -132,12 +157,6 @@ fn authorize_rpc_enforces_scopes_canonical_sessions_expiry_and_exact_revocation(
             Err(RpcAuthError::InvalidSessionId { .. })
         ));
     }
-
-    let approver = caller(&[RpcScope::ApprovalRespond], Some(&["sess-1"]));
-    assert_eq!(
-        authorize_rpc("approval.respond", &Map::new(), &approver, 500, 2),
-        Err(RpcAuthError::UnknownMethod("approval.respond".into()))
-    );
 
     for e in [
         RpcAuthError::UnknownMethod("x".into()),

@@ -40,6 +40,7 @@ pub mod toolset_distributions;
 pub mod tts_streaming;
 pub mod v4a_patch;
 pub mod verification_evidence;
+pub mod waiting_command;
 pub mod website_policy;
 
 #[cfg(test)]

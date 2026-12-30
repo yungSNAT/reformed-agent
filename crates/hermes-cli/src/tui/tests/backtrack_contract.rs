@@ -105,14 +105,16 @@ fn single_esc_and_other_keys_keep_their_old_behaviour_and_cancel_the_prime() {
     use crossterm::event::KeyCode;
     let mut app = backtrack_fixture_app();
     let before = backtrack_contents(&app);
-    // Esc with a draft only clears it, as before.
+    // The first Esc keeps a draft. The second only clears it.
     let mut state = TuiState {
         input: "draft".into(),
         cursor_position: 5,
         ..TuiState::default()
     };
-    assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
-    assert!(state.input.is_empty());
+    for left in ["draft", ""] {
+        assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
+        assert_eq!(state.input, left);
+    }
     assert!(!state.backtrack_primed);
     assert!(!state.modal_active());
 
@@ -130,8 +132,10 @@ fn single_esc_and_other_keys_keep_their_old_behaviour_and_cancel_the_prime() {
     // Esc that clears a draft drops a pending prime.
     state.input = "y".into();
     state.cursor_position = 1;
-    assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
-    assert!(!state.backtrack_primed);
+    for _ in 0..2 {
+        assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
+        assert!(!state.backtrack_primed);
+    }
 
     // Esc leaving command mode is not part of the gesture.
     assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
@@ -162,9 +166,11 @@ fn during_a_running_turn_esc_only_clears_the_draft_and_ctrl_c_still_cancels() {
     state.input = "queued thought".into();
     state.cursor_position = state.input.len();
 
-    // Esc with a draft clears it, as before the gesture existed.
-    assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
-    assert!(state.input.is_empty());
+    // Esc twice clears a draft and does not start the gesture.
+    for left in ["queued thought", ""] {
+        assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
+        assert_eq!(state.input, left);
+    }
     for _ in 0..3 {
         assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
         assert!(!state.backtrack_primed);
@@ -221,17 +227,25 @@ fn cancelling_an_armed_edit_removes_nothing() {
     let before = backtrack_contents(&app);
     let mut state = TuiState::default();
 
-    // Esc Esc with the prefill still in the composer: clear it, then cancel.
+    // The first Esc keeps the prefill. The second clears it and cancels.
     state.backtrack_begin_edit(&app, &backtrack_value(&app, 5));
-    assert_eq!(state.input, "third prompt");
     assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
-    assert!(state.input.is_empty());
+    assert_eq!(state.input, "third prompt");
     assert!(state.backtrack_primed);
     assert!(state.backtrack_edit.is_some());
     assert!(!state.handle_key(backtrack_key(KeyCode::Esc), &mut app));
     assert!(state.backtrack_edit.is_none());
+    assert!(state.input.is_empty());
     assert_eq!(state.status_message, BACKTRACK_EDIT_CANCELLED);
     assert!(!state.modal_active());
+
+    // So does an undo that takes the prefill out again.
+    state.backtrack_begin_edit(&app, &backtrack_value(&app, 5));
+    let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+    assert!(!state.handle_key(undo, &mut app));
+    assert!(state.input.is_empty());
+    assert!(state.backtrack_edit.is_none());
+    assert_eq!(state.status_message, BACKTRACK_EDIT_CANCELLED);
 
     // An empty submit or a slash command cancels and still submits as usual.
     for submitted in ["   ", "/help"] {

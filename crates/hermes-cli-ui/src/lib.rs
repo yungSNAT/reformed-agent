@@ -136,6 +136,40 @@ const COMMAND_CATALOG_SECTIONS: &[CommandCatalogSection] = &[
     },
 ];
 
+const KEY_HELP: &[(&str, &str)] = &[
+    ("Enter", "Send the message"),
+    (
+        "Ctrl+J",
+        "Add a line. Shift+Enter does too where the terminal reports it",
+    ),
+    (
+        "Up, Down",
+        "Bring back an earlier prompt, or your unsent text",
+    ),
+    ("Ctrl+R", "Search earlier prompts"),
+    (
+        "Esc Esc",
+        "Clear the message, or edit a sent prompt when it is empty",
+    ),
+    ("Ctrl+Z, Ctrl+Y", "Undo or redo an edit"),
+    ("Ctrl+A, Ctrl+E", "Go to the start or end of the line"),
+    ("Alt+B, Alt+F", "Go back or forward 1 word"),
+    (
+        "Ctrl+W, Alt+D",
+        "Delete the word before or after the cursor",
+    ),
+    ("Ctrl+U, Ctrl+K", "Delete to the start or end of the line"),
+    (
+        "Ctrl+E",
+        "Open or close tool cards when the message is empty",
+    ),
+    (
+        "Ctrl+X",
+        "Take back the newest waiting message when the message is empty",
+    ),
+    ("Ctrl+C", "Stop the reply, or close the chat"),
+];
+
 pub fn autocomplete(
     partial: &str,
     commands: &'static [(&'static str, &'static str)],
@@ -266,6 +300,13 @@ pub fn render_command_catalog(
         extras.sort_by(|a, b| a.0.cmp(b.0));
         for (command, description) in extras {
             let _ = writeln!(out, "- `{:<16}` {}", command, description);
+        }
+        out.push('\n');
+    }
+    if query.is_empty() {
+        out.push_str("## Keys\nKeys for the message box.\n\n");
+        for (keys, action) in KEY_HELP {
+            let _ = writeln!(out, "- `{keys:<16}` {action}");
         }
         out.push('\n');
     }
@@ -406,5 +447,9 @@ mod tests {
         for (command, description) in COMMANDS {
             assert_eq!(rendered.matches(description).count(), 1, "{command}");
         }
+        for (keys, action) in KEY_HELP {
+            assert!(rendered.contains(&format!("- `{keys:<16}` {action}")));
+        }
+        assert!(!render_command_catalog(Some("model"), COMMANDS).contains("## Keys"));
     }
 }

@@ -15,10 +15,10 @@
 //! follows a title change, as this gateway's legacy wire sends none, and a title can be set
 //! whilst a turn runs, as upstream allows (a turn's save keeps the title).
 //!
-//! A resume during a turn streams that turn's events from its subscription on. The events
-//! sent before it are not replayed in the reply: each event carries its `seq`, so the client
-//! asks `session.events.since` for them, and the turn's `message.complete` carries its whole
-//! reply.
+//! A resume during a turn includes the prompt once saved, even before the model replies.
+//! It streams events from subscription onwards. Each event carries its `seq`, so the client
+//! asks `session.events.since` for earlier events. The turn's `message.complete` carries
+//! the whole reply.
 
 use std::sync::Arc;
 
