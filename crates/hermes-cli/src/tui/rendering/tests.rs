@@ -454,3 +454,17 @@ fn composer_draft_keeps_input_and_store_when_saved_data_is_invalid() {
     persist_tui_composer_draft(&app, &mut TuiState::default());
     assert_eq!(std::fs::read_to_string(&draft_path).unwrap(), "{");
 }
+
+#[test]
+fn the_place_is_found_at_the_nearest_of_equal_lines() {
+    let lines = ["a", "b", "a", "b", "a"].map(Line::raw);
+    for (text, near, found) in [
+        ("a", 0, Some(0)),
+        ("a", 2, Some(2)),
+        ("a", 9, Some(4)),
+        ("b", 4, Some(3)),
+        ("c", 2, None),
+    ] {
+        assert_eq!(find_anchor_line_index(&lines, text, near), found);
+    }
+}

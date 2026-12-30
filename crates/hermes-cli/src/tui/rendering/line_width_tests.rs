@@ -389,20 +389,6 @@ fn a_new_width_keeps_the_place_in_a_message_that_wraps() {
 }
 
 #[test]
-fn the_place_is_found_at_the_nearest_of_equal_lines() {
-    let lines = ["a", "b", "a", "b", "a"].map(Line::raw);
-    for (text, near, found) in [
-        ("a", 0, Some(0)),
-        ("a", 2, Some(2)),
-        ("a", 9, Some(4)),
-        ("b", 4, Some(3)),
-        ("c", 2, None),
-    ] {
-        assert_eq!(find_anchor_line_index(&lines, text, near), found);
-    }
-}
-
-#[test]
 fn a_session_label_shortens_random_ids_and_only_names_that_are_too_long() {
     let id = "3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3";
     assert_eq!(session_label(id, 40), "3f2a9c1e");
