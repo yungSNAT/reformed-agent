@@ -3,6 +3,8 @@
 
 //! In-process loopback `hermes-gateway-v1` WebSocket JSON-RPC mock server for tests.
 
+#[path = "mock_images.rs"]
+mod images;
 #[path = "mock_replies.rs"]
 mod replies;
 #[path = "mock_settings.rs"]
@@ -82,11 +84,12 @@ pub(super) struct ServerState {
     pub(super) faults: MockFaults,
     pub(super) sessions: Arc<Mutex<Vec<MockSession>>>,
     pub(super) key_calls: KeyCalls,
+    pub(super) images: images::Images,
     /// The completion of a turn sent as `__hold__`, kept back until it is stopped.
     pub(super) held_turn: Arc<StdMutex<Option<Value>>>,
 }
 
-/// The method and parameters of each provider key request and each Stop, in order.
+/// The method and parameters of each provider key request, image request and Stop, in order.
 pub(super) type KeyCalls = Arc<StdMutex<Vec<(String, Value)>>>;
 
 #[derive(Clone)]
@@ -243,6 +246,7 @@ fn build_state(
         faults,
         sessions: Arc::new(Mutex::new(sessions)),
         key_calls: KeyCalls::default(),
+        images: images::Images::default(),
         held_turn: Arc::default(),
     }
 }

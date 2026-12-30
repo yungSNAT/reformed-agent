@@ -70,6 +70,7 @@ pub struct AppState {
     launch_id: Box<str>,
     op_counter: AtomicU64,
     pub(crate) unsent: Box<Mutex<crate::unsent::Progress>>,
+    pub(crate) staged: Box<Mutex<crate::images::Staged>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -138,6 +139,7 @@ impl AppState {
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
             unsent: Box::default(),
+            staged: Box::default(),
         }
     }
 

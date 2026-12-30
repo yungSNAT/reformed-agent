@@ -17,6 +17,8 @@ use super::MockBehavior;
 use super::MockSession;
 use super::ServerState;
 use super::SetupMode;
+use super::images::reply_image;
+use super::images::take;
 use super::settings::reply_model_options;
 use super::settings::reply_provider_key;
 use super::settings::reply_session_defaults;
@@ -36,6 +38,9 @@ pub(super) async fn handle_rpc_call(
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
+        "image.attach_bytes" | "image.detach" => {
+            return reply_image(ws, state, id, method, params).await;
+        }
         "approval.respond" => reply_approval(ws, id, params).await,
         "session.interrupt" => reply_interrupt(ws, state, id, params).await,
         "model.options" => reply_model_options(ws, id).await,
@@ -312,7 +317,7 @@ async fn reply_prompt_submit(
     }
     let adm = format!("adm-{id}");
     let reply_text = format!("Echo: **{text}**");
-    record_mock_turn(state, &sid, &text, &reply_text).await;
+    record_mock_turn(state, &sid, &take(state, &sid, &text), &reply_text).await;
     emit_submit_turn(ws, state, id, &sid, &adm, &text, &reply_text).await;
 }
 

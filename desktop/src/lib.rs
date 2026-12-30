@@ -8,6 +8,7 @@ pub mod background;
 pub mod cli;
 pub mod engine;
 pub mod gateway;
+mod images;
 pub mod instance;
 pub mod ipc;
 mod links;

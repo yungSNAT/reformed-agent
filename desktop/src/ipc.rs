@@ -26,6 +26,7 @@ use crate::engine::migration;
 use crate::gateway;
 use crate::gateway::GatewayStatus;
 use crate::gateway::ValidatedGatewayUrl;
+use crate::images;
 use crate::links;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::onboarding::OnboardingStatus;
@@ -96,6 +97,9 @@ pub(crate) struct SendMessageArgs {
     #[serde(default)]
     session_id: Option<String>,
     text: String,
+    /// Base64, in the order that the person added them.
+    #[serde(default)]
+    images: Vec<String>,
     #[serde(default)]
     waited: bool,
     #[serde(default)]
@@ -298,7 +302,7 @@ pub(crate) async fn send_message<R: Runtime>(
         params["submission_id"] = json!(submission_id);
         params["approval_cards"] = json!(true);
     }
-    let mut reply = client.request::<Value>("prompt.submit", params).await;
+    let mut reply = images::submit(&client, &state, &sid, msg.images, params).await;
     ledger.settle_submit(&submission_id, &reply);
     if canonical && matches!(reply, Err(RpcError::Timeout | RpcError::Protocol(_))) {
         // A message that the gateway holds was sent, so the page must not offer it again.
