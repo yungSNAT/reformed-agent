@@ -32,6 +32,7 @@ pub const LOCALAI_BASE_URL: &str = "http://127.0.0.1:8080/v1";
 pub const KOBOLDCPP_BASE_URL: &str = "http://127.0.0.1:5001/v1";
 pub const TEXT_GENERATION_WEBUI_BASE_URL: &str = "http://127.0.0.1:5000/v1";
 pub const TABBYAPI_BASE_URL: &str = "http://127.0.0.1:5000/v1";
+pub const TURBOFIT_BASE_URL: &str = "http://127.0.0.1:8091/v1";
 
 pub const LOCAL_BACKEND_SPECS: &[LocalBackendSpec] = &[
     LocalBackendSpec {
@@ -150,6 +151,14 @@ pub const LOCAL_BACKEND_SPECS: &[LocalBackendSpec] = &[
         base_url_env_var: "TABBYAPI_BASE_URL",
         api_key_env_vars: &["TABBYAPI_API_KEY"],
         aliases: &["tabby-api", "tabby_api", "exllama", "exllamav2"],
+    },
+    LocalBackendSpec {
+        provider: "turbofit",
+        display_name: "TurboFit",
+        default_base_url: TURBOFIT_BASE_URL,
+        base_url_env_var: "TURBOFIT_BASE_URL",
+        api_key_env_vars: &[],
+        aliases: &[],
     },
 ];
 

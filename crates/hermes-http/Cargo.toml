@@ -1,5 +1,6 @@
 [package]
 name = "hermes-http"
+default-run = "hermes-http"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -14,6 +15,10 @@ otlp = ["hermes-telemetry/otlp"]
 [[bin]]
 name = "hermes-http"
 path = "src/main.rs"
+
+[[bin]]
+name = "reformed-turbofit"
+path = "src/turbofit/main.rs"
 
 [dependencies]
 hermes-core = { workspace = true }
