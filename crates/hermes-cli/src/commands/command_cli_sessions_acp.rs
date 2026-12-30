@@ -2109,7 +2109,8 @@ pub async fn handle_cli_pairing(
         }
         other => {
             return Err(AgentError::Config(format!(
-                "Pairing action '{other}' is not recognized. Use list, approve, revoke or clear-pending."
+                "Pairing action '{other}' is not recognized. \
+                 Use list, approve, revoke or clear-pending."
             )));
         }
     }

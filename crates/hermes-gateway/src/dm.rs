@@ -552,7 +552,9 @@ mod tests {
             matches!(
                 &decision,
                 DmDecision::Pair { message: Some(reply) }
-                    if reply.contains("allowlist") && !reply.contains("code") && !reply.contains("unknown_user")
+                    if reply.contains("allowlist")
+                        && !reply.contains("code")
+                        && !reply.contains("unknown_user")
             ),
             "{decision:?}"
         );
@@ -630,7 +632,8 @@ mod tests {
         let first = dm.handle_dm("15551234567@s.whatsapp.net", "whatsapp").await;
         assert!(matches!(
             first,
-            DmDecision::Pair { message: Some(ref message) } if message.contains("allowlist") && !message.contains("code")
+            DmDecision::Pair { message: Some(ref message) }
+                if message.contains("allowlist") && !message.contains("code")
         ));
 
         dm.record_pairing_rate_limit("whatsapp", "15551234567@s.whatsapp.net");
