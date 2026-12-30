@@ -217,7 +217,9 @@
 
         let mut resumed = build_minimal_test_app_with_state_root(tmp.path().into());
         Arc::make_mut(&mut resumed.config).agent.max_session_cost_usd = Some(0.01);
-        resumed.resume_session_id(id.clone());
+        resumed
+            .resume_session_id(id.clone())
+            .expect("resume session");
         assert!((resumed.session_cost_usd - 0.004).abs() < 1e-9);
         // Keep the production resume builder's session id and state root, replacing only its provider.
         let registry = Arc::clone(&resumed.agent.tool_registry);
@@ -235,7 +237,7 @@
         Arc::make_mut(&mut resumed.config).agent.max_session_cost_usd = None;
         resumed.reset_session();
         assert_eq!(store.session_spend_usd(&id).unwrap(), 0.0);
-        resumed.new_session();
+        resumed.new_session().expect("new session");
         assert_ne!(resumed.session_id, id);
         assert_eq!(store.session_spend_usd(&resumed.session_id).unwrap(), 0.0);
     }

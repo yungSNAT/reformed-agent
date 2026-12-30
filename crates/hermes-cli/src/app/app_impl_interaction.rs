@@ -99,7 +99,9 @@ impl App {
     }
 
     /// Create a new session, clearing all messages.
-    pub fn new_session(&mut self) {
+    pub fn new_session(&mut self) -> Result<(), AgentError> {
+        let next_id = Uuid::new_v4().to_string();
+        let next_agent = self.build_agent_for_session(&next_id)?;
         let old_session_id = self.session_id.clone();
         let old_message_count = self.messages.len();
         let old_has_session_objective = self.session_objective.is_some();
@@ -109,7 +111,7 @@ impl App {
             old_message_count,
             old_has_session_objective,
         );
-        self.session_id = Uuid::new_v4().to_string();
+        self.session_id = next_id;
         self.notify_memory_session_switch(&self.session_id, &old_session_id, false);
         self.history_redone_from = Some(0);
         self.messages.clear();
@@ -124,7 +126,8 @@ impl App {
         self.ensure_session_stub_snapshot();
         self.push_revoked_skill_warnings();
         self.invoke_session_lifecycle_hook(HookType::OnSessionReset, &self.session_id);
-        self.rebuild_agent_for_active_session();
+        self.agent = next_agent;
+        Ok(())
     }
 
     /// Reset the current session (clear messages but keep session ID).
@@ -455,17 +458,22 @@ impl App {
 
     /// Continue `session_id`: the agent and its sub-agent orchestrator are
     /// rebuilt for it, so they read and write that session's records.
-    pub fn resume_session_id(&mut self, session_id: String) {
-        self.session_id = session_id;
-        if self.config.agent.max_session_cost_usd.is_some() {
-            match SessionPersistence::new(&self.state_root).session_spend_usd(&self.session_id) {
-                Ok(spent) => self.session_cost_usd = spent,
-                Err(err) => self.push_ui_message(hermes_core::Message::system(format!(
-                    "Cannot read session spend: {err}"
-                ))),
-            }
+    pub fn resume_session_id(&mut self, session_id: String) -> Result<(), AgentError> {
+        let spent = if self.config.agent.max_session_cost_usd.is_some() {
+            SessionPersistence::new(&self.state_root).session_spend_usd(&session_id)?
+        } else if session_id == self.session_id {
+            self.session_cost_usd
+        } else {
+            0.0
+        };
+        let agent = self.build_agent_for_session(&session_id)?;
+        if session_id != self.session_id {
+            self.discard_current_session_if_empty();
         }
-        self.rebuild_agent_for_active_session();
+        self.session_id = session_id;
+        self.session_cost_usd = spent;
+        self.agent = agent;
+        Ok(())
     }
 
     pub(crate) fn rebuild_agent_for_active_session(&mut self) {
@@ -487,10 +495,23 @@ impl App {
         self.build_agent_for_model_with_schemas(provider_model, &self.tool_schemas)
     }
 
+    fn build_agent_for_session(&self, session_id: &str) -> Result<Arc<AgentLoop>, AgentError> {
+        self.build_agent(&self.current_model, &self.tool_schemas, session_id)
+    }
+
     fn build_agent_for_model_with_schemas(
         &self,
         provider_model: &str,
         tool_schemas: &[ToolSchema],
+    ) -> Result<Arc<AgentLoop>, AgentError> {
+        self.build_agent(provider_model, tool_schemas, &self.session_id)
+    }
+
+    fn build_agent(
+        &self,
+        provider_model: &str,
+        tool_schemas: &[ToolSchema],
+        session_id: &str,
     ) -> Result<Arc<AgentLoop>, AgentError> {
         #[cfg(test)]
         if self
@@ -506,7 +527,7 @@ impl App {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let provider = build_provider(&self.config, provider_model);
             let mut agent_config = build_agent_config(&self.config, provider_model);
-            agent_config.session_id = Some(self.session_id.clone());
+            agent_config.session_id = Some(session_id.to_owned());
             agent_config.personality = self.current_personality.clone();
             let agent_tool_registry = Arc::new(bridge_stoppable_tools(
                 &self.tool_registry,
