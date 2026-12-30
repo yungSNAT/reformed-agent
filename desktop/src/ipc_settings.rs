@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Model and reasoning-effort settings for a chat, and provider keys, held by the gateway.
+//! A chat's name, model and reasoning effort, and provider keys, held by the gateway.
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -147,6 +147,34 @@ pub(super) async fn update_session_settings<R: Runtime>(
         session: session_defaults(&client, &sid).await?,
         error: changed.err().map(reason),
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ChatNameArgs {
+    session_id: String,
+    title: Option<String>,
+}
+
+/// The name of a chat that this window has opened, after changing it when there is a title. It is
+/// empty when the chat has none.
+pub(super) async fn chat_name<R: Runtime>(
+    app: AppHandle<R>,
+    args: ChatNameArgs,
+) -> Result<String, String> {
+    let client = app.state::<AppState>().active_client().await?;
+    let mut params = json!({ "session_id": args.session_id });
+    if let Some(title) = args.title {
+        params["title"] = title.into();
+    }
+    let reply: Value = client
+        .request("session.title", params)
+        .await
+        .map_err(reason)?;
+    reply["title"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "The gateway did not give the chat's name.".to_owned())
 }
 
 /// Checks a key with its provider and saves it in the profile once the provider accepts it.

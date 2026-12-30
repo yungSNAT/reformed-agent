@@ -20,6 +20,7 @@ use super::SetupMode;
 use super::settings::reply_model_options;
 use super::settings::reply_provider_key;
 use super::settings::reply_session_defaults;
+use super::settings::reply_session_title;
 use super::settings::unset_defaults;
 
 pub(super) async fn handle_rpc_call(
@@ -41,6 +42,7 @@ pub(super) async fn handle_rpc_call(
         "session.defaults.get" | "session.defaults.update" => {
             reply_session_defaults(ws, state, id, method, params).await;
         }
+        "session.title" => reply_session_title(ws, state, id, params).await,
         "provider.verify_key" | "model.save_key" => {
             reply_provider_key(ws, state, id, method, params).await;
         }

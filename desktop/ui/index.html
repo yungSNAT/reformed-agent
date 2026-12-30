@@ -210,8 +210,28 @@
           <div class="card chat-pane">
             <div class="panel-header">
               <h2 id="workspace-heading">New chat</h2>
+              <button type="button" id="chat-rename-btn" class="btn-secondary" hidden>Rename</button>
               <span id="chat-stream-badge" class="badge badge-neutral" role="status">Not connected</span>
             </div>
+
+            <form id="chat-rename-form" novalidate hidden>
+              <div class="field-group">
+                <label for="chat-rename-input">Chat name</label>
+                <input
+                  id="chat-rename-input"
+                  type="text"
+                  maxlength="100"
+                  autocomplete="off"
+                  aria-describedby="chat-rename-error"
+                />
+                <p id="chat-rename-hint" class="field-hint" hidden>Saving the name.</p>
+                <p id="chat-rename-error" class="field-error" role="alert" hidden></p>
+              </div>
+              <div class="action-row">
+                <button type="submit" class="btn-primary">Save name</button>
+                <button type="button" id="chat-rename-cancel-btn" class="btn-secondary">Cancel</button>
+              </div>
+            </form>
 
             <p id="chat-empty" class="empty-state">
               You can start a chat when the app is connected to a gateway.

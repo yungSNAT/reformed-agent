@@ -275,3 +275,31 @@ fn a_key_that_works_but_does_not_save_says_so() {
         "The key works, but saving it did not finish: unknown provider: mylab"
     );
 }
+
+#[test]
+fn a_chat_takes_the_name_that_the_gateway_saved() {
+    let (_server, webview) = connect(MockFaults::default());
+    let ask = |command: &str, body: Value| {
+        invoke_raw(&webview, command, body)
+            .map(|reply| reply.deserialize::<String>().expect("a name"))
+    };
+    let name = |id: &str| ask("chat_name", json!({ "sessionId": id }));
+    let rename =
+        |id: &str, title: &str| ask("chat_name", json!({ "sessionId": id, "title": title }));
+
+    assert_eq!(name(SAVED_CHAT), Ok("Imported Cedar Chat".to_owned()));
+    let saved = Ok("BAS notes".to_owned());
+    assert_eq!(rename(SAVED_CHAT, " BAS  notes "), saved);
+    assert_eq!(name(SAVED_CHAT), saved);
+    let page: SessionListPage = invoke_ok(&webview, "list_sessions", json!({}));
+    let listed = page.sessions.iter().find(|chat| chat.id == SAVED_CHAT);
+    assert_eq!(listed.expect("the chat").title, "BAS notes");
+
+    let gone = Err(json!("session not found"));
+    assert_eq!(name("gone"), gone);
+    assert_eq!(rename("gone", "BAS notes"), gone);
+    assert_eq!(
+        rename(SAVED_CHAT, "Unanswered"),
+        Err(json!("The gateway did not give the chat's name."))
+    );
+}
