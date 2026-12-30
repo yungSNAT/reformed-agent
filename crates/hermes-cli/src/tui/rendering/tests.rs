@@ -48,7 +48,6 @@ fn palette_markdown_keeps_the_label_fill_off_the_reply_body() {
         "Overview\n# Heading\n- Item\n1. Next\n> Quote\nMore `code`",
         &styles,
         &colors,
-        80,
     );
     assert_eq!(lines.len(), 6);
     for span in lines.iter().flat_map(|line| &line.spans) {
@@ -77,7 +76,7 @@ fn palette_custom_text_keeps_its_explicit_backdrop() {
         assert_eq!(style.fg, Some(colors.background));
         assert_eq!(style.bg, Some(colors.foreground));
     };
-    let lines = render_assistant_markdown_lines("Intro\n- Item\n1. Next", &styles, &colors, 80);
+    let lines = render_assistant_markdown_lines("Intro\n- Item\n1. Next", &styles, &colors);
     assert_eq!(lines.len(), 3);
     for (line, text) in lines.iter().zip(["Intro", "Item", "Next"]) {
         let span = line
@@ -216,7 +215,6 @@ fn assistant_markdown_closes_unlabelled_fence_before_following_text() {
         content,
         &theme.resolved_styles(),
         &theme.colors.to_ratatui_colors(),
-        80,
     );
     assert_eq!(
         lines.iter().map(Line::to_string).collect::<Vec<_>>(),

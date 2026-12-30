@@ -48,7 +48,7 @@ hermes -w chat -q "Fix issue #123" # Single query in a new worktree
 
 The header shows the session and the main key bindings. A session with a random ID shows the first 8 characters of it, and one with a name, such as `march-bas`, shows the whole name. If the terminal is too narrow for the name, its end is cut and marked with `…`.
 
-Each message in the conversation is indented, and text that is too long for a line continues at the same indent. A word that is longer than a line, such as a file path, is split. Code, tables and reasoning continue at the left edge instead.
+Each message in the conversation is indented, and text that is too long for a line continues at the same indent. A word that is longer than a line, such as a file path, is split.
 
 ### Status Bar
 

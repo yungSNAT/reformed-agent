@@ -12,9 +12,14 @@ fn rows(width: u16, height: u16, draw: impl FnOnce(&mut Frame<'_>)) -> Vec<Strin
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal.draw(draw).unwrap();
-    let cells = terminal.backend().buffer().content();
-    cells
-        .chunks(usize::from(width))
+    cells(&terminal)
+}
+
+fn cells(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
+    let buffer = terminal.backend().buffer();
+    buffer
+        .content()
+        .chunks(usize::from(buffer.area.width))
         .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
         .map(|row| row.trim_end().to_string())
         .collect()
@@ -28,9 +33,13 @@ fn conversation(width: u16, height: u16, app: &App, state: &mut TuiState) -> Vec
         let area = frame.area();
         render_messages(frame, app, state, area, &theme.resolved_styles(), &colors);
     });
+    inside(&shown[1..shown.len() - 1], width)
+}
+
+/// `rows` of the conversation without its border and scroll bar.
+fn inside(rows: &[String], width: u16) -> Vec<String> {
     let text_width = usize::from(width) - 3;
-    shown[1..shown.len() - 1]
-        .iter()
+    rows.iter()
         .map(|row| row.chars().skip(1).take(text_width).collect::<String>())
         .map(|row| row.trim_end().to_string())
         .collect()
@@ -40,9 +49,10 @@ fn reply(content: &str) -> Vec<String> {
     let theme = Theme::default_theme();
     let styles = theme.resolved_styles();
     let colors = theme.colors.to_ratatui_colors();
-    render_assistant_markdown_lines(content, &styles, &colors, 34)
-        .iter()
-        .map(Line::to_string)
+    render_assistant_markdown_lines(content, &styles, &colors)
+        .into_iter()
+        .flat_map(|line| wrap_line(line, 34))
+        .map(|line| line.to_string())
         .collect()
 }
 
@@ -61,9 +71,49 @@ fn a_long_word_is_split_by_columns_and_the_next_word_follows_its_end() {
             2,
             vec!["e\u{301}e\u{301}", "e\u{301}"],
         ),
+        // So does this mark, which takes a column of its own.
+        ("ｶﾞｶﾞｶﾞ", 4, vec!["ｶﾞｶﾞ", "ｶﾞ"]),
+        (
+            "context lattice integration is core",
+            12,
+            vec!["context", "lattice", "integration", "is core"],
+        ),
+        // Together these letters are measured as 1 column, but each is drawn in its own.
+        ("لا لا", 4, vec!["لا", "لا"]),
+        // Blanks stay inside a row, and go where it ends.
+        ("a  b  c", 4, vec!["a  b", "c"]),
+        ("ab  c", 4, vec!["ab", "c"]),
+        ("ab cd   ", 5, vec!["ab cd"]),
+        ("ab  ", 4, vec!["ab  "]),
+        // The indent of a line is no more than half of a narrow row.
+        ("  ab cd", 5, vec!["  ab", "  cd"]),
+        ("    ab cd", 4, vec!["    ", "  ab", "  cd"]),
     ] {
-        assert_eq!(hard_wrap_segments(text, columns), lines, "{text}");
+        let rows = wrap_line(Line::raw(text), columns);
+        let rows: Vec<String> = rows.iter().map(Line::to_string).collect();
+        assert_eq!(rows, lines, "{text}");
     }
+}
+
+#[test]
+fn the_blanks_before_the_rest_of_an_item_have_the_style_of_its_marker() {
+    let marker = Style::default().add_modifier(Modifier::BOLD);
+    let line = Line::from(vec![
+        Span::styled("  * ", marker),
+        Span::raw("one "),
+        Span::styled("two", Modifier::ITALIC),
+    ]);
+    let rows = wrap_line(line, 9);
+    assert_eq!(
+        rows,
+        [
+            Line::from(vec![Span::styled("  * ", marker), Span::raw("one")]),
+            Line::from(vec![
+                Span::styled("    ", marker),
+                Span::styled("two", Modifier::ITALIC),
+            ]),
+        ]
+    );
 }
 
 #[test]
@@ -103,7 +153,13 @@ fn a_long_word_keeps_the_indent_of_its_text() {
     let fits = format!("a  {}", "b".repeat(25));
     assert_eq!(reply(&format!("- {fits}")), [format!("    • {fits}")]);
     assert_eq!(reply("- a  b"), ["    • a  b"]);
+    assert_eq!(
+        reply("- run `ls  -l`  in the garden's folder"),
+        ["    • run ls  -l  in the garden's", "      folder"]
+    );
 
+    // A tab shows as a blank.
+    let text = text.replacen(' ', "\t", 1);
     let theme = Theme::default_theme();
     let mut state = TuiState {
         stream_buffer: text.clone(),
@@ -124,7 +180,7 @@ fn a_long_word_keeps_the_indent_of_its_text() {
     .map(Line::to_string)
     .collect();
     // The user's message, the tool's result and the reply that is still arriving.
-    for first in [1, 6, 11] {
+    for first in [1, 7, 12] {
         assert_eq!(lines[first..first + 3], notice, "{lines:?}");
     }
 }
@@ -159,9 +215,120 @@ fn a_long_path_is_drawn_and_counted_as_the_same_rows() {
         "      club/march-bas.json and then the plan.",
     ];
     assert_eq!(conversation(64, 10, &app, &mut state), expected);
-    assert_eq!(state.transcript_cache.visual_rows, expected.len());
     // The end of the conversation is at the bottom of a shorter window.
     assert_eq!(conversation(64, 7, &app, &mut state), expected[3..]);
+
+    // A message that arrives later is added to the rows that are there.
+    app.messages
+        .push(Message::user("one\ttwo  three ".repeat(5)));
+    assert_eq!(
+        conversation(64, 5, &app, &mut state),
+        [
+            " ╭ ◆ USER",
+            "    one two  three one two  three one two  three one two",
+            "    three one two  three",
+        ]
+    );
+}
+
+#[test]
+fn every_kind_of_line_is_drawn_whole_at_every_width() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::line_width_tests::every_kind_of_line_is_drawn_whole_at_every_width",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    let arabic =
+        "لا يمكن تحديد الأسعار الآن ولا يمكن إرسال السلام إلى الأصدقاء لأن الأمر لا يزال قيد المراجعة "
+            .repeat(6);
+    let mut reply = Message::assistant_with_tool_calls(
+        Some(format!(
+            "{arabic}\n- {arabic}\n```rust\n    let total = first_amount + second_amount; // both of them\n```\n| Garden bed | What to plant there |\n|---|---|\n| North | Beans and peas |"
+        )),
+        vec![hermes_core::ToolCall {
+            id: "1".into(),
+            function: hermes_core::FunctionCall {
+                name: "read_file".into(),
+                arguments: serde_json::json!({ "path": FILE }).to_string(),
+            },
+            extra_content: None,
+        }],
+    );
+    reply.reasoning_content = Some("The beds in the north get the least sun of all.".into());
+    app.messages = vec![Message::user(arabic.as_str()), reply];
+    let squeezed = |rows: &[String]| rows.concat().replace([' ', '─'], "");
+    let mut state = TuiState::default();
+    let whole = squeezed(&conversation(83, 80, &app, &mut state));
+    for width in 16..83 {
+        let rows = conversation(width, 400, &app, &mut state);
+        assert_eq!(squeezed(&rows), whole, "{width}");
+        let count = rows.iter().rposition(|row| !row.is_empty()).unwrap() + 1;
+        assert_eq!(state.transcript_cache.lines.len(), count, "{width}");
+        let first = rows[1..].iter().take_while(|row| row.starts_with("    "));
+        let words: Vec<&str> = first.flat_map(|row| row.split_whitespace()).collect();
+        let expected: Vec<&str> = arabic.split_whitespace().collect();
+        assert_eq!(words, expected, "{width}");
+        // Only the frame around a message and the blank row between 2 start at the left.
+        let left = rows[..count].iter().filter(|row| !row.starts_with("    "));
+        assert_eq!(left.count(), 5, "{width}: {rows:?}");
+    }
+    let rows = conversation(37, 200, &app, &mut state);
+    let code = rows.iter().position(|row| row.contains("┌─")).unwrap();
+    assert_eq!(
+        rows[code..code + 15],
+        [
+            "    ┌─ code (rust)",
+            "    │     let total = first_amount",
+            "          + second_amount; // both",
+            "          of them",
+            "    └─ end code",
+            "    │ Garden bed │ What to plant",
+            "      there │",
+            "    ├────────────┼────────────────",
+            "    ─────┤",
+            "    │ North      │ Beans and peas",
+            "      │",
+            "    🤔  reasoning",
+            "      The beds in the north get",
+            "      the least sun of all.",
+            "    ↳ 📖  read_file march-bas.json",
+        ]
+    );
+}
+
+#[test]
+fn only_a_reply_of_too_many_lines_is_cut_whatever_the_width() {
+    let _guard = crate::test_env_lock::lock();
+    let theme = Theme::default_theme();
+    let styles = theme.resolved_styles();
+    let colors = theme.colors.to_ratatui_colors();
+    let cut = |lines: usize, arriving: bool, width: u16| {
+        let items: String = (1..=lines)
+            .map(|item| format!("- item{item} {}\n", "word ".repeat(45)))
+            .collect();
+        let mut state = TuiState::default();
+        let mut messages = Vec::new();
+        if arriving {
+            state.stream_buffer = items;
+        } else {
+            messages.push(Message::assistant(items));
+        }
+        let rows = build_transcript_lines(&messages, &mut state, &styles, &colors, width);
+        let text: String = rows.iter().map(Line::to_string).collect();
+        let shown = text.matches("item").count();
+        assert_eq!(
+            text.contains(" hidden)") || text.contains(" trimmed "),
+            shown < lines
+        );
+        lines - shown
+    };
+    for width in [30, 80] {
+        assert_eq!(cut(260, false, width), 0, "{width}");
+        assert_eq!(cut(261, false, width), 2, "{width}");
+        assert_eq!(cut(140, true, width), 0, "{width}");
+        assert_eq!(cut(141, true, width), 1, "{width}");
+    }
 }
 
 #[test]
@@ -180,21 +347,59 @@ fn a_new_width_keeps_the_place_in_a_message_that_wraps() {
         view_density: ViewDensity::Compact,
         ..TuiState::default()
     };
+    let backend = ratatui::backend::TestBackend::new(48, 10);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let mut resized = |width: u16, state: &mut TuiState| {
+        terminal.backend_mut().resize(width, 10);
+        take_new_size(&mut terminal, state);
+        assert_eq!(terminal.get_frame().area().width, width);
+        terminal
+            .draw(|frame| {
+                let theme = Theme::default_theme();
+                colour_depth::draw_screen(frame, &app, state, &theme, |_| None);
+            })
+            .unwrap();
+        let shown = cells(&terminal);
+        inside(&shown[2..5], width)
+    };
     assert_eq!(
-        conversation(48, 4, &app, &mut state),
+        resized(48, &mut state),
         [
+            "    word19 word20 word21 word22 word23 word24",
             "    word25 word26 word27 word28 word29 word30",
             "    word31 word32 word33 word34 word35 word36",
         ]
     );
     assert_eq!(
-        conversation(34, 4, &app, &mut state),
+        resized(34, &mut state),
         [
+            "    word17 word18 word19 word20",
+            "    word21 word22 word23 word24",
             "    word25 word26 word27 word28",
-            "    word29 word30 word31 word32",
         ]
     );
-    assert_eq!(state.scroll_offset, 7);
+    assert_eq!(state.scroll_offset, 8);
+    // At the end of the conversation, the end stays.
+    state.auto_follow_transcript = true;
+    take_new_size(
+        &mut ratatui::Terminal::new(ratatui::backend::TestBackend::new(9, 9)).unwrap(),
+        &mut state,
+    );
+    assert_eq!(state.scroll_offset, 0);
+}
+
+#[test]
+fn the_place_is_found_at_the_nearest_of_equal_lines() {
+    let lines = ["a", "b", "a", "b", "a"].map(Line::raw);
+    for (text, near, found) in [
+        ("a", 0, Some(0)),
+        ("a", 2, Some(2)),
+        ("a", 9, Some(4)),
+        ("b", 4, Some(3)),
+        ("c", 2, None),
+    ] {
+        assert_eq!(find_anchor_line_index(&lines, text, near), found);
+    }
 }
 
 #[test]
@@ -298,6 +503,43 @@ fn the_status_bar_gives_a_long_name_only_the_room_that_is_left() {
             render_status(frame, &app, &state, area, &colors);
         });
         let expected = format!("✓ INSERT | model-1 | 2 msgs | {shown}");
+        assert_eq!(status, [expected], "{width}");
+    }
+}
+
+#[test]
+fn the_status_bar_shows_a_long_name_while_a_reply_runs() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::line_width_tests::the_status_bar_shows_a_long_name_while_a_reply_runs",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    app.set_mouse_enabled(false);
+    app.session_id = LONG_NAME.to_string();
+    let colors = Theme::default_theme().colors.to_ratatui_colors();
+    let state = TuiState {
+        processing: true,
+        ..TuiState::default()
+    };
+    for (width, shown) in [
+        (110, "garden-club… | detailed | lane:on"),
+        (
+            150,
+            "garden-club-spring-planting-2026-… | detailed | lane:on (live) | mouse:off",
+        ),
+        (
+            155,
+            "garden-club-spring-planting-2026-review | detailed | lane:on (live) | mouse:off",
+        ),
+    ] {
+        let status = rows(width, 1, |frame| {
+            let area = frame.area();
+            render_status(frame, &app, &state, area, &colors);
+        });
+        let expected = format!(
+            "⟳⠋ PROCESSING 0.0s [████████████] awaiting first token | INSERT | 0 msgs | {shown}"
+        );
         assert_eq!(status, [expected], "{width}");
     }
 }

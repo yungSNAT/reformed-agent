@@ -424,11 +424,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         needs_redraw = true;
                     }
                     TerminalEvent::Resize => {
-                        let _ = tui.terminal.autoresize();
-                        state.transcript_cache = TranscriptCache::default();
-                        if state.auto_follow_transcript {
-                            state.scroll_offset = 0;
-                        }
+                        take_new_size(&mut tui.terminal, &mut state);
                         needs_redraw = true;
                     }
                     TerminalEvent::Mouse(mouse) => {

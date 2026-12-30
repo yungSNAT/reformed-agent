@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-use crate::tui::{fit_status_line, fuzzy_subsequence_score, hard_wrap_segments, truncate_chars};
+use crate::tui::{fit_status_line, fuzzy_subsequence_score, truncate_chars};
 
 #[test]
 fn fuzzy_subsequence_score_empty_inputs_return_zero() {
@@ -53,30 +53,4 @@ fn fit_status_line_skips_zero_width_chars_and_pads() {
 #[test]
 fn fit_status_line_clips_to_width() {
     assert_eq!(fit_status_line("abcdef", 3), "abc");
-}
-
-#[test]
-fn hard_wrap_segments_empty_and_whitespace() {
-    assert_eq!(hard_wrap_segments("", 5), vec![String::new()]);
-    assert_eq!(hard_wrap_segments("    ", 5), vec![String::new()]);
-}
-
-#[test]
-fn hard_wrap_segments_long_token_flushes_current() {
-    let segs = hard_wrap_segments("hi abcdefgh", 3);
-    assert_eq!(
-        segs,
-        vec![
-            "hi".to_string(),
-            "abc".to_string(),
-            "def".to_string(),
-            "gh".to_string()
-        ]
-    );
-}
-
-#[test]
-fn hard_wrap_segments_word_wrap() {
-    let segs = hard_wrap_segments("aa bb cc", 5);
-    assert_eq!(segs, vec!["aa bb".to_string(), "cc".to_string()]);
 }

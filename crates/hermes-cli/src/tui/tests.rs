@@ -1366,17 +1366,6 @@ mod tests {
     }
 
     #[test]
-    fn test_project_transcript_window_virtualizes_large_offsets() {
-        let lines: Vec<Line<'static>> = (0..100_000)
-            .map(|idx| Line::from(format!("line-{idx}")))
-            .collect();
-        let (window, local_scroll) = project_transcript_window(&lines, 80, 70_000, 30);
-        assert!(!window.is_empty());
-        assert_eq!(local_scroll, 0);
-        assert_eq!(window[0].to_string(), "line-70000");
-    }
-
-    #[test]
     fn test_status_message_style_critical_for_error() {
         let colors = Theme::default_theme().colors.to_ratatui_colors();
         let style = status_message_style("Error: boom", &colors);
@@ -1727,46 +1716,10 @@ mod tests {
     }
 
     #[test]
-    fn test_approximate_visual_rows_wraps_long_lines() {
-        let lines = vec![Line::from("x".repeat(120))];
-        assert_eq!(approximate_visual_rows(&lines, 40), 3);
-        assert_eq!(approximate_visual_rows(&lines, 80), 2);
-    }
-
-    #[test]
     fn test_transcript_wrap_width_caps_at_80() {
         assert_eq!(transcript_wrap_width(12), 12);
         assert_eq!(transcript_wrap_width(80), 80);
         assert_eq!(transcript_wrap_width(140), 80);
-    }
-
-    #[test]
-    fn test_hard_wrap_segments_prefers_word_boundaries() {
-        let wrapped = hard_wrap_segments("context lattice integration is core", 12);
-        assert_eq!(
-            wrapped,
-            vec![
-                "context".to_string(),
-                "lattice".to_string(),
-                "integration".to_string(),
-                "is core".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_hard_wrap_segments_splits_overlong_token() {
-        let wrapped = hard_wrap_segments("supercalifragilisticexpialidocious", 8);
-        assert_eq!(
-            wrapped,
-            vec![
-                "supercal".to_string(),
-                "ifragili".to_string(),
-                "sticexpi".to_string(),
-                "alidocio".to_string(),
-                "us".to_string(),
-            ]
-        );
     }
 
     #[test]
@@ -1880,7 +1833,7 @@ mod tests {
             "to=functions.memory 天安中彩樣\n{reply}\nregular line 大家好\ntie\u{302}\u{301}ng\nA\u{1b}B\u{9b}C\nD\u{7}E\u{8}F"
         );
         let render = || {
-            render_assistant_markdown_lines(&content, &styles, &colors, 80)
+            render_assistant_markdown_lines(&content, &styles, &colors)
                 .iter()
                 .map(|line| line.to_string().trim().to_owned())
                 .collect::<Vec<_>>()
@@ -1913,7 +1866,7 @@ mod tests {
         let code = "let note = (42, \"fixture text\");";
         let content = format!("~~~rust\n{code}\n~~~");
 
-        let lines = render_assistant_markdown_lines(&content, &styles, &colors, 80);
+        let lines = render_assistant_markdown_lines(&content, &styles, &colors);
         assert_eq!(lines.len(), 3);
         assert!(lines[0].to_string().contains("code (rust)"));
         assert_eq!(lines[1].to_string(), format!("    │ {code}"));
@@ -1944,7 +1897,7 @@ mod tests {
         let styles = theme.resolved_styles();
         let code = "let note = \"draft";
         let lines =
-            render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors, 80);
+            render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors);
 
         assert_eq!(lines[1].to_string(), format!("    │ {code}"));
         let string = lines[1].spans.last().unwrap();
@@ -1977,7 +1930,7 @@ mod tests {
             "1. Continue\n",
             "2) Finish",
         );
-        let lines = render_assistant_markdown_lines(content, &styles, &colors, 80);
+        let lines = render_assistant_markdown_lines(content, &styles, &colors);
         let text: Vec<_> = lines.iter().map(Line::to_string).collect();
         assert_eq!(text.len(), 8, "{text:?}");
         assert_eq!(text[0], "    ## Checks");
@@ -2230,7 +2183,7 @@ mod assistant_markdown_render_tests {
         let colors = theme.colors.to_ratatui_colors();
         for fence in ["```", "~~~", "````", "~~~~"] {
             let content = format!("{fence}\nLibrary notes\n{fence}\nFollow the result.");
-            let lines = render_assistant_markdown_lines(&content, &styles, &colors, 80);
+            let lines = render_assistant_markdown_lines(&content, &styles, &colors);
             let text: Vec<_> = lines.iter().map(Line::to_string).collect();
             assert_eq!(
                 text,

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-use unicode_segmentation::UnicodeSegmentation;
-
 use super::*;
 
 /// Render slash-command completions as a popup over the conversation panel.
@@ -621,60 +619,6 @@ pub(in crate::tui) fn fit_status_line(text: &str, width: usize) -> String {
         used += 1;
     }
     out
-}
-
-/// Splits `text` between words, or inside a word that is longer than a line of `max_columns`.
-pub(in crate::tui) fn hard_wrap_segments(text: &str, max_columns: usize) -> Vec<String> {
-    let width = max_columns.max(1);
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return vec![String::new()];
-    }
-    let mut segments = Vec::new();
-    let mut current = String::new();
-    let mut current_len = 0usize;
-
-    for token in trimmed.split_whitespace() {
-        let token_len = token.width();
-        if token_len > width {
-            if !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
-                current_len = 0;
-            }
-            for cluster in token.graphemes(true) {
-                let cluster_len = cluster.width();
-                if !current.is_empty() && current_len + cluster_len > width {
-                    segments.push(std::mem::take(&mut current));
-                    current_len = 0;
-                }
-                current.push_str(cluster);
-                current_len += cluster_len;
-            }
-            continue;
-        }
-
-        let needed = if current.is_empty() {
-            token_len
-        } else {
-            current_len + 1 + token_len
-        };
-        if needed <= width {
-            if !current.is_empty() {
-                current.push(' ');
-                current_len += 1;
-            }
-            current.push_str(token);
-            current_len += token_len;
-        } else {
-            segments.push(std::mem::take(&mut current));
-            current.push_str(token);
-            current_len = token_len;
-        }
-    }
-    if !current.is_empty() {
-        segments.push(current);
-    }
-    segments
 }
 
 pub(in crate::tui) fn fuzzy_subsequence_score(needle: &str, haystack: &str) -> i32 {
