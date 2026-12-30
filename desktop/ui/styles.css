@@ -328,6 +328,16 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* It can hold a whole reply, with its line breaks. */
+#recovery-copy {
+  max-height: 12em;
+  overflow-y: auto;
+}
+
+#recovery-copy p {
+  white-space: pre-wrap;
+}
+
 /* The padding of the closed list of choices already leaves room below it. */
 #background-choice {
   padding-bottom: var(--space-1);
@@ -433,7 +443,24 @@ button {
   color: var(--color-platinum);
 }
 
+/* Purple is hard to tell from black, so the open page and chat also have a bar. */
+.nav-btn[aria-current="page"] {
+  box-shadow: inset 0 -4px 0 var(--color-bright-gold);
+}
+
+.session-item[aria-current="true"] {
+  box-shadow: inset 4px 0 0 var(--color-bright-gold);
+}
+
+.session-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
 .session-item-title {
+  min-width: 0;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -937,8 +964,13 @@ select:disabled {
   text-underline-offset: 3px;
 }
 
+/* The scrolling box would cut off a focus ring at its edge, but a cell's padding leaves room. */
+.table-scroll {
+  overflow-x: auto;
+}
+
 .prose table {
-  max-width: 100%;
+  max-width: none;
   width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
@@ -950,6 +982,7 @@ select:disabled {
   padding: var(--space-2) var(--space-3);
   text-align: left;
   vertical-align: top;
+  min-width: 6rem;
 }
 
 .prose th {

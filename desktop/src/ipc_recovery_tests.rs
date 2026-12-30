@@ -206,6 +206,12 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
         json!({ "sessionId": null, "text": "__hold__" }),
     );
     assert!(path.exists(), "the turn is still running");
+    let waits: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": held.session_id, "text": "next" }),
+    );
+    assert_eq!(waits.status, "held", "the page keeps it for later");
     let stopped: CancelTurnAck = invoke_ok(
         &webview,
         "cancel_turn",
@@ -411,7 +417,7 @@ fn send_unanswered_with_mode(
         let state = webview.state::<AppState>();
         state.install_client(client, server.url.clone()).await;
         let sid = Some(SEEDED_SESSION.to_owned());
-        super::send_message(webview.app_handle().clone(), sid, "hello".to_owned()).await
+        super::send_message(webview.app_handle().clone(), sid, "hello".to_owned(), false).await
     });
     (webview, sent, server)
 }
