@@ -129,6 +129,8 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
         .begin(&state, "s-1", "desktop-sub-2", Some("e"))
         .expect_err("one turn at a time");
     assert!(err.contains("previous reply"), "{err}");
+    let replying = ["s-1", "s-9"].map(|chat| ledger.is_replying_in(chat));
+    assert_eq!(replying, [true, false], "only its own chat holds a message");
 
     let path = home.path().join(OWNED_RECORD);
     let before = fs::read(&path).expect("record");
@@ -254,6 +256,10 @@ fn a_record_whose_turn_cannot_finish_here_ignores_replies_and_completions() {
     ledger.settle_submit("sub-1", &Ok(json!({ "status": "terminal" })));
     ledger.complete(&complete("s-1", None));
     assert!(path.exists() && is_held(&ledger));
+    assert!(
+        !ledger.is_replying_in("s-1"),
+        "nothing would send a held message"
+    );
 }
 
 #[cfg(unix)]

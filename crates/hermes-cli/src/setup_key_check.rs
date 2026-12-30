@@ -133,8 +133,11 @@ fn verification_request(
                 .or_else(|| provider_base_url_from_env(id))
         })
         .flatten();
-    // The check has its own low-cost model for these 4.
-    let has_check_model = matches!(id, "openai" | "anthropic" | "gemini" | "openrouter");
+    // The check has its own low-cost model for these 5.
+    let has_check_model = matches!(
+        id,
+        "openai" | "anthropic" | "gemini" | "openrouter" | "trustedrouter"
+    );
     let model = provider
         .model
         .strip_prefix(id)
@@ -445,6 +448,26 @@ mod tests {
             std::fs::write(&path, config).unwrap();
             let allowed = (None, CloudEscalationPolicy::Allow);
             assert_eq!(saved_settings(&path, "openai"), allowed, "{config}");
+        }
+    }
+
+    #[test]
+    fn providers_with_a_low_cost_check_model_do_not_test_the_picked_one() {
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.yaml");
+        for (id, tested) in [
+            ("openrouter", None),
+            ("trustedrouter", None),
+            ("deepseek", Some("fixture-model")),
+        ] {
+            let provider = SetupProvider {
+                id,
+                label: "Fixture",
+                model: "fixture-model",
+                base_url: Some("https://setup.example/v1"),
+            };
+            let request = verification_request(&config_path, &provider);
+            assert_eq!(request.model.as_deref(), tested, "{id}");
         }
     }
 

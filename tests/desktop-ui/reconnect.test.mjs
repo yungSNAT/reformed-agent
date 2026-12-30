@@ -437,6 +437,70 @@ test("a message with no answer on a working connection is not offered again", as
   );
 });
 
+const row = (get, title) =>
+  Array.from(get("session-list").querySelectorAll("button")).find((el) => el.textContent === title);
+
+// Sends a message in the older chat and drops the connection before the gateway confirms it.
+async function loseMessage(t) {
+  const sending = Promise.withResolvers();
+  const chats = [session("newest", "Newest chat"), session("older", "Older chat")];
+  const desktop = await openOlder(t, {
+    list_sessions: () => ({ sessions: chats, next_offset: null }),
+    send_message: () => sending.promise,
+  });
+  desktop.get("chat-input").value = "on its way";
+  desktop.get("chat-send-btn").click();
+  drop(desktop.emit);
+  const reconnect = async () => {
+    desktop.emit(attached, outcome({ ...newest(), sessions: chats }));
+    await settle();
+  };
+  return { ...desktop, reconnect, sending };
+}
+
+for (const [what, leave] of [
+  ["another chat opens", ({ get, loads }) => {
+    loads.push(history("newest", [message("n", "Newest")]));
+    row(get, "Newest chat").click();
+  }],
+  ["New chat is chosen", ({ get }) => get("new-chat-btn").click()],
+  ["Connect opens another chat", ({ reconnect }) => reconnect()],
+]) {
+  test(`a message that may not have arrived is kept when ${what}`, async (t) => {
+    const desktop = await loseMessage(t);
+    const { get, loads, reconnect, sending } = desktop;
+    const shown = () => get("chat-transcript").textContent;
+    sending.reject("The connection to the gateway closed.");
+    await settle();
+    const older = () => loads.push(history("older", [message("a", "First answer")]));
+    older();
+    await reconnect();
+    assert.match(shown(), /May not have been sent.*on its way/);
+    // Its own chat keeps it.
+    older();
+    row(get, "Older chat").click();
+    await settle();
+    assert.match(shown(), /May not have been sent.*on its way/);
+    assert.equal(get("unsent-messages").children.length, 0);
+    leave(desktop);
+    await settle();
+    assert.doesNotMatch(shown(), /on its way/);
+    assert.equal(get("unsent-messages").children.length, 1);
+    assert.match(
+      get("unsent-messages").textContent,
+      /^Your message to \u2018Older chat\u2019 may not have been sent\..*on its way/
+    );
+  });
+}
+
+test("a message is kept once when its chat is left before its send fails", async (t) => {
+  const { get, sending } = await loseMessage(t);
+  get("new-chat-btn").click();
+  sending.reject("The connection to the gateway closed.");
+  await settle();
+  assert.equal(get("unsent-messages").children.length, 1);
+});
+
 test("a failed Connect does not lose the chat either", async (t) => {
   let read = () => standby;
   const { emit, get, loads } = await openOlder(t, {
@@ -453,4 +517,15 @@ test("a failed Connect does not lose the chat either", async (t) => {
     await settle();
     assert.equal(get("workspace-heading").textContent, "Older chat");
   }
+});
+
+test("a message whose sending fails after its chat was left is kept once", async (t) => {
+  const { get, loads, reconnect, sending } = await loseMessage(t);
+  loads.push(history("older", [message("a", "First answer")]));
+  await reconnect();
+  assert.match(get("chat-transcript").textContent, /May not have been sent.*on its way/);
+  get("new-chat-btn").click();
+  sending.reject("The connection to the gateway closed.");
+  await settle();
+  assert.equal(get("unsent-messages").children.length, 1);
 });

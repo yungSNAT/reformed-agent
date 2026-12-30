@@ -21,6 +21,21 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "amazon/ergo-1.0",
         ],
     ),
+    (
+        "trustedrouter",
+        &[
+            "trustedrouter/auto",
+            "anthropic/claude-opus-5.6",
+            "anthropic/claude-sonnet-5.6",
+            "openai/gpt-6.3-astra",
+            "openai/gpt-6.2-sol",
+            "google/gemini-4-neon",
+            "moonshotai/kimi-k3.1-pro",
+            "z-ai/glm-5.3",
+            "deepseek/deepseek-v4.1-flash-1214",
+            "trustedrouter/cheap",
+        ],
+    ),
     (MOA_PROVIDER, &[MOA_DEFAULT_PRESET]),
     (
         "novita",

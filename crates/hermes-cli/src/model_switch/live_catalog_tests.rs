@@ -85,6 +85,79 @@ fn bf16_catalog_request_omits_query_and_preserves_colon_bearing_ids() {
     );
 }
 
+#[test]
+fn trustedrouter_catalog_credentials_use_its_key_and_address() {
+    let _lock = test_env_lock::lock();
+    let _env =
+        test_env_lock::EnvGuard::capture(&["TRUSTEDROUTER_API_KEY", "TRUSTEDROUTER_BASE_URL"]);
+    std::env::remove_var("TRUSTEDROUTER_API_KEY");
+    std::env::remove_var("TRUSTEDROUTER_BASE_URL");
+    assert_eq!(openai_compatible_catalog_credentials("trustedrouter"), None);
+
+    std::env::set_var("TRUSTEDROUTER_API_KEY", " tr-token ");
+    let pair = |url: &str| Some((url.to_string(), "tr-token".to_string()));
+    assert_eq!(
+        openai_compatible_catalog_credentials("trustedrouter"),
+        pair("https://api.trustedrouter.com/v1")
+    );
+    std::env::set_var("TRUSTEDROUTER_BASE_URL", "https://1.0.0.1/v1");
+    assert_eq!(
+        openai_compatible_catalog_credentials("trustedrouter"),
+        pair("https://1.0.0.1/v1")
+    );
+}
+
+#[test]
+fn trustedrouter_catalog_lists_tool_models_with_the_bundled_ones_first() {
+    assert_eq!(
+        openai_compatible_models_url("trustedrouter", "https://api.trustedrouter.com/v1"),
+        "https://api.trustedrouter.com/v1/models?output_modalities=text"
+    );
+    let payload = json!({
+        "data": [
+            {"id": "vendor/listed-first", "supported_parameters": ["max_tokens", "tools"]},
+            {"id": "vendor/no-tools", "supported_parameters": ["max_tokens"]},
+            {"id": "vendor/undeclared"},
+            {"id": "trustedrouter/cheap", "supported_parameters": ["tools"]},
+            {"id": "trustedrouter/auto", "supported_parameters": ["tools"]}
+        ]
+    });
+    assert_eq!(
+        catalog_model_ids("trustedrouter", &payload),
+        [
+            "trustedrouter/auto",
+            "trustedrouter/cheap",
+            "vendor/listed-first",
+            "vendor/undeclared"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn trustedrouter_catalog_may_be_larger_than_other_listings() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": "vendor/listed", "description": "x".repeat(3 * 1024 * 1024)}]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let listed =
+        fetch_openai_compatible_live_models("trustedrouter", &server.uri(), Some("fixture")).await;
+    assert_eq!(listed, ["vendor/listed"]);
+    let refused = fetch_openai_compatible_live_models("bf16", &server.uri(), Some("fixture")).await;
+    assert!(refused.is_empty(), "other listings keep the usual limit");
+    // 8 MiB, and only for this provider.
+    assert_eq!(
+        live_catalog_http_policy_for("trustedrouter").max_response_bytes,
+        8_388_608
+    );
+    server.verify().await;
+}
+
 #[tokio::test]
 async fn catalog_http_client_refuses_redirects() {
     let server = MockServer::start().await;

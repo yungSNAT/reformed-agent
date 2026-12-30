@@ -170,6 +170,40 @@ for (const fail of [false, true]) {
   });
 }
 
+test("a chat that a person chooses comes into view, and one that reopens itself does not", async (t) => {
+  const { emit, get, scrolled } = await openDesktop(t, {
+    list_sessions: () => page([session("a")]),
+    load_session_history: ({ sessionId }) => history(sessionId, [message("m", "First answer")]),
+  });
+  emit(attached, outcome({ ...page([session("a")]), active_session: history("a") }));
+  await settle();
+  emit(stream, { kind: "gateway_disconnected", reason: "closed" });
+  emit(attached, outcome(page([session("a")])));
+  await settle();
+  const panes = () => scrolled.filter(([, text]) => text.includes("First answer"));
+  assert.match(get("chat-transcript").textContent, /First answer/);
+  assert.deepEqual(panes(), []);
+  get("session-list").querySelector("button").click();
+  await settle();
+  assert.deepEqual(panes().map(([, , block]) => block), ["nearest"]);
+});
+
+test("a list that loads moves no rows and does not say that it is empty", async (t) => {
+  const first = Promise.withResolvers();
+  const { get, window } = await openDesktop(t, {
+    gateway_status: () => connected,
+    list_sessions: () => first.promise,
+    restore_session: () => null,
+  });
+  const [loading, empty] = [get("sessions-loading"), get("sessions-empty")];
+  const { DOCUMENT_POSITION_FOLLOWING: follows } = window.Node;
+  assert.equal(get("session-list").compareDocumentPosition(loading), follows);
+  assert.deepEqual([loading.hidden, empty.hidden], [false, true]);
+  first.resolve(page([]));
+  await settle();
+  assert.deepEqual([loading.hidden, empty.hidden], [true, false]);
+});
+
 test("history failure leaves the selected session visible", async (t) => {
   const { get, emit } = await openDesktop(t, {
     load_session_history() { throw new Error("session unavailable"); },
@@ -788,3 +822,82 @@ test("a targeted chat whose reply completed before ack is not reinserted into st
   await settle();
   assert.deepEqual(titles(get), ["old"]);
 });
+
+test("the list marks every chat that still replies", async (t) => {
+  const chats = page([session("a"), session("b"), session("c")]);
+  const { document, emit, get } = await openDesktop(t, {
+    list_sessions: () => chats,
+    load_session_history: ({ sessionId }) => ({ ...history(sessionId), running: sessionId === "c" }),
+  });
+  const rows = () => [...get("session-list").querySelectorAll("button")];
+  const marked = () => rows()
+    .filter((row) => row.querySelector(".badge.badge-external")?.textContent === "Replying")
+    .map((row) => row.dataset.sessionId);
+  const reply = (kind, session_id, more) =>
+    emit(stream, { kind, session_id, message_id: `reply-${session_id}`, ...more });
+  emit(attached, outcome({ ...chats, active_session: history("a") }));
+  assert.deepEqual(marked(), []);
+
+  rows()[1].focus();
+  reply("message_start", "b");
+  reply("message_start", "a");
+  assert.deepEqual(marked(), ["a", "b"]);
+  assert.equal(document.activeElement.dataset.sessionId, "b");
+  const row = rows()[1];
+  reply("message_delta", "b", { delta: "More", blocks: [] });
+  assert.equal(rows()[1], row, "a row that says the same is not drawn again");
+
+  // A failed or stopped reply has ended too, and a late tool result does not start it again.
+  reply("message_complete", "a", { status: "interrupted" });
+  reply("message_complete", "b", { status: "failed", error: "It broke" });
+  reply("tool_call", "b", { tool_id: "x", state: "done" });
+  assert.deepEqual(marked(), []);
+
+  // A chat that opens says whether it still replies.
+  rows()[2].click();
+  await settle();
+  assert.deepEqual(marked(), ["c"]);
+  reply("message_start", "b");
+  emit(stream, { kind: "gateway_disconnected" });
+  assert.deepEqual(marked(), []);
+  reply("message_start", "b");
+  emit(attached, outcome(chats));
+  assert.deepEqual(marked(), [], "a new connection knows only what it hears");
+});
+
+for (const [when, open] of [
+  ["it opens", async ({ get, emit, ended }, chats) => {
+    emit(attached, outcome(chats));
+    get("session-list").querySelector("button").click();
+    ended();
+  }],
+  ["the app connects", async ({ emit, ended }, chats) => {
+    ended();
+    emit(attached, outcome({ ...chats, active_session: running("a", "Hello") }));
+  }],
+]) {
+  test(`a chat whose reply ends whilst ${when} is not marked as replying`, async (t) => {
+    const chats = page([session("a"), session("b")]);
+    const answers = [];
+    const desktop = await openDesktop(t, {
+      list_sessions: () => chats,
+      load_session_history: () => {
+        answers.push(Promise.withResolvers());
+        return answers.at(-1).promise;
+      },
+    });
+    const { calls, get } = desktop;
+    const ended = () => desktop.emit(stream, {
+      kind: "message_complete", session_id: "a", message_id: "r", status: "complete", content: "Hi",
+    });
+    await open({ ...desktop, ended }, chats);
+    if (when === "it opens") answers.shift().resolve(running("a", "Hello"));
+    await settle();
+    answers.shift().resolve({ ...running("a", "Hello"), running: false });
+    await settle();
+    assert.equal(get("session-list").querySelectorAll(".badge").length, 0);
+    assert.equal(get("chat-stream-badge").textContent, "Connected");
+    assert.equal(calls("load_session_history").length, when === "it opens" ? 2 : 1);
+    assert.equal(answers.length, 0);
+  });
+}

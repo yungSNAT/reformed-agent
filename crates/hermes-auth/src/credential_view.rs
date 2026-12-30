@@ -90,6 +90,7 @@ const ALLOWED_PROVIDERS: &[&str] = &[
     "openai-codex",
     "openrouter",
     "qwen",
+    "trustedrouter",
     "vertex",
     "vllm",
 ];
