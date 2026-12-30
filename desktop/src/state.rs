@@ -373,14 +373,14 @@ impl AppState {
 
     /// Returns a clone of the active RPC client or an actionable error when disconnected.
     pub async fn active_client(&self) -> Result<RpcClient, String> {
-        self.live_client
-            .lock()
-            .await
-            .as_ref()
-            .map(|(_, client)| client.clone())
-            .ok_or_else(|| {
-                "The app is not connected to a gateway. Try again when it is connected.".to_owned()
-            })
+        self.active_connection().await.map(|(_, client)| client)
+    }
+
+    /// Captures the generation and client under the same lock for operations that span a reconnect.
+    pub(crate) async fn active_connection(&self) -> Result<(u64, RpcClient), String> {
+        self.live_client.lock().await.clone().ok_or_else(|| {
+            "The app is not connected to a gateway. Try again when it is connected.".to_owned()
+        })
     }
 
     /// Allocates a canonical client operation identifier (`>= 16` ASCII characters) scoped to
