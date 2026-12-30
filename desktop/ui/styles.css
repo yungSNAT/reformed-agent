@@ -486,6 +486,10 @@ button {
   margin-bottom: 0;
 }
 
+#chat-rename-btn {
+  margin-left: auto;
+}
+
 .chat-transcript {
   display: flex;
   flex-direction: column;

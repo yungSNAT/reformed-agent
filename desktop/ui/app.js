@@ -139,6 +139,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   loadMoreFocused: boolean;
  *   selectionGen: number;
  *   openingGen: number | null;
+ *   renaming: { id: string; saving: boolean } | null;
  *   newChat: boolean;
  *   activeSessionId: string | null;
  *   messages: ChatMessage[];
@@ -213,6 +214,8 @@ const appState = {
   selectionGen: 0,
   // The selection that is still loading. It ends when a newer one begins.
   openingGen: null,
+  // The rename form on screen, and the chat that it was opened for.
+  renaming: null,
   // The person asked for the empty chat on screen, so no saved chat replaces it.
   newChat: false,
   activeSessionId: null,
@@ -898,6 +901,7 @@ function updateStreamingControls(isStreaming) {
   document.getElementById("chat-empty").textContent = appState.gatewayConnected
     ? "Type a message below to start a chat, or choose a saved chat from the list."
     : "You can start a chat when the app is connected to a gateway.";
+  syncRename();
   syncChatSettings();
 }
 
@@ -1157,6 +1161,102 @@ function renderHeading() {
     : appState.activeSessionId
       ? "Chat"
       : "New chat";
+  syncRename();
+}
+
+// The gateway can name only a chat that this window has opened, so only the chat on screen has the
+// button. A chat with no saved message, or whose name has not loaded, has no name to change.
+function syncRename() {
+  const id = appState.activeSessionId;
+  if (appState.renaming?.id !== id) appState.renaming = null;
+  const open = appState.renaming !== null;
+  const named = appState.sessions.some((chat) => chat.id === id && chat.title !== undefined);
+  hideNotice(document.getElementById("chat-rename-form"), !open);
+  hideNotice(document.getElementById("chat-rename-btn"), open || !named || !appState.gatewayConnected);
+}
+
+function showRenameError(text) {
+  const errorEl = document.getElementById("chat-rename-error");
+  errorEl.textContent = text;
+  errorEl.hidden = !text;
+}
+
+function setChatName(id, title) {
+  const row = appState.sessions.find((chat) => chat.id === id);
+  if (row) row.title = title;
+  renderSessionSidebar();
+  renderHeading();
+}
+
+// This window made the row of an older or a new chat itself, so only the gateway knows its name.
+async function loadChatName(id) {
+  const unnamed = () => appState.sessions.some((chat) => chat.id === id && chat.title === undefined);
+  if (!unnamed()) return;
+  try {
+    const title = await invokeCommand("chat_name", { sessionId: id });
+    if (unnamed()) setChatName(id, title);
+  } catch {
+    // The chat keeps its first words as its name, and it cannot be renamed over a name not seen.
+  }
+}
+
+function startRename() {
+  const id = appState.activeSessionId;
+  const input = document.getElementById("chat-rename-input");
+  appState.renaming = { id, saving: false };
+  input.readOnly = false;
+  input.value = appState.sessions.find((chat) => chat.id === id).title;
+  showRenameError("");
+  syncRename();
+  input.focus();
+  input.select();
+}
+
+function endRename() {
+  const focused = document.getElementById("chat-rename-form").contains(document.activeElement);
+  appState.renaming = null;
+  syncRename();
+  if (focused) document.getElementById("chat-rename-btn").focus();
+}
+
+function cancelRename() {
+  // The gateway may have the new name by now.
+  if (appState.renaming.saving) announce("Saving the name.");
+  else endRename();
+}
+
+async function saveChatName(event) {
+  event.preventDefault();
+  const form = appState.renaming;
+  if (form.saving) return;
+  const input = document.getElementById("chat-rename-input");
+  const title = input.value.trim();
+  if (!title) {
+    showRenameError("Type a name for this chat.");
+    input.focus();
+    return;
+  }
+  showRenameError("");
+  // The field cannot change during a save, so that the name on screen is the one that is saved.
+  form.saving = true;
+  input.readOnly = true;
+  try {
+    const saved = await invokeCommand("chat_name", { sessionId: form.id, title });
+    if (appState.renaming === form) endRename();
+    setChatName(form.id, saved);
+    announce("Chat renamed.");
+    // A list that is on its way may hold the old name.
+    if (appState.sessionsRefreshing || appState.sessionsLoadingMore) void refreshSessions();
+  } catch (err) {
+    const error = `Could not rename the chat: ${sentence(String(err))}`;
+    if (appState.renaming !== form) {
+      announce(error);
+      return;
+    }
+    form.saving = false;
+    input.readOnly = false;
+    showRenameError(error);
+  }
 }
 
 // What the person can do with a message that this window has not sent yet.
@@ -1305,6 +1405,7 @@ function applySessionHistory(history, toEnd = true) {
   renderSessionSidebar();
   renderTranscript(toEnd);
   void loadChatSettings();
+  void loadChatName(history.session_id);
 }
 
 function bufferPendingStreamEvent(event) {
@@ -2940,6 +3041,11 @@ function handleGlobalKeydown(event) {
   // The page also receives the Escape that closes a window.
   if (document.querySelector("dialog[open]")) return;
   if (event.key === "Escape") {
+    if (document.getElementById("chat-rename-form").contains(event.target)) {
+      // Escape also leaves an input method, which keeps the form. WebKit then reports only 229.
+      if (!event.isComposing && event.keyCode !== 229) cancelRename();
+      return;
+    }
     if (event.target.id === "sessions-search" && event.target.value) {
       event.target.value = "";
       renderSessionSidebar();
@@ -3038,6 +3144,11 @@ function wireEvents() {
     });
   }
 
+  document.getElementById("chat-rename-btn").addEventListener("click", startRename);
+  document.getElementById("chat-rename-cancel-btn").addEventListener("click", cancelRename);
+  document.getElementById("chat-rename-form").addEventListener("submit", (event) => {
+    void saveChatName(event);
+  });
   document.getElementById("sessions-search").addEventListener("input", renderSessionSidebar);
   document.getElementById("sessions-older-btn").addEventListener("click", searchOlderSessions);
 

@@ -62,6 +62,7 @@ function nativeHost(commands, calls, errors) {
     first_frame_ready: () => {},
     recovery_notice: () => ({ lines: [], dismissible: false }),
     restore_session: () => null,
+    chat_name: () => "",
     session_settings: () => settings(),
     // Most tests need no file of unsent text, and a page that cannot read it never saves one.
     load_unsent() {
