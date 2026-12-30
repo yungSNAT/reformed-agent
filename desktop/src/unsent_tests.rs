@@ -199,8 +199,7 @@ fn a_message_that_did_not_go_can_be_sent_again() {
     // The app lets no other chat reply meanwhile.
     let busy = send(&window, &Value::Null, "one", "One").expect_err("not sent");
     assert!(busy.to_string().contains("previous reply"), "{busy}");
-    save(messages(4, &["one", "two"]));
-    assert_eq!(kept_ids(&home), ["one", "two"]);
+    assert_eq!(kept_ids(&home), ["one", "two"], "it never left the file");
 }
 
 #[test]

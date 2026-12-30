@@ -285,13 +285,13 @@ pub async fn send_message<R: Runtime>(
         let held = json!({ "status": sessions::HELD });
         return Ok(sessions::parse_submit_ack(sid, submission_id, &held));
     }
-    // Before the ledger, so that a message that has gone leaves no turn there.
-    unsent::before_send(&app, message_id.clone()).await?;
     let canonical = client.has_session_authority();
     let epoch = canonical.then(|| client.replay_epoch());
-    if let Err(err) = ledger.begin(&state, &sid, &submission_id, epoch) {
-        unsent::give_back(&state, message_id.as_deref()).await;
-        return Err(err);
+    ledger.begin(&state, &sid, &submission_id, epoch)?;
+    // After the ledger, so that a message that has to wait never leaves the file.
+    if let Err(already_sent) = unsent::before_send(&app, message_id.clone()).await {
+        ledger.settle_submit(&submission_id, &Ok(json!({ "status": "terminal" })));
+        return Err(already_sent);
     }
     let mut params = json!({ "session_id": sid, "text": text });
     if canonical {
