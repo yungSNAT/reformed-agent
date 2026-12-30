@@ -348,7 +348,7 @@ fn parse_json_args<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, String> 
     }
 }
 
-fn dispatch_async<R, A, T, F, Fut>(invoke: Invoke<R>, handler: F)
+pub(crate) fn dispatch_async<R, A, T, F, Fut>(invoke: Invoke<R>, handler: F)
 where
     R: Runtime,
     A: DeserializeOwned + Send + 'static,
@@ -486,8 +486,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "plan_migration" => dispatch_async(invoke, migration::plan),
                 "apply_migration" => dispatch_async(invoke, migration::apply),
                 "answer_approval" => dispatch_async(invoke, answer_approval),
-                "load_unsent" => dispatch_async(invoke, unsent::load),
-                "save_unsent" => dispatch_async(invoke, unsent::save),
+                "load_unsent" | "save_unsent" => unsent::dispatch(invoke),
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {
@@ -507,12 +506,10 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "open_link" => dispatch_async(invoke, |_, args: OpenLinkArgs| async move {
                     links::open(&args.address, links::browser_command).await
                 }),
-                "session_settings" => dispatch_async(invoke, settings::session_settings),
-                "update_session_settings" => {
-                    dispatch_async(invoke, settings::update_session_settings);
-                }
-                "chat_name" => dispatch_async(invoke, settings::chat_name),
-                "save_provider_key" => dispatch_async(invoke, settings::save_provider_key),
+                "session_settings"
+                | "update_session_settings"
+                | "chat_name"
+                | "save_provider_key" => settings::dispatch(invoke),
                 _ => return dispatch_sync_command(invoke),
             }
             true
