@@ -99,6 +99,28 @@ test("Stop also keeps a message that was on its way to wait", async (t) => {
   assert.deepEqual(gateway.sent, ["One"]);
 });
 
+test("Stop keeps a message on its way in a chat that was opened again", async (t) => {
+  const answer = Promise.withResolvers();
+  let late = false;
+  const desktop = await openChat(t, {
+    send_message: (args) => (late ? answer.promise : desktop.accept(args)),
+  });
+  const { accept, end, gateway, get, open, send } = desktop;
+  await send("One");
+  late = true;
+  await send("Two");
+  const held = accept({ sessionId: "current", text: "Two" });
+  await open("other");
+  await open("current");
+  get("chat-stop-btn").click();
+  await end();
+  late = false;
+  answer.resolve(held);
+  await settle();
+  assert.deepEqual(gateway.sent, ["One"]);
+  assert.deepEqual(desktop.rows().at(-1), ["Two", "Not sent"]);
+});
+
 test("a waiting message can be taken back to edit, above what was typed since", async (t) => {
   const desktop = await openChat(t);
   const { button, document, end, gateway, get, rows, send } = desktop;
