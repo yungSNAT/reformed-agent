@@ -1,7 +1,7 @@
 {
   "name": "@reformed-agent/html-minifier-compat",
   "private": true,
-  "version": "1.0.0",
+  "version": "9.0.0",
   "main": "index.js",
   "dependencies": {
     "html-minifier": "5.6.5"

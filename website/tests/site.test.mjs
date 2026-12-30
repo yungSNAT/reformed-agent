@@ -48,9 +48,9 @@ test('Docusaurus minifies a page through the adapter, with every option known', 
   const warnings = t.mock.method(console, 'warn', () => {});
   const {minify} = await getHtmlMinifier({type: 'terser'});
   const page =
-    '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN"><link rel="stylesheet" type="text/css" href="a.css"><script type="text/javascript">let a = 1;</script>';
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN"><link class="b a" rel="stylesheet" type="text/css" href="a.css"><script type="text/javascript">let a = 1;</script>';
   const {code} = await minify(page);
-  assert.equal(code, '<!doctype html><link rel="stylesheet" href="a.css"><script>let a=1</script>');
+  assert.equal(code, '<!doctype html><link class="b a" rel="stylesheet" href="a.css"><script>let a=1</script>');
   assert.equal(warnings.mock.callCount(), 0);
 });
 
