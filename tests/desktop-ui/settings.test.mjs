@@ -103,7 +103,7 @@ test("settings change during a reply and a streamed piece leaves the lists alone
     update_session_settings: ({ value }) => applied(chat("current", value)),
   });
   const piece = () => emit(stream, {
-    kind: "message_delta", session_id: "current", message_id: "reply", delta: "text", blocks: [],
+    kind: "message_delta", session_id: "current", message_id: "reply", content: "text", blocks: [],
   });
   piece();
   assert.equal(get("chat-stream-badge").textContent, "Replying");

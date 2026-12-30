@@ -25,6 +25,7 @@ use crate::sessions;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::SessionHistory;
 use crate::sessions::SessionListPage;
+use crate::so_far;
 use crate::state::AppState;
 use tokio::sync::mpsc;
 
@@ -52,6 +53,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
             return Err(err);
         }
     };
+    let so_far = client.replies_so_far().clone();
     let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
         &state,
@@ -64,7 +66,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     else {
         return Ok(None);
     };
-    spawn_stream_forwarder(app, generation, events, replay_epoch.clone());
+    spawn_stream_forwarder(app, generation, events, replay_epoch.clone(), so_far);
     Ok(Some((
         generation,
         ConnectOutcome {
@@ -208,10 +210,7 @@ pub(super) async fn load_latest_session(
         .flatten()
         .filter(|id| tried.insert(*id))
     {
-        match client
-            .request::<Value>("session.resume", json!({ "session_id": id }))
-            .await
-        {
+        match so_far::open_chat(client, id).await {
             Ok(reply) => {
                 if let Ok(history) = sessions::parse_session_history(id, reply) {
                     return Ok(Some(history));

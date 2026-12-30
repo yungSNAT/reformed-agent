@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+use tauri::Listener;
 use tauri::Manager;
 use tauri::test::MockRuntime;
 use tempfile::TempDir;
@@ -38,6 +39,7 @@ use crate::rpc::mock_server::BlockingMockGateway;
 use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
+use crate::sessions::CHAT_STREAM_EVENT;
 use crate::state::AppState;
 
 use super::OwnedGateway;
@@ -306,6 +308,32 @@ fn attach_mode_connects_with_the_ticket_and_reattaches_after_a_loss() {
     shutdown(app.handle());
     assert!(with_owned_slot(&app, |slot| slot.stopped && slot.supervisor.is_none()));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn closing_the_app_retires_the_loop_before_the_connection_closes() {
+    let (_server, _temp, app, _, statuses) = attach_fixture(TICKET, 0, false);
+    // Said once the app has kept the connection, not as soon as it is there.
+    wait_for("attached", || {
+        let statuses = statuses.lock().expect("status lock");
+        statuses.iter().any(|status| status.state == "connected")
+    });
+    let (sender, closed) = channel();
+    app.listen(CHAT_STREAM_EVENT, move |event| {
+        let _ = sender.send(event.payload().to_owned());
+    });
+    let closing = with_owned_slot(&app, |_| {
+        let handle = app.handle().clone();
+        let closing = std::thread::spawn(move || shutdown(&handle));
+        // The loop cannot be retired yet, so it would take this for a lost connection.
+        let early = closed.recv_timeout(Duration::from_millis(100));
+        assert!(early.is_err(), "{early:?}");
+        closing
+    });
+    closing.join().expect("the app closes");
+    closed
+        .recv_timeout(CHILD_WAIT)
+        .expect("the connection closes");
 }
 
 #[test]

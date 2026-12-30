@@ -31,6 +31,7 @@ use crate::rpc::RpcClient;
 use crate::rpc::RpcError;
 use crate::sessions;
 use crate::sessions::SessionHistory;
+use crate::so_far;
 use crate::state::AppState;
 
 use assess::Outcome;
@@ -84,7 +85,7 @@ struct RecoveryNotice {
     message: String,
     /// The interrupted prompt as the gateway holds it, for display only.
     prompt: Option<String>,
-    /// The reply streamed so far, or a finished reply the gateway could not save.
+    /// A finished reply the gateway could not save.
     reply: Option<String>,
 }
 
@@ -522,6 +523,7 @@ impl TurnLedger {
             (outcome, history, session_id)
         };
         let admission_id = outcome.running().map(|run| run.admission_id.clone());
+        let live = admission_id.is_some();
         let turn = Held {
             target,
             bytes: bytes.filter(|_| !outcome.is_unverified()),
@@ -529,7 +531,7 @@ impl TurnLedger {
             session_id,
             submission_id: None,
             record: None,
-            live: admission_id.is_some(),
+            live,
             queued: outcome.running().is_some_and(|run| run.queued),
             admission_id,
             started: None,
@@ -539,8 +541,9 @@ impl TurnLedger {
         if outcome.is_settled() {
             retire(held);
         }
-        if let Some(notice) = notice_for(outcome) {
-            *self.shown() = Some(notice);
+        let notice = notice_for(outcome);
+        if live || notice.is_some() {
+            *self.shown() = notice;
         }
         history
     }
@@ -554,13 +557,25 @@ async fn resume(client: &RpcClient, record: &TurnRecord) -> (Outcome, Option<Ses
         "submission_id": record.submission_id,
     });
     let reply = client.request::<Value>("session.resume", params).await;
-    assess::classify(record, reply, client.replay_epoch())
+    // This app's message can wait behind the reply to another one.
+    let from_start = match &reply {
+        Ok(chat) => so_far::with_start(client, &record.session_id, chat).await,
+        Err(_) => None,
+    };
+    let (outcome, history) = assess::classify(record, reply, client.replay_epoch());
+    let from_start =
+        from_start.and_then(|chat| sessions::parse_session_history(&record.session_id, chat).ok());
+    (outcome, history.map(|shown| from_start.unwrap_or(shown)))
 }
 
 /// The fixed message for an outcome; `None` shows nothing.
 fn wording(outcome: &Outcome) -> Option<&'static str> {
     match outcome {
-        Outcome::Settled => None,
+        // Its chat shows a reply that still runs.
+        Outcome::Settled
+        | Outcome::Interrupted {
+            running: Some(_), ..
+        } => None,
         Outcome::Unsaved(_) => Some(UNSAVED),
         Outcome::Failed => Some(FAILED),
         Outcome::Interrupted { .. } => Some(INTERRUPTED),
@@ -574,9 +589,7 @@ fn notice_for(outcome: Outcome) -> Option<RecoveryNotice> {
     let message = wording(&outcome)?;
     let (prompt, reply) = match outcome {
         Outcome::Unsaved(reply) => (None, reply),
-        Outcome::Interrupted { prompt, running } => {
-            (Some(prompt), running.and_then(|run| run.streamed))
-        }
+        Outcome::Interrupted { prompt, .. } => (Some(prompt), None),
         _ => (None, None),
     };
     Some(RecoveryNotice {

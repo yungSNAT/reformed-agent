@@ -10,7 +10,7 @@ const list = () => ({ sessions: [session("current")], next_offset: null });
 const event = (kind, data = {}) => ({
   kind, session_id: "current", message_id: "reply", seq: null, ...data,
 });
-const delta = (text) => event("message_delta", { delta: text, blocks: [] });
+const delta = (text) => event("message_delta", { content: text, blocks: [] });
 const completed = event("message_complete", {
   content: "Done", blocks: [], status: "complete", reply_saved: true, error: null, warning: null,
 });
