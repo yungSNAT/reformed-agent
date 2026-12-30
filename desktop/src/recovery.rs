@@ -58,7 +58,7 @@ const FAILED: &str = "The previous reply failed. A tool may already have run.";
 const UNSAVED: &str = "The previous reply finished but was not saved.";
 const SAVE_ERROR: &str = "The message was not sent because the app could not write to the profile folder. Check the folder, then try again.";
 const HELD_ERROR: &str = "Wait for the previous reply to finish, or dismiss its notice, before you send another message.";
-const WAITING: &str = "You can send again when the previous reply finishes.";
+const WAITING: &str = "A message that you send now waits until the previous reply finishes.";
 const PAUSED: &str = "The app will check the previous reply when it connects again.";
 const DISMISS: &str = "Choose Dismiss before you send another message.";
 const KEPT: &str = "You cannot send a message whilst this file exists: ";
@@ -305,12 +305,13 @@ impl TurnLedger {
         RecoveryView { lines, dismissible }
     }
 
-    /// Whether this window's recorded turn runs in the chat. Its completion, or the end of the
+    /// The chat where this window's recorded turn runs. Its completion, or the end of the
     /// connection, always follows.
-    pub(crate) fn is_replying_in(&self, session_id: &str) -> bool {
-        self.lock()
-            .as_ref()
-            .is_some_and(|turn| turn.live && turn.session_id.as_deref() == Some(session_id))
+    pub(crate) fn replying_chat(&self) -> Option<String> {
+        let held = self.lock();
+        held.as_ref()
+            .filter(|turn| turn.live)
+            .and_then(|turn| turn.session_id.clone())
     }
 
     /// Every connection waits for a held turn. Only a gateway with session authority

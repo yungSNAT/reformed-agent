@@ -71,6 +71,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   el?: HTMLElement;
  *   drawn?: unknown[];
  *   drawnCalls?: unknown[];
+ *   order?: number;
  * }} ChatMessage
  */
 
@@ -116,6 +117,9 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   startedChats: SessionSummary[];
  *   replyingChats: Set<string>;
  *   replyEnds: Map<string, Map<string, boolean>>;
+ *   typedCount: number;
+ *   turnsEnded: number;
+ *   behindOthers: Map<string, number>;
  *   admissions: Map<string, string | null>;
  *   stopping: Set<string>;
  *   waiting: Array<{ sessionId: string; message: ChatMessage }>;
@@ -171,6 +175,12 @@ const appState = {
   replyingChats: new Set(),
   // Whether each reply that ended since the last send to its chat ended normally.
   replyEnds: new Map(),
+  // Numbers the messages in the order that the person sent them.
+  typedCount: 0,
+  // How many replies and failed sends have ended, and that count when a chat's waiting messages were
+  // last held for another chat's reply.
+  turnsEnded: 0,
+  behindOthers: new Map(),
   // This window's own last reply in each chat. Other programs can reply there too.
   admissions: new Map(),
   // Chats whose reply the person stopped.
@@ -975,7 +985,7 @@ function syncChatSettings() {
   effort.disabled = off || !["", effort.id].includes(busy) || effort.options.length === 1;
   document.getElementById("chat-send-btn").disabled = !gatewayConnected || sendingIsOff();
   // What kept a waiting message back may be over.
-  for (const { sessionId } of [...appState.waiting]) settleWaiting(sessionId);
+  settleAllWaiting();
 }
 
 // Shows `error` from an earlier step until the next load. Resolves to the text shown,
@@ -1664,6 +1674,7 @@ function handleStreamEvent(event) {
           (event.status === "complete" && !event.error && event.reply_saved !== false);
         const ends = new Map(appState.replyEnds.get(event.session_id)).set(event.message_id, normally);
         appState.replyEnds.set(event.session_id, ends);
+        appState.turnsEnded += 1;
         appState.startedChats = appState.startedChats.filter(({ id }) => id !== event.session_id);
         endApprovals(({ sessionId }) => sessionId === event.session_id);
       }
@@ -1677,7 +1688,7 @@ function handleStreamEvent(event) {
           void refreshSessions();
         }
       }
-      if (event.kind === "message_complete") settleWaiting(event.session_id);
+      if (event.kind === "message_complete") settleAllWaiting();
       break;
     }
     case "approval_request":
@@ -2119,10 +2130,11 @@ async function handleSendMessage(event) {
 // Keeps a message until the reply in its chat ends. One that has waited before stays first.
 function holdMessage(message, sessionId, first) {
   message.status = "held";
-  appState.waiting[first ? "unshift" : "push"]({ sessionId, message });
+  appState.waiting.push({ sessionId, message });
+  appState.waiting.sort((a, b) => a.message.order - b.message.order);
   if (appState.activeSessionId !== sessionId) return;
   if (first) addAboveWaiting(message, ["held", "unsent"]);
-  else placeMessage(message);
+  else placeMessage(message, appState.messages.find(({ status, order }) => status === "held" && order > message.order));
   renderTranscript();
   if (!first) announce("Your message is waiting for its turn.");
 }
@@ -2139,14 +2151,23 @@ function stopWaiting(sessionId = null) {
   if (stopped.length > 0) renderTranscript();
 }
 
-// Sends the next waiting message of a chat whose reply has ended.
+function settleAllWaiting() {
+  for (const { sessionId } of [...appState.waiting]) settleWaiting(sessionId);
+}
+
+// Sends the next waiting message of a chat once the reply that it waits for has ended. The app runs
+// one reply at a time, so that can be another chat's reply, however it ended.
 function settleWaiting(sessionId) {
   const next = appState.waiting.find((entry) => entry.sessionId === sessionId);
   // A send under way and a setting that is being saved both come back here.
-  if (!next || appState.sendingTo.has(sessionId)) return;
+  if (!next || appState.sendingTo.size > 0) return;
   if (sessionId === appState.activeSessionId && savingChatSetting()) return;
   const ends = appState.replyEnds.get(sessionId) ?? new Map();
-  const normally = ends.get(appState.admissions.get(sessionId) ?? [...ends.keys()].at(-1));
+  const heldAt = appState.behindOthers.get(sessionId);
+  const normally =
+    heldAt === undefined
+      ? ends.get(appState.admissions.get(sessionId) ?? [...ends.keys()].at(-1))
+      : heldAt !== appState.turnsEnded || undefined;
   if (normally === undefined) return;
   if (!normally) {
     stopWaiting(sessionId);
@@ -2159,6 +2180,7 @@ function settleWaiting(sessionId) {
 // Sends a message to its chat, which need not be the one on screen. `typed` tells a message that
 // the person sends now from one that has waited.
 async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
+  if (typed) optimisticMsg.order = ++appState.typedCount;
   const { sendingTo, waiting } = appState;
   const queue = sendingTo.has(targetSessionId) || waiting.some((entry) => entry.sessionId === targetSessionId);
   if (typed && queue) {
@@ -2174,6 +2196,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
   // A new message has no status yet.
   const waited = Boolean(optimisticMsg.status);
   appState.replyEnds.delete(targetSessionId);
+  appState.behindOthers.delete(targetSessionId);
+  const { turnsEnded } = appState;
   const priorMessageIds = new Set(appState.messages.map((m) => m.id));
   optimisticMsg.status = "complete";
   const sendContext = {
@@ -2205,18 +2229,30 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       sessionId: targetSessionId,
       text,
       // The app opens the last chat that the person used, which may be another one by now.
-      ...(!typed && { waited: true }),
+      ...(!typed && (!shown || openingChat()) && { waited: true }),
       ...(unsent && { unsent }),
     });
-    if (ack.status === "held") {
-      claimPendingSend(sendContext);
-      holdMessage(optimisticMsg, targetSessionId, !typed);
-      if (sendContext.stopped || connection !== appState.gatewayEventEpoch) {
-        stopWaiting(targetSessionId);
+    if (ack.status === "held" || ack.status === "held_elsewhere") {
+      const chat = ack.session_id;
+      const here = claimPendingSend(sendContext);
+      if (targetSessionId === null) {
+        listStartedChat(chat, messages);
+        if (here) appState.activeSessionId = chat;
+        renderSessionSidebar();
+        if (here) void loadChatSettings();
       }
+      if (ack.status === "held_elsewhere") appState.behindOthers.set(chat, turnsEnded);
+      holdMessage(optimisticMsg, chat, !typed);
+      if (sendContext.stopped || connection !== appState.gatewayEventEpoch) stopWaiting(chat);
       return;
     }
     appState.admissions.set(ack.session_id, ack.admission_id);
+    const over = ack.status === "terminal";
+    const ends = appState.replyEnds.get(ack.session_id);
+    // Nothing said how this reply ended, so the person decides about the messages behind it.
+    if (over && !ends) appState.replyEnds.set(ack.session_id, new Map([[null, false]]));
+    // A reply that ended before this answer kept the other chats waiting until now.
+    if (over || ends?.has(ack.admission_id)) appState.turnsEnded += 1;
     if (openingChat()) appState.staleChat = ack.session_id;
     if (ack.status === "unconfirmed") {
       sentTo = ack.session_id;
@@ -2284,6 +2320,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
     void refreshSessions();
   } catch (err) {
+    // No reply follows, so what waits for this one may go.
+    appState.turnsEnded += 1;
     if (sendContext.refreshQueued) void refreshSessions();
     // Whilst another chat opens, the message box already belongs to that chat.
     const here = claimPendingSend(sendContext) && !openingChat();

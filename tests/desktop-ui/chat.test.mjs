@@ -55,7 +55,7 @@ test("a running reply shows its notice only in other chats", async (t) => {
     }),
     recovery_notice: () => ({ lines, dismissible: false }),
     send_message() {
-      lines = ["You can send again when the previous reply finishes."];
+      lines = ["A message that you send now waits until the previous reply finishes."];
       return { ...ack, status: "started" };
     },
   });

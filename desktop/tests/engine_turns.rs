@@ -202,9 +202,19 @@ fn assert_waiting_for_the_reply(webview: &WebviewWindow<MockRuntime>) {
         [
             PROMPT_LINE,
             &streamed,
-            "You can send again when the previous reply finishes."
+            "A message that you send now waits until the previous reply finishes."
         ]
     );
+}
+
+/// A new chat waits for another chat's reply, and the window can leave it and come back.
+fn assert_new_chat_waits(webview: &WebviewWindow<MockRuntime>) {
+    let body = json!({ "sessionId": null, "text": "In a new chat" });
+    let fresh: SendMessageAck = invoke(webview, "send_message", body);
+    assert_eq!(fresh.status, "held_elsewhere");
+    let body = json!({ "sessionId": fresh.session_id });
+    let empty: SessionHistory = invoke(webview, "load_session_history", body);
+    assert!(empty.messages.is_empty() && !empty.running, "{empty:?}");
 }
 
 fn assert_saved_once(webview: &WebviewWindow<MockRuntime>, session_id: &str) {
@@ -262,6 +272,7 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
         another.status, "held",
         "the page sends it when the reply ends"
     );
+    assert_new_chat_waits(&webview);
 
     let events = watch_stream(&app);
     model.release();

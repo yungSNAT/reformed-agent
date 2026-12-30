@@ -129,8 +129,7 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
         .begin(&state, "s-1", "desktop-sub-2", Some("e"))
         .expect_err("one turn at a time");
     assert!(err.contains("previous reply"), "{err}");
-    let replying = ["s-1", "s-9"].map(|chat| ledger.is_replying_in(chat));
-    assert_eq!(replying, [true, false], "only its own chat holds a message");
+    assert_eq!(ledger.replying_chat().as_deref(), Some("s-1"));
 
     let path = home.path().join(OWNED_RECORD);
     let before = fs::read(&path).expect("record");
@@ -256,8 +255,9 @@ fn a_record_whose_turn_cannot_finish_here_ignores_replies_and_completions() {
     ledger.settle_submit("sub-1", &Ok(json!({ "status": "terminal" })));
     ledger.complete(&complete("s-1", None));
     assert!(path.exists() && is_held(&ledger));
-    assert!(
-        !ledger.is_replying_in("s-1"),
+    assert_eq!(
+        ledger.replying_chat(),
+        None,
         "nothing would send a held message"
     );
 }
@@ -414,7 +414,7 @@ fn sending_is_never_blocked_without_a_visible_reason() {
     assert_eq!(running.running_admission().as_deref(), Some("adm-1"));
     let (ledger, view) = settle(home.path(), running);
     let interrupted = "The previous reply was interrupted. A tool may already have run.";
-    let waiting = "You can send again when the previous reply finishes.";
+    let waiting = "A message that you send now waits until the previous reply finishes.";
     assert_eq!(
         view.lines,
         [
@@ -472,7 +472,7 @@ fn a_record_that_cannot_be_dismissed_names_its_file() {
     ledger
         .begin(&owned_state(home.path()), "s-1", "sub-1", Some("e"))
         .expect("records");
-    let waiting = "You can send again when the previous reply finishes.";
+    let waiting = "A message that you send now waits until the previous reply finishes.";
     assert_eq!(
         ledger.view(true).lines,
         [waiting],

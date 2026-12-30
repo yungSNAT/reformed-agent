@@ -145,7 +145,7 @@ fn a_recorded_turn_promises_no_end_whilst_the_gateway_is_away() {
     for (gateway, line) in [
         (
             "connected",
-            "You can send again when the previous reply finishes.",
+            "A message that you send now waits until the previous reply finishes.",
         ),
         (
             "stopped",
@@ -212,6 +212,16 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
         json!({ "sessionId": held.session_id, "text": "next" }),
     );
     assert_eq!(waits.status, "held", "the page keeps it for later");
+    let fresh: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "in a new chat" }),
+    );
+    assert_eq!(
+        fresh.status, "held_elsewhere",
+        "it waits for the other chat"
+    );
+    assert_ne!(fresh.session_id, held.session_id);
     let stopped: CancelTurnAck = invoke_ok(
         &webview,
         "cancel_turn",

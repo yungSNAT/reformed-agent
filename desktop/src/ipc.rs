@@ -281,17 +281,17 @@ pub(crate) async fn send_message<R: Runtime>(
     let selection = (!waited).then(|| ledger.start_selection()).flatten();
     let sid = resolve_or_create_session(&client, &state, session_id).await?;
     let submission_id = state.next_op_id("sub");
-    if ledger.is_replying_in(&sid) {
-        let held = json!({ "status": sessions::HELD });
+    let canonical = client.has_session_authority();
+    let epoch = canonical.then(|| client.replay_epoch());
+    if let Err(err) = ledger.begin(&state, &sid, &submission_id, epoch) {
+        let status = match ledger.replying_chat() {
+            Some(chat) if chat == sid => sessions::HELD,
+            Some(_) => sessions::HELD_ELSEWHERE,
+            None => return Err(err),
+        };
+        let held = json!({ "status": status });
         return Ok(sessions::parse_submit_ack(sid, submission_id, &held));
     }
-    let canonical = client.has_session_authority();
-    ledger.begin(
-        &state,
-        &sid,
-        &submission_id,
-        canonical.then(|| client.replay_epoch()),
-    )?;
     let mut params = json!({ "session_id": sid, "text": text });
     if canonical {
         params["submission_id"] = json!(submission_id);
