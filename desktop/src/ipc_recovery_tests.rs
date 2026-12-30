@@ -341,14 +341,83 @@ fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
     dismiss(&webview);
     assert!(path.is_dir(), "an unreadable record is never removed");
 
-    fs::remove_dir(&path).expect("the user removes it");
-    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let moved = move_file(&webview);
+    assert!(!path.exists() && moved.dismissible, "{moved:?}");
+    assert!(moved.lines[0].contains("You can send messages again"));
+    assert_eq!(dismiss(&webview), RecoveryView::default());
     let sent: SendMessageAck = invoke_ok(
         &webview,
         "send_message",
         json!({ "sessionId": SEEDED_SESSION, "text": "hello" }),
     );
     assert_eq!(sent.status, "started");
+}
+
+fn move_file(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> RecoveryView {
+    invoke_ok(webview, "move_recovery_file", json!({}))
+}
+
+fn answering(submitted: &'static str) -> BlockingMockGateway {
+    let faults = MockFaults {
+        submitted: Some(submitted),
+        ..MockFaults::default()
+    };
+    BlockingMockGateway::start(None, SetupMode::Ready, faults, true)
+}
+
+#[test]
+fn a_damaged_record_is_let_go_only_once_its_reply_has_ended() {
+    for (submitted, runs) in [("started", true), ("completed", false)] {
+        let home = TempDir::new().expect("tempdir");
+        let path = home.path().join(SHARED_RECORD);
+        let server = answering(submitted);
+        let webview = attached_app(home.path(), &server);
+        invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+        let app = webview.app_handle();
+        let ledger = app.state::<TurnLedger>();
+        let state = app.state::<AppState>();
+        let id = "desktop-sub-live-00000002";
+        ledger
+            .begin(&state, SEEDED_SESSION, id, Some("epoch-mock-1"))
+            .expect("records");
+        fs::write(&path, "{ corrupt").expect("damaged");
+
+        invoke_raw(&webview, "connect_gateway", json!({})).expect("reconnects");
+        let view = notice(&webview);
+        assert_eq!(view.dismissible, !runs, "{submitted}: {view:?}");
+        assert!(!view.movable, "{submitted}: {view:?}");
+        if runs {
+            ledger.complete(&GatewayNotification {
+                kind: "message.complete".to_owned(),
+                session_id: Some(SEEDED_SESSION.to_owned()),
+                seq: None,
+                replay_epoch: None,
+                admission_id: Some("adm-1".to_owned()),
+                payload: json!({}),
+            });
+            assert!(notice(&webview).movable, "the reply has ended");
+            assert!(move_file(&webview).dismissible, "the file can be read");
+        }
+        assert_eq!(dismiss(&webview), RecoveryView::default());
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn a_record_that_can_be_read_by_now_is_checked_with_the_gateway() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    fs::create_dir(&path).expect("a folder in the record's place");
+    let server = answering("started");
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    assert!(notice(&webview).movable);
+    fs::remove_dir(&path).expect("remove");
+    write_record(home.path(), SEEDED_SESSION);
+
+    let view = move_file(&webview);
+    assert!(path.exists() && !view.movable, "{view:?}");
+    assert!(!view.dismissible, "its reply still runs: {view:?}");
 }
 
 #[test]

@@ -160,6 +160,7 @@
           >
             Dismiss
           </button>
+          <button type="button" id="recovery-move-btn" class="btn-secondary" hidden>Move file</button>
         </div>
       </section>
 
@@ -524,6 +525,24 @@
         <button type="button" id="link-copy-btn" class="btn-secondary">Copy address</button>
       </div>
       <p id="link-status" class="sr-only" role="status"></p>
+    </dialog>
+
+    <dialog
+      id="recovery-dialog"
+      class="card link-dialog"
+      aria-labelledby="recovery-dialog-title"
+      aria-describedby="recovery-dialog-text"
+    >
+      <h2 id="recovery-dialog-title">Move this file and send messages again?</h2>
+      <p id="recovery-dialog-text" tabindex="-1">
+        The app cannot tell from this file what happened to your last message. A tool may already
+        have run, even if the chat shows no reply. If you send the message again, its tools may run
+        twice. Check the chat first. The app renames the file and keeps it in the same folder.
+      </p>
+      <div class="action-row">
+        <button type="button" id="recovery-move-confirm-btn" class="btn-primary">Move file</button>
+        <button type="button" id="recovery-move-cancel-btn" class="btn-secondary">Cancel</button>
+      </div>
     </dialog>
 
     <footer class="app-footer">

@@ -29,6 +29,7 @@ use crate::gateway::ValidatedGatewayUrl;
 use crate::links;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::onboarding::OnboardingStatus;
+use crate::recovery::RESUME_ERROR;
 use crate::recovery::RecoveryView;
 use crate::recovery::TurnLedger;
 use crate::rpc;
@@ -337,6 +338,23 @@ pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger
     view
 }
 
+/// Moves aside a turn record that cannot be read, and returns what still shows, with the reason
+/// when the record stays. A record that can be read by now is checked instead.
+#[tauri::command]
+pub async fn move_recovery_file<R: Runtime>(app: AppHandle<R>) -> RecoveryView {
+    let (state, ledger) = (app.state::<AppState>(), app.state::<TurnLedger>());
+    let mut failed = ledger.set_aside();
+    if failed == Ok(true) {
+        match state.active_client().await {
+            Ok(client) => drop(ledger.recover(&state, &client).await),
+            Err(_) => failed = Err(RESUME_ERROR.to_owned()),
+        }
+    }
+    let mut view = ledger.view(state.is_connected());
+    view.lines.extend(failed.err());
+    view
+}
+
 async fn answer_approval<R: Runtime>(
     app: AppHandle<R>,
     args: ApprovalArgs,
@@ -505,6 +523,7 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
         dismiss_onboarding,
         recovery_notice,
         dismiss_recovery,
+        move_recovery_file,
     ];
     handler(invoke)
 }
