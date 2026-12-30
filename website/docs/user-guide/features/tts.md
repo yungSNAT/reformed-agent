@@ -1,386 +1,334 @@
 ---
 sidebar_position: 9
 title: "Voice & TTS"
-description: "Text-to-speech and voice message transcription across all platforms"
+description: "Set up text-to-speech providers, use your own speech command and control the speech tools"
 ---
 
 # Voice & TTS
 
-Hermes Agent supports both text-to-speech output and voice message transcription across all messaging platforms.
-
-:::tip Nous Subscribers
-If you have a paid [Nous Portal](https://portal.nousresearch.com) subscription, OpenAI TTS is available through the **[Tool Gateway](tool-gateway.md)** without a separate OpenAI API key. Run `hermes model` or `hermes tools` to enable it.
-:::
+This page is the reference for text-to-speech: each provider, its settings, custom commands and the tools. To make your first audio file or send speech to a chat, start with [Voice Mode](voice-mode.md).
 
 ## Text-to-Speech
 
-Convert text to speech with ten providers:
+The agent makes speech with the `text_to_speech` tool. 4 providers are built in, and you can add your own command:
 
-| Provider | Quality | Cost | API Key |
-|----------|---------|------|---------|
-| **Edge TTS** (default) | Good | Free | None needed |
-| **ElevenLabs** | Excellent | Paid | `ELEVENLABS_API_KEY` |
-| **OpenAI TTS** | Good | Paid | `VOICE_TOOLS_OPENAI_KEY` |
-| **MiniMax TTS** | Excellent | Paid | `MINIMAX_API_KEY` |
-| **Mistral (Voxtral TTS)** | Excellent | Paid | `MISTRAL_API_KEY` |
-| **Google Gemini TTS** | Excellent | Free tier | `GEMINI_API_KEY` |
-| **xAI TTS** | Excellent | Paid | `XAI_API_KEY` |
-| **NeuTTS** | Good | Free (local) | None needed |
-| **KittenTTS** | Good | Free (local) | None needed |
-| **Piper** | Good | Free (local) | None needed |
+| Provider | Default voice | Model | File | Time limit |
+|----------|---------------|-------|------|------------|
+| [`elevenlabs`](#elevenlabs) | `21m00Tcm4TlvDq8ikWAM` | `eleven_multilingual_v2` | MP3 | None |
+| [`minimax`](#minimax) | `English_Graceful_Lady` | `speech-2.8-hd` | MP3 | 60 seconds |
+| [`piper`](#piper) | The model in `PIPER_MODEL` | The voice is the model | WAV | None |
+| [`openai`](#openai-compatible-server) | `alloy` | `tts-1` | Set by the server, saved as `.mp3` | None |
+| [Your own command](#custom-command-providers) | None | From your settings | MP3, WAV, OGG or FLAC | 60 seconds, or your own |
 
-### Platform Delivery
+`openai` means the Tool Gateway or a compatible server, not OpenAI's own speech service. That service, Edge TTS, NeuTTS, KittenTTS, Gemini, Mistral and xAI speech are not available in this version.
 
-| Platform | Delivery | Format |
-|----------|----------|--------|
-| Telegram | Voice bubble (plays inline) | Opus `.ogg` |
-| Discord | Voice bubble (Opus/OGG), falls back to file attachment | Opus/MP3 |
-| WhatsApp | Audio file attachment | MP3 |
-| CLI | Saved to `~/.hermes/audio_cache/` | MP3 |
+### Choose a Provider
 
-### Configuration
+Set the provider in `~/.reformed-agent/config.yaml`:
 
 ```yaml
-# In ~/.hermes/config.yaml
 tts:
-  provider: "edge"              # "edge" | "elevenlabs" | "openai" | "minimax" | "mistral" | "gemini" | "xai" | "neutts" | "kittentts" | "piper"
-  speed: 1.0                    # Global speed multiplier (provider-specific settings override this)
-  edge:
-    voice: "en-US-AriaNeural"   # 322 voices, 74 languages
-    speed: 1.0                  # Converted to rate percentage (+/-%)
-  elevenlabs:
-    voice_id: "pNInz6obpgDQGcFmaJgB"  # Adam
-    model_id: "eleven_multilingual_v2"
-  openai:
-    model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
-    base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
-    speed: 1.0                  # 0.25 - 4.0
-  minimax:
-    model: "speech-2.8-hd"     # speech-2.8-hd (default), speech-2.8-turbo
-    voice_id: "English_Graceful_Lady"  # See https://platform.minimax.io/faq/system-voice-id
-    speed: 1                    # 0.5 - 2.0
-    vol: 1                      # 0 - 10
-    pitch: 0                    # -12 - 12
-  mistral:
-    model: "voxtral-mini-tts-2603"
-    voice_id: "c69964a6-ab8b-4f8a-9465-ec0925096ec8"  # Paul - Neutral (default)
-  gemini:
-    model: "gemini-2.5-flash-preview-tts"  # or gemini-2.5-pro-preview-tts
-    voice: "Kore"               # 30 prebuilt voices: Zephyr, Puck, Kore, Enceladus, Gacrux, etc.
-  xai:
-    voice_id: "eve"             # or a custom voice ID — see docs below
-    language: "en"              # ISO 639-1 code
-    sample_rate: 24000          # 22050 / 24000 (default) / 44100 / 48000
-    bit_rate: 128000            # MP3 bitrate; only applies when codec=mp3
-    # base_url: "https://api.x.ai/v1"   # Override via XAI_BASE_URL env var
-  neutts:
-    ref_audio: ''
-    ref_text: ''
-    model: neuphonic/neutts-air-q4-gguf
-    device: cpu
-  kittentts:
-    model: KittenML/kitten-tts-nano-0.8-int8   # 25MB int8; also: kitten-tts-micro-0.8 (41MB), kitten-tts-mini-0.8 (80MB)
-    voice: Jasper                               # Jasper, Bella, Luna, Bruno, Rosie, Hugo, Kiki, Leo
-    speed: 1.0                                  # 0.5 - 2.0
-    clean_text: true                            # Expand numbers, currencies, units
-  piper:
-    voice: en_US-lessac-medium                  # voice name (auto-downloaded) OR absolute path to .onnx
-    # voices_dir: ''                            # default: ~/.hermes/cache/piper-voices/
-    # use_cuda: false                           # requires onnxruntime-gpu
-    # length_scale: 1.0                         # 2.0 = twice as slow
-    # noise_scale: 0.667
-    # noise_w_scale: 0.8
-    # volume: 1.0                               # 0.5 = half as loud
-    # normalize_audio: true
+  provider: minimax
 ```
 
-**Speed control**: The global `tts.speed` value applies to all providers by default. Each provider can override it with its own `speed` setting (e.g., `tts.openai.speed: 1.5`). Provider-specific speed takes precedence over the global value. Default is `1.0` (normal speed).
+`text_to_speech` uses the first of these that applies:
 
+1. The [Tool Gateway](#tool-gateway), if `tts.use_gateway` is `true`.
+2. The provider that the agent names for that request, such as when you ask for Piper.
+3. `tts.provider`.
+4. `elevenlabs`, if `ELEVENLABS_API_KEY` is set.
+5. `openai`.
+
+If none of these is set up, the tool makes no file and returns an error that tells the agent what to change.
+
+The agent is shown only the 4 built-in names, so choose your own command with `tts.provider`.
+
+After you change a setting or key, start a new `reformed` session, or run `reformed gateway restart` for chats and scheduled jobs.
+
+### What the Agent Can Set
+
+Ask in your own words for any of these:
+
+| Argument | Meaning |
+|----------|---------|
+| `text` | The text to speak. Required. |
+| `voice` | A voice name or ID, or the path of a Piper model |
+| `provider` | `elevenlabs`, `openai`, `minimax` or `piper` |
+| `output_path` | Where to save the file. See [Where Files Go](#where-files-go). |
+| `speed` | The speed, where `1` is normal. For `openai` and for commands that contain `{speed}`. |
+
+`PIPER_MODEL` sets the default voice for Piper. The other providers have no such setting, so tell the agent if you always want the same voice.
+
+### Settings
+
+These settings go under `tts` in `config.yaml`:
+
+| Setting | Meaning |
+|---------|---------|
+| `provider` | The provider to use |
+| `use_gateway` | `true` sends all `text_to_speech` requests through the Tool Gateway |
+| `speed` | The speed when the agent sets none, from 0.25 to 4. For `openai` and for commands that contain `{speed}`. |
+| `openai.speed` | The same for `openai` only. Used before `speed`. |
+| `<provider>.max_text_length` | The [longest text](#input-length-limits), such as `minimax.max_text_length` |
+| `providers.<name>` | [Your own command](#custom-command-providers) |
+
+Keys, models and addresses for the built-in providers go in `~/.reformed-agent/.env`, as shown below.
+
+If the environment has `HERMES_TTS_CONFIG_JSON`, its value replaces the whole `tts` section. It must be the same settings written as JSON.
+
+With `safety.cloud_escalation: never` in `config.yaml`, `elevenlabs` does not work, and `minimax` and `openai` work only with a service on the same computer.
+
+### ElevenLabs
+
+```bash
+ELEVENLABS_API_KEY=your-key
+```
+
+To change the voice, give the agent the ID of an ElevenLabs voice, not its name.
+
+To use another model, set `tts.elevenlabs.model_id` in `config.yaml` to an ID from ElevenLabs' [list of models](https://elevenlabs.io/docs/overview/models). The model also sets the text limit: 40,000 characters for `eleven_flash_v2_5`, 30,000 for `eleven_flash_v2`, 5,000 for `eleven_v3` and 10,000 for any other.
+
+### MiniMax
+
+```bash
+MINIMAX_API_KEY=your-key
+# Optional. These are the defaults.
+MINIMAX_MODEL=speech-2.8-hd
+MINIMAX_BASE_URL=https://api.minimax.io/v1/t2a_v2
+```
+
+`MINIMAX_BASE_URL` must be the full address of the speech service. It must start with `https://`, unless the service is on the same computer. The `minimax` provider for chat models reads the same variable and needs a different address, so leave it out if you use both.
+
+To change the voice, give the agent a MiniMax voice ID.
+
+### Piper
+
+Piper makes speech on your own computer and needs no key. Install the program and download a voice:
+
+```bash
+pip install piper-tts
+python3 -m piper_tts.download_voices en_US-lessac-medium
+```
+
+The voice is saved in the current folder. Piper has [a list of voices](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/VOICES.md) and [samples](https://rhasspy.github.io/piper-samples/).
+
+Then set the full path of the voice file:
+
+```bash
+PIPER_MODEL=/home/me/voices/en_US-lessac-medium.onnx
+```
+
+These are optional:
+
+| Variable | Meaning |
+|----------|---------|
+| `PIPER_BINARY` | The path of the `piper` program, if it is not on your `PATH` |
+| `PIPER_CONFIG` | The path of the voice's `.json` file, if it is not beside the voice |
+| `PIPER_SPEAKER` | The number of the speaker, for a voice that has several |
+| `PIPER_LENGTH_SCALE` | How long each sound lasts. A higher number gives slower speech. |
+| `PIPER_NOISE_SCALE` | How much the sound varies |
+| `PIPER_NOISE_W` | How much the length of sounds varies |
+
+To use another voice for 1 request, give the agent the path of its file.
+
+### OpenAI-Compatible Server
+
+To use a speech server that accepts OpenAI's `/audio/speech` requests, set its address and key:
+
+```bash
+OPENAI_BASE_URL=http://localhost:8880/v1
+VOICE_TOOLS_OPENAI_KEY=your-key
+```
+
+- Do not end the address with a slash.
+- Set a key even if your server does not check it.
+- The server must accept the model name `tts-1`. The voice is `alloy` unless the agent names another.
+- `OPENAI_BASE_URL` also changes other OpenAI features. See [Turn Text into Speech](voice-mode.md#turn-text-into-speech).
+
+Then set `tts.provider: openai`.
+
+### Tool Gateway
+
+With a paid Nous Portal subscription, `openai` can use the [Tool Gateway](tool-gateway.md) instead of a server of your own. Once you turn the gateway on and sign in, `openai` always uses it, even if `OPENAI_BASE_URL` is set. The voice and model are the same as above.
+
+To send every `text_to_speech` request there, whatever the provider:
+
+```yaml
+tts:
+  use_gateway: true
+```
 
 ### Input length limits
 
-Each provider has a documented per-request input-character cap. Hermes truncates text before calling the provider so requests never fail with a length error:
+`text_to_speech` cuts off text that is over the limit for the provider. For a long text, ask the agent to make several files.
 
-| Provider | Default cap (chars) |
-|----------|---------------------|
-| Edge TTS | 5000 |
-| OpenAI | 4096 |
-| xAI | 15000 |
-| MiniMax | 10000 |
-| Mistral | 4000 |
-| Google Gemini | 5000 |
-| ElevenLabs | Model-aware (see below) |
-| NeuTTS | 2000 |
-| KittenTTS | 2000 |
+| Provider | Longest text, in characters |
+|----------|-----------------------------|
+| `elevenlabs` | 10,000 |
+| `minimax` | 10,000 |
+| `piper` | 5,000 |
+| `openai` | 4,096 |
+| Your own command | 15,000 |
 
-**ElevenLabs** picks a cap from the configured `model_id`:
-
-| `model_id` | Cap (chars) |
-|------------|-------------|
-| `eleven_flash_v2_5` | 40000 |
-| `eleven_flash_v2` | 30000 |
-| `eleven_multilingual_v2` (default), `eleven_multilingual_v1`, `eleven_english_sts_v2`, `eleven_english_sts_v1` | 10000 |
-| `eleven_v3`, `eleven_ttv_v3` | 5000 |
-| Unknown model | Falls back to provider default (10000) |
-
-**Override per provider** with `max_text_length:` under the provider section of your TTS config:
+To change a limit, set `max_text_length` for that provider:
 
 ```yaml
 tts:
-  openai:
-    max_text_length: 8192   # raise or lower the provider cap
+  minimax:
+    max_text_length: 5000
+  providers:
+    my-voice:
+      command: "my-tts --in {input_path} --out {output_path}"
+      max_text_length: 20000
 ```
 
-Only positive integers are honored. Zero, negative, non-numeric, or boolean values fall through to the provider default, so a broken config can't accidentally disable truncation.
-
-### Telegram Voice Bubbles & ffmpeg
-
-Telegram voice bubbles require Opus/OGG audio format:
-
-- **OpenAI, ElevenLabs, and Mistral** produce Opus natively — no extra setup
-- **Edge TTS** (default) outputs MP3 and needs **ffmpeg** to convert:
-- **MiniMax TTS** outputs MP3 and needs **ffmpeg** to convert for Telegram voice bubbles
-- **Google Gemini TTS** outputs raw PCM and uses **ffmpeg** to encode Opus directly for Telegram voice bubbles
-- **xAI TTS** outputs MP3 and needs **ffmpeg** to convert for Telegram voice bubbles
-- **NeuTTS** outputs WAV and also needs **ffmpeg** to convert for Telegram voice bubbles
-- **KittenTTS** outputs WAV and also needs **ffmpeg** to convert for Telegram voice bubbles
-- **Piper** outputs WAV and also needs **ffmpeg** to convert for Telegram voice bubbles
-
-```bash
-# Ubuntu/Debian
-sudo apt install ffmpeg
-
-# macOS
-brew install ffmpeg
-
-# Fedora
-sudo dnf install ffmpeg
-```
-
-Without ffmpeg, Edge TTS, MiniMax TTS, NeuTTS, KittenTTS, and Piper audio are sent as regular audio files (playable, but shown as a rectangular player instead of a voice bubble).
-
-:::tip
-If you want voice bubbles without installing ffmpeg, switch to the OpenAI, ElevenLabs, or Mistral provider.
-:::
-
-### xAI Custom Voices (voice cloning)
-
-xAI supports cloning your voice and using it with TTS. Create a custom voice in the [xAI Console](https://console.x.ai/team/default/voice/voice-library), then set the resulting `voice_id` in your config:
-
-```yaml
-tts:
-  provider: xai
-  xai:
-    voice_id: "nlbqfwie"   # your custom voice ID
-```
-
-See the [xAI Custom Voices docs](https://docs.x.ai/developers/model-capabilities/audio/custom-voices) for details on recording, supported formats, and limits.
-
-### Piper (local, 44 languages)
-
-Piper is a fast, local neural TTS engine from the Open Home Foundation (the Home Assistant maintainers). It runs entirely on CPU, supports **44 languages** with pre-trained voices, and needs no API key.
-
-**Install via `hermes tools`** → Voice & TTS → Piper — Hermes runs `pip install piper-tts` for you. Or install manually: `pip install piper-tts`.
-
-**Switch to Piper:**
-
-```yaml
-tts:
-  provider: piper
-  piper:
-    voice: en_US-lessac-medium
-```
-
-On the first TTS call for a voice that isn't cached locally, Hermes runs `python -m piper.download_voices <name>` and downloads the model (~20-90MB depending on quality tier) into `~/.hermes/cache/piper-voices/`. Subsequent calls reuse the cached model.
-
-**Picking a voice.** The [full voice catalog](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/VOICES.md) covers English, Spanish, French, German, Italian, Dutch, Portuguese, Russian, Polish, Turkish, Chinese, Arabic, Hindi, and more — each with `x_low` / `low` / `medium` / `high` quality tiers. Sample voices at [rhasspy.github.io/piper-samples](https://rhasspy.github.io/piper-samples/).
-
-**Using a pre-downloaded voice.** Set `tts.piper.voice` to an absolute path ending in `.onnx`:
-
-```yaml
-tts:
-  piper:
-    voice: /path/to/my-custom-voice.onnx
-```
-
-**Advanced knobs** (`tts.piper.length_scale` / `noise_scale` / `noise_w_scale` / `volume` / `normalize_audio`, `use_cuda`) correspond 1:1 to Piper's `SynthesisConfig`. They're ignored on older `piper-tts` versions.
+Use a whole number above 0, without quotation marks. Any other value leaves the default in place. The service may still refuse text that is over its own limit.
 
 ### Custom command providers
 
-If a TTS engine you want isn't natively supported (VoxCPM, MLX-Kokoro, XTTS CLI, a voice-cloning script, anything else that exposes a CLI), you can wire it in as a **command-type provider** without writing any Python. Hermes writes the input text to a temp UTF-8 file, runs your shell command, and reads the audio file the command produced.
+Any program that reads a text file and writes an audio file can be a provider. Reformed Agent saves the text in a temporary UTF-8 file, runs your command and checks that it wrote the audio file.
 
-Declare one or more providers under `tts.providers.<name>` and switch between them with `tts.provider: <name>` — the same way you switch between built-ins like `edge` and `openai`.
-
-```yaml
-tts:
-  provider: voxcpm                 # pick any name under tts.providers
-  providers:
-    voxcpm:
-      type: command
-      command: "voxcpm --ref ~/voice.wav --text-file {input_path} --out {output_path}"
-      output_format: mp3
-      timeout: 180
-      voice_compatible: true       # try to deliver as a Telegram voice bubble
-
-    mlx-kokoro:
-      type: command
-      command: "python -m mlx_kokoro --in {input_path} --out {output_path} --voice {voice}"
-      voice: af_sky
-      output_format: wav
-
-    piper-custom:                  # native Piper also supports custom .onnx via tts.piper.voice
-      type: command
-      command: "piper -m /path/to/custom.onnx -f {output_path} < {input_path}"
-      output_format: wav
-```
-
-#### Example: Doubao (Chinese seed-tts-2.0)
-
-For high-quality Chinese TTS via ByteDance's [seed-tts-2.0](https://www.volcengine.com/docs/6561/1257544) bidirectional-streaming API, install the [`doubao-speech`](https://pypi.org/project/doubao-speech/) PyPI package and wire it in as a command provider:
-
-```bash
-pip install doubao-speech
-export VOLCENGINE_APP_ID="your-app-id"
-export VOLCENGINE_ACCESS_TOKEN="your-access-token"
-```
+This example uses [eSpeak NG](https://github.com/espeak-ng/espeak-ng), which is free and runs on your own computer:
 
 ```yaml
 tts:
-  provider: doubao
+  provider: espeak
   providers:
-    doubao:
-      type: command
-      command: "doubao-speech say --text-file {input_path} --out {output_path}"
-      output_format: mp3
-      max_text_length: 1024
-      timeout: 30
+    espeak:
+      command: "espeak-ng -f {input_path} -w {output_path}"
+      output_format: wav
 ```
 
-Credentials come from your shell environment (`VOLCENGINE_APP_ID` / `VOLCENGINE_ACCESS_TOKEN`) or `~/.doubao-speech/config.yaml`. Pick a voice by adding `--voice zh-female-warm` (or any other alias from `doubao-speech list-voices`) to the command. `doubao-speech` also bundles streaming ASR — see the [STT section below](#example-doubao--volcengine-asr) for Hermes integration. Source and full docs: [github.com/Hypnus-Yuan/doubao-speech](https://github.com/Hypnus-Yuan/doubao-speech).
+On Linux and macOS, the command runs in `sh`, so pipes and redirection work. This one makes a file that Telegram can play as a voice message:
+
+```yaml
+tts:
+  provider: espeak-ogg
+  providers:
+    espeak-ogg:
+      command: "espeak-ng -f {input_path} --stdout | ffmpeg -loglevel error -i pipe:0 -c:a libopus {output_path}"
+      output_format: ogg
+```
+
+The command runs with your user's permissions. Keep the key for your speech service in `~/.reformed-agent/.env`. The command gets it as an environment variable.
 
 #### Placeholders
 
-On Unix, Hermes shell-quotes each placeholder value for its surrounding context (bare, single-quoted or double-quoted).
+| Placeholder | Meaning |
+|-------------|---------|
+| `{input_path}` | The path of the text file. `{text_path}` means the same. |
+| `{output_path}` | The path where your command must write the audio |
+| `{format}` | `mp3`, `wav`, `ogg` or `flac` |
+| `{voice}` | The voice that the agent asked for, or an empty value if it named none |
+| `{model}` | The `model` key of this provider, or an empty value |
+| `{speed}` | The speed that the agent asked for, or the `speed` key of this provider, or `tts.speed`, or `1` |
 
-On Windows, Hermes splits `command` into an executable and arguments before substituting placeholders. Use forward slashes or single quotes in literal Windows paths in the template. Move pipes, redirection or batch commands into a helper script and invoke its interpreter, such as `python C:/tts/run.py {input_path} {output_path}`. Pass placeholders as arguments to the script.
+Write the names in lower case, as shown. Anything else in braces stays as it is. For a literal `{` or `}`, write `{{` or `}}`.
 
-The executable must be a native `.exe` program:
+On Linux and macOS, each value is quoted for the shell, with or without quotation marks around the placeholder. On Windows, each value stays 1 argument, even if it contains spaces.
 
-- A name without an extension gets `.exe` appended: `piper` runs `piper.exe`.
-- Any other extension is refused, including `.cmd` and `.bat` shims such as `npx.cmd`, and so is `cmd.exe`. Invoke the tool's own `.exe` or an interpreter such as `node.exe` or `python.exe` instead.
-- Placeholders are substituted in the arguments only, never in the executable.
-- An unquoted word that starts with `#` begins a comment: Hermes drops it and the rest of the line. Quote such a word, as in `'#fff'`.
-
-| Placeholder      | Meaning                                              |
-|------------------|------------------------------------------------------|
-| `{input_path}`   | Path to the temp UTF-8 text file Hermes wrote        |
-| `{text_path}`    | Alias for `{input_path}`                             |
-| `{output_path}`  | Path the command must write audio to                 |
-| `{format}`       | `mp3` / `wav` / `ogg` / `flac`                       |
-| `{voice}`        | `tts.providers.<name>.voice`, empty when unset       |
-| `{model}`        | `tts.providers.<name>.model`                         |
-| `{speed}`        | Resolved speed multiplier (provider or global)       |
-
-Use `{{` and `}}` for literal braces.
+`${NAME}` in capitals is filled in from the environment before the command runs, on every system.
 
 #### Optional keys
 
-| Key                | Default | Meaning                                                                                                    |
-|--------------------|---------|------------------------------------------------------------------------------------------------------------|
-| `timeout`          | `120`   | Seconds before Hermes stops waiting and kills the process it started.                                       |
-| `output_format`    | `mp3`   | One of `mp3` / `wav` / `ogg` / `flac`. Auto-inferred from the output extension if Hermes picks a path.      |
-| `voice_compatible` | `false` | When `true`, Hermes converts MP3/WAV output to Opus/OGG via ffmpeg so Telegram renders a voice bubble.      |
-| `max_text_length`  | `5000`  | Input is truncated to this length before rendering the command.                                             |
-| `voice` / `model`  | empty   | Passed to the command as placeholder values only.                                                           |
+Only `command` is required.
 
-#### Behavior notes
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `output_format` | `mp3` | `mp3`, `wav`, `ogg` or `flac`. `format` means the same. |
+| `timeout_seconds` | `60` | How long the command may run. `timeout` means the same. |
+| `max_text_length` | `15000` | Longer text is cut off |
+| `model` | None | The value of `{model}` |
+| `speed` | `tts.speed` | The value of `{speed}` when the agent sets none, from 0.25 to 4 |
+| `type` | `command` | You can leave it out. With any other value, the entry is not used. |
 
-- **Built-in names always win.** A `tts.providers.openai` entry never shadows the native OpenAI provider, so no user config can silently replace a built-in.
-- **Default delivery is a document.** Command providers deliver as regular audio attachments on every platform. Opt in to voice-bubble delivery per-provider with `voice_compatible: true`.
-- **Command failures surface to the agent.** A non-zero exit includes stderr. Empty output and timeouts return their own errors. Hermes discards stdout.
-- **`type: command` is the default when `command:` is set.** Writing `type: command` explicitly is good practice but not required; an entry with a non-empty `command` string is treated as a command provider.
-- **`{input_path}` / `{text_path}` are interchangeable.** Use whichever reads better in your command.
+`output_format` does not convert anything. It sets `{format}` and the ending of the file name, and your command must write that format. If the agent chooses a path that ends in `.mp3`, `.wav`, `.ogg` or `.flac`, that ending is used instead.
 
-#### Security
+#### Windows
 
-Command-type providers run with your user's permissions. Treat the template as trusted code. Pass placeholder values to helpers as data arguments. Interpolating them into inline code such as `python -c` lets caller input become code.
+On Windows, the command runs without a shell:
+
+- The first word must be an `.exe` program. `piper` means `piper.exe`. Scripts such as `.bat`, `.cmd` and `.ps1` files do not work, and neither does `cmd.exe`.
+- If the name has a dot in it, write the ending too, such as `python3.14.exe`.
+- Pipes and redirection do not work. Put them in a script and run it with its interpreter.
+- Use forward slashes in paths. If a path contains spaces, put it in single quotation marks too.
+- `~` and `%NAME%` are not filled in. Use `${NAME}` inside single quotation marks.
+- A word that starts with `#` begins a comment, unless you quote it.
+- The first word cannot contain a placeholder.
+
+```yaml
+tts:
+  provider: my-voice
+  providers:
+    my-voice:
+      command: "python '${USERPROFILE}/tts/speak.py' {input_path} {output_path}"
+```
+
+#### Names
+
+Use any name except those of the built-in providers and of the services that are not available: `elevenlabs`, `openai`, `minimax`, `piper`, `edge`, `edge-tts`, `edge_tts`, `neutts`, `kittentts`, `mistral`, `gemini` and `xai`. A command under one of these names is not used. Capital letters make no difference.
+
+#### If the Command Fails
+
+The agent gets an error if the command:
+
+- cannot start
+- ends with an exit code other than 0, in which case the error includes what the command wrote to standard error
+- writes no file, or an empty one
+- runs past its time limit
+
+Reformed Agent ignores what the command writes to standard output.
+
+### The `tts_premium` Tool
+
+`tts_premium` is a second speech tool that uses ElevenLabs only. It is offered in the same places as `text_to_speech`, even if you have not set `ELEVENLABS_API_KEY`, but it needs that key to work.
+
+It makes the same MP3 file as `text_to_speech` does with `elevenlabs`, with these differences:
+
+- It takes only `text` and `voice`.
+- It ignores the `tts` section in `config.yaml`.
+- It does not cut off long text.
+- It always saves to the temporary folder.
+
+If you want all speech to go through another provider, turn `tts_premium` off.
+
+### Turn the Tools On or Off
+
+Both tools are in the `tts` toolset:
+
+| Where | On by default |
+|-------|---------------|
+| Chat platforms and scheduled jobs | Yes |
+| [Editors](acp.md) | Yes, unless you set `platform_toolsets.cli`, which editors then follow |
+| Clients of `reformed mcp serve` | Yes |
+| Command line, terminal interface and API server | No |
+| Desktop app | Not available |
+
+```bash
+reformed tools enable text_to_speech
+reformed tools disable tts_premium
+```
+
+Each command applies to 1 tool, on every platform in the table except `reformed mcp serve` and the desktop app. Restart or start a new session, as above. If you created a scheduled job whilst a tool was off, create the job again after you turn the tool on.
+
+To choose the tools for 1 platform, see [Toolsets Reference](../../reference/toolsets-reference.md#per-platform-configyaml).
+
+### Where Files Go
+
+Files go to the system's temporary folder under a new name, such as `hermes_tts_<id>.mp3`. Reformed Agent does not delete them.
+
+To keep a file, ask the agent to save it somewhere else. The path must:
+
+- be in a folder that exists
+- not be the path of an existing file
+- not contain `..`
+- not be a network path, such as `\\server\share`
+- be inside `HERMES_WRITE_SAFE_ROOT`, if you set that variable
+
+Ask for a name that ends in `.mp3`, or in `.wav` for Piper, because the built-in providers write the same format whatever the name. If `terminal.backend` is anything but `local`, the agent cannot choose the path.
+
+To send the file to a chat, see [Send Speech to a Chat](voice-mode.md#send-speech-to-a-chat).
 
 ## Voice Message Transcription (STT)
 
-Voice messages sent on Telegram, Discord, WhatsApp, Slack, or Signal are automatically transcribed and injected as text into the conversation. The agent sees the transcript as normal text.
-
-| Provider | Quality | Cost | API Key |
-|----------|---------|------|---------| 
-| **Local Whisper** (default) | Good | Free | None needed |
-| **Groq Whisper API** | Good–Best | Free tier | `GROQ_API_KEY` |
-| **OpenAI Whisper API** | Good–Best | Paid | `VOICE_TOOLS_OPENAI_KEY` or `OPENAI_API_KEY` |
-
-:::info Zero Config
-Local transcription works out of the box when `faster-whisper` is installed. If that's unavailable, Hermes can also use a local `whisper` CLI from common install locations (like `/opt/homebrew/bin`) or a custom command via `HERMES_LOCAL_STT_COMMAND`.
-:::
-
-### Configuration
-
-```yaml
-# In ~/.hermes/config.yaml
-stt:
-  provider: "local"           # "local" | "groq" | "openai" | "mistral" | "xai"
-  local:
-    model: "base"             # tiny, base, small, medium, large-v3
-  openai:
-    model: "whisper-1"        # whisper-1, gpt-4o-mini-transcribe, gpt-4o-transcribe
-  mistral:
-    model: "voxtral-mini-latest"  # voxtral-mini-latest, voxtral-mini-2602
-  xai:
-    model: "grok-stt"         # xAI Grok STT
-```
-
-### Provider Details
-
-**Local (faster-whisper)** — Runs Whisper locally via [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Uses CPU by default, GPU if available. Model sizes:
-
-| Model | Size | Speed | Quality |
-|-------|------|-------|---------|
-| `tiny` | ~75 MB | Fastest | Basic |
-| `base` | ~150 MB | Fast | Good (default) |
-| `small` | ~500 MB | Medium | Better |
-| `medium` | ~1.5 GB | Slower | Great |
-| `large-v3` | ~3 GB | Slowest | Best |
-
-**Groq API** — Requires `GROQ_API_KEY`. Good cloud fallback when you want a free hosted STT option.
-
-**OpenAI API** — Accepts `VOICE_TOOLS_OPENAI_KEY` first and falls back to `OPENAI_API_KEY`. Supports `whisper-1`, `gpt-4o-mini-transcribe`, and `gpt-4o-transcribe`.
-
-**Mistral API (Voxtral Transcribe)** — Requires `MISTRAL_API_KEY`. Uses Mistral's [Voxtral Transcribe](https://docs.mistral.ai/capabilities/audio/speech_to_text/) models. Supports 13 languages, speaker diarization, and word-level timestamps.
-
-**xAI Grok STT** — Requires `XAI_API_KEY`. Posts to `https://api.x.ai/v1/stt` as multipart/form-data. Good choice if you're already using xAI for chat or TTS and want one API key for everything. Auto-detection order puts it after Groq — explicitly set `stt.provider: xai` to force it.
-
-**Custom local CLI fallback** — Set `HERMES_LOCAL_STT_COMMAND` if you want Hermes to call a local transcription command directly. The command template supports `{input_path}`, `{output_dir}`, `{language}`, and `{model}` placeholders. Your command must write a `.txt` transcript somewhere under `{output_dir}`.
-
-#### Example: Doubao / Volcengine ASR
-
-If you use [`doubao-speech`](https://pypi.org/project/doubao-speech/) for Doubao TTS (see [above](#example-doubao-chinese-seed-tts-20)), the same package handles speech-to-text via the local-command STT surface:
-
-```bash
-pip install doubao-speech
-export VOLCENGINE_APP_ID="your-app-id"
-export VOLCENGINE_ACCESS_TOKEN="your-access-token"
-export HERMES_LOCAL_STT_COMMAND='doubao-speech transcribe {input_path} --out {output_dir}/transcript.txt'
-```
-
-```yaml
-stt:
-  provider: local_command
-```
-
-Hermes writes the incoming voice message to `{input_path}`, runs the command, and reads the `.txt` file produced under `{output_dir}`. Language is auto-detected by the Volcengine bigmodel endpoint.
-
-### Fallback Behavior
-
-If your configured provider isn't available, Hermes automatically falls back:
-- **Local faster-whisper unavailable** → Tries a local `whisper` CLI or `HERMES_LOCAL_STT_COMMAND` before cloud providers
-- **Groq key not set** → Falls back to local transcription, then OpenAI
-- **OpenAI key not set** → Falls back to local transcription, then Groq
-- **Mistral key/SDK not set** → Skipped in auto-detect; falls through to next available provider
-- **Nothing available** → Voice messages pass through with an accurate note to the user
+Reformed Agent does not transcribe voice messages by itself, but the agent can turn an audio file into text with its `transcription` tool. See [Transcribe an Audio File](voice-mode.md#transcribe-an-audio-file).

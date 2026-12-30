@@ -1,10 +1,14 @@
 ---
 sidebar_position: 4
 title: "Slack"
-description: "Set up Hermes Agent as a Slack bot using Socket Mode"
+description: "Send messages from Reformed Agent to Slack (send only for now)"
 ---
 
 # Slack Setup
+
+:::warning Sending only
+Reformed Agent can send the agent's messages and the results of scheduled jobs to Slack, but does not receive messages: the bot never sees or answers one. What this page says about Socket Mode, chatting, mentions, commands, sessions and incoming voice messages or files describes upstream Hermes Agent.
+:::
 
 Connect Hermes Agent to Slack as a bot using Socket Mode. Socket Mode uses WebSockets instead of
 public HTTP endpoints, so your Hermes instance doesn't need to be publicly accessible — it works
@@ -192,11 +196,12 @@ Add the following to your `~/.hermes/.env` file:
 # Required
 SLACK_BOT_TOKEN=xoxb-your-bot-token-here
 SLACK_APP_TOKEN=xapp-your-app-token-here
-SLACK_ALLOWED_USERS=U01ABC2DEF3              # Comma-separated Member IDs
+# Comma-separated Member IDs
+SLACK_ALLOWED_USERS=U01ABC2DEF3
 
-# Optional
-SLACK_HOME_CHANNEL=C01234567890              # Default channel for cron/scheduled messages
-SLACK_HOME_CHANNEL_NAME=general              # Human-readable name for the home channel (optional)
+# Optional: the default channel for scheduled messages, and its name
+SLACK_HOME_CHANNEL=C01234567890
+SLACK_HOME_CHANNEL_NAME=general
 ```
 
 Or run the interactive setup:
@@ -370,7 +375,7 @@ Set this to `true` in busy workspaces where Slack's default "the bot remembers t
 :::
 
 :::info
-Slack supports both patterns: `@mention` required to start a conversation by default, but you can opt specific channels out via `SLACK_FREE_RESPONSE_CHANNELS` (comma-separated channel IDs) or `slack.free_response_channels` in `config.yaml`. Once the bot has an active session in a thread, subsequent thread replies do not require a mention. In DMs the bot always responds without needing a mention.
+By default, the bot needs an `@mention` to start a conversation in a channel. You can't turn this off for single channels. Once the bot has an active session in a thread, subsequent thread replies do not require a mention. In DMs the bot always responds without needing a mention.
 :::
 
 ### Unauthorized User Handling

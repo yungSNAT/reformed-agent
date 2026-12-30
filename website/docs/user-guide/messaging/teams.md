@@ -6,6 +6,10 @@ description: "Set up Hermes Agent as a Microsoft Teams bot"
 
 # Microsoft Teams Setup
 
+:::warning Not included
+Reformed Agent does not include a Microsoft Teams adapter yet. This page describes upstream Hermes Agent.
+:::
+
 Connect Hermes Agent to Microsoft Teams as a bot. Unlike Slack's Socket Mode, Teams delivers messages by calling a **public HTTPS webhook**, so your instance needs a publicly reachable endpoint — either a dev tunnel (local dev) or a real domain (production).
 
 Need meeting summaries from Microsoft Graph events rather than normal bot conversations? Use the dedicated setup page: [Teams Meetings](/user-guide/messaging/teams-meetings).

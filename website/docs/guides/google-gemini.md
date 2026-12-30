@@ -188,7 +188,7 @@ For OAuth quota usage, run this inside a session:
 
 ## Gateway (Messaging Platforms)
 
-Gemini works with all gateway platforms (Telegram, Discord, Slack, WhatsApp, LINE, Feishu and others). Configure Gemini as your provider, then start the gateway normally:
+Gemini works with all gateway platforms (Telegram, DingTalk, Weixin and others). Configure Gemini as your provider, then start the gateway normally:
 
 ```bash
 hermes gateway setup

@@ -64,6 +64,48 @@ fn log_adapter_init_result<A, E: std::fmt::Display>(
     feature = "gateway-mattermost",
     feature = "gateway-signal",
     feature = "gateway-whatsapp",
+    feature = "gateway-whatsapp-cloud",
+    feature = "gateway-feishu",
+    feature = "gateway-line",
+    feature = "gateway-wecom",
+    feature = "gateway-qqbot",
+    feature = "gateway-bluebubbles",
+    feature = "gateway-email",
+    feature = "gateway-sms",
+    feature = "gateway-google-chat",
+))]
+fn send_only_start_notice(label: &str) -> String {
+    format!("{label} can only send for now: the agent will not see or answer messages sent to it.")
+}
+
+#[cfg(any(
+    feature = "gateway-discord",
+    feature = "gateway-slack",
+    feature = "gateway-matrix",
+    feature = "gateway-mattermost",
+    feature = "gateway-signal",
+    feature = "gateway-whatsapp",
+    feature = "gateway-whatsapp-cloud",
+    feature = "gateway-feishu",
+    feature = "gateway-line",
+    feature = "gateway-wecom",
+    feature = "gateway-qqbot",
+    feature = "gateway-bluebubbles",
+    feature = "gateway-email",
+    feature = "gateway-sms",
+    feature = "gateway-google-chat",
+))]
+fn print_send_only_start_notice(label: &str) {
+    println!("{}", send_only_start_notice(label));
+}
+
+#[cfg(any(
+    feature = "gateway-discord",
+    feature = "gateway-slack",
+    feature = "gateway-matrix",
+    feature = "gateway-mattermost",
+    feature = "gateway-signal",
+    feature = "gateway-whatsapp",
     feature = "gateway-feishu",
     feature = "gateway-wecom",
     feature = "gateway-qqbot",
@@ -82,5 +124,8 @@ async fn register_or_log_adapter<A, E>(
 {
     if let Some(adapter) = log_adapter_init_result(label, result) {
         gateway.register_adapter(name, Arc::new(adapter)).await;
+        if hermes_gateway::platforms::is_send_only(name) {
+            print_send_only_start_notice(label);
+        }
     }
 }
