@@ -178,6 +178,21 @@ fn a_message_goes_once_and_an_older_page_cannot_bring_it_back() {
 }
 
 #[test]
+fn a_sent_draft_does_not_come_back_when_its_last_save_failed() {
+    for (listed, left) in [(None, ""), (Some("one"), "One ")] {
+        let home = TempDir::new().expect("profile");
+        let server = gateway();
+        let window = connected(Some(&home), &server);
+        let mut unsent = messages(1, listed.as_slice());
+        unsent["text"] = json!("One ");
+        invoke_raw(&window, "save_unsent", unsent).expect("save");
+        send(&window, &Value::Null, "one", "One").expect("sent");
+        assert_eq!(kept(home.path())["text"], left);
+        assert_eq!(kept_ids(&home), [""; 0]);
+    }
+}
+
+#[test]
 fn a_message_that_did_not_go_can_be_sent_again() {
     let home = TempDir::new().expect("profile");
     let server = gateway();

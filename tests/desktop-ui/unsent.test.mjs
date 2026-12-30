@@ -365,16 +365,22 @@ test("Send waits for the last chat when the text in the box came back", async (t
   assert.equal(get("chat-send-btn").disabled, false);
 });
 
-test("more text after the text that came back keeps it for the last chat", async (t) => {
-  const profile = newProfile({ text: "Draft", messages: [] });
-  const { emit, get, type } = await openApp(t, profile, { gateway_status: () => standby });
-  type("Draft and more");
-  emit(attached, outcome({ ...chats(), active_session: history("current") }));
-  await settle();
-  assert.equal(get("workspace-heading").textContent, "current");
-  assert.equal(get("chat-input").value, "Draft and more");
-  assert.equal(get("chat-send-btn").disabled, false);
-});
+for (const [name, texts, chat] of [
+  ["with more text after it", ["Draft and more"], "current"],
+  ["once it is corrected", ["Daft"], "current"],
+  ["until it is deleted", ["", "Another"], "New chat"],
+]) {
+  test(`text that came back is for the last chat ${name}`, async (t) => {
+    const profile = newProfile({ text: "Draft", messages: [] });
+    const { emit, get, type } = await openApp(t, profile, { gateway_status: () => standby });
+    texts.forEach(type);
+    emit(attached, outcome({ ...chats(), active_session: history("current") }));
+    await settle();
+    assert.equal(get("workspace-heading").textContent, chat);
+    assert.equal(get("chat-input").value, texts.at(-1));
+    assert.equal(get("chat-send-btn").disabled, false);
+  });
+}
 
 test("a refused message moves to the new chat when the gateway lost its empty one", async (t) => {
   let gone = false;
