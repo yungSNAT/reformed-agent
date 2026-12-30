@@ -2,7 +2,7 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::zip_of;
-use crate::tools::doc_extract::epub::epub;
+use crate::tools::doc_extract::epub::{epub, href_path};
 
 fn epub_fixture(container: &str) -> Vec<u8> {
     let opf = r#"<package><manifest>
@@ -80,6 +80,28 @@ fn epub_errors_name_the_problem() {
 }
 
 #[test]
+fn href_path_decodes_valid_escapes_per_segment() {
+    let cases = [
+        ("text/ch1.xhtml", "text/ch1.xhtml"),
+        ("text/Chapter%201.xhtml", "text/Chapter 1.xhtml"),
+        ("text/caf%C3%A9.xhtml", "text/café.xhtml"),
+        ("text/caf%c3%a9.xhtml", "text/café.xhtml"),
+        ("text/%2e%2e/ch1.xhtml", "text/../ch1.xhtml"),
+        ("text/100%25.xhtml", "text/100%.xhtml"),
+        ("Books%2520/ch.xhtml", "Books%20/ch.xhtml"),
+        ("text/a+b.xhtml", "text/a+b.xhtml"),
+        ("text/100%.xhtml", "text/100%.xhtml"),
+        ("text/a%2", "text/a%2"),
+        ("text/bad%ZZ.xhtml", "text/bad%ZZ.xhtml"),
+        ("Chapter%201%ZZ.xhtml", "Chapter 1%ZZ.xhtml"),
+        ("Chapter%201/bad%FF.xhtml", "Chapter 1/bad%FF.xhtml"),
+    ];
+    for (href, expected) in cases {
+        assert_eq!(href_path(href), expected, "{href}");
+    }
+}
+
+#[test]
 fn epub_reads_chapters_named_by_percent_encoded_hrefs() {
     let data = zip_of(&[
         (
@@ -88,7 +110,7 @@ fn epub_reads_chapters_named_by_percent_encoded_hrefs() {
         ),
         (
             "OEBPS/content.opf",
-            r#"<package><manifest><item id="c1" href="text/Chapter%201.xhtml"/><item id="c2" href="text/caf%C3%A9.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+            r#"<package><manifest><item id="c1" href="text/Chapter%201.xhtml"/><item id="c2" href="text/caf%C3%A9.xhtml"/><item id="c3" href="text/%2e%2e/Part%203.xhtml"/><item id="c4" href="text/100%25+ok.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/><itemref idref="c4"/></spine></package>"#,
         ),
         (
             "OEBPS/text/Chapter 1.xhtml",
@@ -98,10 +120,18 @@ fn epub_reads_chapters_named_by_percent_encoded_hrefs() {
             "OEBPS/text/café.xhtml",
             "<html><body><p>Second chapter</p></body></html>",
         ),
+        (
+            "OEBPS/Part 3.xhtml",
+            "<html><body><p>Third chapter</p></body></html>",
+        ),
+        (
+            "OEBPS/text/100%+ok.xhtml",
+            "<html><body><p>Fourth chapter</p></body></html>",
+        ),
     ]);
     assert_eq!(
         epub(&data).unwrap(),
-        "First chapter\n\nSecond chapter\n"
+        "First chapter\n\nSecond chapter\n\nThird chapter\n\nFourth chapter\n"
     );
 }
 
@@ -125,4 +155,72 @@ fn epub_keeps_container_path_and_package_folder_literal() {
         ),
     ]);
     assert_eq!(epub(&data).unwrap(), "Only chapter\n");
+
+    let both = zip_of(&[
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfile full-path="Books%2520/book%20edition.opf"/></container>"#,
+        ),
+        (
+            "Books%2520/book%20edition.opf",
+            r#"<package><manifest><item id="c1" href="ch.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "Books%2520/ch.xhtml",
+            "<html><body><p>Literal wins</p></body></html>",
+        ),
+        (
+            "Books%20/book edition.opf",
+            r#"<package><manifest><item id="c1" href="ch.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "Books%20/ch.xhtml",
+            "<html><body><p>Decoded lost</p></body></html>",
+        ),
+    ]);
+    assert_eq!(epub(&both).unwrap(), "Literal wins\n");
+}
+
+#[test]
+fn epub_decodes_percent_encoded_container_full_path_without_double_decoding_dir() {
+    let data = zip_of(&[
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfile full-path="Books%2520/book%20edition.opf"/></container>"#,
+        ),
+        (
+            "Books%20/book edition.opf",
+            r#"<package><manifest><item id="c1" href="Chapter%201.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "Books%20/Chapter 1.xhtml",
+            "<html><body><p>Decoded container</p></body></html>",
+        ),
+    ]);
+    assert_eq!(epub(&data).unwrap(), "Decoded container\n");
+
+    let normalised = zip_of(&[
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfile full-path="OEBPS/%2e%2e/book%20edition.opf"/></container>"#,
+        ),
+        (
+            "book edition.opf",
+            r#"<package><manifest><item id="c1" href="Chapter%201.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "Chapter 1.xhtml",
+            "<html><body><p>Normalised container</p></body></html>",
+        ),
+    ]);
+    assert_eq!(epub(&normalised).unwrap(), "Normalised container\n");
+
+    let missing = zip_of(&[(
+        "META-INF/container.xml",
+        r#"<container><rootfile full-path="OEBPS/missing%20book.opf"/></container>"#,
+    )]);
+    assert_eq!(
+        epub(&missing).unwrap_err(),
+        "Missing OEBPS/missing%20book.opf"
+    );
 }
