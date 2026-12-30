@@ -158,7 +158,6 @@ fn capabilities_response_body() -> serde_json::Value {
             "runs": true,
             "cron_jobs": true,
             "conversation_mapping": true,
-            "session_continuity_header": "X-Hermes-Session-Id",
             "toolsets": true,
             "skills": true,
         },
@@ -172,7 +171,6 @@ fn capabilities_response_body() -> serde_json::Value {
             "run_start": {"method": "POST", "path": "/v1/runs"},
             "run_status": {"method": "GET", "path": "/v1/runs/{run_id}"},
             "run_events": {"method": "GET", "path": "/v1/runs/{run_id}/events"},
-            "run_approval": {"method": "POST", "path": "/v1/runs/{run_id}/approval"},
             "run_stop": {"method": "POST", "path": "/v1/runs/{run_id}/stop"},
             "jobs_list": {"method": "GET", "path": "/api/jobs"},
             "jobs_create": {"method": "POST", "path": "/api/jobs"},
@@ -265,17 +263,52 @@ fn collect_skill_entries(
     }
 }
 
-fn skill_description(path: &Path) -> String {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    text.lines()
+fn is_markdown_rule(line: &str) -> bool {
+    matches!(line, "---" | "***" | "___")
+}
+
+fn first_body_description<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    lines
         .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .find(|line| !line.is_empty() && !line.starts_with('#') && !is_markdown_rule(line))
         .unwrap_or("")
         .chars()
         .take(240)
         .collect()
+}
+
+fn frontmatter_description(yaml: &str) -> Option<String> {
+    let map = serde_yaml::from_str::<serde_yaml::Mapping>(yaml).ok()?;
+    let value = map.get(serde_yaml::Value::String("description".to_string()))?;
+    let text = value.as_str()?.trim();
+    (!text.is_empty()).then(|| text.chars().take(240).collect())
+}
+
+fn extract_skill_description(text: &str) -> String {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = stripped.lines().collect();
+    if lines.first().map(|line| line.trim()) == Some("---") {
+        if let Some(close_idx) = lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(idx, line)| matches!(line.trim(), "---" | "...").then_some(idx))
+        {
+            let yaml = lines[1..close_idx].join("\n");
+            if let Some(desc) = frontmatter_description(&yaml) {
+                return desc;
+            }
+            return first_body_description(lines[close_idx + 1..].iter().copied());
+        }
+    }
+    first_body_description(lines.into_iter())
+}
+
+fn skill_description(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    extract_skill_description(&text)
 }
 
 fn skills_response_body() -> serde_json::Value {
@@ -285,10 +318,48 @@ fn skills_response_body() -> serde_json::Value {
     })
 }
 
-fn toolsets_response_body() -> serde_json::Value {
+fn collect_api_toolset_names(
+    manager: &ToolsetManager,
+    roots: &[String],
+    disabled: &HashSet<&str>,
+) -> HashSet<String> {
+    let mut collected = HashSet::new();
+    let mut queue: VecDeque<String> = roots
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    while let Some(name) = queue.pop_front() {
+        if disabled.contains(name.as_str()) || !collected.insert(name.clone()) {
+            continue;
+        }
+        if let Some(toolset) = manager.get_toolset(&name) {
+            for included in &toolset.includes {
+                queue.push_back(included.clone());
+            }
+        }
+    }
+    collected
+}
+
+fn toolsets_response_body_for_config(cfg: &hermes_config::GatewayConfig) -> serde_json::Value {
     let registry = Arc::new(ToolRegistry::new());
     let manager = ToolsetManager::new(registry);
-    let default_api_toolset = "hermes-api-server";
+    let roots: Vec<String> = cfg
+        .platform_toolsets
+        .get("api_server")
+        .cloned()
+        .unwrap_or_else(|| vec!["hermes-api-server".to_string()]);
+    let disabled: HashSet<&str> = cfg
+        .agent
+        .disabled_toolsets
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let configured = collect_api_toolset_names(&manager, &roots, &HashSet::new());
+    let enabled = collect_api_toolset_names(&manager, &roots, &disabled);
     let data: Vec<serde_json::Value> = manager
         .list_toolsets()
         .into_iter()
@@ -301,18 +372,22 @@ fn toolsets_response_body() -> serde_json::Value {
                 "name": name,
                 "title": name.replace('-', " "),
                 "description": "Built-in Hermes toolset",
-                "enabled": name == default_api_toolset,
-                "configured": name == default_api_toolset,
+                "enabled": enabled.contains(&name),
+                "configured": configured.contains(&name),
                 "tools": tools,
             })
         })
         .collect();
-
     serde_json::json!({
         "object": "list",
         "platform": "api_server",
         "data": data,
     })
+}
+
+fn toolsets_response_body() -> serde_json::Value {
+    let cfg = hermes_config::load_config(None).unwrap_or_default();
+    toolsets_response_body_for_config(&cfg)
 }
 
 #[cfg(all(test, unix))]
@@ -331,6 +406,105 @@ mod revocation_catalog_tests {
         std::fs::create_dir_all(&first).expect("mkdir first");
         std::os::unix::fs::symlink(second.join("kit"), first.join("kit")).expect("symlink");
         assert!(discover_skill_entries_in(&[first, second]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod catalog_listing_tests {
+    use super::*;
+
+    fn find_toolset<'a>(body: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+        body["data"]
+            .as_array()
+            .expect("toolset array")
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("missing toolset {name}"))
+    }
+
+    #[test]
+    fn capabilities_omit_unused_header_and_unimplemented_approval_endpoint() {
+        let caps = capabilities_response_body();
+        assert!(caps["features"].get("session_continuity_header").is_none());
+        assert!(caps["endpoints"].get("run_approval").is_none());
+        assert_eq!(caps["endpoints"]["health"]["path"], "/health");
+        assert_eq!(caps["endpoints"]["models"]["path"], "/v1/models");
+        assert_eq!(caps["endpoints"]["skills"]["path"], "/v1/skills");
+        assert_eq!(caps["endpoints"]["toolsets"]["path"], "/v1/toolsets");
+        assert_eq!(caps["endpoints"]["run_start"]["path"], "/v1/runs");
+        assert_eq!(caps["endpoints"]["run_stop"]["path"], "/v1/runs/{run_id}/stop");
+        assert_eq!(
+            caps["endpoints"]["chat_completions"]["path"],
+            "/v1/chat/completions"
+        );
+        assert_eq!(caps["endpoints"]["responses"]["path"], "/v1/responses");
+    }
+
+    #[test]
+    fn extract_skill_description_handles_frontmatter_rules_bom_and_truncation() {
+        let fm = "\u{feff}---\nname: demo\ndescription: Frontmatter summary\n---\n# Demo\nBody\n";
+        assert_eq!(extract_skill_description(fm), "Frontmatter summary");
+
+        let dots = "---\ndescription: Ellipsis close\n...\nBody\n";
+        assert_eq!(extract_skill_description(dots), "Ellipsis close");
+
+        let no_desc = "---\nname: demo\ndescription: \"   \"\n---\n# Heading\n---\nBody line\n";
+        assert_eq!(extract_skill_description(no_desc), "Body line");
+
+        let bad_yaml = "---\n: [broken\n---\n***\n___\nFallback line\n";
+        assert_eq!(extract_skill_description(bad_yaml), "Fallback line");
+
+        let bare_rule = "---\n\n# Title\nPlain body\n";
+        assert_eq!(extract_skill_description(bare_rule), "Plain body");
+
+        let long_fm = format!("---\ndescription: {}\n---\n", "a".repeat(260));
+        assert_eq!(extract_skill_description(&long_fm).chars().count(), 240);
+        let long_body = format!("# Title\n\n{}", "b".repeat(260));
+        assert_eq!(extract_skill_description(&long_body).chars().count(), 240);
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("SKILL.md");
+        std::fs::write(&path, fm).unwrap();
+        assert_eq!(skill_description(&path), "Frontmatter summary");
+    }
+
+    #[test]
+    fn toolsets_response_body_for_config_tracks_default_disabled_and_custom_roots() {
+        let default_cfg = hermes_config::GatewayConfig::default();
+        let default_body = toolsets_response_body_for_config(&default_cfg);
+        for name in ["hermes-api-server", "web", "terminal", "file", "browser"] {
+            let entry = find_toolset(&default_body, name);
+            assert_eq!(entry["configured"], true, "{name} configured");
+            assert_eq!(entry["enabled"], true, "{name} enabled");
+        }
+        for name in ["tts", "hermes-cli"] {
+            let entry = find_toolset(&default_body, name);
+            assert_eq!(entry["configured"], false, "{name} configured");
+            assert_eq!(entry["enabled"], false, "{name} enabled");
+        }
+
+        let mut disabled_cfg = hermes_config::GatewayConfig::default();
+        disabled_cfg.agent.disabled_toolsets = vec!["browser".to_string()];
+        let disabled_body = toolsets_response_body_for_config(&disabled_cfg);
+        assert_eq!(find_toolset(&disabled_body, "browser")["configured"], true);
+        assert_eq!(find_toolset(&disabled_body, "browser")["enabled"], false);
+        assert_eq!(find_toolset(&disabled_body, "web")["enabled"], true);
+
+        let mut custom_cfg = hermes_config::GatewayConfig::default();
+        custom_cfg.platform_toolsets.insert(
+            "api_server".to_string(),
+            vec![
+                "web".to_string(),
+                "file".to_string(),
+                "unknown-toolset".to_string(),
+                "web".to_string(),
+            ],
+        );
+        let custom_body = toolsets_response_body_for_config(&custom_cfg);
+        assert_eq!(find_toolset(&custom_body, "web")["enabled"], true);
+        assert_eq!(find_toolset(&custom_body, "file")["enabled"], true);
+        assert_eq!(find_toolset(&custom_body, "hermes-api-server")["configured"], false);
+        assert_eq!(find_toolset(&custom_body, "hermes-api-server")["enabled"], false);
     }
 }
 
