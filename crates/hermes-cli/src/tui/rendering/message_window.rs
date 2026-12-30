@@ -74,7 +74,6 @@ pub(in crate::tui) fn render_messages(
             let start_idx = state.transcript_cache.total_messages;
             let mut lines = std::mem::take(&mut state.transcript_cache.lines);
             let mut rendered_messages = state.transcript_cache.rendered_messages;
-            let divider = transcript_divider(wrap_width);
             for (msg_idx, msg) in transcript.iter().enumerate().skip(start_idx) {
                 append_transcript_message_lines(
                     &mut lines,
@@ -84,13 +83,12 @@ pub(in crate::tui) fn render_messages(
                     state,
                     styles,
                     colors,
-                    &divider,
+                    wrap_width,
                 );
             }
             state.transcript_cache = TranscriptCache {
                 fingerprint,
                 width: wrap_width,
-                visual_rows: approximate_visual_rows(&lines, wrap_width),
                 total_messages: transcript.len(),
                 rendered_messages,
                 message_fingerprints,
@@ -123,26 +121,21 @@ pub(in crate::tui) fn render_messages(
             };
 
             let new_lines = build_transcript_lines(&transcript, state, styles, colors, wrap_width);
-            let new_visual_rows = approximate_visual_rows(&new_lines, wrap_width);
             if let Some((anchor_text, old_start, old_len)) = prev_anchor_line {
                 let new_len = new_lines.len();
                 let expected_idx = old_start
                     .saturating_mul(new_len)
                     .checked_div(old_len)
                     .unwrap_or(0);
-                if let Some(new_idx) =
-                    find_anchor_line_index(&new_lines, &anchor_text, expected_idx)
-                {
-                    let new_len = new_lines.len();
-                    let visible = viewport_rows.min(new_len.max(1));
-                    let new_hidden = new_len.saturating_sub((new_idx + visible).min(new_len));
-                    state.scroll_offset = new_hidden;
-                }
+                // A line that wraps in another place at the new width is not found.
+                let new_idx = find_anchor_line_index(&new_lines, &anchor_text, expected_idx)
+                    .unwrap_or(expected_idx);
+                let visible = viewport_rows.min(new_len.max(1));
+                state.scroll_offset = new_len.saturating_sub((new_idx + visible).min(new_len));
             }
             state.transcript_cache = TranscriptCache {
                 fingerprint,
                 width: wrap_width,
-                visual_rows: new_visual_rows,
                 total_messages: transcript.len(),
                 rendered_messages: count_renderable_messages(&transcript),
                 message_fingerprints,
@@ -157,7 +150,7 @@ pub(in crate::tui) fn render_messages(
     if state.auto_follow_transcript {
         state.scroll_offset = 0;
     }
-    let total_visual_rows = state.transcript_cache.visual_rows.max(1);
+    let total_visual_rows = lines.len();
     let max_hidden_from_bottom = total_visual_rows.saturating_sub(viewport_rows);
     let hidden_from_bottom = state.scroll_offset.min(max_hidden_from_bottom);
     if state.scroll_offset != hidden_from_bottom {
@@ -165,10 +158,8 @@ pub(in crate::tui) fn render_messages(
     }
     let top_visual_row = total_visual_rows.saturating_sub(viewport_rows + hidden_from_bottom);
 
-    let (render_lines, scroll_rows_in_window) =
-        project_transcript_window(lines, wrap_width, top_visual_row, viewport_rows);
-    let text = Text::from(render_lines);
-    let top_visual_row_u16 = scroll_rows_in_window.min(u16::MAX as usize) as u16;
+    let shown = lines.iter().skip(top_visual_row).take(viewport_rows);
+    let shown: Vec<Line<'static>> = shown.cloned().collect();
 
     let title = if hidden_from_bottom > 0 {
         format!(" Conversation (+{}) ", hidden_from_bottom)
@@ -178,12 +169,7 @@ pub(in crate::tui) fn render_messages(
     let block = base_block.title(title);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
-    frame.render_widget(
-        Paragraph::new(text)
-            .wrap(Wrap { trim: false })
-            .scroll((top_visual_row_u16, 0)),
-        content_area,
-    );
+    frame.render_widget(Paragraph::new(shown), content_area);
 
     if total_visual_rows > viewport_rows {
         let scrollbar_area = Rect {
@@ -212,70 +198,4 @@ pub(in crate::tui) fn render_messages(
             );
         frame.render_stateful_widget(scrollbar, scrollbar_area, &mut scrollbar_state);
     }
-}
-
-pub(in crate::tui) fn approximate_visual_rows(lines: &[Line<'static>], wrap_width: u16) -> usize {
-    let width = usize::from(wrap_width.max(1));
-    lines
-        .iter()
-        .map(|line| line_visual_rows(line, width))
-        .sum::<usize>()
-        .max(1)
-}
-
-pub(in crate::tui) fn line_visual_rows(line: &Line<'static>, width: usize) -> usize {
-    let display_width = UnicodeWidthStr::width(line.to_string().as_str()).max(1);
-    ((display_width - 1) / width.max(1)) + 1
-}
-
-pub(in crate::tui) fn project_transcript_window(
-    lines: &[Line<'static>],
-    wrap_width: u16,
-    top_visual_row: usize,
-    viewport_rows: usize,
-) -> (Vec<Line<'static>>, usize) {
-    if lines.is_empty() {
-        return (Vec::new(), 0);
-    }
-
-    let width = usize::from(wrap_width.max(1));
-    let mut cumulative = 0usize;
-    let mut start_idx = 0usize;
-    let mut intra_line_offset = 0usize;
-
-    for (idx, line) in lines.iter().enumerate() {
-        let line_rows = line_visual_rows(line, width);
-        if cumulative + line_rows > top_visual_row {
-            start_idx = idx;
-            intra_line_offset = top_visual_row.saturating_sub(cumulative);
-            break;
-        }
-        cumulative = cumulative.saturating_add(line_rows);
-        start_idx = idx.saturating_add(1);
-    }
-
-    if start_idx >= lines.len() {
-        start_idx = lines.len().saturating_sub(1);
-        intra_line_offset = 0;
-    }
-
-    // Keep paragraph scroll offset representable (u16) by rebasing start line forward when needed.
-    while intra_line_offset > u16::MAX as usize && start_idx + 1 < lines.len() {
-        let consume = line_visual_rows(&lines[start_idx], width);
-        intra_line_offset = intra_line_offset.saturating_sub(consume);
-        start_idx += 1;
-    }
-
-    let needed_rows = intra_line_offset.saturating_add(viewport_rows.max(1));
-    let mut collected_rows = 0usize;
-    let mut window: Vec<Line<'static>> = Vec::new();
-    for line in lines.iter().skip(start_idx) {
-        collected_rows = collected_rows.saturating_add(line_visual_rows(line, width));
-        window.push(line.clone());
-        if collected_rows >= needed_rows {
-            break;
-        }
-    }
-
-    (window, intra_line_offset)
 }

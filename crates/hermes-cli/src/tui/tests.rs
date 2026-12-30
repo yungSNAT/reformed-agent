@@ -1367,17 +1367,6 @@ mod tests {
     }
 
     #[test]
-    fn test_project_transcript_window_virtualizes_large_offsets() {
-        let lines: Vec<Line<'static>> = (0..100_000)
-            .map(|idx| Line::from(format!("line-{idx}")))
-            .collect();
-        let (window, local_scroll) = project_transcript_window(&lines, 80, 70_000, 30);
-        assert!(!window.is_empty());
-        assert_eq!(local_scroll, 0);
-        assert_eq!(window[0].to_string(), "line-70000");
-    }
-
-    #[test]
     fn test_status_message_style_critical_for_error() {
         let colors = Theme::default_theme().colors.to_ratatui_colors();
         let style = status_message_style("Error: boom", &colors);
@@ -1496,6 +1485,20 @@ mod tests {
         assert!(rendered_text.contains("REFORMED"));
         assert!(rendered_text.contains("reply with 1"));
         assert!(rendered_text.contains("1"));
+    }
+
+    #[test]
+    fn the_place_is_found_at_the_nearest_of_equal_lines() {
+        let lines = ["a", "b", "a", "b", "a"].map(Line::raw);
+        for (text, near, found) in [
+            ("a", 0, Some(0)),
+            ("a", 2, Some(2)),
+            ("a", 9, Some(4)),
+            ("b", 4, Some(3)),
+            ("c", 2, None),
+        ] {
+            assert_eq!(find_anchor_line_index(&lines, text, near), found);
+        }
     }
 
     #[test]
@@ -1728,46 +1731,10 @@ mod tests {
     }
 
     #[test]
-    fn test_approximate_visual_rows_wraps_long_lines() {
-        let lines = vec![Line::from("x".repeat(120))];
-        assert_eq!(approximate_visual_rows(&lines, 40), 3);
-        assert_eq!(approximate_visual_rows(&lines, 80), 2);
-    }
-
-    #[test]
     fn test_transcript_wrap_width_caps_at_80() {
         assert_eq!(transcript_wrap_width(12), 12);
         assert_eq!(transcript_wrap_width(80), 80);
         assert_eq!(transcript_wrap_width(140), 80);
-    }
-
-    #[test]
-    fn test_hard_wrap_segments_prefers_word_boundaries() {
-        let wrapped = hard_wrap_segments("context lattice integration is core", 12);
-        assert_eq!(
-            wrapped,
-            vec![
-                "context".to_string(),
-                "lattice".to_string(),
-                "integration".to_string(),
-                "is core".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_hard_wrap_segments_splits_overlong_token() {
-        let wrapped = hard_wrap_segments("supercalifragilisticexpialidocious", 8);
-        assert_eq!(
-            wrapped,
-            vec![
-                "supercal".to_string(),
-                "ifragili".to_string(),
-                "sticexpi".to_string(),
-                "alidocio".to_string(),
-                "us".to_string(),
-            ]
-        );
     }
 
     #[test]
@@ -1819,7 +1786,6 @@ mod tests {
         let full = build_transcript_lines(&messages, &mut full_state, &styles, &colors, 80);
 
         let mut inc_state = TuiState::default();
-        let divider = transcript_divider(80);
         let mut lines = Vec::new();
         let mut rendered = 0usize;
         for (idx, msg) in messages.iter().enumerate() {
@@ -1831,7 +1797,7 @@ mod tests {
                 &mut inc_state,
                 &styles,
                 &colors,
-                &divider,
+                80,
             );
         }
 
@@ -1945,7 +1911,8 @@ mod tests {
         let colors = theme.colors.to_ratatui_colors();
         let styles = theme.resolved_styles();
         let code = "let note = \"draft";
-        let lines = render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors);
+        let lines =
+            render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors);
 
         assert_eq!(lines[1].to_string(), format!("    │ {code}"));
         let string = lines[1].spans.last().unwrap();

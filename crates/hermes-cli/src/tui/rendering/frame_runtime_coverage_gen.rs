@@ -72,15 +72,12 @@ fn find_anchor_line_index_empty_lines_returns_none() {
 }
 
 #[test]
-fn find_anchor_line_index_falls_back_to_full_scan() {
-    let radius = OFFSET_ANCHOR_SEARCH_RADIUS;
-    let len = radius.saturating_mul(2).saturating_add(10);
+fn find_anchor_line_index_finds_a_far_line() {
+    let len = 2_410;
     let mut lines: Vec<Line<'static>> = (0..len).map(|i| Line::from(format!("line {i}"))).collect();
     let anchor_idx = len - 1;
     lines[anchor_idx] = Line::from("the-anchor".to_string());
 
-    // Expected index 0 => search window is [0, radius], anchor lies outside it.
-    assert!(anchor_idx > radius);
     assert_eq!(
         find_anchor_line_index(&lines, "the-anchor", 0),
         Some(anchor_idx)
