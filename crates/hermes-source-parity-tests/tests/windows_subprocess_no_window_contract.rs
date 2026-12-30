@@ -44,7 +44,7 @@ fn backend_helper_subprocesses_opt_into_windows_no_window_launch() {
             "command.suppress_windows_console();",
         ),
         (
-            "crates/hermes-mcp/src/transport.rs",
+            "crates/hermes-mcp/src/transport/stdio.rs",
             "cmd.suppress_windows_console();",
         ),
         (

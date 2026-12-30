@@ -340,3 +340,43 @@ async fn http_transports_redact_rejection_bodies_before_truncating() {
     .await
     .expect("rejection body redaction test timed out");
 }
+
+#[tokio::test]
+async fn http_sse_captures_and_forwards_mcp_session_id() {
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", server.local_addr().unwrap());
+    let mut sse = HttpSseTransport::new(&url, None);
+
+    let first_body = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+    let first_reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-42\r\nContent-Length: {}\r\n\r\n{first_body}",
+        first_body.len()
+    );
+    let second_reply = json_reply(r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (started, _) = tokio::join!(sse.start(), answer_once(&server, json_reply("{}")));
+        started.unwrap();
+
+        let (sent1, _) = tokio::join!(
+            sse.send(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"})),
+            answer_once(&server, first_reply),
+        );
+        sent1.unwrap();
+        assert_eq!(sse.session_id.as_deref(), Some("sess-42"));
+        assert_eq!(sse.receive().await.unwrap()["id"], 1);
+
+        let (sent2, second_head) = tokio::join!(
+            sse.send(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})),
+            answer_once(&server, second_reply),
+        );
+        sent2.unwrap();
+        assert!(
+            second_head.contains("mcp-session-id: sess-42"),
+            "{second_head}"
+        );
+        assert_eq!(sse.receive().await.unwrap()["id"], 2);
+    })
+    .await
+    .expect("session id capture test timed out");
+}
