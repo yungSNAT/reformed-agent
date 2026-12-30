@@ -63,8 +63,8 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
         }
     })?;
     let package_path = package_path.ok_or("EPUB container names no package document")?;
-    // The container names the package document by URI, like a manifest href.
-    let package_path = part_path("", &package_path);
+    // The container full-path is an archive-relative path, taken literally:
+    // a member named `book%20edition.opf` is named exactly that.
     let (mut manifest, mut spine) = (HashMap::new(), Vec::new());
     walk_xml(
         &package.member(&package_path)?,
@@ -82,7 +82,7 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
     let dir = package_path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let mut out = Vec::new();
     for id in spine {
-        let Some(part) = manifest.get(&id).map(|href| part_path(dir, href)) else {
+        let Some(part) = manifest.get(&id).map(|href| part_path(dir, &href_path(href))) else {
             continue;
         };
         let Some(xml) = package.read(&part)? else {
@@ -93,4 +93,48 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
         out.push(String::new());
     }
     joined(out, "EPUB contains no extractable text", &mut package.text)
+}
+
+/// A manifest href as the archive member path it denotes. Hrefs are URIs,
+/// so a name with a space or a non-ASCII character arrives percent-encoded
+/// (`Chapter%201.xhtml`, `caf%C3%A9.xhtml`) while the member carries the
+/// decoded name. Only the href is decoded, segment by segment; the package
+/// folder it resolves against is a literal member path and must not be
+/// decoded again. A `%` that does not start a valid escape, or escapes
+/// that are not UTF-8, leave the segment as written.
+fn href_path(href: &str) -> String {
+    href.split('/')
+        .map(percent_decoded)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn percent_decoded(part: &str) -> String {
+    if !part.contains('%') {
+        return part.to_owned();
+    }
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' && at + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_digit(bytes[at + 1]), hex_digit(bytes[at + 2])) {
+                out.push(hi * 16 + lo);
+                at += 3;
+                continue;
+            }
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| part.to_owned())
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }

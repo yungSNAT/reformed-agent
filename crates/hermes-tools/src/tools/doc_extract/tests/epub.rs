@@ -104,3 +104,25 @@ fn epub_reads_chapters_named_by_percent_encoded_hrefs() {
         "First chapter\n\nSecond chapter\n"
     );
 }
+
+#[test]
+fn epub_keeps_container_path_and_package_folder_literal() {
+    // The container full-path names the member literally, percent escapes
+    // included, and the package folder is not decoded a second time when
+    // a chapter href resolves against it.
+    let data = zip_of(&[
+        (
+            "META-INF/container.xml",
+            r#"<container><rootfile full-path="Books%2520/book%20edition.opf"/></container>"#,
+        ),
+        (
+            "Books%2520/book%20edition.opf",
+            r#"<package><manifest><item id="c1" href="Chapter%201.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "Books%2520/Chapter 1.xhtml",
+            "<html><body><p>Only chapter</p></body></html>",
+        ),
+    ]);
+    assert_eq!(epub(&data).unwrap(), "Only chapter\n");
+}
