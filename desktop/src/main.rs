@@ -37,7 +37,7 @@ fn main() -> ExitCode {
             print!("{output}");
             return ExitCode::SUCCESS;
         }
-        Ok(LaunchPlan::Launch { state, lock }) => (state, lock),
+        Ok(LaunchPlan::Launch { state, lock }) => (*state, lock),
         Err(err) => {
             report(&err);
             return ExitCode::from(err.exit_code());
