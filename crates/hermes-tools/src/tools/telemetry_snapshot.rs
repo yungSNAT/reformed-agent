@@ -136,7 +136,7 @@ pub fn provider_health_snapshot(provider: &str) -> &'static str {
         "nous" | "google-gemini-cli" | "gemini-cli" | "gemini-oauth" | "qwen-oauth" => {
             "oauth-capable"
         }
-        "openai" | "anthropic" | "openrouter" => "api-key/session",
+        "openai" | "anthropic" | "openrouter" | "trustedrouter" => "api-key/session",
         _ => "unknown",
     }
 }
@@ -341,6 +341,7 @@ mod tests {
     fn provider_health_matches_slash_contract() {
         assert_eq!(provider_health_snapshot("nous"), "oauth-capable");
         assert_eq!(provider_health_snapshot("openai"), "api-key/session");
+        assert_eq!(provider_health_snapshot("trustedrouter"), "api-key/session");
         assert_eq!(provider_health_snapshot("unknown-provider"), "unknown");
     }
 

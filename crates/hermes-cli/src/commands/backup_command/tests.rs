@@ -200,6 +200,10 @@ fn prune_takes_a_decimal_count_only() {
     for n in 1..=3 {
         fake_snapshot(home, &format!("2000010{n}-000000"), &["config.yaml"], "x");
     }
+    // `reformed import` keeps its copies here too, as files.
+    let import_copy = home.join(SNAPSHOTS).join("before-import-20000101.tar.gz");
+    write(&import_copy, "x");
+    assert!(!snapshot(home, &["list"]).contains("before-import"));
     for bad in ["-1", "+1", "1.0", "x", "99999999999999999999999"] {
         assert_eq!(snapshot(home, &["prune", bad]), PRUNE_USAGE, "{bad}");
     }
@@ -212,6 +216,7 @@ fn prune_takes_a_decimal_count_only() {
         "Pruned 2 snapshot(s); kept the newest 1."
     );
     assert_eq!(snapshot_ids(&home.join(SNAPSHOTS)), ["20000103-000000"]);
+    assert!(import_copy.is_file());
 }
 
 #[test]

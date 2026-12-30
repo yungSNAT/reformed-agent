@@ -710,6 +710,7 @@ pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
         ("api.minimax", "minimax"),
         ("dashscope.aliyuncs.com", "alibaba"),
         ("openrouter.ai", "openrouter"),
+        ("api.trustedrouter.com", "trustedrouter"),
         ("generativelanguage.googleapis.com", "gemini"),
         ("api.deepseek.com", "deepseek"),
         ("api.githubcopilot.com", "copilot"),
@@ -1213,6 +1214,7 @@ mod tests {
             ("https://api.together.ai/v1", "together"),
             ("https://api.reka.ai/v1", "reka"),
             ("https://api.bf16.ai/v1", "bf16"),
+            ("https://api.trustedrouter.com/v1", "trustedrouter"),
         ] {
             assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");
         }
