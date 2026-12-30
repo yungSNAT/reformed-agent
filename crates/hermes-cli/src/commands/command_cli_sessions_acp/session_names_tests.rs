@@ -258,6 +258,24 @@ fn names_that_differ_only_in_case_stay_2_chats() {
     assert_eq!(after, before);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn renaming_an_ambiguous_case_name_changes_neither() {
+    let home = tempfile::tempdir().expect("create a home");
+    let lower = save_file(home.path(), "notes", "a1");
+    let upper = save_file(home.path(), "Notes", "b2");
+    let before = [&lower, &upper].map(|path| fs::read(path).expect("read a chat"));
+
+    let refused = rename(home.path(), "NOTES", "other")
+        .expect_err("two chats differ only in case")
+        .to_string();
+
+    assert!(refused.contains("is ambiguous"), "{refused}");
+    assert_eq!(file_names(home.path()), ["Notes.json", "notes.json"]);
+    let after = [&lower, &upper].map(|path| fs::read(path).expect("read a chat"));
+    assert_eq!(after, before);
+}
+
 #[tokio::test]
 async fn a_renamed_chat_can_take_its_first_name_back() {
     if !entered("a_renamed_chat_can_take_its_first_name_back") {

@@ -130,13 +130,23 @@ fn resolve_unique_session_snapshot(
     }
     let mut found = session_snapshot_paths(sessions_dir)?;
     // Where case matters, 2 chats can have names that differ only in case.
-    let named = found.iter().position(|(id, _)| id == query).or_else(|| {
-        found
-            .iter()
-            .position(|(id, _)| id.eq_ignore_ascii_case(query))
-    });
-    if let Some(named) = named {
-        return Ok(Some(read_session_snapshot(found.swap_remove(named))));
+    if let Some(exact) = found.iter().position(|(id, _)| id == query) {
+        return Ok(Some(read_session_snapshot(found.swap_remove(exact))));
+    }
+    let ci: Vec<usize> = found
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (id, _))| id.eq_ignore_ascii_case(query).then_some(idx))
+        .collect();
+    match ci.as_slice() {
+        [only] => return Ok(Some(read_session_snapshot(found.swap_remove(*only)))),
+        [_, ..] => {
+            return Err(hermes_core::AgentError::Config(format!(
+                "Session name '{query}' is ambiguous ({} matches differing only in case).",
+                ci.len()
+            )));
+        }
+        [] => {}
     }
 
     found.retain(|(id, _)| id.starts_with(query));
