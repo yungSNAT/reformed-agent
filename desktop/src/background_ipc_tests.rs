@@ -25,7 +25,7 @@ fn launch_in(dir: &TempDir, flags: &[&str]) -> AppState {
     else {
         panic!("expected a window");
     };
-    state
+    *state
 }
 
 #[test]

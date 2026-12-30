@@ -34,7 +34,10 @@ pub enum LaunchPlan {
     /// Print `--help` or `--version` output and exit with status 0 before GUI init.
     DisplayAndExit(String),
     /// All preflight checks succeeded; launch the Tauri window holding `lock`.
-    Launch { state: AppState, lock: InstanceLock },
+    Launch {
+        state: Box<AppState>,
+        lock: InstanceLock,
+    },
 }
 
 /// Startup failure before the Tauri runtime is initialized.
@@ -115,7 +118,7 @@ pub fn prepare_launch(
 
     app_state.background = choice;
     Ok(LaunchPlan::Launch {
-        state: app_state,
+        state: Box::new(app_state),
         lock,
     })
 }
