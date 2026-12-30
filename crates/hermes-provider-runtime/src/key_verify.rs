@@ -290,7 +290,7 @@ fn resolve_probe_model(runtime_provider: &str, requested: Option<&str>) -> Strin
     match runtime_provider {
         "anthropic" => "claude-haiku-4-5-20251001".to_string(),
         "gemini" => "gemini-2.5-flash".to_string(),
-        "openrouter" => "openai/gpt-4o-mini".to_string(),
+        "openrouter" | "trustedrouter" => "openai/gpt-4o-mini".to_string(),
         _ => "gpt-4o-mini".to_string(),
     }
 }

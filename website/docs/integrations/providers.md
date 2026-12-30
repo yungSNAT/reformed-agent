@@ -19,6 +19,7 @@ You need at least one way to connect to an LLM. Use `hermes setup` to choose a p
 | **GitHub Copilot** | `hermes auth login copilot` (GitHub device login), `COPILOT_GITHUB_TOKEN` or `GH_TOKEN` |
 | **Anthropic** | `hermes setup` (Claude Max + extra usage credits via OAuth; also supports Anthropic API key or manual setup-token — see note below) |
 | **OpenRouter** | `OPENROUTER_API_KEY` in `~/.reformed-agent/.env` |
+| **TrustedRouter** | `TRUSTEDROUTER_API_KEY` in `~/.reformed-agent/.env` (provider: `trustedrouter`; aliases: `trusted-router`, `trustedrouter.com`) |
 | **AI Gateway** | `AI_GATEWAY_API_KEY` in `~/.reformed-agent/.env` (provider: `ai-gateway`) |
 | **z.ai / GLM** | `GLM_API_KEY` in `~/.reformed-agent/.env` (provider: `zai`) |
 | **Kimi / Moonshot** | `KIMI_API_KEY` in `~/.reformed-agent/.env` (provider: `kimi-coding`) |
@@ -388,6 +389,27 @@ model:
 ```
 
 The base URL can be overridden with `BF16_BASE_URL` (default: `https://api.bf16.ai/v1`). Built-in curated models include `deepseek/deepseek-v4.1-flash-uncensored`, `deepseek/deepseek-v4.1-flash-uncensored-fast`, `qwen/qwen4-35b-a3b-uncensored`, `zai-org/glm-5.3-flash-uncensored`, `zai-org/glm-5.3-uncensored`, `moonshotai/kimi-k3.1-pro-uncensored`, and smart routing aliases (`bf16/auto`, `bf16/auto:fast`, `bf16/auto:coding`, `bf16/auto:reasoning`).
+
+### TrustedRouter
+
+Models from many providers through one key and one OpenAI-compatible API, via [TrustedRouter](https://trustedrouter.com/docs) (`--provider trustedrouter`, aliases `trusted-router`, `trustedrouter.com`).
+
+```bash
+# TrustedRouter
+hermes chat --provider trustedrouter --model trustedrouter/auto
+# Requires: TRUSTEDROUTER_API_KEY in ~/.reformed-agent/.env
+```
+
+Or set it permanently in `config.yaml`:
+```yaml
+model:
+  provider: "trustedrouter"
+  default: "trustedrouter/auto"
+```
+
+`trustedrouter/auto` picks a model for each request. To choose one yourself, use its vendor and name, such as `anthropic/claude-sonnet-5.6`. `/model` lists the text models that support tools, read live from TrustedRouter once your key is set, and falls back to a short built-in list.
+
+The base URL can be overridden with `TRUSTEDROUTER_BASE_URL` (default: `https://api.trustedrouter.com/v1`). Requests carry the app name `Reformed Agent` in an `X-Title` header for app attribution.
 
 ### GMI Cloud
 
