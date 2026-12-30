@@ -62,7 +62,12 @@ function nativeHost(commands, calls, errors) {
     first_frame_ready: () => {},
     recovery_notice: () => ({ lines: [], dismissible: false }),
     restore_session: () => null,
+    chat_name: () => "",
     session_settings: () => settings(),
+    // Most tests need no file of unsent text, and a page that cannot read it never saves one.
+    load_unsent() {
+      throw "Not available";
+    },
     "plugin:event|listen": ({ event, handler }) => {
       listeners.set(event, callbacks.get(handler));
       return handler;
@@ -80,7 +85,9 @@ function nativeHost(commands, calls, errors) {
         return id;
       },
       async invoke(name, args) {
-        calls.push([name, structuredClone(args)]);
+        // Each message has an ID of its own and the number of a save, which only the app compares.
+        const { messageId, unsentRevision, ...told } = args;
+        calls.push([name, structuredClone(told)]);
         const handle = commands[name] ?? defaults[name];
         if (!handle) {
           const err = new Error(`Unexpected desktop command: ${name}`);

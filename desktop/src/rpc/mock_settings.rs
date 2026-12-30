@@ -72,6 +72,35 @@ pub(super) async fn reply_session_defaults(
     let _ = ws.send(Message::text(reply.to_string())).await;
 }
 
+/// Reads or sets a chat's name as the gateway does, with each run of spaces as one. `Unanswered`
+/// gets no name back.
+pub(super) async fn reply_session_title(
+    ws: &mut WebSocketStream<TcpStream>,
+    state: &ServerState,
+    id: u64,
+    params: &Value,
+) {
+    let target_id = params["session_id"].as_str().unwrap_or_default();
+    let given = params["title"].as_str().unwrap_or_default();
+    let title = given.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut guard = state.sessions.lock().await;
+    let reply = match guard.iter_mut().find(|sess| sess.id == target_id) {
+        Some(_) if title == "Unanswered" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        Some(sess) => {
+            if params.get("title").is_some() {
+                sess.title = title;
+            }
+            let result = json!({ "title": sess.title, "session_key": target_id });
+            json!({ "jsonrpc": "2.0", "id": id, "result": result })
+        }
+        None => json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": 4001, "message": "session not found" }
+        }),
+    };
+    let _ = ws.send(Message::text(reply.to_string())).await;
+}
+
 /// Applies the fields `params` names, refusing the whole change when the result pairs an effort
 /// with a model outside the capability registry.
 fn change_defaults(defaults: &mut Value, params: &Value) -> Result<Value, (i64, &'static str)> {

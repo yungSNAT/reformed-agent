@@ -55,7 +55,7 @@ test("a running reply shows its notice only in other chats", async (t) => {
     }),
     recovery_notice: () => ({ lines, dismissible: false }),
     send_message() {
-      lines = ["You can send again when the previous reply finishes."];
+      lines = ["A message that you send now waits until the previous reply finishes."];
       return { ...ack, status: "started" };
     },
   });
@@ -315,9 +315,9 @@ for (const newText of ["", "next message"]) {
     assert.equal(get("chat-error").hidden, false);
     assert.match(get("chat-error").textContent, /could not send/);
     assert.equal(get("chat-send-btn").disabled, false);
-    const failed = get("chat-transcript").querySelector(".role-user.status-failed");
-    if (newText) assert.match(failed.textContent, /May not have been sent.*original/);
-    else assert.equal(failed, null);
+    const [refused] = get("chat-transcript").children;
+    if (newText) assert.match(refused.textContent, /^YouNot sent.*original/);
+    else assert.equal(refused, undefined);
   });
 }
 
@@ -385,18 +385,19 @@ for (const [when, target, leave] of [
     assert.match(document.body.textContent, /the budgets/, "the text is still on the page");
     const [notice, ...more] = get("unsent-messages").children;
     assert.equal(more.length, 0);
+    const said = `Your message to ${target} was not sent. The gateway refused it.`;
+    // News of the other chat does not replace it.
+    assert.equal(get("sr-live-unsent").textContent, said);
     const [reason, unsent] = notice.querySelectorAll("p");
-    assert.equal(
-      reason.textContent,
-      `Your message to ${target} may not have been sent. The gateway refused it.`
-    );
-    assert.equal(reason.getAttribute("role"), "alert");
+    assert.equal(reason.textContent, said);
     assert.equal(unsent.textContent, text);
 
-    // It outlasts the next message and the next chat, until the person dismisses it.
-    get("new-chat-btn").click();
+    // It outlasts the next message and the next chat, until the person deletes it. One for a new
+    // chat goes back there.
+    if (target !== "a new chat") get("new-chat-btn").click();
     get("chat-form").requestSubmit();
     const [copy, dismiss] = notice.querySelectorAll("button");
+    assert.equal(dismiss.textContent, "Delete message");
     copy.click();
     await settle();
     assert.deepEqual(copied, [text]);
@@ -407,16 +408,18 @@ for (const [when, target, leave] of [
   });
 }
 
-test("the message box gets the focus when Stop turns off", async (t) => {
+test("an Enter meant for Stop does not send the text in the message box", async (t) => {
   const { document, emit, get } = await openDesktop(t, { list_sessions: list });
   attach(emit);
   emit(stream, event("message_start"));
+  get("chat-input").value = "A draft";
   get("chat-stop-btn").focus();
   emit(stream, event("message_delta", { delta: "one", blocks: [] }));
   assert.equal(document.activeElement.id, "chat-stop-btn", "Stop keeps the focus during a reply");
   emit(stream, completed({ status: "interrupted" }));
   assert.equal(get("chat-stop-btn").disabled, true);
-  assert.equal(document.activeElement.id, "chat-input");
+  // Enter sends only from the message box, and the chat's name takes no keys.
+  assert.equal(document.activeElement.id, "workspace-heading");
 
   get("new-chat-btn").focus();
   emit(stream, event("message_start"));
@@ -440,8 +443,10 @@ test("requesting a stop names the active chat and surfaces cancellation errors",
   await settle();
   assert.deepEqual(calls("cancel_turn"), [{ sessionId: "current" }]);
   assert.equal(get("sr-live").textContent, "Stopping the reply.");
+  assert.equal(get("chat-stream-badge").textContent, "Stopping");
   get("chat-stop-btn").click();
   await settle();
+  assert.equal(get("chat-stream-badge").textContent, "Replying", "a Stop that failed stops nothing");
   assert.equal(get("chat-error").hidden, false);
   assert.match(get("chat-error").textContent, /already stopping/);
   // The problem is over once the reply is.

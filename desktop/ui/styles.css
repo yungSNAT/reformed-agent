@@ -486,6 +486,10 @@ button {
   margin-bottom: 0;
 }
 
+#chat-rename-btn {
+  margin-left: auto;
+}
+
 .chat-transcript {
   display: flex;
   flex-direction: column;
@@ -660,6 +664,11 @@ button {
     flex: 1 1 0;
     min-height: 6rem;
     max-height: none;
+  }
+
+  /* Messages that were not sent take room below the chat, so keep some of it for the chat. */
+  .chat-transcript {
+    min-height: 12rem;
   }
 
   #chat-empty,

@@ -105,7 +105,9 @@ pub struct SessionHistory {
 /// The status of a message whose arrival the gateway did not confirm.
 pub(crate) const UNCONFIRMED: &str = "unconfirmed";
 /// The status of a message that was not sent, because its chat still replies. The page keeps it.
-pub(crate) const HELD: &str = "held";
+const HELD: &str = "held";
+/// As `HELD`, for a message whose chat waits for the reply in another chat.
+const HELD_ELSEWHERE: &str = "held_elsewhere";
 
 /// Receipt returned by `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +115,7 @@ pub struct SendMessageAck {
     pub session_id: String,
     pub submission_id: String,
     pub admission_id: Option<String>,
-    /// The gateway's own status, `unconfirmed` or `held`.
+    /// The gateway's own status, `unconfirmed`, `held` or `held_elsewhere`.
     pub status: String,
 }
 
@@ -121,6 +123,7 @@ pub struct SendMessageAck {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelTurnAck {
     pub session_id: String,
+    /// `false` when the reply had ended before the request arrived.
     pub cancelled: bool,
 }
 
@@ -340,6 +343,18 @@ pub fn parse_submit_ack(
         admission_id,
         status,
     }
+}
+
+/// Says that a message was not sent, because the `replying` chat, its own or another, still replies.
+pub(crate) fn held_ack(
+    session_id: String,
+    submission_id: String,
+    replying: &str,
+) -> SendMessageAck {
+    let elsewhere = replying != session_id;
+    let mut ack = parse_submit_ack(session_id, submission_id, &Value::Null);
+    ack.status = if elsewhere { HELD_ELSEWHERE } else { HELD }.to_owned();
+    ack
 }
 
 /// Extracts `(ready, reason, provider_configured)` from a `setup.status` JSON-RPC result.

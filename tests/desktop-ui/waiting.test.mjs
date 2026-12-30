@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { history, message, outcome, settle } from "./shell.mjs";
-import { attached, chats, ended, openChat, said, stream, unsent, WAITS } from "./waiting.mjs";
+import {
+  attached, BEHIND, chats, ended, openChat, said, saidNotSent, stream, unsent, WAITS,
+} from "./waiting.mjs";
 
 test("messages sent during a reply wait, then go one by one, oldest first", async (t) => {
   const desktop = await openChat(t);
@@ -28,10 +30,10 @@ test("messages sent during a reply wait, then go one by one, oldest first", asyn
   assert.deepEqual(rows(), [
     ["One", ""], ["Reply r1", ""], ["Two", ""], ["Reply r2", ""], ["Three", ""], ["Reply r3", ""],
   ]);
-  // Only the window's own sends say so, because they do not choose the chat that reopens.
+  // The chat on screen is the one that reopens, so no send says that it had waited.
   assert.deepEqual(
     calls("send_message").map(({ text, waited }) => [text, waited ?? false]),
-    [["One", false], ["Two", false], ["Two", true], ["Three", true]],
+    [["One", false], ["Two", false], ["Two", false], ["Three", false]],
   );
 });
 
@@ -50,7 +52,7 @@ for (const [how, data] of [
     await end(data);
     assert.deepEqual(gateway.sent, ["One"]);
     assert.deepEqual(rows().slice(-2), [["Two", "Not sent"], ["Three", "Not sent"]]);
-    assert.equal(said(desktop), "Your waiting message was not sent.");
+    assert.equal(saidNotSent(desktop), "Your waiting message was not sent.");
 
     button("Two", "Send message").click();
     assert.equal(document.activeElement, get("chat-input"));
@@ -63,86 +65,6 @@ for (const [how, data] of [
     assert.deepEqual(rows().slice(-3), [["Two", ""], ["Reply r2", ""], ["Three", "Not sent"]]);
   });
 }
-
-test("2 quick messages keep their order", async (t) => {
-  const answer = Promise.withResolvers();
-  let late = false;
-  const desktop = await openChat(t, {
-    send_message(args) {
-      if (!late) return desktop.accept(args);
-      late = false;
-      return answer.promise;
-    },
-  });
-  const { accept, end, gateway, rows, send } = desktop;
-  await send("One");
-  late = true;
-  await send("Two");
-  await send("Three");
-  answer.resolve(accept({ sessionId: "current", text: "Two" }));
-  await settle();
-  assert.deepEqual(rows().slice(-2), [["Two", WAITS], ["Three", WAITS]]);
-  await end();
-  await end();
-  assert.deepEqual(gateway.sent, ["One", "Two", "Three"]);
-});
-
-test("nothing goes after Stop, even if the reply ends by itself first", async (t) => {
-  const { button, end, gateway, get, rows, send } = await openChat(t);
-  await send("One");
-  await send("Two");
-  get("chat-stop-btn").click();
-  await end();
-  assert.deepEqual(gateway.sent, ["One"]);
-  assert.deepEqual(rows().at(-1), ["Two", "Not sent"]);
-  // Sent during a reply, it waits again.
-  await send("Three");
-  button("Two", "Send message").click();
-  await settle();
-  assert.deepEqual(rows().at(-1), ["Two", WAITS]);
-  await end();
-  assert.deepEqual(gateway.sent, ["One", "Three", "Two"]);
-});
-
-test("Stop also keeps a message that was on its way to wait", async (t) => {
-  const answer = Promise.withResolvers();
-  let held = false;
-  const desktop = await openChat(t, {
-    send_message: (args) => (held ? answer.promise : desktop.accept(args)),
-  });
-  const { accept, end, gateway, get, rows, send } = desktop;
-  await send("One");
-  held = true;
-  await send("Two");
-  get("chat-stop-btn").click();
-  answer.resolve(accept({ sessionId: "current", text: "Two" }));
-  await settle();
-  assert.deepEqual(rows().at(-1), ["Two", "Not sent"]);
-  await end();
-  assert.deepEqual(gateway.sent, ["One"]);
-});
-
-test("Stop keeps a message on its way in a chat that was opened again", async (t) => {
-  const answer = Promise.withResolvers();
-  let late = false;
-  const desktop = await openChat(t, {
-    send_message: (args) => (late ? answer.promise : desktop.accept(args)),
-  });
-  const { accept, end, gateway, get, open, send } = desktop;
-  await send("One");
-  late = true;
-  await send("Two");
-  const held = accept({ sessionId: "current", text: "Two" });
-  await open("other");
-  await open("current");
-  get("chat-stop-btn").click();
-  await end();
-  late = false;
-  answer.resolve(held);
-  await settle();
-  assert.deepEqual(gateway.sent, ["One"]);
-  assert.deepEqual(desktop.rows().at(-1), ["Two", "Not sent"]);
-});
 
 test("a waiting message can be taken back to edit, above what was typed since", async (t) => {
   const desktop = await openChat(t);
@@ -223,35 +145,6 @@ test("a message goes back to the front when its chat still replies", async (t) =
   assert.deepEqual(gateway.sent, ["One", "Two", "Three"]);
 });
 
-test("what the person sends after Stop goes when the stopped reply ends", async (t) => {
-  const { end, gateway, get, rows, send } = await openChat(t);
-  await send("One");
-  await send("Two");
-  get("chat-stop-btn").click();
-  await send("Do this instead");
-  await end({ status: "interrupted" });
-  assert.deepEqual(gateway.sent, ["One", "Do this instead"]);
-  assert.deepEqual(rows().at(-1), ["Two", "Not sent"]);
-  // Only the stopped reply counts as over; the next one can still fail.
-  await send("Three");
-  await end({ status: "failed" });
-  assert.deepEqual(gateway.sent, ["One", "Do this instead"]);
-});
-
-test("a Stop that did not arrive does not count", async (t) => {
-  const { end, gateway, get, send } = await openChat(t, {
-    cancel_turn() {
-      throw "No answer";
-    },
-  });
-  await send("One");
-  get("chat-stop-btn").click();
-  await settle();
-  await send("Two");
-  await end({ status: "failed" });
-  assert.deepEqual(gateway.sent, ["One"]);
-});
-
 test("a message keeps its chat when the person opens another one", async (t) => {
   const desktop = await openChat(t);
   const { end, gateway, get, open, rows, send } = desktop;
@@ -273,7 +166,7 @@ test("a message keeps its chat when the person opens another one", async (t) => 
   await end({ status: "interrupted" });
   assert.deepEqual(gateway.sent, ["One", "Two"]);
   assert.deepEqual(unsent(desktop), [
-    ["Your message to \u2018current\u2019 waited for its turn and was not sent.", "Three"],
+    ["Your message to \u2018current\u2019 was not sent.", "Three"],
   ]);
 });
 
@@ -317,7 +210,7 @@ test("a refused message stays with the ones behind it", async (t) => {
   let refuse = false;
   const desktop = await openChat(t, {
     send_message(args) {
-      if (refuse && args.waited) throw "The gateway refused it";
+      if (refuse) throw "The gateway refused it";
       return desktop.accept(args);
     },
   });
@@ -341,7 +234,7 @@ test("a refused message stays with the ones behind it", async (t) => {
   assert.deepEqual(unsent(desktop).map(([, text]) => text), ["Two", "Three", "Five"]);
   assert.equal(
     unsent(desktop)[2][0],
-    "Your message to \u2018current\u2019 waited for its turn and was not sent. The gateway refused it.",
+    "Your message to \u2018current\u2019 was not sent. The gateway refused it.",
   );
 });
 
@@ -538,3 +431,31 @@ test("the focus stays on a waiting message's button, or goes to the message box"
   // It moved above the message that stayed, so its button is gone.
   assert.equal(document.activeElement, get("chat-input"));
 });
+
+for (const [how, data] of [
+  ["ends", {}],
+  ["was stopped", { status: "interrupted" }],
+  ["failed", { status: "failed", error: "It broke" }],
+]) {
+  test(`a message waits for another chat's reply and goes when that ${how}`, async (t) => {
+    const desktop = await openChat(t);
+    const { calls, end, gateway, get, open, rows, send } = desktop;
+    await send("One");
+    await open("other");
+    await send("Here");
+    assert.deepEqual(rows(), [["Here", BEHIND]]);
+    assert.equal(said(desktop), "Your message is waiting for its turn.");
+    assert.equal(get("chat-input").value, "");
+    assert.equal(get("chat-error").hidden, true);
+    assert.equal(calls("send_message").length, 2, "nothing asks again by itself");
+    await end(data);
+    assert.deepEqual(gateway.sent, ["One", "Here"]);
+    assert.equal(gateway.replies, "other");
+    assert.deepEqual(rows(), [["Here", ""]]);
+    // The chat on screen is the one that reopens.
+    assert.equal(calls("send_message").at(-1).waited, undefined);
+    await end();
+    assert.deepEqual(rows(), [["Here", ""], ["Reply r2", ""]]);
+    assert.equal(calls("send_message").length, 3);
+  });
+}

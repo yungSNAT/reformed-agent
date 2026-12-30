@@ -8,6 +8,7 @@ import { history, openDesktop, outcome, session, settle } from "./shell.mjs";
 export const stream = "desktop://chat-stream";
 export const attached = "desktop://gateway-connected";
 export const WAITS = "Waiting for its turn";
+export const BEHIND = "Waiting for another chat\u2019s reply";
 export const chats = () => ({ sessions: [session("current"), session("other")], next_offset: null });
 const event = (kind, data = {}) => ({
   kind, session_id: "current", message_id: "r1", seq: null, ...data,
@@ -21,9 +22,11 @@ export const ended = (id, data = {}) => event("message_complete", {
 // that still replies.
 export async function openChat(t, commands = {}) {
   const gateway = { replies: null, sent: [], next: 0 };
-  const accept = ({ sessionId, text }) => {
-    if (gateway.replies === sessionId) {
-      return { session_id: sessionId, submission_id: "sub", admission_id: null, status: "held" };
+  const accept = ({ sessionId: chat, text }) => {
+    const sessionId = chat ?? "fresh";
+    if (gateway.replies) {
+      const status = gateway.replies === sessionId ? "held" : "held_elsewhere";
+      return { session_id: sessionId, submission_id: "sub", admission_id: null, status };
     }
     gateway.replies = sessionId;
     gateway.sent.push(text);
@@ -75,5 +78,6 @@ export async function openChat(t, commands = {}) {
 }
 
 export const said = ({ get }) => get("sr-live").textContent;
+export const saidNotSent = ({ get }) => get("sr-live-unsent").textContent;
 export const unsent = ({ get }) =>
   [...get("unsent-messages").children].map((box) => [...box.querySelectorAll("p")].map((p) => p.textContent));

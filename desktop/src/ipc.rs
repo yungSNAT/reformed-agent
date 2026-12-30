@@ -29,7 +29,6 @@ use crate::gateway::ValidatedGatewayUrl;
 use crate::links;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::onboarding::OnboardingStatus;
-use crate::recovery::RecoveryView;
 use crate::recovery::TurnLedger;
 use crate::rpc;
 use crate::rpc::RpcClient;
@@ -37,7 +36,6 @@ use crate::rpc::RpcError;
 use crate::rpc::RpcEvent;
 use crate::sessions;
 use crate::sessions::CHAT_STREAM_EVENT;
-use crate::sessions::CancelTurnAck;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
@@ -48,11 +46,14 @@ use crate::state::AppInfo;
 use crate::state::AppState;
 use crate::state::FirstFrameAck;
 use crate::state::RUNTIME_NAME;
+use crate::unsent;
 
 #[path = "ipc_connect.rs"]
 mod connect;
 #[path = "ipc_settings.rs"]
 mod settings;
+#[path = "ipc_turns.rs"]
+mod turns;
 
 const ATTACH_MANAGED: &str =
     "The app connects to the shared gateway by itself. You do not need to choose Connect.";
@@ -91,12 +92,17 @@ struct ApprovalArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SendMessageArgs {
+pub(crate) struct SendMessageArgs {
     #[serde(default)]
     session_id: Option<String>,
     text: String,
     #[serde(default)]
     waited: bool,
+    #[serde(default)]
+    message_id: Option<String>,
+    /// The first save of the unsent text that lists the message by its ID.
+    #[serde(default)]
+    unsent_revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -262,32 +268,32 @@ fn check_text(text: &str) -> Result<(), String> {
 }
 
 /// Submits a user prompt to an existing session or creates a new canonical session first. One that
-/// has `waited` goes by itself, so its chat does not become the last one that the person used.
-pub async fn send_message<R: Runtime>(
+/// has `waited` goes by itself, so its chat does not become the last one that the person used. Only
+/// 1 message with the same `message_id` goes. An error always means that this call sent nothing.
+pub(crate) async fn send_message<R: Runtime>(
     app: AppHandle<R>,
-    session_id: Option<String>,
-    text: String,
-    waited: bool,
+    msg: SendMessageArgs,
 ) -> Result<SendMessageAck, String> {
-    check_text(&text)?;
+    check_text(&msg.text)?;
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
     let ledger = app.state::<TurnLedger>();
-    let selection = (!waited).then(|| ledger.start_selection()).flatten();
-    let sid = resolve_or_create_session(&client, &state, session_id).await?;
+    let selection = (!msg.waited).then(|| ledger.start_selection()).flatten();
+    let sid = resolve_or_create_session(&client, &state, msg.session_id).await?;
     let submission_id = state.next_op_id("sub");
-    if ledger.is_replying_in(&sid) {
-        let held = json!({ "status": sessions::HELD });
-        return Ok(sessions::parse_submit_ack(sid, submission_id, &held));
-    }
     let canonical = client.has_session_authority();
-    ledger.begin(
-        &state,
-        &sid,
-        &submission_id,
-        canonical.then(|| client.replay_epoch()),
-    )?;
-    let mut params = json!({ "session_id": sid, "text": text });
+    let epoch = canonical.then(|| client.replay_epoch());
+    if let Some(replying) = ledger.begin(&state, &sid, &submission_id, epoch)? {
+        return Ok(sessions::held_ack(sid, submission_id, &replying));
+    }
+    // After the ledger, so that a message that has to wait never leaves the file.
+    let id = msg.message_id;
+    let taken = unsent::before_send(&app, id.clone(), &msg.text, msg.unsent_revision);
+    if let Err(refused) = taken.await {
+        ledger.settle_submit(&submission_id, &Ok(json!({ "status": "terminal" })));
+        return Err(refused);
+    }
+    let mut params = json!({ "session_id": sid, "text": msg.text });
     if canonical {
         params["submission_id"] = json!(submission_id);
         params["approval_cards"] = json!(true);
@@ -301,34 +307,17 @@ pub async fn send_message<R: Runtime>(
             reply = Ok(ack);
         }
     }
-    let reply = match reply {
-        Ok(ack) => ack,
-        // Refused, so the page offers the text again.
-        Err(err @ RpcError::Rpc { .. }) => return Err(err.to_string()),
-        // The gateway may hold the message, so the page keeps it in the chat it was sent to.
-        Err(_) => json!({ "status": sessions::UNCONFIRMED }),
-    };
+    if let Err(refused @ RpcError::Rpc { .. }) = &reply {
+        unsent::give_back(&state, id.as_deref()).await;
+        return Err(refused.to_string());
+    }
+    // The gateway may hold the message, so the page keeps it in the chat it was sent to.
+    let reply = reply.unwrap_or_else(|_| json!({ "status": sessions::UNCONFIRMED }));
     let ack = sessions::parse_submit_ack(sid, submission_id, &reply);
     if ack.status != sessions::UNCONFIRMED {
         ledger.confirm_selection(&state, &client, selection, &ack.session_id);
     }
     Ok(ack)
-}
-
-/// Returns the recovered-turn notice as the window shows it.
-#[tauri::command]
-pub fn recovery_notice(state: State<'_, AppState>, ledger: State<'_, TurnLedger>) -> RecoveryView {
-    ledger.view(state.is_connected())
-}
-
-/// Dismisses the recovered-turn notice, removing its record unless the turn may still finish,
-/// and returns what still shows, with the reason when the record stays.
-#[tauri::command]
-pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger>) -> RecoveryView {
-    let failed = ledger.dismiss().err();
-    let mut view = ledger.view(state.is_connected());
-    view.lines.extend(failed);
-    view
 }
 
 async fn answer_approval<R: Runtime>(
@@ -352,26 +341,6 @@ async fn answer_approval<R: Runtime>(
     }
 }
 
-/// Requests interruption (`session.interrupt`) of the active turn for `session_id`.
-pub async fn cancel_turn<R: Runtime>(
-    app: AppHandle<R>,
-    session_id: String,
-) -> Result<CancelTurnAck, String> {
-    let trimmed = session_id.trim();
-    if trimmed.is_empty() {
-        return Err("session_id must not be empty".to_owned());
-    }
-    let client = app.state::<AppState>().active_client().await?;
-    let _: Value = client
-        .request("session.interrupt", json!({ "session_id": trimmed }))
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(CancelTurnAck {
-        session_id: trimmed.to_owned(),
-        cancelled: true,
-    })
-}
-
 fn parse_json_args<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, String> {
     match body {
         InvokeBody::Json(value) => {
@@ -381,7 +350,7 @@ fn parse_json_args<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, String> 
     }
 }
 
-fn dispatch_async<R, A, T, F, Fut>(invoke: Invoke<R>, handler: F)
+pub(crate) fn dispatch_async<R, A, T, F, Fut>(invoke: Invoke<R>, handler: F)
 where
     R: Runtime,
     A: DeserializeOwned + Send + 'static,
@@ -447,8 +416,14 @@ async fn forward_rpc_event<R: Runtime>(
             if let Some(stream_event) = accumulator.translate(&note) {
                 state
                     .with_current_connection(generation, || {
-                        if matches!(stream_event, StreamEvent::MessageComplete { .. }) {
-                            app.state::<TurnLedger>().complete(&note);
+                        match stream_event {
+                            StreamEvent::MessageStart { .. } => {
+                                app.state::<TurnLedger>().started(&note);
+                            }
+                            StreamEvent::MessageComplete { .. } => {
+                                app.state::<TurnLedger>().complete(&note);
+                            }
+                            _ => {}
                         }
                         let _ = app.emit(CHAT_STREAM_EVENT, &stream_event);
                     })
@@ -484,8 +459,8 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
         first_frame_ready,
         onboarding_status,
         dismiss_onboarding,
-        recovery_notice,
-        dismiss_recovery,
+        turns::recovery_notice,
+        turns::dismiss_recovery,
     ];
     handler(invoke)
 }
@@ -512,6 +487,8 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "plan_migration" => dispatch_async(invoke, migration::plan),
                 "apply_migration" => dispatch_async(invoke, migration::apply),
                 "answer_approval" => dispatch_async(invoke, answer_approval),
+                "move_recovery_file" => dispatch_async(invoke, turns::move_recovery_file),
+                "load_unsent" | "save_unsent" => unsent::dispatch(invoke),
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {
@@ -519,23 +496,20 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                     });
                 }
                 "send_message" => {
-                    dispatch_async(invoke, |app, args: SendMessageArgs| {
-                        send_message(app, args.session_id, args.text, args.waited)
-                    });
+                    dispatch_async(invoke, send_message);
                 }
                 "cancel_turn" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {
-                        cancel_turn(app, args.session_id)
+                        turns::cancel_turn(app, args.session_id)
                     });
                 }
                 "open_link" => dispatch_async(invoke, |_, args: OpenLinkArgs| async move {
                     links::open(&args.address, links::browser_command).await
                 }),
-                "session_settings" => dispatch_async(invoke, settings::session_settings),
-                "update_session_settings" => {
-                    dispatch_async(invoke, settings::update_session_settings);
-                }
-                "save_provider_key" => dispatch_async(invoke, settings::save_provider_key),
+                "session_settings"
+                | "update_session_settings"
+                | "chat_name"
+                | "save_provider_key" => settings::dispatch(invoke),
                 _ => return dispatch_sync_command(invoke),
             }
             true

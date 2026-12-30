@@ -12,24 +12,26 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::rpc::GatewayNotification;
-use crate::rpc::RpcError;
 use crate::state::AppState;
 
-use super::EARLY_COMPLETIONS;
-use super::MAX_ID_BYTES;
-use super::OWNED_RECORD;
 use super::Outcome;
 use super::RecoveryView;
-use super::SHARED_RECORD;
 use super::Saved;
 use super::Target;
 use super::TurnLedger;
 use super::TurnRecord;
 use super::assess::Running;
 use super::read_saved;
+use super::record::MAX_ID_BYTES;
+use super::record::OWNED_RECORD;
+use super::record::SHARED_RECORD;
 
+#[path = "recovery_aside_tests.rs"]
+mod aside;
 #[path = "recovery_race_tests.rs"]
 mod races;
+#[path = "recovery_reply_tests.rs"]
+mod replies;
 
 fn owned_state(home: &Path) -> AppState {
     AppState::with_home(false, false, None, Some(home.to_path_buf()))
@@ -125,12 +127,10 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
     ledger
         .begin(&state, "s-1", "desktop-sub-1", Some("e"))
         .expect("records");
-    let err = ledger
-        .begin(&state, "s-1", "desktop-sub-2", Some("e"))
-        .expect_err("one turn at a time");
-    assert!(err.contains("previous reply"), "{err}");
-    let replying = ["s-1", "s-9"].map(|chat| ledger.is_replying_in(chat));
-    assert_eq!(replying, [true, false], "only its own chat holds a message");
+    let replying = ledger
+        .begin(&state, "s-2", "desktop-sub-2", Some("e"))
+        .expect("the message can wait");
+    assert_eq!(replying.as_deref(), Some("s-1"), "one turn at a time");
 
     let path = home.path().join(OWNED_RECORD);
     let before = fs::read(&path).expect("record");
@@ -144,122 +144,6 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
     );
     assert_eq!(fs::read(&path).expect("record"), before);
     assert!(!is_held(&fresh));
-}
-
-#[test]
-fn the_submit_reply_settles_refused_and_finished_turns_only() {
-    let home = TempDir::new().expect("tempdir");
-    let state = owned_state(home.path());
-    let path = home.path().join(OWNED_RECORD);
-    let ledger = TurnLedger::default();
-    ledger
-        .begin(&state, "s-1", "sub-1", Some("e"))
-        .expect("records");
-    ledger.settle_submit("sub-1", &Err(RpcError::Timeout));
-    assert!(
-        path.exists(),
-        "an unanswered submit leaves the outcome unknown"
-    );
-    ledger.settle_submit(
-        "sub-1",
-        &Ok(json!({ "status": "started", "admission_id": "adm-1" })),
-    );
-    let admission = ledger.lock().as_ref().and_then(|t| t.admission_id.clone());
-    assert_eq!(admission.as_deref(), Some("adm-1"));
-    ledger.settle_submit("sub-1", &Ok(json!({ "status": "terminal" })));
-    assert!(!path.exists() && !is_held(&ledger));
-
-    ledger
-        .begin(&state, "s-1", "sub-2", Some("e"))
-        .expect("records");
-    let refused = RpcError::Rpc {
-        code: 4000,
-        message: "refused".to_owned(),
-    };
-    ledger.settle_submit("sub-2", &Err(refused));
-    assert!(
-        !path.exists() && !is_held(&ledger),
-        "a refused turn never ran"
-    );
-}
-
-#[test]
-fn only_the_recorded_turns_completion_retires_it() {
-    let home = TempDir::new().expect("tempdir");
-    let path = home.path().join(OWNED_RECORD);
-    let ledger = TurnLedger::default();
-    ledger.dismiss().expect("nothing held dismisses");
-    ledger
-        .begin(&owned_state(home.path()), "s-1", "sub-1", Some("e"))
-        .expect("records");
-    ledger.settle_submit(
-        "sub-1",
-        &Ok(json!({ "status": "started", "admission_id": "adm-1" })),
-    );
-    ledger.complete(&complete("s-2", Some("adm-1")));
-    ledger.complete(&complete("s-1", Some("adm-other")));
-    ledger.complete(&complete("s-1", None));
-    assert!(path.exists() && is_held(&ledger));
-    ledger.complete(&complete("s-1", Some("adm-1")));
-    assert!(!path.exists() && !is_held(&ledger));
-}
-
-#[test]
-fn a_completion_before_the_acknowledgement_retires_only_a_matching_turn() {
-    let home = TempDir::new().expect("tempdir");
-    let state = owned_state(home.path());
-    let path = home.path().join(OWNED_RECORD);
-    let ledger = TurnLedger::default();
-    ledger
-        .begin(&state, "s-1", "sub-1", Some("e"))
-        .expect("records");
-    ledger.complete(&complete("s-1", None));
-    ledger.complete(&complete("s-1", Some("adm-other")));
-    ledger.settle_submit(
-        "sub-1",
-        &Ok(json!({ "status": "queued", "admission_id": "adm-1" })),
-    );
-    assert!(path.exists(), "another client's turn finished, not ours");
-    ledger.complete(&complete("s-1", Some("adm-1")));
-    assert!(!path.exists());
-
-    ledger
-        .begin(&state, "s-1", "sub-2", Some("e"))
-        .expect("records");
-    ledger.complete(&complete("s-1", Some("adm-2")));
-    ledger.complete(&complete("s-1", Some("adm-other")));
-    assert!(path.exists(), "the admission is not known yet");
-    ledger.settle_submit(
-        "sub-2",
-        &Ok(json!({ "status": "started", "admission_id": "adm-2" })),
-    );
-    assert!(
-        !path.exists() && !is_held(&ledger),
-        "a later completion does not hide ours"
-    );
-
-    ledger
-        .begin(&state, "s-1", "sub-3", Some("e"))
-        .expect("records");
-    for n in 0..=EARLY_COMPLETIONS {
-        ledger.complete(&complete("s-1", Some(format!("adm-{n}").as_str())));
-    }
-    let remembered = ledger.lock().as_ref().map(|turn| turn.completed.len());
-    assert_eq!(remembered, Some(EARLY_COMPLETIONS), "the memory is bounded");
-}
-
-#[test]
-fn a_record_whose_turn_cannot_finish_here_ignores_replies_and_completions() {
-    let home = TempDir::new().expect("tempdir");
-    let path = home.path().join(OWNED_RECORD);
-    let (ledger, _) = settle(home.path(), Outcome::Unknown);
-    ledger.settle_submit("sub-1", &Ok(json!({ "status": "terminal" })));
-    ledger.complete(&complete("s-1", None));
-    assert!(path.exists() && is_held(&ledger));
-    assert!(
-        !ledger.is_replying_in("s-1"),
-        "nothing would send a held message"
-    );
 }
 
 #[cfg(unix)]
@@ -408,13 +292,14 @@ fn sending_is_never_blocked_without_a_visible_reason() {
         prompt: "run the tool".to_owned(),
         running: Some(Running {
             admission_id: "adm-1".to_owned(),
+            queued: false,
             streamed: Some("partial".to_owned()),
         }),
     };
-    assert_eq!(running.running_admission().as_deref(), Some("adm-1"));
+    assert_eq!(running.running().expect("runs").admission_id, "adm-1");
     let (ledger, view) = settle(home.path(), running);
     let interrupted = "The previous reply was interrupted. A tool may already have run.";
-    let waiting = "You can send again when the previous reply finishes.";
+    let waiting = "A message that you send now waits until the previous reply finishes.";
     assert_eq!(
         view.lines,
         [
@@ -472,7 +357,7 @@ fn a_record_that_cannot_be_dismissed_names_its_file() {
     ledger
         .begin(&owned_state(home.path()), "s-1", "sub-1", Some("e"))
         .expect("records");
-    let waiting = "You can send again when the previous reply finishes.";
+    let waiting = "A message that you send now waits until the previous reply finishes.";
     assert_eq!(
         ledger.view(true).lines,
         [waiting],
@@ -486,6 +371,7 @@ fn a_turn_the_gateway_did_not_accept_in_time_never_blocks_for_good() {
         prompt: "hello".to_owned(),
         running: Some(Running {
             admission_id: id.to_owned(),
+            queued: false,
             streamed: None,
         }),
     };

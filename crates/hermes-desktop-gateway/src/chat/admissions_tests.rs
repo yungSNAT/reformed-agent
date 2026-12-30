@@ -82,12 +82,15 @@ pub(super) async fn submit(
     .await
 }
 
+/// How long a test waits for an event. A busy machine has taken over 10 s for one that came.
+pub(super) const EVENT_WAIT: Duration = Duration::from_secs(60);
+
 /// The next event of type `kind`, skipping others.
 pub(super) async fn next_event(events: &mut UnboundedReceiver<Outgoing>, kind: &str) -> Value {
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(10), events.recv())
+        let frame = tokio::time::timeout(EVENT_WAIT, events.recv())
             .await
-            .unwrap_or_else(|_| panic!("a {kind} event within 10 s"))
+            .unwrap_or_else(|_| panic!("a {kind} event within {EVENT_WAIT:?}"))
             .expect("the session streams");
         let params = serde_json::from_str::<Value>(&frame.text).unwrap()["params"].clone();
         if params["type"] == kind {
@@ -118,15 +121,16 @@ pub(super) fn sql(home: &Path, statement: &str) {
         .unwrap();
 }
 
-/// Waits until `done` holds, for up to 10 seconds.
+/// Waits until `done` holds, for up to [`EVENT_WAIT`].
 pub(super) async fn eventually(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..500 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < EVENT_WAIT {
         if done() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("{what} within 10 s");
+    panic!("{what} within {EVENT_WAIT:?}");
 }
 
 pub(super) fn settled(home: &Path) -> bool {

@@ -8,12 +8,18 @@ use std::fs;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::recovery::OWNED_RECORD;
 use crate::recovery::Outcome;
-use crate::recovery::SHARED_RECORD;
 use crate::recovery::Target;
 use crate::recovery::TurnLedger;
+use crate::recovery::record::OWNED_RECORD;
+use crate::recovery::record::SHARED_RECORD;
+use crate::rpc::RpcClient;
+use crate::rpc::RpcConfig;
 use crate::rpc::RpcError;
+use crate::rpc::mock_server::BlockingMockGateway;
+use crate::rpc::mock_server::MockFaults;
+use crate::rpc::mock_server::SetupMode;
+use crate::rpc::resolve_loopback_target;
 
 use super::complete;
 use super::is_held;
@@ -153,6 +159,8 @@ fn a_record_changed_on_disk_is_left_alone_and_stays_held() {
         b"replaced by another writer"
     );
     assert!(is_held(&ledger));
+    let view = ledger.view(true);
+    assert!(view.movable && !view.dismissible, "{view:?}");
     assert!(
         ledger.dismiss().is_err(),
         "a replaced record is never removed"
@@ -161,4 +169,37 @@ fn a_record_changed_on_disk_is_left_alone_and_stays_held() {
     fs::remove_file(&path).expect("user checks the profile");
     ledger.dismiss().expect("an absent record dismisses");
     assert!(!is_held(&ledger));
+}
+
+#[tokio::test]
+async fn a_reply_that_ends_during_the_check_is_not_shown_as_running() {
+    let chat = "20261218_100000_cedar01";
+    let home = TempDir::new().expect("tempdir");
+    let state = shared_state(home.path());
+    let faults = MockFaults {
+        submitted: Some("started"),
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let target = resolve_loopback_target(&server.url).expect("loopback");
+    let (client, _events, _) = RpcClient::connect(&target, None, RpcConfig::default())
+        .await
+        .expect("connects");
+    let ledger = TurnLedger::default();
+    ledger
+        .begin(&state, chat, "sub-1", Some("epoch-mock-1"))
+        .expect("records");
+    let started = json!({ "status": "started", "admission_id": "adm-1" });
+    ledger.settle_submit("sub-1", &Ok(started));
+    fs::write(home.path().join(SHARED_RECORD), "{ corrupt").expect("damaged");
+
+    // The check waits for the gateway first, so the reply ends before its answer arrives.
+    let ends = async {
+        ledger.complete(&complete(chat, Some("adm-1")));
+        ledger.view(true)
+    };
+    let (history, ended) = tokio::join!(ledger.recover(&state, &client), ends);
+    assert!(ended.movable, "the damaged file still blocks: {ended:?}");
+    assert_eq!(ledger.view(true), ended, "a late answer changed it");
+    assert!(history.is_none());
 }

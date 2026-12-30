@@ -11,8 +11,8 @@ use std::path::Path;
 use super::AppState;
 use super::RpcClient;
 use super::TurnLedger;
-use super::is_plain_id;
-use super::read_bounded;
+use super::record::is_plain_id;
+use super::record::read_bounded;
 
 const FILE: &str = "desktop-last-session";
 

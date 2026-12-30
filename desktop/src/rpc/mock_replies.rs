@@ -20,6 +20,7 @@ use super::SetupMode;
 use super::settings::reply_model_options;
 use super::settings::reply_provider_key;
 use super::settings::reply_session_defaults;
+use super::settings::reply_session_title;
 use super::settings::unset_defaults;
 
 pub(super) async fn handle_rpc_call(
@@ -41,6 +42,7 @@ pub(super) async fn handle_rpc_call(
         "session.defaults.get" | "session.defaults.update" => {
             reply_session_defaults(ws, state, id, method, params).await;
         }
+        "session.title" => reply_session_title(ws, state, id, params).await,
         "provider.verify_key" | "model.save_key" => {
             reply_provider_key(ws, state, id, method, params).await;
         }
@@ -272,17 +274,17 @@ async fn reply_session_resume(
     };
     if let Some(submitted) = state.faults.submitted {
         let input = &params["submission_id"];
-        let started = submitted == "started";
+        let running = matches!(submitted, "started" | "queued");
         let admission = json!({
-            "admission_id": "adm-1", "input_id": input, "status": "started", "text": "hello"
+            "admission_id": "adm-1", "input_id": input, "status": submitted, "text": "hello"
         });
         reply["result"]["replay_epoch"] = json!("epoch-mock-1");
-        reply["result"]["pending"] = json!(Vec::from_iter(started.then_some(admission)));
+        reply["result"]["pending"] = json!(Vec::from_iter(running.then_some(admission)));
         reply["result"]["submission"] = json!({
             "input_id": input,
             "admission_id": "adm-1",
             "ref": { "session_id": target_id },
-            "status": if started { "started" } else { "terminal" },
+            "status": if running { submitted } else { "terminal" },
             "outcome": submitted,
         });
     }
@@ -455,6 +457,12 @@ async fn reply_interrupt(
     id: u64,
     params: &Value,
 ) {
+    let stop = ("session.interrupt".to_owned(), params.clone());
+    state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .push(stop);
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     if sid == "fail-cancel" {
         let err = json!({
@@ -464,7 +472,10 @@ async fn reply_interrupt(
         let _ = ws.send(Message::text(err.to_string())).await;
         return;
     }
-    let ok = json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}});
+    let mut ok = json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}});
+    if sid == "reply-ended" {
+        ok["result"]["stop_requested"] = json!(false);
+    }
     let _ = ws.send(Message::text(ok.to_string())).await;
     let held = state
         .held_turn
@@ -485,10 +496,7 @@ async fn reply_interrupt(
             "seq": 99,
             "replay_epoch": "epoch-mock-1",
             "admission_id": "adm-cancelled",
-            "payload": {
-                "text": "Partial reply",
-                "status": "interrupted"
-            }
+            "payload": { "text": "Partial reply", "status": "interrupted" }
         }
     });
     let _ = ws.send(Message::text(interrupted.to_string())).await;
