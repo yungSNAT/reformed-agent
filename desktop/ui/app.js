@@ -302,7 +302,9 @@ function announce(message, area = "sr-live") {
   }
 }
 
-const imageBox = createImageBox({
+// From images.js, which loads first.
+const { imageBox } = globalThis;
+imageBox.connect({
   chat: () => appState.activeSessionId,
   // Until its first message has made a new chat, or another one is open, an image has no chat.
   busy: () => openingChat() || appState.pendingSend?.targetSessionId === null,

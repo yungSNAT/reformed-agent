@@ -660,6 +660,11 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* A long name wraps beside the button. */
+.chat-images button {
+  flex: none;
+}
+
 .message-images {
   display: flex;
   flex-wrap: wrap;
