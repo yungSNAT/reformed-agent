@@ -6,7 +6,7 @@ description: "Set up Hermes Agent as a Telegram bot"
 
 # Telegram Setup
 
-Hermes Agent integrates with Telegram as a full-featured conversational bot. Once connected, you can chat with your agent from any device, send voice memos that get auto-transcribed, receive scheduled task results, and use the agent in group chats. The integration is built on [python-telegram-bot](https://python-telegram-bot.org/) and supports text, voice, images, and file attachments.
+Hermes Agent integrates with Telegram as a full-featured conversational bot. Once connected, you can chat with your agent from any device, receive scheduled task results, and use the agent in group chats. The integration is built on [python-telegram-bot](https://python-telegram-bot.org/) and supports text, voice (not transcribed), images, and file attachments.
 
 ## Step 1: Create a Bot via BotFather
 
@@ -100,7 +100,8 @@ Add the following to `~/.hermes/.env`:
 
 ```bash
 TELEGRAM_BOT_TOKEN=123456789:ABCdefGHIjklMNOpqrSTUvwxYZ
-TELEGRAM_ALLOWED_USERS=123456789    # Comma-separated for multiple users
+# Comma-separated for multiple users
+TELEGRAM_ALLOWED_USERS=123456789
 ```
 
 ### Start the Gateway
@@ -159,86 +160,11 @@ The gateway extracts `MEDIA:/path/to/file` tags from agent replies and ships the
 
 Anything on this list delivered as a native attachment on platforms that support it (Telegram, Discord, Signal, Slack, WhatsApp, Feishu, Matrix, etc.); on platforms without native support it falls back to a link or plain-text indicator. The **bold** categories were added in the last few releases — if you were relying on the model saying `here is the file: /path/to/report.docx` instead, swap to `MEDIA:/path/to/report.docx` for native delivery.
 
-## Webhook Mode
+## Long Polling
 
-By default, Hermes connects to Telegram using **long polling** — the gateway makes outbound requests to Telegram's servers to fetch new updates. This works well for local and always-on deployments.
+Reformed Agent gets Telegram messages only by **long polling**: the gateway asks Telegram's servers for new messages, so it needs no public address. The computer that runs it must stay on and connected.
 
-For **cloud deployments** (Fly.io, Railway, Render, etc.), **webhook mode** is more cost-effective. These platforms can auto-wake suspended machines on inbound HTTP traffic, but not on outbound connections. Since polling is outbound, a polling bot can never sleep. Webhook mode flips the direction — Telegram pushes updates to your bot's HTTPS URL, enabling sleep-when-idle deployments.
-
-| | Polling (default) | Webhook |
-|---|---|---|
-| Direction | Gateway → Telegram (outbound) | Telegram → Gateway (inbound) |
-| Best for | Local, always-on servers | Cloud platforms with auto-wake |
-| Setup | No extra config | Set `TELEGRAM_WEBHOOK_URL` |
-| Idle cost | Machine must stay running | Machine can sleep between messages |
-
-### Configuration
-
-Add the following to `~/.hermes/.env`:
-
-```bash
-TELEGRAM_WEBHOOK_URL=https://my-app.fly.dev/telegram
-TELEGRAM_WEBHOOK_SECRET="$(openssl rand -hex 32)"  # required
-# TELEGRAM_WEBHOOK_PORT=8443        # optional, default 8443
-```
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `TELEGRAM_WEBHOOK_URL` | Yes | Public HTTPS URL where Telegram will send updates. The URL path is auto-extracted (e.g., `/telegram` from the example above). |
-| `TELEGRAM_WEBHOOK_SECRET` | **Yes** (when `TELEGRAM_WEBHOOK_URL` is set) | Secret token that Telegram echoes in every webhook request for verification. The gateway refuses to start without it — see [GHSA-3vpc-7q5r-276h](https://github.com/NousResearch/hermes-agent/security/advisories/GHSA-3vpc-7q5r-276h). Generate with `openssl rand -hex 32`. |
-| `TELEGRAM_WEBHOOK_PORT` | No | Local port the webhook server listens on (default: `8443`). |
-
-When `TELEGRAM_WEBHOOK_URL` is set, the gateway starts an HTTP webhook server instead of polling. When unset, polling mode is used — no behavior change from previous versions.
-
-### Cloud deployment example (Fly.io)
-
-1. Add the env vars to your Fly.io app secrets:
-
-```bash
-fly secrets set TELEGRAM_WEBHOOK_URL=https://my-app.fly.dev/telegram
-fly secrets set TELEGRAM_WEBHOOK_SECRET=$(openssl rand -hex 32)
-```
-
-2. Expose the webhook port in your `fly.toml`:
-
-```toml
-[[services]]
-  internal_port = 8443
-  protocol = "tcp"
-
-  [[services.ports]]
-    handlers = ["tls", "http"]
-    port = 443
-```
-
-3. Deploy:
-
-```bash
-fly deploy
-```
-
-The gateway log should show: `[telegram] Connected to Telegram (webhook mode)`.
-
-## Proxy Support
-
-If Telegram's API is blocked or you need to route traffic through a proxy, set a Telegram-specific proxy URL. This takes priority over the generic `HTTPS_PROXY` / `HTTP_PROXY` env vars.
-
-**Option 1: config.yaml (recommended)**
-
-```yaml
-telegram:
-  proxy_url: "socks5://127.0.0.1:1080"
-```
-
-**Option 2: environment variable**
-
-```bash
-TELEGRAM_PROXY=socks5://127.0.0.1:1080
-```
-
-Supported schemes: `http://`, `https://`, `socks5://`.
-
-The proxy applies to both the main Telegram connection and the fallback IP transport. If no Telegram-specific proxy is set, the gateway falls back to `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (or macOS system proxy auto-detection).
+Webhook mode is not available, because the gateway has no server for Telegram to send updates to. Leave `TELEGRAM_WEBHOOK_URL` unset, and keep polling on when `reformed gateway setup` asks. If you set the URL or `polling: false` without `TELEGRAM_WEBHOOK_SECRET`, the gateway does not start. With `polling: false` and a secret, it starts but the bot receives nothing.
 
 ## Home Channel
 
@@ -267,30 +193,11 @@ Group chat IDs are negative numbers (e.g., `-1001234567890`). Your personal DM c
 
 ### Incoming Voice (Speech-to-Text)
 
-Voice messages you send on Telegram are automatically transcribed by Hermes's configured STT provider and injected as text into the conversation.
-
-- `local` uses `faster-whisper` on the machine running Hermes — no API key required
-- `groq` uses Groq Whisper and requires `GROQ_API_KEY`
-- `openai` uses OpenAI Whisper and requires `VOICE_TOOLS_OPENAI_KEY`
+Reformed Agent saves a voice message and tells the agent where the file is. It does not transcribe it by itself. See [Voice Mode](../features/voice-mode.md#incoming-voice-messages).
 
 ### Outgoing Voice (Text-to-Speech)
 
-When the agent generates audio via TTS, it's delivered as native Telegram **voice bubbles** — the round, inline-playable kind.
-
-- **OpenAI and ElevenLabs** produce Opus natively — no extra setup needed
-- **Edge TTS** (the default free provider) outputs MP3 and requires **ffmpeg** to convert to Opus:
-
-```bash
-# Ubuntu/Debian
-sudo apt install ffmpeg
-
-# macOS
-brew install ffmpeg
-```
-
-Without ffmpeg, Edge TTS audio is sent as a regular audio file (still playable, but uses the rectangular player instead of a voice bubble).
-
-Configure the TTS provider in your `config.yaml` under the `tts.provider` key.
+See [Send Speech to a Chat](../features/voice-mode.md#send-speech-to-a-chat).
 
 ## Group Chat Usage
 
@@ -709,37 +616,15 @@ You usually don't need to configure this manually. The auto-discovery via DoH ha
 
 ## Proxy Support
 
-If your network requires an HTTP proxy to reach the internet (common in corporate environments), the Telegram adapter automatically reads standard proxy environment variables and routes all connections through the proxy.
-
-### Supported variables
-
-The adapter checks these environment variables in order, using the first one that is set:
-
-1. `HTTPS_PROXY`
-2. `HTTP_PROXY`
-3. `ALL_PROXY`
-4. `https_proxy` / `http_proxy` / `all_proxy` (lowercase variants)
-
-### Configuration
-
-Set the proxy in your environment before starting the gateway:
+If your network needs a proxy to reach Telegram, set `HTTPS_PROXY` in the environment that starts the gateway:
 
 ```bash
-export HTTPS_PROXY=http://proxy.example.com:8080
-hermes gateway
+HTTPS_PROXY=http://127.0.0.1:8080 reformed gateway run
 ```
 
-Or add it to `~/.hermes/.env`:
+You can put it in the `.env` file in the agent's home folder instead. If `HTTPS_PROXY` is not set, the gateway uses `ALL_PROXY`. The lower-case names work too.
 
-```bash
-HTTPS_PROXY=http://proxy.example.com:8080
-```
-
-The proxy applies to both the primary transport and all fallback IP transports. No additional Hermes configuration is needed — if the environment variable is set, it's used automatically.
-
-:::note
-This covers the custom fallback transport layer that Hermes uses for Telegram connections. The standard `httpx` client used elsewhere already respects proxy env vars natively.
-:::
+The proxy applies to every HTTPS request that the gateway makes, not only to Telegram. There is no setting for a proxy that only Telegram uses.
 
 ## Message Reactions
 
@@ -800,10 +685,10 @@ Numeric YAML keys are automatically normalized to strings.
 | Bot not responding at all | Verify `TELEGRAM_BOT_TOKEN` is correct. Check `hermes gateway` logs for errors. |
 | Bot responds with "unauthorized" | Your user ID is not in `TELEGRAM_ALLOWED_USERS`. Double-check with @userinfobot. |
 | Bot ignores group messages | Privacy mode is likely on. Disable it (Step 3) or make the bot a group admin. **Remember to remove and re-add the bot after changing privacy.** |
-| Voice messages not transcribed | Verify STT is available: install `faster-whisper` for local transcription, or set `GROQ_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` in `~/.hermes/.env`. |
-| Voice replies are files, not bubbles | Install `ffmpeg` (needed for Edge TTS Opus conversion). |
+| Voice messages not transcribed | Turn on the `transcription` tool. See [Voice Mode](../features/voice-mode.md). |
+| Voice replies are files, not bubbles | Telegram shows a voice message only for an OGG file with Opus audio. See [Send Speech to a Chat](../features/voice-mode.md#send-speech-to-a-chat). |
 | Bot token revoked/invalid | Generate a new token via `/revoke` then `/newbot` or `/token` in BotFather. Update your `.env` file. |
-| Webhook not receiving updates | Verify `TELEGRAM_WEBHOOK_URL` is publicly reachable (test with `curl`). Ensure your platform/reverse proxy routes inbound HTTPS traffic from the URL's port to the local listen port configured by `TELEGRAM_WEBHOOK_PORT` (they do not need to be the same number). Ensure SSL/TLS is active — Telegram only sends to HTTPS URLs. Check firewall rules. |
+| No messages arrive | Check that `platforms.telegram.polling` is not `false`. Webhook mode is not available. |
 
 ## Exec Approval
 

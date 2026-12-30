@@ -6,7 +6,7 @@ sidebar_position: 1
 
 # Features Overview
 
-Hermes Agent includes a rich set of capabilities that extend far beyond basic chat. From persistent memory and file-aware context to browser automation and voice conversations, these features work together to make Hermes a powerful autonomous assistant.
+Hermes Agent includes a rich set of capabilities that extend far beyond basic chat. From persistent memory and file-aware context to browser automation and speech, these features work together to make Hermes a powerful autonomous assistant.
 
 ## Core
 
@@ -26,11 +26,11 @@ Hermes Agent includes a rich set of capabilities that extend far beyond basic ch
 
 ## Media & Web
 
-- **[Voice Mode](voice-mode.md)** — Full voice interaction across CLI and messaging platforms. Talk to the agent using your microphone, hear spoken replies, and have live voice conversations in Discord voice channels.
+- **[Voice Mode](voice-mode.md)** — Turn text into speech, transcribe audio files and handle voice messages from Telegram. Live voice conversation is not available in this version.
 - **[Browser Automation](browser.md)** — Full browser automation with multiple backends: Browserbase cloud, Browser Use cloud, local Chrome via CDP, or local Chromium. Navigate websites, fill forms, and extract information.
 - **[Vision and pictures](vision.md)**: Ask the agent to look at a picture. Give it a file with `/image <path>`, or send a photo on Telegram or Weixin.
 - **[Image Generation](image-generation.md)** — Generate images from text prompts using FAL.ai. Nine models supported (FLUX 2 Klein/Pro, GPT-Image 1.5/2, Nano Banana Pro, Ideogram V3, Recraft V4 Pro, Qwen, Z-Image Turbo); pick one via `hermes tools`.
-- **[Voice & TTS](tts.md)** — Text-to-speech output and voice message transcription across all messaging platforms, with ten native provider options: Edge TTS (free), ElevenLabs, OpenAI TTS, MiniMax, Mistral Voxtral, Google Gemini, xAI, NeuTTS, KittenTTS, and Piper — plus custom command providers for any local TTS CLI.
+- **[Text-to-Speech](tts.md)** — Text-to-speech output with ElevenLabs, MiniMax, Piper on your computer, an OpenAI-compatible gateway or your own command.
 
 ## Integrations
 

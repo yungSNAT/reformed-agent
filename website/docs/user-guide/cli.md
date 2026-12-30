@@ -169,7 +169,7 @@ Type command names in lower case. Installed skills also become slash commands au
 
 ## Quick Commands
 
-You can define custom commands that run shell commands instantly without invoking the LLM. These work in both the CLI and messaging platforms (Telegram, Discord, etc.).
+You can define custom commands that run shell commands instantly without invoking the LLM. These work in both the CLI and messaging platforms (Telegram, DingTalk, etc.).
 
 ```yaml
 # ~/.reformed-agent/config.yaml

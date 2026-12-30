@@ -18,7 +18,7 @@ Repo: https://github.com/yungSNAT/reformed-agent
 ## Using Hermes
 
 - [CLI](https://yungsnat.github.io/reformed-agent/user-guide/cli)
-- [TUI (Ink terminal UI)](https://yungsnat.github.io/reformed-agent/user-guide/tui)
+- [TUI (terminal UI from a source checkout)](https://yungsnat.github.io/reformed-agent/user-guide/tui)
 - [Configuration](https://yungsnat.github.io/reformed-agent/user-guide/configuration)
 - [Configuring Models](https://yungsnat.github.io/reformed-agent/user-guide/configuring-models)
 - [Sessions](https://yungsnat.github.io/reformed-agent/user-guide/sessions)
@@ -80,7 +80,7 @@ Repo: https://github.com/yungSNAT/reformed-agent
 - [Integrations Overview](https://yungsnat.github.io/reformed-agent/integrations/index)
 - [Providers](https://yungsnat.github.io/reformed-agent/integrations/providers)
 - [MCP (Model Context Protocol)](https://yungsnat.github.io/reformed-agent/user-guide/features/mcp)
-- [ACP (Agent Context Protocol)](https://yungsnat.github.io/reformed-agent/user-guide/features/acp)
+- [ACP (Agent Client Protocol)](https://yungsnat.github.io/reformed-agent/user-guide/features/acp)
 - [API Server](https://yungsnat.github.io/reformed-agent/user-guide/features/api-server)
 - [Honcho Memory](https://yungsnat.github.io/reformed-agent/user-guide/features/honcho)
 - [Provider Routing](https://yungsnat.github.io/reformed-agent/user-guide/features/provider-routing)

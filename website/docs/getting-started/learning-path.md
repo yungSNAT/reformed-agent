@@ -6,7 +6,7 @@ description: 'Choose your learning path through the Hermes Agent documentation b
 
 # Learning Path
 
-Hermes Agent can do a lot — CLI assistant, Telegram/Discord bot, task automation, RL training, and more. This page helps you figure out where to start and what to read based on your experience level and what you're trying to accomplish.
+Hermes Agent can do a lot — CLI assistant, Telegram bot, task automation, RL training, and more. This page helps you figure out where to start and what to read based on your experience level and what you're trying to accomplish.
 
 :::tip Start Here
 If you haven't installed Hermes Agent yet, begin with the [Installation guide](/getting-started/installation) and then run through the [Quickstart](/getting-started/quickstart). Everything below assumes you have a working installation.
@@ -45,7 +45,7 @@ Use Hermes Agent as an interactive terminal assistant for writing, reviewing, an
 Pass files directly into your conversation with context files. Hermes Agent can read, edit, and run code in your projects.
 :::
 
-### "I want a Telegram/Discord bot"
+### "I want a Telegram bot"
 
 Deploy Hermes Agent as a bot on your favorite messaging platform.
 
@@ -53,7 +53,7 @@ Deploy Hermes Agent as a bot on your favorite messaging platform.
 2. [Configuration](/user-guide/configuration)
 3. [Messaging Overview](/user-guide/messaging)
 4. [Telegram Setup](/user-guide/messaging/telegram)
-5. [Discord Setup](/user-guide/messaging/discord)
+5. [Discord Setup](/user-guide/messaging/discord) (send only for now)
 6. [Voice Mode](/user-guide/features/voice-mode)
 7. [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes)
 8. [Security](/user-guide/security)

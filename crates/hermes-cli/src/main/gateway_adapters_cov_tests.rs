@@ -78,3 +78,29 @@ async fn uncompiled_adapter_report_and_error_logging_cover_branches() {
         assert!(sidecars.is_empty());
     }
 }
+
+#[cfg(any(
+    feature = "gateway-line",
+    feature = "gateway-google-chat",
+    feature = "gateway-whatsapp-cloud",
+))]
+#[test]
+fn send_only_start_notice_names_the_platform() {
+    for (platform, label) in [
+        ("line", "LINE"),
+        ("google_chat", "Google Chat"),
+        ("whatsapp_cloud", "WhatsApp Cloud"),
+    ] {
+        assert_eq!(
+            hermes_gateway::platforms::send_only_mark(platform),
+            " (send only)",
+            "{platform}"
+        );
+        assert_eq!(
+            send_only_start_notice(label),
+            format!(
+                "{label} can only send for now: the agent will not see or answer messages sent to it."
+            )
+        );
+    }
+}

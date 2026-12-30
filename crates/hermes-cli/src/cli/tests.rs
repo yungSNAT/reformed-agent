@@ -931,6 +931,48 @@ fn skills_yes_never_forces_and_the_update_flags_stay_with_update() {
 }
 
 #[test]
+fn skills_tap_and_snapshot_take_their_last_value_as_typed() {
+    let parse = |args: &[&str]| {
+        Cli::try_parse_from([&["hermes", "skills"][..], args].concat()).map(|cli| {
+            match cli.command {
+                Some(CliCommand::Skills(args)) => args,
+                _ => panic!("Expected Skills command"),
+            }
+        })
+    };
+    for [action, name, value] in [
+        ["tap", "add", "https://catalogue.example.invalid/skills"],
+        ["tap", "remove", "owner/repo"],
+        ["snapshot", "export", "survey.tar.gz"],
+        ["snapshot", "import", "survey.tar.gz"],
+    ] {
+        for args in [
+            &[action, name, value][..],
+            &[action, name, "--extra", value][..],
+        ] {
+            let extra = parse(args).unwrap().extra_with_update_flags().unwrap();
+            assert_eq!(extra.as_deref(), Some(value), "{args:?}");
+        }
+        assert!(parse(&[action, name, value, "--extra", value]).is_err());
+    }
+    // An extra word is refused, not ignored.
+    for args in [
+        &["install", "heron", "notes"][..],
+        &["search", "heron", "notes"][..],
+        &["tap", "list", "owner/repo"][..],
+        &["update", "heron", "notes", "--apply"][..],
+    ] {
+        let error = parse(args).unwrap().extra_with_update_flags().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("Unexpected value `{}`", args[2])),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn cli_parse_run_limit_flags() {
     let cli = Cli::try_parse_from([
         "hermes",

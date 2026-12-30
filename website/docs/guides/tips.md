@@ -157,7 +157,9 @@ Run `/usage` periodically to see your token consumption. Run `hermes insights` i
 
 ### Set a Home Channel
 
-Use `/sethome` in your preferred Telegram or Discord chat to designate it as the home channel. Cron job results and scheduled task outputs are delivered here. Without it, the agent has nowhere to send proactive messages.
+The home channel is the chat that gets the result of a scheduled job when the job names only a platform, such as `--deliver telegram`. For Telegram, set `TELEGRAM_HOME_CHANNEL` to the chat's ID in the `.env` file in the agent's home folder, then restart the gateway. To send one job somewhere else, name the chat in the job, such as `--deliver telegram:CHAT_ID`.
+
+You cannot set the home channel from a chat: `/sethome` is not a chat command. In the terminal, `/sethome` saves the home marker that `/handoff` uses and does not change where scheduled jobs go.
 
 ### Use /title to Organize Sessions
 

@@ -594,13 +594,13 @@ fn skills_cli_tap_add_and_remove_preserve_the_default_catalogue() {
     let original = list();
     assert!(original.contains("Skill taps:"), "{original}");
     skills(root, &["tap", "add"]).assert().failure();
-    let added = success_text(skills(root, &["tap", "add", "--extra", url]).assert());
+    let added = success_text(skills(root, &["tap", "add", url]).assert());
     assert!(added.contains("Added tap:"), "{added}");
     assert_eq!(list().matches(url).count(), 1);
     let duplicate = success_text(skills(root, &["tap", "add", "--extra", url]).assert());
     assert!(duplicate.contains("Tap already exists"), "{duplicate}");
     assert_eq!(list().matches(url).count(), 1);
-    let removed = success_text(skills(root, &["tap", "remove", "--extra", url]).assert());
+    let removed = success_text(skills(root, &["tap", "remove", url]).assert());
     assert!(removed.contains("Removed tap:"), "{removed}");
     let missing = success_text(skills(root, &["tap", "remove", "--extra", url]).assert());
     assert!(missing.contains("Tap not found"), "{missing}");
