@@ -3,6 +3,7 @@
 
 //! EPUB books.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::archive::{part_path, Package};
@@ -63,24 +64,24 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
         }
     })?;
     let package_path = package_path.ok_or("EPUB container names no package document")?;
+    let (package_path, package_xml) = read_package_document(&mut package, package_path)?;
     let (mut manifest, mut spine) = (HashMap::new(), Vec::new());
-    walk_xml(
-        &package.member(&package_path)?,
-        &package_path,
-        |node| match node {
-            Xml::Open("item", tag) => {
-                if let (Some(id), Some(href)) = (attr(tag, "id", false), attr(tag, "href", false)) {
-                    manifest.insert(id, href);
-                }
+    walk_xml(&package_xml, &package_path, |node| match node {
+        Xml::Open("item", tag) => {
+            if let (Some(id), Some(href)) = (attr(tag, "id", false), attr(tag, "href", false)) {
+                manifest.insert(id, href);
             }
-            Xml::Open("itemref", tag) => spine.extend(attr(tag, "idref", false)),
-            _ => {}
-        },
-    )?;
+        }
+        Xml::Open("itemref", tag) => spine.extend(attr(tag, "idref", false)),
+        _ => {}
+    })?;
     let dir = package_path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let mut out = Vec::new();
     for id in spine {
-        let Some(part) = manifest.get(&id).map(|href| part_path(dir, href)) else {
+        let Some(part) = manifest
+            .get(&id)
+            .map(|href| part_path(dir, &href_path(href)))
+        else {
             continue;
         };
         let Some(xml) = package.read(&part)? else {
@@ -91,4 +92,36 @@ pub(super) fn epub(data: &[u8]) -> Result<String, String> {
         out.push(String::new());
     }
     joined(out, "EPUB contains no extractable text", &mut package.text)
+}
+
+/// Reads the package document named by `container.xml`'s `full-path`, trying
+/// the literal archive member name first and falling back to its normalized
+/// percent-decoded path so both literal and URI-encoded `full-path` values
+/// resolve without decoding the resolved directory again later.
+fn read_package_document(
+    package: &mut Package<'_>,
+    raw_path: String,
+) -> Result<(String, Vec<u8>), String> {
+    if let Some(xml) = package.read(&raw_path)? {
+        return Ok((raw_path, xml));
+    }
+    let decoded = part_path("", &href_path(&raw_path));
+    let xml = package
+        .read(&decoded)?
+        .ok_or_else(|| format!("Missing {raw_path}"))?;
+    Ok((decoded, xml))
+}
+
+/// A manifest href or container path as the archive member path it denotes.
+/// Hrefs are URIs, so a name with a space or a non-ASCII character arrives
+/// percent-encoded (`Chapter%201.xhtml`, `caf%C3%A9.xhtml`) while the member
+/// carries the decoded name. Decoding runs segment by segment; a `%` that
+/// does not start a valid escape stays literal while valid escapes in the
+/// same segment still decode, and invalid UTF-8 leaves the whole segment as
+/// written.
+pub(super) fn href_path(href: &str) -> String {
+    href.split('/')
+        .map(|segment| urlencoding::decode(segment).unwrap_or(Cow::Borrowed(segment)))
+        .collect::<Vec<_>>()
+        .join("/")
 }

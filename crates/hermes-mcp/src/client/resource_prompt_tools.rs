@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use hermes_core::{JsonSchema, ToolError, ToolHandler, ToolSchema};
 use serde_json::{json, Value};
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{
     mcp_registered_tool_name, mcp_toolset_name, McpServerConfig, SharedMcpClient, ToolRegistry,
@@ -203,7 +203,14 @@ pub(super) fn register_mcp_capability_tools(
     let toolset_name = mcp_toolset_name(server_name);
     let mut registered = Vec::new();
     for op in ops {
-        let registered_name = mcp_registered_tool_name(server_name, op.suffix());
+        let suffix = op.suffix();
+        if !config.allows_tool_on(Some(server_name), suffix) {
+            info!(
+                "Skipping MCP tool '{suffix}' on '{server_name}' (filtered by server tool policy)"
+            );
+            continue;
+        }
+        let registered_name = mcp_registered_tool_name(server_name, suffix);
         if !seen.insert(registered_name.clone()) || registry.get_tool(&registered_name).is_some() {
             warn!("Skipping duplicate MCP capability tool '{registered_name}' on '{server_name}'");
             continue;

@@ -165,6 +165,8 @@ fn launch_env() -> Vec<(OsString, OsString)> {
 #[test]
 fn relative_settings_paths_keep_their_meaning_after_changing_directory() {
     let tmp = tempfile::tempdir().unwrap();
+    // No `.env` file can set the managed folder, so a line that names it takes nothing away.
+    fs::write(tmp.path().join(".env"), "HERMES_MANAGED_DIR=/old\n").unwrap();
     let mut config = config(tmp.path(), Arc::new(no_lock));
     config.env = || vec![("HERMES_MANAGED_DIR".into(), "shared-settings".into())];
     let home = Path::new("profiles/work");

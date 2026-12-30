@@ -79,7 +79,10 @@ impl<'a> Package<'a> {
 }
 
 /// The archive path `target` names, relative to the folder `dir` unless it
-/// is absolute or already starts with that folder.
+/// is absolute or already starts with that folder. Both are taken literally:
+/// OOXML relationship targets name ZIP members with their percent escapes
+/// intact, so nothing is decoded here. EPUB manifest hrefs, which are URIs,
+/// are decoded by the EPUB reader before it calls this.
 pub(super) fn part_path(dir: &str, target: &str) -> String {
     let bare = target.trim_start_matches('/');
     let joined = if target.starts_with('/') || bare.starts_with(&format!("{dir}/")) {

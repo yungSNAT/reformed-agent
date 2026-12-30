@@ -31,30 +31,41 @@ while IFS= read -r line; do
 done
 "#;
 
-/// The same server for PowerShell, which every Windows machine has.
+/// The same server for `cmd.exe`, avoiding PowerShell startup on Windows.
 #[cfg(windows)]
-const SERVER: &str = r#"
-param($log, $exit)
-function note($text) { Add-Content -LiteralPath $log -Value $text }
-note start
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-    if (Test-Path -LiteralPath "$log.down") { exit }
-    $request = $line | ConvertFrom-Json
-    if ($null -eq $request.id) { continue }
-    $call = ''
-    switch ($request.method) {
-        'initialize' { $result = '{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fixture"}}' }
-        'tools/list' { $result = '{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}' }
-        'tools/call' {
-            note call
-            if (@(Select-String -LiteralPath $log -Pattern start).Count -eq 1) { $call = $exit }
-            if ($call -eq 'mid-call') { exit }
-            $result = '{"content":[{"type":"text","text":"done"}]}'
-        }
-    }
-    [Console]::Out.WriteLine('{"jsonrpc":"2.0","id":' + $request.id + ',"result":' + $result + '}')
-    if ($call -eq 'after-reply') { exit }
-}
+const SERVER: &str = r#"@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+set "log=%~1"
+set "exit_mode=%~2"
+>>"%log%" echo start
+:loop
+set "line="
+set /p "line=" || exit /b 0
+if exist "%log%.down" exit /b 0
+set "clean=!line:"=!"
+if "!clean:id:=!"=="!clean!" goto loop
+set "after=!clean:*id:=!"
+for /f "delims=,}" %%I in ("!after!") do set "id=%%I"
+if not "!clean:method:initialize=!"=="!clean!" goto reply_init
+if not "!clean:method:tools/list=!"=="!clean!" goto reply_list
+if not "!clean:method:tools/call=!"=="!clean!" goto reply_call
+goto loop
+:reply_init
+echo {"jsonrpc":"2.0","id":!id!,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fixture"}}}
+goto loop
+:reply_list
+echo {"jsonrpc":"2.0","id":!id!,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}
+goto loop
+:reply_call
+>>"%log%" echo call
+set /a starts=0
+for /f "usebackq delims=" %%L in ("%log%") do if "%%L"=="start" set /a starts+=1
+set "call_mode="
+if !starts! equ 1 set "call_mode=!exit_mode!"
+if "!call_mode!"=="mid-call" exit /b 0
+echo {"jsonrpc":"2.0","id":!id!,"result":{"content":[{"type":"text","text":"done"}]}}
+if "!call_mode!"=="after-reply" exit /b 0
+goto loop
 "#;
 
 struct Fixture {
@@ -73,11 +84,10 @@ impl Fixture {
         );
         #[cfg(windows)]
         let (command, mut args) = {
-            std::fs::write(dir.path().join("server.ps1"), SERVER).unwrap();
             let launcher = dir.path().join("server.cmd");
             std::fs::write(
                 &launcher,
-                "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0server.ps1\" %*\r\n",
+                SERVER.replace("\r\n", "\n").replace('\n', "\r\n"),
             )
             .unwrap();
             (launcher.display().to_string(), Vec::new())

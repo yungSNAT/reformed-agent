@@ -95,6 +95,9 @@ name = "tool_guard_config_write"
 name = "tool_guard_patch"
 
 [[test]]
+name = "tool_guard_ultra_features"
+
+[[test]]
 name = "tool_policy_layers"
 
 [[test]]
