@@ -207,6 +207,17 @@ test("a Stop that did not arrive does not count", async (t) => {
   assert.deepEqual(gateway.sent, ["One"]);
 });
 
+test("a Stop that came after the reply ended says so and does not count", async (t) => {
+  const { end, gateway, get, send } = await openChat(t, { cancel_turn: () => ({ cancelled: false }) });
+  await send("One");
+  get("chat-stop-btn").click();
+  await settle();
+  assert.equal(get("sr-live").textContent, "The reply had already ended.");
+  await send("Two");
+  await end({ status: "failed" });
+  assert.deepEqual(gateway.sent, ["One"]);
+});
+
 test("a message keeps its chat when the person opens another one", async (t) => {
   const desktop = await openChat(t);
   const { end, gateway, get, open, rows, send } = desktop;

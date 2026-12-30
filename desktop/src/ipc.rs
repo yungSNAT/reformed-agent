@@ -375,13 +375,13 @@ pub async fn cancel_turn<R: Runtime>(
     if let Some(submission_id) = target {
         params["submission_id"] = json!(submission_id);
     }
-    let _: Value = client
+    let reply: Value = client
         .request("session.interrupt", params)
         .await
         .map_err(|err| err.to_string())?;
     Ok(CancelTurnAck {
         session_id: trimmed.to_owned(),
-        cancelled: true,
+        cancelled: reply["stop_requested"] != json!(false),
     })
 }
 

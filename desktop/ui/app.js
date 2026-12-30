@@ -2383,8 +2383,10 @@ async function handleCancelTurn() {
   appState.stopping.add(sessionId);
   const errorEl = document.getElementById("chat-error");
   try {
-    await invokeCommand("cancel_turn", { sessionId });
-    announce("Stopping the reply.");
+    const { cancelled } = await invokeCommand("cancel_turn", { sessionId });
+    // No end is still to come that this Stop could explain.
+    if (!cancelled) appState.stopping.delete(sessionId);
+    announce(cancelled ? "Stopping the reply." : "The reply had already ended.");
   } catch (err) {
     appState.stopping.delete(sessionId);
     if (errorEl) {
