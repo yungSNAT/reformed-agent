@@ -2143,9 +2143,12 @@ function holdMessage(message, sessionId, first) {
   if (!first) announce("Your message is waiting for its turn.");
 }
 
-// After a reply that stopped or failed, or a lost connection, nothing goes by itself.
-function stopWaiting(sessionId = null) {
-  const stopped = appState.waiting.filter((entry) => (sessionId ?? entry.sessionId) === entry.sessionId);
+// After a reply that stopped or failed, or a lost connection, nothing goes by itself. `upTo` leaves
+// out what the person sent after Stop.
+function stopWaiting(sessionId = null, upTo = Infinity) {
+  const stopped = appState.waiting.filter(
+    (entry) => (sessionId ?? entry.sessionId) === entry.sessionId && entry.message.order <= upTo,
+  );
   appState.waiting = appState.waiting.filter((entry) => !stopped.includes(entry));
   for (const { sessionId: chat, message } of stopped) {
     message.status = "unsent";
@@ -2247,7 +2250,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       }
       if (ack.status === "held_elsewhere") appState.behindOthers.set(chat, turnsEnded);
       holdMessage(optimisticMsg, chat, !typed);
-      if (sendContext.stopped || connection !== appState.gatewayEventEpoch) stopWaiting(chat);
+      if (connection !== appState.gatewayEventEpoch) stopWaiting(chat);
+      else if (sendContext.stopped) stopWaiting(chat, sendContext.stopped);
       return;
     }
     appState.admissions.set(ack.session_id, ack.admission_id);
@@ -2257,6 +2261,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     if (over && !ends) appState.replyEnds.set(ack.session_id, new Map([[null, false]]));
     // A reply that ended before this answer kept the other chats waiting until now.
     if (over || ends?.has(ack.admission_id)) appState.turnsEnded += 1;
+    // Stop can reach the gateway before the message that the person sent just before it.
+    else if (sendContext.stopped && ack.status === "started") void stopReply(ack.session_id);
     if (openingChat()) appState.staleChat = ack.session_id;
     if (ack.status === "unconfirmed") {
       sentTo = ack.session_id;
@@ -2384,13 +2390,15 @@ async function handleCancelTurn() {
   // The reply can end by itself just before it stops, and nothing may go after Stop.
   stopWaiting(sessionId);
   const sending = appState.sendingTo.get(sessionId);
-  if (sending) sending.stopped = true;
+  if (sending) sending.stopped = appState.typedCount;
+  await stopReply(sessionId);
+}
+
+async function stopReply(sessionId) {
   appState.stopping.add(sessionId);
   const errorEl = document.getElementById("chat-error");
   try {
     const { cancelled } = await invokeCommand("cancel_turn", { sessionId });
-    // No end is still to come that this Stop could explain.
-    if (!cancelled) appState.stopping.delete(sessionId);
     announce(cancelled ? "Stopping the reply." : "The reply had already ended.");
   } catch (err) {
     appState.stopping.delete(sessionId);

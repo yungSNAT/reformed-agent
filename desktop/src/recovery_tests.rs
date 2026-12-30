@@ -228,6 +228,13 @@ fn stop_names_a_message_that_waited_once_it_is_answered() {
     }
     ledger.started(&start(Some("adm-1")));
     assert_eq!(ledger.stop_target("s-1").as_deref(), Some("sub-1"));
+
+    let home = TempDir::new().expect("tempdir");
+    let early = sent_to(&home, None);
+    early.started(&start(Some("adm-1")));
+    let queued = json!({ "status": "queued", "admission_id": "adm-1" });
+    early.settle_submit("sub-1", &Ok(queued));
+    assert_eq!(early.stop_target("s-1").as_deref(), Some("sub-1"));
     TurnLedger::default().started(&start(Some("adm-1")));
 }
 

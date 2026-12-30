@@ -418,6 +418,8 @@ fn a_record_that_can_be_read_by_now_is_checked_with_the_gateway() {
     let view = move_file(&webview);
     assert!(path.exists() && !view.movable, "{view:?}");
     assert!(!view.dismissible, "its reply still runs: {view:?}");
+    let target = webview.state::<TurnLedger>().stop_target(SEEDED_SESSION);
+    assert!(target.is_some(), "Stop names the reply that it rejoined");
 }
 
 #[test]

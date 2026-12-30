@@ -254,6 +254,8 @@ struct Held {
     /// The turn waited behind another client's when the gateway accepted it.
     queued: bool,
     admission_id: Option<String>,
+    /// The last admission that started in this session, perhaps before `admission_id` was known.
+    started: Option<String>,
     /// The first admissions that completed in this session before `admission_id` was known.
     completed: Vec<String>,
 }
@@ -383,6 +385,7 @@ impl TurnLedger {
             live: true,
             queued: false,
             admission_id: None,
+            started: None,
             completed: Vec::new(),
         });
         Ok(())
@@ -398,17 +401,18 @@ impl TurnLedger {
             && !turn.queued
             && turn.admission_id.is_some()
             && turn.session_id.as_deref() == Some(session_id);
-        ours.then(|| turn.submission_id.clone())?
+        let record = turn.record.as_ref().filter(|_| ours)?;
+        Some(record.submission_id.clone())
     }
 
     /// Notes from `message.start` that a message which waited is now being answered.
     pub(crate) fn started(&self, note: &GatewayNotification) {
-        let id = sessions::explicit_message_id(note);
         if let Some(turn) = self.lock().as_mut()
-            && id.is_some()
-            && turn.admission_id == id
+            && turn.session_id == note.session_id
+            && let Some(id) = sessions::explicit_message_id(note)
         {
-            turn.queued = false;
+            turn.queued &= turn.admission_id.as_ref() != Some(&id);
+            turn.started = Some(id);
         }
     }
 
@@ -422,8 +426,9 @@ impl TurnLedger {
         };
         let settled = match reply {
             Ok(ack) if ack["status"] != "terminal" => {
-                turn.queued = ack["status"] == "queued";
                 turn.admission_id = ack["admission_id"].as_str().map(str::to_owned);
+                let started = turn.started.is_some() && turn.started == turn.admission_id;
+                turn.queued = ack["status"] == "queued" && !started;
                 let ours = turn.admission_id.as_ref();
                 ours.is_some_and(|id| turn.completed.contains(id))
             }
@@ -597,6 +602,7 @@ impl TurnLedger {
             .filter(|turn| turn.live && turn.record.as_ref() == Some(&known))?;
         if let Some(run) = outcome.running() {
             turn.admission_id = Some(run.admission_id.clone());
+            turn.queued = run.queued;
         } else if !matches!(outcome, Outcome::Unconfirmed) {
             return self.settle(&mut held, target, bytes, None, (lost, None));
         }
@@ -664,8 +670,9 @@ impl TurnLedger {
             submission_id: None,
             record: None,
             live: admission_id.is_some(),
-            queued: false,
+            queued: outcome.running().is_some_and(|run| run.queued),
             admission_id,
+            started: None,
             completed: Vec::new(),
         };
         *held = Some(turn);
