@@ -5,6 +5,34 @@ use super::tests::{open_tar_gz, write_tar_gz};
 use super::*;
 use tempfile::tempdir;
 
+/// A finished archive of `count` files of `size` zero bytes.
+fn archive_of(count: usize, size: u64) -> std::fs::File {
+    let encoder =
+        flate2::write::GzEncoder::new(tempfile::tempfile().unwrap(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(encoder);
+    for i in 0..count {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(size);
+        header.set_mode(0o600);
+        let zeros = std::io::Read::take(std::io::repeat(0), size);
+        tar.append_data(&mut header, format!("hermes/{i}"), zeros)
+            .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn a_backup_says_when_an_import_would_refuse_its_size() {
+    // A chat database can be larger than the 64 MiB that 1 file was once held to.
+    assert_eq!(size_note(&archive_of(1, 64 * 1024 * 1024 + 1)).unwrap(), "");
+    let note = size_note(&archive_of(10_001, 0)).unwrap();
+    assert!(note.contains("too large for `reformed import`"), "{note}");
+
+    let cut_short = archive_of(1, 4096);
+    cut_short.set_len(20).unwrap();
+    size_note(&cut_short).expect_err("it cannot be read back");
+}
+
 #[test]
 fn restore_limits_enforce_entry_count_per_file_and_cumulative_byte_caps() {
     let tmp = tempdir().unwrap();

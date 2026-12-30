@@ -14,6 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::CLI_BACKUP_HERMES_PREFIX;
 use crate::commands::backup_command::{copy_db_file, gateway_owns, gateway_refusal};
+use crate::commands::import_guard::COPY_PREFIX;
 use crate::commands::INTERACTIVE_SESSION_LOCK_FILE;
 
 /// What SQLite adds to a database's name for the files it keeps beside it.
@@ -148,7 +149,8 @@ fn check_side_files(database: &Path) -> io::Result<bool> {
 /// Archives `hermes_dir` as `hermes/`, leaving out the files that mark a running process and
 /// `state-snapshots`: up to 20 local copies of the home's state that `/backup snapshot` keeps,
 /// which would make each archive about 20 times larger, and the archive is itself a copy of that
-/// state.
+/// state. A profile's `state-snapshots` is archived without the copies an import made there, as 1
+/// of those can be too large to import again.
 pub(in crate::commands) fn append_home<W: Write>(
     tar: &mut tar::Builder<W>,
     hermes_dir: &Path,
@@ -156,13 +158,19 @@ pub(in crate::commands) fn append_home<W: Write>(
     append_folder(tar, Path::new(CLI_BACKUP_HERMES_PREFIX), hermes_dir)
 }
 
+fn skip_snapshot(parent: &Path, leaf: &OsStr) -> bool {
+    (leaf == "state-snapshots" && parent == Path::new(CLI_BACKUP_HERMES_PREFIX))
+        || (leaf.as_encoded_bytes().starts_with(COPY_PREFIX.as_bytes())
+            && parent.ends_with("state-snapshots")
+            && parent.ancestors().nth(2) == Some(Path::new("hermes/profiles")))
+}
+
 fn append_folder<W: Write>(tar: &mut tar::Builder<W>, name: &Path, dir: &Path) -> io::Result<()> {
     tar.append_dir(name, dir)?;
-    let at_root = name == Path::new(CLI_BACKUP_HERMES_PREFIX);
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let leaf = entry.file_name();
-        if at_root && leaf == "state-snapshots" {
+        if skip_snapshot(name, &leaf) {
             continue;
         }
         let (name, path) = (name.join(leaf), entry.path());

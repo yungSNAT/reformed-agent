@@ -608,6 +608,10 @@ impl GenericProvider {
             Some("together") => {
                 req = req.header("User-Agent", provider_profiles::TOGETHER_USER_AGENT);
             }
+            // App attribution: the name TrustedRouter shows this app under.
+            Some("trustedrouter") => {
+                req = req.header("X-Title", "Reformed Agent");
+            }
             _ => {}
         }
         for (key, value) in &self.extra_headers {
