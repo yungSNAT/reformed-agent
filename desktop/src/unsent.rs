@@ -17,7 +17,9 @@ use serde_json::Value;
 use tauri::AppHandle;
 use tauri::Manager;
 use tauri::Runtime;
+use tauri::ipc::Invoke;
 
+use crate::ipc::dispatch_async;
 use crate::state::AppState;
 
 const FILE: &str = "desktop-unsent";
@@ -50,7 +52,7 @@ struct Message {
 /// What the page wants to keep. Commands can run in another order than the page asked for them, so
 /// a higher `revision` wins.
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Kept {
+struct Kept {
     revision: u64,
     #[serde(flatten)]
     unsent: Unsent,
@@ -73,9 +75,18 @@ impl Progress {
     }
 }
 
+/// Runs `load_unsent` or `save_unsent`.
+pub(crate) fn dispatch<R: Runtime>(invoke: Invoke<R>) {
+    if invoke.message.command() == "load_unsent" {
+        dispatch_async(invoke, load);
+    } else {
+        dispatch_async(invoke, save);
+    }
+}
+
 /// Returns what the last window did not send, and the revision that the page goes on from. An error
 /// means that the file may still be good, so the page must not replace it.
-pub(crate) async fn load<R: Runtime>(app: AppHandle<R>, _: Value) -> Result<Kept, String> {
+async fn load<R: Runtime>(app: AppHandle<R>, _: Value) -> Result<Kept, String> {
     in_home(app, |home, progress| {
         read(home).map(|unsent| Kept {
             revision: progress.newest,
@@ -86,7 +97,7 @@ pub(crate) async fn load<R: Runtime>(app: AppHandle<R>, _: Value) -> Result<Kept
 }
 
 /// Replaces what is kept, or removes the file when there is nothing left to send.
-pub(crate) async fn save<R: Runtime>(app: AppHandle<R>, kept: Kept) -> Result<(), String> {
+async fn save<R: Runtime>(app: AppHandle<R>, kept: Kept) -> Result<(), String> {
     in_home(app, move |home, progress| {
         if kept.revision > progress.newest {
             progress.write(home, kept.unsent)?;
