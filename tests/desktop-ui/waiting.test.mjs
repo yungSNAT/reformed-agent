@@ -266,6 +266,31 @@ test("a message that the gateway takes only after Stop is stopped too", async (t
   assert.deepEqual(gateway.sent, ["One", "Two", "Three"]);
 });
 
+test("Stop does not count for the next reply when its message had already ended", async (t) => {
+  const answer = Promise.withResolvers();
+  let first = true;
+  const desktop = await openChat(t, {
+    send_message(args) {
+      if (!first) return desktop.accept(args);
+      first = false;
+      return answer.promise;
+    },
+  });
+  const { end, gateway, get, open, send } = desktop;
+  await send("One");
+  gateway.replies = "current";
+  await open("other");
+  await open("current");
+  get("chat-stop-btn").click();
+  gateway.replies = null;
+  answer.resolve({ session_id: "current", submission_id: "sub", admission_id: null, status: "terminal" });
+  await settle();
+  await send("Two");
+  await send("Three");
+  await end({ status: "failed" });
+  assert.deepEqual(gateway.sent, ["Two"]);
+});
+
 test("a late answer stops only what the person sent before Stop", async (t) => {
   const { accept, answer, calls, end, gateway, get, rows, send } = await answersLate(t);
   const held = accept({ sessionId: "current", text: "Two" });

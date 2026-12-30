@@ -2256,6 +2256,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
     appState.admissions.set(ack.session_id, ack.admission_id);
     const over = ack.status === "terminal";
+    // Its end is not still to come.
+    if (over) appState.stopping.delete(ack.session_id);
     const ends = appState.replyEnds.get(ack.session_id);
     // Nothing said how this reply ended, so the person decides about the messages behind it.
     if (over && !ends) appState.replyEnds.set(ack.session_id, new Map([[null, false]]));
