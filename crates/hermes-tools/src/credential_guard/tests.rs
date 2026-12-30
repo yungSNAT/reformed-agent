@@ -415,6 +415,43 @@ fn write_deny_covers_earlier_homes_with_only_webhooks_or_cron() {
     assert!(protected.removed_by(&cron_home.join("cron")).is_some());
 }
 
+#[cfg(unix)]
+#[test]
+fn write_deny_protects_linked_cron_job_targets() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let active = tmp.path().join("active");
+    let cron = active.join("cron");
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&cron).unwrap();
+    std::fs::create_dir(&work).unwrap();
+
+    let target = work.join("job-data.txt");
+    let alias = work.join("alias.txt");
+    let hop = work.join("hop.txt");
+    let missing = work.join("missing.txt");
+    std::fs::write(&target, "{}\n").unwrap();
+    std::fs::hard_link(&target, &alias).unwrap();
+    symlink("job-data.txt", &hop).unwrap();
+    symlink(&hop, cron.join("linked.json")).unwrap();
+    symlink(&missing, cron.join("dangling.json")).unwrap();
+
+    for path in [&target, &alias, &hop, &missing] {
+        assert!(is_write_denied_with_roots(path, None, Some(&active)));
+        assert!(is_write_denied_with_roots_allowing_cron_output(
+            path,
+            None,
+            Some(&active),
+            Some(&active),
+        ));
+    }
+    let protected = ProtectedPaths::with_roots(None, Some(&active));
+    assert!(protected.removed_by(&work).is_some());
+    assert!(!protected.contains(&work.join("notes.txt")));
+    assert!(!ProtectedPaths::with_roots_for_read(None, Some(&active)).contains(&target));
+}
+
 #[test]
 fn cron_output_allow_omits_only_named_homes_cron_prefix() {
     let tmp = tempfile::tempdir().expect("tempdir");

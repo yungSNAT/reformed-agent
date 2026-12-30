@@ -725,6 +725,35 @@ fn is_profile_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
+/// Cron persistence follows links on individual job records as well as on
+/// the store directory. Protect the linked paths even when cleanup omits
+/// the `cron` prefix to remove ordinary output files.
+fn linked_cron_job_paths(hermes_home: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
+    std::fs::read_dir(hermes_home.join("cron"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            (path.extension().is_some_and(|ext| ext == "json")
+                && !path
+                    .file_stem()
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case("suggestions"))
+                && entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+            .then_some(path)
+        })
+        .flat_map(|path| {
+            let mut chain = hermes_config::file_safety::resolve_path_chain(&path);
+            // Also let the regular store checks resolve the original entry
+            // if the bounded chain walk stops before reaching its target.
+            if !chain.contains(&path) {
+                chain.push(path);
+            }
+            chain
+        })
+        .map(|path| (path, true))
+}
+
 /// The credential stores and token sources under these roots, and under
 /// every other profile home beside `hermes_home`, each with `true` for a
 /// token source (one file) or `false` for a store (denied with everything
@@ -816,7 +845,11 @@ fn credential_stores(
         }))
         .flat_map(with_link)
         .map(|source| (source, true));
-    Ok(stores.chain(sources).collect())
+    let linked_jobs = hermes_homes
+        .iter()
+        .filter(|_| !read_only)
+        .flat_map(|home| linked_cron_job_paths(home));
+    Ok(stores.chain(sources).chain(linked_jobs).collect())
 }
 
 #[cfg(test)]
