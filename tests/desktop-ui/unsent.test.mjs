@@ -10,23 +10,48 @@ import { connected, history, openDesktop, outcome, session, settle, standby } fr
 const stream = "desktop://chat-stream";
 const attached = "desktop://gateway-connected";
 const PAUSE = 300;
+const RETRY = 5000;
 const chats = () => ({ sessions: [session("current"), session("other")], next_offset: null });
-const NOTHING = { text: "", messages: [] };
+const NOTHING = { text: "", newChat: false, messages: [] };
 const below = (name, text) => [`Your message to ${name} was not sent.`, text];
 
-// One profile: its file, and a gateway that runs one reply at a time.
+// One profile: its file, what the app did with it, and a gateway that runs one reply at a time.
+// `creating` ends when the gateway has made a new chat.
 function newProfile(file = null) {
-  return { file, sent: [], replies: null };
+  const messages = file?.messages.map((message, at) => ({ id: `kept-${at}`, ...message }));
+  return {
+    file: file && { ...NOTHING, ...file, messages },
+    newest: 0, gone: new Set(), sent: [], replies: null, creating: null,
+  };
 }
 
-// The app takes a message out of the file in the same step that sends it.
-const save = (profile) => ({ text, messages }) => {
-  profile.file = text || messages.length > 0 ? structuredClone({ text, messages }) : null;
+// What the person finds when the app is killed now and opens again.
+const killed = (profile) => newProfile(structuredClone(profile.file));
+
+function write(profile, { text, newChat, messages }) {
+  const left = messages.filter(({ id }) => !profile.gone.has(id));
+  profile.file = text || left.length > 0 ? structuredClone({ text, newChat, messages: left }) : null;
+}
+
+const save = (profile) => ({ revision, ...unsent }) => {
+  assert.ok(Number.isInteger(revision), "the app reads a whole number");
+  if (revision <= profile.newest) return;
+  write(profile, unsent);
+  profile.newest = revision;
 };
 
-// Opens the app on a profile. `pause` lets the time between 2 saves pass.
+// The app takes a message out of the file in the same step that sends it, and sends it once.
+function leave(profile, id) {
+  if (profile.gone.has(id)) throw "This message was already sent.";
+  profile.gone.add(id);
+  write(profile, profile.file ?? NOTHING);
+}
+
+const saved = ({ file }) => file.messages.map(({ sessionId, text }) => ({ sessionId, text }));
+
+// Opens the app on a profile, or loads its page again. `pause` lets the time between 2 saves pass.
 async function openApp(t, profile, commands = {}) {
-  const timers = [];
+  const timers = new Map();
   const desktop = await openDesktop(t, {
     gateway_status: () => connected,
     list_sessions: chats,
@@ -34,20 +59,27 @@ async function openApp(t, profile, commands = {}) {
     load_session_history: ({ sessionId }) => ({
       ...history(sessionId), running: profile.replies === sessionId,
     }),
-    send_message({ sessionId, text, unsent }) {
-      const ack = { session_id: sessionId ?? "current", submission_id: "sub", admission_id: null };
-      if (profile.replies === sessionId) return { ...ack, status: "held" };
-      if (unsent) save(profile)(unsent);
-      profile.replies = sessionId;
+    async send_message({ sessionId, text, messageId }) {
+      if (sessionId === null) await profile.creating;
+      const chat = sessionId ?? "made";
+      const ack = { session_id: chat, submission_id: "sub", admission_id: null };
+      if (profile.replies === chat) return { ...ack, status: "held" };
+      leave(profile, messageId);
+      profile.replies = chat;
       profile.sent.push(text);
       return { ...ack, admission_id: "r1", status: "started" };
     },
-    load_unsent: () => structuredClone(profile.file ?? NOTHING),
+    load_unsent: () => ({ revision: profile.newest, ...structuredClone(profile.file ?? NOTHING) }),
     save_unsent: save(profile),
     ...commands,
   }, {
     before(window) {
-      window.setTimeout = (run, delay) => timers.push([run, delay]);
+      let last = 0;
+      window.setTimeout = (run, delay) => {
+        timers.set(++last, [run, delay]);
+        return last;
+      };
+      window.clearTimeout = (id) => timers.delete(id);
     },
   });
   const { calls, document, emit, get, window } = desktop;
@@ -59,9 +91,10 @@ async function openApp(t, profile, commands = {}) {
     ...desktop,
     type,
     saves: () => calls("save_unsent"),
-    async pause() {
-      for (const [run, delay] of timers.splice(0)) {
-        assert.ok(delay <= PAUSE || delay > 1000, "a save waits no longer than the pause");
+    async pause(time = PAUSE) {
+      for (const [id, [run, delay]] of [...timers]) {
+        if (delay > time) continue;
+        timers.delete(id);
         run();
       }
       await settle();
@@ -152,7 +185,8 @@ test("messages that never left the window come back in their own chats and wait 
     { sessionId: "current", text: "Three" },
     { sessionId: "other", text: "Five" },
   ];
-  assert.deepEqual(profile.file, { text: "", messages });
+  assert.deepEqual(saved(profile), messages);
+  assert.equal(profile.file.text, "");
 
   profile.replies = null;
   const next = await openApp(t, profile);
@@ -176,7 +210,8 @@ test("messages that never left the window come back in their own chats and wait 
   press("Edit message", "chat-transcript");
   assert.equal(get("chat-input").value, "Three");
   await pause();
-  assert.deepEqual(profile.file, { text: "Three", messages: [{ sessionId: "other", text: "Five" }] });
+  assert.equal(profile.file.text, "Three");
+  assert.deepEqual(saved(profile), [{ sessionId: "other", text: "Five" }]);
 });
 
 test("a message on its way is no longer in the file, whatever the answer", async (t) => {
@@ -184,9 +219,9 @@ test("a message on its way is no longer in the file, whatever the answer", async
   const files = [];
   let answer;
   const { end, get, open, pause, rows, send, type } = await openApp(t, profile, {
-    send_message({ sessionId, unsent }) {
+    send_message({ sessionId, messageId }) {
       const reply = answer(sessionId);
-      if (reply.status !== "held") save(profile)(unsent);
+      if (reply.status !== "held") leave(profile, messageId);
       files.push(structuredClone(profile.file));
       return reply;
     },
@@ -205,7 +240,6 @@ test("a message on its way is no longer in the file, whatever the answer", async
   await send("Two");
   assert.deepEqual(profile.file.messages.map(({ text }) => text), ["Two"], "kept without a pause");
   await send("Three");
-  await pause();
   assert.deepEqual(profile.file.messages.map(({ text }) => text), ["Two", "Three"]);
   answer = reply("unconfirmed");
   await end("complete");
@@ -239,10 +273,15 @@ for (const [name, leave, where] of [
 test("a message that the closed connection took is not offered again", async (t) => {
   const sending = Promise.withResolvers();
   const profile = newProfile();
-  const { get, open, pause, send } = await openApp(t, profile, { send_message: () => sending.promise });
+  const { get, open, pause, send } = await openApp(t, profile, {
+    send_message({ messageId }) {
+      leave(profile, messageId);
+      return sending.promise;
+    },
+  });
   await send("One");
   await open("other");
-  sending.reject("The connection to the gateway closed.");
+  sending.resolve({ session_id: "current", submission_id: "sub", admission_id: null, status: "unconfirmed" });
   await settle();
   await pause();
   assert.match(get("unsent-messages").textContent, /may not have been sent.*One/);
@@ -251,7 +290,7 @@ test("a message that the closed connection took is not offered again", async (t)
 
 test("a slow save holds back no message, and Stop still stops the next one", async (t) => {
   const profile = newProfile();
-  const { calls, end, get, saves, send, type } = await openApp(t, profile, {
+  const { end, get, saves, send, type } = await openApp(t, profile, {
     cancel_turn: ({ sessionId }) => ({ session_id: sessionId, cancelled: true }),
     save_unsent: () => new Promise(() => {}),
   });
@@ -263,30 +302,38 @@ test("a slow save holds back no message, and Stop still stops the next one", asy
   await settle();
   await end("interrupted");
   assert.deepEqual(profile.sent, ["One"]);
-  const revisions = [...saves(), ...calls("send_message").map(({ unsent }) => unsent)]
-    .map(({ revision }) => revision);
-  assert.equal(new Set(revisions).size, revisions.length, "the app can tell the newest one");
-  assert.equal(Math.max(...revisions), saves().at(-1).revision);
+  const revisions = saves().map(({ revision }) => revision);
+  assert.deepEqual(revisions, revisions.map((_, at) => at + 1), "the app can tell the newest one");
 });
 
-test("a save that fails never stops the page, and the next change tries again", async (t) => {
+test("a save that fails never stops the page, and it goes on trying", async (t) => {
   const profile = newProfile({ text: "", messages: [{ sessionId: "other", text: "Kept" }] });
   let full = true;
-  const { pause, press, saves, send, type } = await openApp(t, profile, {
+  const { get, pause, press, saves, send, type } = await openApp(t, profile, {
     save_unsent(unsent) {
       if (full) throw "The disk is full";
       save(profile)(unsent);
     },
   });
   type("Draft");
-  await pause();
-  await pause();
-  assert.equal(saves().length, 1, "it does not try again and again");
+  await settle();
+  for (const [time, tries] of [[PAUSE, 2], [PAUSE, 2], [RETRY, 3], [RETRY, 4]]) {
+    await pause(time);
+    assert.equal(saves().length, tries, "again after the pause, and then every 5 seconds");
+  }
   assert.equal(profile.file.messages[0].text, "Kept", "a failed save leaves the earlier file");
+  assert.equal(get("chat-error").hidden, true);
   full = false;
+  await pause(RETRY);
+  assert.equal(profile.file.text, "Draft", "nobody had to change the text");
+  await pause(RETRY);
+  assert.equal(saves().length, 5);
+  full = true;
   type("Drafts");
   await settle();
-  assert.equal(profile.file.text, "Drafts");
+  full = false;
+  await pause();
+  assert.equal(profile.file.text, "Drafts", "the next failure starts with the pause again");
   await send("One");
   assert.deepEqual(profile.sent, ["One"]);
   assert.equal(profile.file.text, "");
@@ -297,7 +344,8 @@ test("a save that fails never stops the page, and the next change tries again", 
 
 test("text that Edit takes back is never missing from the file", async (t) => {
   const profile = newProfile({ text: "", messages: [{ sessionId: "current", text: "One" }] });
-  const { press, saves } = await openApp(t, profile);
+  const { pause, press, saves } = await openApp(t, profile);
+  await pause();
   press("Edit message", "chat-transcript");
   await settle();
   assert.deepEqual(saves().map(({ text }) => text), ["One"]);
@@ -386,7 +434,9 @@ for (const [name, typed, expected] of [
     type(typed);
     await pause();
     assert.deepEqual(saves(), [], "nothing replaces a file that is not read yet");
-    loading.resolve({ text: "Draft", messages: [{ sessionId: "current", text: "One" }] });
+    loading.resolve({
+      revision: 0, text: "Draft", newChat: false, messages: [{ id: "a", sessionId: "current", text: "One" }],
+    });
     await settle();
     assert.equal(get("chat-input").value, expected);
     emit(attached, outcome({ ...chats(), active_session: history("current") }));
@@ -403,7 +453,7 @@ for (const [name, typed, expected] of [
 test("a message that comes back after its chat opened goes into that chat", async (t) => {
   const loading = Promise.withResolvers();
   const { list, rows } = await openApp(t, newProfile(), { load_unsent: () => loading.promise });
-  loading.resolve({ text: "", messages: [{ sessionId: "current", text: "One" }] });
+  loading.resolve({ revision: 0, ...NOTHING, messages: [{ id: "a", sessionId: "current", text: "One" }] });
   await settle();
   assert.deepEqual(rows(), [notSent("One")]);
   assert.deepEqual(list(), []);
@@ -435,4 +485,193 @@ test("a message that goes back to its chat never hands the focus to the message 
   await settle();
   assert.deepEqual(rows(), [notSent("One")]);
   assert.equal(document.activeElement, get("main-content"));
+});
+
+test("the first message of a new chat is kept until the gateway has made its chat", async (t) => {
+  const creating = Promise.withResolvers();
+  const profile = { ...newProfile(), creating: creating.promise };
+  const { get, pause, send, type } = await openApp(t, profile);
+  get("new-chat-btn").click();
+  await send("One");
+  const one = [{ sessionId: null, text: "One" }];
+  assert.deepEqual(saved(profile), one, "it is saved at once");
+  type("Next");
+  await pause();
+  assert.deepEqual(saved(profile), one);
+
+  const next = await openApp(t, killed(profile));
+  assert.equal(next.get("workspace-heading").textContent, "New chat");
+  assert.equal(next.get("chat-input").value, "Next");
+  assert.deepEqual(next.rows(), [notSent("One")]);
+
+  creating.resolve();
+  await settle();
+  assert.deepEqual(profile.sent, ["One"]);
+  assert.deepEqual(saved(profile), [], "it has gone, so it is not offered again");
+});
+
+for (const [name, chat] of [["an open chat", "current"], ["a new chat", null]]) {
+  for (const leaves of [false, true]) {
+    const then = leaves ? " whilst another chat opens" : "";
+    test(`a page that loads again cannot send a message in ${name} twice${then}`, async (t) => {
+      const [going, answer] = [Promise.withResolvers(), Promise.withResolvers()];
+      const profile = newProfile();
+      const commands = {
+        restore_session: () => chat && history(chat),
+        async send_message({ text, messageId }) {
+          await going.promise;
+          if (profile.gone.has(messageId)) await answer.promise;
+          leave(profile, messageId);
+          profile.sent.push(text);
+          return { session_id: chat ?? "made", submission_id: "sub", admission_id: "r1", status: "started" };
+        },
+      };
+      const first = await openApp(t, profile, commands);
+      await first.send("One");
+      const { get, list, open, pause, press, rows } = await openApp(t, profile, commands);
+      assert.deepEqual(rows(), [notSent("One")], "it did not go yet");
+      press("Send message", "chat-transcript");
+      going.resolve();
+      await settle();
+      if (leaves) await open("other");
+      answer.resolve();
+      await settle();
+      assert.deepEqual(profile.sent, ["One"]);
+      assert.deepEqual([rows(), list()], [[], []]);
+      assert.equal(get("chat-input").value, "");
+      if (!leaves) assert.equal(get("chat-error").textContent, "This message was already sent.");
+      await pause();
+      assert.equal(profile.file, null);
+    });
+  }
+}
+
+for (const [order, dropFirst] of [["before", true], ["after", false]]) {
+  for (const next of ["", "Next"]) {
+    const box = next ? "with new text in the box" : "with an empty box";
+    test(`a first message that never left ${box} is kept when the page hears of the drop ${order} its answer`, async (t) => {
+      const creating = Promise.withResolvers();
+      const profile = { ...newProfile(), creating: creating.promise };
+      const { emit, get, rows, send, type } = await openApp(t, profile);
+      get("new-chat-btn").click();
+      await send("One");
+      type(next);
+      if (dropFirst) emit(stream, { kind: "gateway_disconnected" });
+      creating.reject("The connection to the gateway closed.");
+      await settle();
+      if (!dropFirst) emit(stream, { kind: "gateway_disconnected" });
+      assert.deepEqual(rows(), next ? [notSent("One")] : []);
+      assert.equal(get("chat-input").value, next || "One");
+      assert.match(get("chat-error").textContent, /connection to the gateway closed/);
+      assert.equal(profile.file.text, next || "One");
+      assert.equal(profile.file.newChat, true);
+      assert.deepEqual(saved(profile), next ? [{ sessionId: null, text: "One" }] : []);
+    });
+  }
+}
+
+test("a message whose chat is left after the drop says what its answer says", async (t) => {
+  const creating = Promise.withResolvers();
+  const profile = { ...newProfile(), creating: creating.promise };
+  const { emit, get, list, open, send } = await openApp(t, profile, {
+    restore_session: () => null,
+  });
+  await send("One");
+  emit(stream, { kind: "gateway_disconnected" });
+  await open("other");
+  assert.equal(get("workspace-heading").textContent, "other");
+  assert.deepEqual(list(), [], "nobody knows yet whether it left");
+  assert.equal(profile.file.messages[0].text, "One");
+  creating.reject("The connection to the gateway closed.");
+  await settle();
+  assert.deepEqual(list(), [
+    ["Your message to a new chat was not sent. The connection to the gateway closed.", "One"],
+  ]);
+  assert.equal(profile.file.messages[0].text, "One");
+});
+
+test("text typed in a new chat comes back in a new chat, and goes there", async (t) => {
+  const profile = newProfile();
+  const first = await openApp(t, profile);
+  first.get("new-chat-btn").click();
+  first.type("Private");
+  await first.pause();
+  const { calls, get, pause, saves } = await openApp(t, killed(profile));
+  assert.equal(get("workspace-heading").textContent, "New chat");
+  assert.equal(get("chat-input").value, "Private");
+  await pause();
+  assert.deepEqual(saves(), [], "it is still text for a new chat");
+  get("chat-send-btn").click();
+  await settle();
+  assert.deepEqual(calls("send_message"), [{ sessionId: null, text: "Private" }]);
+});
+
+test("a refused first message comes back in a new chat", async (t) => {
+  const profile = newProfile();
+  const first = await openApp(t, profile, {
+    send_message() {
+      throw "Refused";
+    },
+  });
+  first.get("new-chat-btn").click();
+  await first.send("One");
+  const { get } = await openApp(t, killed(profile));
+  assert.equal(get("workspace-heading").textContent, "New chat");
+  assert.equal(get("chat-input").value, "One");
+});
+
+test("text for a new chat that comes back after a saved chat opened stays out of that chat", async (t) => {
+  const loading = Promise.withResolvers();
+  const { get, list } = await openApp(t, newProfile(), { load_unsent: () => loading.promise });
+  loading.resolve({ revision: 0, ...NOTHING, text: "Private", newChat: true });
+  await settle();
+  assert.equal(get("workspace-heading").textContent, "current");
+  assert.equal(get("chat-input").value, "");
+  assert.deepEqual(list(), [below("a new chat", "Private")]);
+});
+
+test("text in a new chat counts as new, also when it holds the text that came back", async (t) => {
+  const profile = newProfile({ text: "Draft", messages: [] });
+  const { get, pause, type } = await openApp(t, profile);
+  assert.equal(get("workspace-heading").textContent, "current");
+  get("new-chat-btn").click();
+  type("Draft 2");
+  await pause();
+  assert.equal(profile.file.newChat, true);
+});
+
+test("a message that waits, and the text when the window closes, are saved at once", async (t) => {
+  const profile = newProfile();
+  const { send, type, window } = await openApp(t, profile);
+  await send("One");
+  type("T");
+  await send("Two");
+  assert.deepEqual(saved(profile), [{ sessionId: "current", text: "Two" }]);
+  assert.equal(profile.file.text, "");
+  type("Draft");
+  window.dispatchEvent(new window.Event("pagehide"));
+  assert.equal(profile.file.text, "Draft");
+});
+
+test("an older save that fails late is not tried again", async (t) => {
+  const profile = newProfile();
+  const older = Promise.withResolvers();
+  const { pause, saves, type } = await openApp(t, profile, {
+    save_unsent: (unsent) => (unsent.text === "D" ? older.promise : save(profile)(unsent)),
+  });
+  type("D");
+  type("Draft");
+  await pause();
+  older.reject("The disk is full");
+  await settle();
+  await pause(RETRY);
+  assert.equal(saves().length, 2);
+  assert.equal(profile.file.text, "Draft");
+});
+
+test("a page that loads again after the clock went back still saves", async (t) => {
+  const profile = { ...newProfile(), newest: Date.now() + 1e9 };
+  const { type } = await openApp(t, profile);
+  type("Draft");
+  assert.equal(profile.file.text, "Draft");
 });

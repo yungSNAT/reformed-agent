@@ -4,6 +4,7 @@
 //! A profile keeps what its window has not sent: the text in the message box and the messages that
 //! never left the window. Nothing here sends it, and nothing here logs it.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::io::Read;
@@ -23,16 +24,24 @@ const FILE: &str = "desktop-unsent";
 /// 8 MiB, room for many messages of the longest length that the app sends.
 const MAX_BYTES: u64 = 8_388_608;
 
+/// The page looks for this text.
+const ALREADY_SENT: &str = "This message was already sent.";
+
 /// Has no `Debug`, so the text cannot reach a log line.
 #[derive(Default, Deserialize, Serialize)]
-pub(crate) struct Unsent {
+#[serde(rename_all = "camelCase")]
+struct Unsent {
     text: String,
+    /// Whether the person typed `text` in a new chat, so that it does not come back in another one.
+    new_chat: bool,
     messages: Vec<Message>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Message {
+    /// Stays the same when the page loads again, so that no message goes twice.
+    id: String,
     /// The chat it was written for, or `None` for a new one.
     session_id: Option<String>,
     text: String,
@@ -40,50 +49,92 @@ struct Message {
 
 /// What the page wants to keep. Commands can run in another order than the page asked for them, so
 /// a higher `revision` wins.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Kept {
     revision: u64,
     #[serde(flatten)]
     unsent: Unsent,
 }
 
-/// Returns what the last window did not send. An error means that the file may still be good, so
-/// the page must not replace it.
-pub(crate) async fn load<R: Runtime>(app: AppHandle<R>, _: Value) -> Result<Unsent, String> {
-    in_home(app, |home, _| read(home)).await
+/// What this process did with the unsent text. It outlives a page that loads again.
+#[derive(Default)]
+pub(crate) struct Progress {
+    /// The newest state in the file.
+    newest: u64,
+    /// The messages that went to the gateway.
+    gone: HashSet<String>,
+}
+
+impl Progress {
+    /// A page can still list a message that has gone, because it hears of that later.
+    fn write(&self, home: &Path, mut unsent: Unsent) -> io::Result<()> {
+        unsent.messages.retain(|msg| !self.gone.contains(&msg.id));
+        write(home, &unsent)
+    }
+}
+
+/// Returns what the last window did not send, and the revision that the page goes on from. An error
+/// means that the file may still be good, so the page must not replace it.
+pub(crate) async fn load<R: Runtime>(app: AppHandle<R>, _: Value) -> Result<Kept, String> {
+    in_home(app, |home, progress| {
+        read(home).map(|unsent| Kept {
+            revision: progress.newest,
+            unsent,
+        })
+    })
+    .await
 }
 
 /// Replaces what is kept, or removes the file when there is nothing left to send.
 pub(crate) async fn save<R: Runtime>(app: AppHandle<R>, kept: Kept) -> Result<(), String> {
-    in_home(app, move |home, newest| replace(home, newest, &kept)).await
-}
-
-/// Takes the message that goes next out of the file. If that fails, no file is better than one that
-/// offers a sent message again, and nothing here stops the message.
-pub(crate) async fn before_send<R: Runtime>(app: &AppHandle<R>, kept: Option<Kept>) {
-    let Some(kept) = kept else { return };
-    let _ = in_home(app.clone(), move |home, newest| {
-        replace(home, newest, &kept).or_else(|_| write(home, &Unsent::default()))
+    in_home(app, move |home, progress| {
+        if kept.revision > progress.newest {
+            progress.write(home, kept.unsent)?;
+            progress.newest = kept.revision;
+        }
+        Ok(())
     })
-    .await;
+    .await
 }
 
-fn replace(home: &Path, newest: &mut u64, kept: &Kept) -> io::Result<()> {
-    if kept.revision <= *newest {
-        return Ok(());
+/// Takes the message that goes next out of the file, or says that it has gone before. If the file
+/// cannot change, no file is better than one that offers a sent message again.
+pub(crate) async fn before_send<R: Runtime>(
+    app: &AppHandle<R>,
+    id: Option<String>,
+) -> Result<(), String> {
+    let Some(id) = id else { return Ok(()) };
+    let first = in_home(app.clone(), move |home, progress| {
+        let first = progress.gone.insert(id);
+        if first {
+            let _ = read(home)
+                .and_then(|unsent| progress.write(home, unsent))
+                .or_else(|_| write(home, &Unsent::default()));
+        }
+        Ok(first)
+    });
+    // Without a profile folder, no file can offer the message again.
+    if first.await == Ok(false) {
+        return Err(ALREADY_SENT.to_owned());
     }
-    *newest = kept.revision;
-    write(home, &kept.unsent)
+    Ok(())
+}
+
+/// Lets the person send a message again that did not go after all.
+pub(crate) async fn give_back(state: &AppState, id: Option<&str>) {
+    if let Some(id) = id {
+        state.unsent.lock().await.gone.remove(id);
+    }
 }
 
 async fn in_home<R: Runtime, T: Send + 'static>(
     app: AppHandle<R>,
-    work: impl FnOnce(&Path, &mut u64) -> io::Result<T> + Send + 'static,
+    work: impl FnOnce(&Path, &mut Progress) -> io::Result<T> + Send + 'static,
 ) -> Result<T, String> {
     let work = move || {
         let state = app.state::<AppState>();
-        let mut newest = state.unsent_revision.blocking_lock();
-        work(&state.home_dir()?, &mut newest).ok()
+        let mut progress = state.unsent.blocking_lock();
+        work(&state.home_dir()?, &mut progress).ok()
     };
     let done = tokio::task::spawn_blocking(work).await;
     done.ok()
@@ -122,6 +173,8 @@ fn write(home: &Path, unsent: &Unsent) -> io::Result<()> {
     }
     let mut tmp = tempfile::NamedTempFile::new_in(home)?;
     tmp.write_all(&bytes)?;
+    // Without this, a power cut can leave an empty file in place of the earlier text.
+    tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     Ok(())
 }

@@ -35,6 +35,8 @@ const APPROVAL_REST = 1000;
 const PRESS_GAP = 500;
 // How often, in milliseconds, what is not sent yet is saved whilst it changes.
 const SAVE_PAUSE = 300;
+// How often, in milliseconds, a save that keeps failing is tried again.
+const SAVE_RETRY = 5000;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
@@ -121,8 +123,9 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   stopping: Set<string>;
  *   waiting: Array<{ sessionId: string; message: ChatMessage }>;
  *   sendingTo: Map<string, PendingSendContext>;
+ *   onTheWay: Set<{ sessionId: string | null; message: ChatMessage }>;
  *   typedCount: number;
- *   unsentBelow: Array<{ sessionId: string | null; text: string; box: HTMLElement; describe: () => void }>;
+ *   unsentBelow: Array<{ sessionId: string | null; message: ChatMessage; box: HTMLElement; describe: () => void }>;
  *   restoredText: string;
  *   savedUnsent: string | null;
  *   chatChosen: boolean;
@@ -180,11 +183,13 @@ const appState = {
   // Messages that go when the reply in their chat ends, oldest first.
   waiting: [],
   sendingTo: new Map(),
+  // Messages that the app has not answered for, also the first one of a new chat.
+  onTheWay: new Set(),
   // Numbers the messages in the order that the person sent them.
   typedCount: 0,
   // The messages in the list below the chat that never left the window.
   unsentBelow: [],
-  // The text that came back in the message box when the app opened.
+  // The text that came back in the message box and waits for the last chat to open.
   restoredText: "",
   // What this page last asked the app to keep. Null until the app has read the file.
   savedUnsent: null,
@@ -233,9 +238,10 @@ const appState = {
   pressAt: -Infinity,
   pressHurried: false,
 };
-let pendingSendSeq = 0;
 let unsentTimer = null;
 let unsentRevision = 0;
+let retryTimer = null;
+let retryPause = SAVE_PAUSE;
 
 function hasTauriIpc() {
   return (
@@ -1835,13 +1841,18 @@ function searchOlderSessions() {
   void refreshSessions();
 }
 
-// Says whether the person pressed New chat, chose a setting for it or typed a message in it. Text
-// that only came back when the app opened does not count.
-function keepsNewChat() {
-  const { activeSessionId, messages, newChat, restoredText } = appState;
+// Says whether the text in the message box was typed in a new chat. Text that came back for the last
+// chat was not.
+function typedInNewChat() {
+  const { activeSessionId, restoredText } = appState;
   const typed = document.getElementById("chat-input").value;
-  const written = typed && !(restoredText && typed.includes(restoredText));
-  return activeSessionId === null && Boolean(written || (newChat && messages.length === 0));
+  return activeSessionId === null && typed !== "" && !(restoredText && typed.includes(restoredText));
+}
+
+// Says whether the person pressed New chat, chose a setting for it or typed a message in it.
+function keepsNewChat() {
+  const { activeSessionId, messages, newChat } = appState;
+  return typedInNewChat() || (activeSessionId === null && newChat && messages.length === 0);
 }
 
 // `returning` loads the chat that is on screen again, after the connection was lost. Without an
@@ -1933,12 +1944,13 @@ function keepUnsentMessages({ messages }) {
 
 // Another chat takes the screen, so what may not have been sent moves to the list below it.
 function setAsideUnsentMessages() {
+  const onTheWay = [...appState.onTheWay].map(({ message }) => message.id);
   for (const msg of appState.messages) {
-    if (msg.status === "unsent") showUnsentMessage(appState.activeSessionId, msg.content, "", true);
+    if (msg.status === "unsent") showUnsentMessage(appState.activeSessionId, msg, "", true);
     // One that waited for its turn did arrive, and the gateway keeps it.
     if (msg.role !== "user" || msg.status !== "failed" || msg.admission_id) continue;
-    msg.setAside = true;
-    showUnsentMessage(appState.activeSessionId, msg.content, UNCONFIRMED);
+    // The answer to one that is still on its way says whether it left.
+    if (!onTheWay.includes(msg.id)) showUnsentMessage(appState.activeSessionId, msg, UNCONFIRMED);
   }
 }
 
@@ -1966,7 +1978,8 @@ async function replaceEmptyChat() {
 // Keeps a message that failed after the person left its chat. It stays through later chats and
 // messages, because the chat on screen is not the one it was written for. One that `stayed` never
 // left the window.
-function showUnsentMessage(sessionId, text, reason, stayed = false) {
+function showUnsentMessage(sessionId, message, reason, stayed = false) {
+  const text = message.content;
   const box = document.createElement("div");
   box.className = "field-error unsent-message";
   const reasonEl = document.createElement("p");
@@ -1999,59 +2012,68 @@ function showUnsentMessage(sessionId, text, reason, stayed = false) {
   row.append(copyButton("Copy message", text), dismissBtn);
   box.append(reasonEl, textEl, row);
   document.getElementById("unsent-messages").append(box);
-  if (stayed) appState.unsentBelow.push({ sessionId, text, box, describe });
+  if (stayed) appState.unsentBelow.push({ sessionId, message, box, describe });
 }
 
 // Moves what was never sent to the chat on screen from the list below back into the chat.
 function returnUnsentMessages() {
   const own = appState.unsentBelow.filter(({ sessionId }) => sessionId === appState.activeSessionId);
   appState.unsentBelow = appState.unsentBelow.filter((entry) => !own.includes(entry));
-  for (const { text, box } of own) {
+  for (const { message, box } of own) {
     // Never the message box, where an Enter meant for a button here would send the text in it.
     if (box.contains(document.activeElement)) document.getElementById("main-content").focus({ preventScroll: true });
     box.remove();
-    appState.messages.push({ ...userMessage(text), status: "unsent" });
+    message.status = "unsent";
+    appState.messages.push(message);
   }
 }
 
-function userMessage(content) {
-  return { id: `pending-user-${++pendingSendSeq}`, role: "user", content, blocks: [] };
+// The app sends each ID once, also when this page loads again.
+function userMessage(content, id = crypto.randomUUID()) {
+  return { id, role: "user", content, blocks: [] };
 }
 
-// What never left this window. A message on its way is not in it, nor one that may have arrived.
+// What never left this window, and what is on its way. The app takes a message that leaves out of
+// the file, so one that may have arrived is not in it.
 function unsentText() {
-  const { activeSessionId, messages, unsentBelow, waiting } = appState;
+  const { activeSessionId, messages, onTheWay, unsentBelow, waiting } = appState;
   const stopped = messages.filter(({ status }) => status === "unsent");
+  const kept = [
+    ...unsentBelow,
+    ...onTheWay,
+    ...stopped.map((message) => ({ sessionId: activeSessionId, message })),
+    ...waiting,
+  ].map(({ sessionId, message: { id, content } }) => [id, { id, sessionId, text: content }]);
   return {
     text: document.getElementById("chat-input").value,
-    messages: [
-      ...unsentBelow.map(({ sessionId, text }) => ({ sessionId, text })),
-      ...stopped.map(({ content }) => ({ sessionId: activeSessionId, text: content })),
-      ...waiting.map(({ sessionId, message }) => ({ sessionId, text: message.content })),
-    ],
+    newChat: typedInNewChat(),
+    // A message can be on its way and already back in its place.
+    messages: [...new Map(kept).values()],
   };
 }
 
-// What the app keeps from now on. A file that it could not read may still be good, so it stays.
-function nextUnsent() {
-  if (appState.savedUnsent === null) return undefined;
+// Saves at once. A file that the app could not read may still be good, so it stays.
+async function saveUnsent() {
+  if (appState.savedUnsent === null) return;
+  clearTimeout(retryTimer);
   const unsent = unsentText();
   appState.savedUnsent = JSON.stringify(unsent);
-  // Higher than every earlier one, also after the page loads again.
-  unsentRevision = Math.max(unsentRevision + 1, Date.now());
-  return { revision: unsentRevision, ...unsent };
-}
-
-function saveUnsent() {
-  const unsent = nextUnsent();
-  // The next change tries again.
-  if (unsent) invokeCommand("save_unsent", unsent).catch(() => {});
+  const revision = ++unsentRevision;
+  try {
+    await invokeCommand("save_unsent", { revision, ...unsent });
+    retryPause = SAVE_PAUSE;
+  } catch {
+    // A newer save holds this one's text too, and tries again by itself.
+    if (revision !== unsentRevision) return;
+    retryTimer = setTimeout(saveUnsent, retryPause);
+    retryPause = SAVE_RETRY;
+  }
 }
 
 // Saves a change at once, and more changes after a pause.
 function saveUnsentSoon() {
   if (unsentTimer || [null, JSON.stringify(unsentText())].includes(appState.savedUnsent)) return;
-  saveUnsent();
+  void saveUnsent();
   unsentTimer = setTimeout(() => {
     unsentTimer = null;
     saveUnsentSoon();
@@ -2067,28 +2089,38 @@ async function restoreUnsent() {
     // The file may still be good, so this window does not replace it.
     return;
   }
-  appState.savedUnsent = JSON.stringify(kept);
+  const { revision, ...unsent } = kept;
+  unsentRevision = revision;
+  appState.savedUnsent = JSON.stringify(unsent);
+  const { text, newChat, messages } = unsent;
   const input = document.getElementById("chat-input");
-  // What the person wrote first is for the chat on screen, so then the whole text is.
-  if ([kept.text, ""].includes(input.value)) appState.restoredText = kept.text;
-  // A page that loads again can still have its text.
-  input.value = [...new Set([kept.text, input.value])].filter(Boolean).join("\n\n");
-  for (const { sessionId, text } of kept.messages) showUnsentMessage(sessionId, text, "", true);
+  if (newChat && appState.activeSessionId !== null) {
+    // A saved chat opened first, and the text is not for that one.
+    showUnsentMessage(null, userMessage(text), "", true);
+  } else {
+    // What the person wrote first is for the chat on screen, so then the whole text is.
+    const last = !newChat && !appState.chatChosen && [text, ""].includes(input.value);
+    if (last) appState.restoredText = text;
+    // A page that loads again can still have its text.
+    input.value = [...new Set([text, input.value])].filter(Boolean).join("\n\n");
+  }
+  for (const { id, sessionId, text: content } of messages) {
+    showUnsentMessage(sessionId, userMessage(content, id), "", true);
+  }
   returnUnsentMessages();
   renderTranscript();
   updateStreamingControls(appState.streaming);
 }
 
-// What a command answers when the connection closes under it (`RpcError::Closed` in the app).
-const CONNECTION_CLOSED = "The connection to the gateway closed.";
+// What the app answers for a message whose ID it has sent before (`ALREADY_SENT` in unsent.rs).
+const ALREADY_SENT = "This message was already sent.";
 const UNCONFIRMED = "The gateway did not confirm that it arrived.";
 
 // A message sent whilst the first one still makes its chat has no chat to wait in. Whilst a chat
 // opens, it would go to the one still on screen, and text that came back would go to a new one.
 function sendingIsOff() {
-  const { chatChosen, pendingSend, restoredText } = appState;
-  if (restoredText && !chatChosen) return true;
-  return pendingSend?.targetSessionId === null || savingChatSetting() || openingChat();
+  const { pendingSend, restoredText } = appState;
+  return Boolean(restoredText) || pendingSend?.targetSessionId === null || savingChatSetting() || openingChat();
 }
 
 async function handleSendMessage(event) {
@@ -2139,7 +2171,7 @@ function stopWaiting(sessionId = null) {
   for (const { sessionId: chat, message } of stopped) {
     message.status = "unsent";
     if (appState.messages.includes(message)) announce("Your waiting message was not sent.");
-    else showUnsentMessage(chat, message.content, "", true);
+    else showUnsentMessage(chat, message, "", true);
   }
   if (stopped.length > 0) renderTranscript();
 }
@@ -2169,6 +2201,7 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
   const queue = sendingTo.has(targetSessionId) || waiting.some((entry) => entry.sessionId === targetSessionId);
   if (typed && queue) {
     holdMessage(optimisticMsg, targetSessionId, false);
+    void saveUnsent();
     return;
   }
   const inputEl = document.getElementById("chat-input");
@@ -2192,9 +2225,10 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     refreshQueued: false,
   };
   if (targetSessionId) sendingTo.set(targetSessionId, sendContext);
-  // The app takes the message out of the file just before it goes, so that it never comes back as
-  // one to send.
-  const unsent = nextUnsent();
+  // A copy, because the message gets another ID once it has arrived.
+  const going = { sessionId: targetSessionId, message: { ...optimisticMsg } };
+  appState.onTheWay.add(going);
+  void saveUnsent();
   if (shown) {
     appState.pendingSend = sendContext;
     if (appState.streaming) placeMessage(optimisticMsg);
@@ -2210,9 +2244,9 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
       text,
+      messageId: going.message.id,
       // The app opens the last chat that the person used, which may be another one by now.
       ...(!typed && { waited: true }),
-      ...(unsent && { unsent }),
     });
     if (ack.status === "held") {
       claimPendingSend(sendContext);
@@ -2290,21 +2324,20 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
     void refreshSessions();
   } catch (err) {
-    if (sendContext.refreshQueued) void refreshSessions();
+    const alreadySent = String(err) === ALREADY_SENT;
+    if (sendContext.refreshQueued || alreadySent) void refreshSessions();
+    const claimed = claimPendingSend(sendContext);
     // Whilst another chat opens, the message box already belongs to that chat.
-    const here = claimPendingSend(sendContext) && !openingChat();
-    // The page may hear of the failed send before it hears that the connection closed.
-    if (here && (sentTo || String(err) === CONNECTION_CLOSED)) optimisticMsg.status = "failed";
-    const stillHere = here && optimisticMsg.status !== "failed";
+    const here = appState.messages.includes(optimisticMsg) && !openingChat();
+    if (here && sentTo) optimisticMsg.status = "failed";
+    // An error from the app means that the message never left, whatever the page heard before.
+    const stillHere = here && !sentTo;
     // A message that may have arrived stays in the chat, marked as failed.
-    const kept =
-      optimisticMsg.status === "failed" &&
-      appState.messages.some(({ id }) => id === optimisticMsg.id);
-    if (!stillHere && !kept && !optimisticMsg.setAside) {
+    const kept = sentTo && optimisticMsg.status === "failed" && appState.messages.includes(optimisticMsg);
+    if (!stillHere && !kept) {
       appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
       renderTranscript();
-      const refused = !sentTo && String(err) !== CONNECTION_CLOSED;
-      showUnsentMessage(targetSessionId, text, sentTo ? UNCONFIRMED : String(err), refused);
+      if (!alreadySent) showUnsentMessage(targetSessionId, optimisticMsg, sentTo ? UNCONFIRMED : String(err), !sentTo);
     }
     if (kept) {
       // A first message made its chat; reopen it if reconnect already passed by.
@@ -2312,18 +2345,18 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       appState.activeSessionId ??= sentTo;
       renderTranscript();
       if (created && appState.gatewayConnected) {
-        if (here) void loadChatSettings();
+        if (claimed) void loadChatSettings();
         else void handleSelectSession(sentTo, true);
         void refreshSessions();
       }
     }
     if (targetSessionId) stopWaiting(targetSessionId);
     if (stillHere) {
-      if (waited || inputEl.value) {
+      if (!alreadySent && (waited || inputEl.value)) {
         optimisticMsg.status = "unsent";
       } else {
         appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
-        inputEl.value = text;
+        if (!alreadySent) inputEl.value = text;
       }
       renderTranscript();
       if (errorEl) {
@@ -2333,8 +2366,9 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
   } finally {
     sendingTo.delete(targetSessionId);
+    appState.onTheWay.delete(going);
     // A message that did not go is the person's again.
-    saveUnsent();
+    void saveUnsent();
     syncChatSettings();
     // The controls were off during the send, and the message may have moved.
     if (document.activeElement === document.body) (focused.isConnected ? focused : inputEl).focus();
@@ -2385,7 +2419,10 @@ function gatewayBadgeForState(state) {
 // From here on, text that came back goes to the chat on screen.
 function chooseChat() {
   appState.chatChosen = true;
+  appState.restoredText = "";
   updateStreamingControls(appState.streaming);
+  // A message that came back before the gateway connected has its Send button turned off.
+  renderTranscript();
 }
 
 function applyConnectOutcome(outcome) {
@@ -3134,6 +3171,7 @@ function wireEvents() {
   }).observe(requests);
 
   document.addEventListener("keydown", handleGlobalKeydown);
+  window.addEventListener("pagehide", saveUnsent);
   // Browsers differ on whether a click on something new still counts as part of a run.
   document.addEventListener("pointerdown", ({ timeStamp }) => {
     appState.pressHurried = timeStamp - appState.pressAt < PRESS_GAP;

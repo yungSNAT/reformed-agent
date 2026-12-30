@@ -5,9 +5,12 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 use serde_json::json;
+use tauri::WebviewWindow;
+use tauri::test::MockRuntime;
 use tempfile::TempDir;
 
 use super::FILE;
@@ -23,11 +26,11 @@ use crate::rpc::mock_server::SetupMode;
 use crate::state::AppState;
 
 fn nothing() -> Value {
-    json!({ "text": "", "messages": [] })
+    json!({ "text": "", "newChat": false, "messages": [] })
 }
 
 fn revision(number: u64, text: &str) -> Value {
-    json!({ "revision": number, "text": text, "messages": [] })
+    json!({ "revision": number, "text": text, "newChat": false, "messages": [] })
 }
 
 fn kept(home: &Path) -> Value {
@@ -38,7 +41,7 @@ fn kept(home: &Path) -> Value {
 fn draft(text: &str) -> Unsent {
     Unsent {
         text: text.to_owned(),
-        messages: Vec::new(),
+        ..Unsent::default()
     }
 }
 
@@ -53,7 +56,12 @@ fn command(home: Option<&TempDir>, name: &str, args: Value) -> Result<Value, Val
 fn unsent_text_comes_back_in_its_own_profile_until_nothing_is_left() {
     let home = TempDir::new().expect("profile");
     let other = TempDir::new().expect("other profile");
-    let load = |home| command(Some(home), "load_unsent", json!({}));
+    let load = |home| {
+        let mut kept = command(Some(home), "load_unsent", json!({}))?;
+        assert_eq!(kept["revision"], 0, "a new window starts again");
+        kept.as_object_mut().expect("fields").remove("revision");
+        Ok::<_, Value>(kept)
+    };
     let save = |unsent: &Value| {
         let mut args = unsent.clone();
         args["revision"] = json!(1);
@@ -62,9 +70,9 @@ fn unsent_text_comes_back_in_its_own_profile_until_nothing_is_left() {
     assert_eq!(load(&home), Ok(nothing()));
     assert_eq!(save(&nothing()), Ok(Value::Null), "there is no file yet");
 
-    let unsent = json!({ "text": "Draft\n\u{201c}two\u{201d}", "messages": [
-        { "sessionId": "chat", "text": "First" },
-        { "sessionId": null, "text": "Second" },
+    let unsent = json!({ "text": "Draft\n\u{201c}two\u{201d}", "newChat": true, "messages": [
+        { "id": "a", "sessionId": "chat", "text": "First" },
+        { "id": "b", "sessionId": null, "text": "Second" },
     ]});
     assert_eq!(save(&unsent), Ok(Value::Null));
     assert_eq!(load(&home), Ok(unsent));
@@ -94,64 +102,149 @@ fn the_newest_state_wins_in_whatever_order_the_saves_run() {
         invoke_raw(&window, "save_unsent", revision(number, text)).expect("save");
         assert_eq!(kept(home.path())["text"], "New");
     }
+    // A page that loads again goes on from there, whatever the clock says.
+    let loaded = invoke_raw(&window, "load_unsent", json!({})).expect("load");
+    let loaded: Value = loaded.deserialize().expect("JSON answer");
+    assert_eq!(loaded["revision"], 2);
+    invoke_raw(&window, "save_unsent", revision(3, "Next")).expect("save");
+    assert_eq!(kept(home.path())["text"], "Next");
 }
 
-/// Sends one message through a gateway, with what the page still keeps, and returns its status.
-fn send(home: &Path, faults: MockFaults, texts: &[&str], unsent: &Value) -> String {
-    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, false);
-    let url = Some(server.url.clone());
-    let window = build_mock_webview(AppState::with_home(true, false, url, Some(home.to_owned())));
+/// Opens a window on a profile and connects it to the gateway.
+fn connected(home: Option<&TempDir>, server: &BlockingMockGateway) -> WebviewWindow<MockRuntime> {
+    let home = home.map(|dir| dir.path().to_owned());
+    let state = AppState::with_home(true, false, Some(server.url.clone()), home);
+    let window = build_mock_webview(state);
     invoke_raw(&window, "connect_gateway", json!({})).expect("connect");
-    let mut chat = Value::Null;
-    let mut status = String::new();
-    for (at, text) in texts.iter().enumerate() {
-        let mut args = json!({ "sessionId": chat, "text": text });
-        if at + 1 == texts.len() {
-            args["unsent"] = unsent.clone();
-        }
-        let sent = invoke_raw(&window, "send_message", args).expect("sent");
-        let sent: Value = sent.deserialize().expect("JSON answer");
-        chat = sent["session_id"].clone();
-        status = sent["status"].as_str().expect("status").to_owned();
-    }
-    status
+    window
+}
+
+fn gateway() -> BlockingMockGateway {
+    BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false)
+}
+
+fn send(
+    window: &WebviewWindow<MockRuntime>,
+    chat: &Value,
+    id: &str,
+    text: &str,
+) -> Result<Value, Value> {
+    let args = json!({ "sessionId": chat, "text": text, "messageId": id });
+    invoke_raw(window, "send_message", args).map(|body| body.deserialize().expect("JSON answer"))
+}
+
+/// What the page asks to keep when `ids` name its messages.
+fn messages(number: u64, ids: &[&str]) -> Value {
+    let message = |id: &&str| json!({ "id": id, "sessionId": null, "text": "Text" });
+    let messages: Vec<Value> = ids.iter().map(message).collect();
+    json!({ "revision": number, "text": "Draft", "newChat": false, "messages": messages })
+}
+
+fn kept_ids(home: &TempDir) -> Vec<String> {
+    let unsent = read(home.path()).expect("readable profile");
+    unsent.messages.into_iter().map(|msg| msg.id).collect()
 }
 
 #[test]
-fn a_message_leaves_the_file_before_it_goes_and_stays_when_it_does_not_go() {
+fn a_message_goes_once_and_an_older_page_cannot_bring_it_back() {
     let home = TempDir::new().expect("profile");
-    let path = home.path().join(FILE).into_boxed_path();
-    // The gateway refuses a message that arrives before this file.
-    let faults = MockFaults {
-        record_at: Some(Box::leak(path)),
-        ..MockFaults::default()
-    };
-    let next = revision(1, "Draft");
-    assert_eq!(send(home.path(), faults, &["One"], &next), "started");
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let save = |unsent| invoke_raw(&window, "save_unsent", unsent).expect("save");
+    save(messages(1, &["one", "two"]));
+    let sent = send(&window, &Value::Null, "one", "One").expect("sent");
+    assert_eq!(sent["status"], "started");
+    assert_eq!(kept_ids(&home), ["two"]);
     assert_eq!(kept(home.path())["text"], "Draft");
+    save(messages(2, &["one", "two"]));
+    assert_eq!(kept_ids(&home), ["two"], "the page did not hear of it yet");
 
-    let running = ["__hold__", "Two"];
-    let next = revision(1, "Later");
-    let status = send(home.path(), MockFaults::default(), &running, &next);
-    assert_eq!(status, "held");
-    assert_eq!(kept(home.path())["text"], "Draft", "Two did not go");
+    // The reply to it ends by itself.
+    for _ in 0..200 {
+        if !home.path().join("desktop-detached.json").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let again = send(&window, &sent["session_id"], "one", "One");
+    assert_eq!(again, Err(json!("This message was already sent.")));
+    let next = send(&window, &sent["session_id"], "two", "Two").expect("sent");
+    assert_eq!(next["status"], "started", "the second try left no turn");
+    let chat = json!({ "sessionId": sent["session_id"] });
+    let chat = invoke_raw(&window, "load_session_history", chat).expect("chat");
+    let chat: Value = chat.deserialize().expect("JSON answer");
+    let texts = chat["messages"].as_array().expect("messages").iter();
+    assert_eq!(texts.filter(|msg| msg["content"] == "One").count(), 1);
 }
 
 #[test]
-fn a_message_goes_when_the_save_fails_and_the_file_no_longer_offers_it() {
+fn a_message_that_did_not_go_can_be_sent_again() {
     let home = TempDir::new().expect("profile");
-    let path = home.path().join(FILE);
-    write(home.path(), &draft("One")).expect("save");
-    let long = "a".repeat(usize::try_from(MAX_BYTES).expect("a small limit"));
-    let too_long = revision(1, &long);
-    let status = send(home.path(), MockFaults::default(), &["One"], &too_long);
-    assert_eq!(status, "started");
-    assert!(!path.exists());
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let save = |unsent| invoke_raw(&window, "save_unsent", unsent).expect("save");
+    save(messages(1, &["one", "two"]));
+    for number in [2, 3] {
+        let refused = send(&window, &Value::Null, "one", "__fail_submit__").expect_err("refused");
+        assert!(refused.to_string().contains("session busy"), "{refused}");
+        assert_eq!(kept_ids(&home), ["two"], "it left the file before it went");
+        save(messages(number, &["one", "two"]));
+        assert_eq!(kept_ids(&home), ["one", "two"], "it is the person's again");
+    }
 
-    fs::create_dir(&path).expect("block the file");
-    let next = revision(1, "Draft");
-    let status = send(home.path(), MockFaults::default(), &["Two"], &next);
-    assert_eq!(status, "started");
+    let running = send(&window, &Value::Null, "hold", "__hold__").expect("sent");
+    let held = send(&window, &running["session_id"], "one", "One").expect("held");
+    assert_eq!(held["status"], "held");
+    assert_eq!(kept_ids(&home), ["one", "two"]);
+    // The app lets no other chat reply meanwhile.
+    let busy = send(&window, &Value::Null, "one", "One").expect_err("not sent");
+    assert!(busy.to_string().contains("previous reply"), "{busy}");
+    save(messages(4, &["one", "two"]));
+    assert_eq!(kept_ids(&home), ["one", "two"]);
+}
+
+#[test]
+fn a_newer_save_that_fails_does_not_keep_a_sent_message() {
+    let home = TempDir::new().expect("profile");
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let save = |unsent| invoke_raw(&window, "save_unsent", unsent);
+    save(messages(1, &["one"])).expect("save");
+    let long = "a".repeat(usize::try_from(MAX_BYTES).expect("a small limit"));
+    assert!(save(revision(2, &long)).is_err());
+    assert_eq!(kept_ids(&home), ["one"], "the earlier state stays");
+    send(&window, &Value::Null, "one", "One").expect("sent");
+    assert!(kept_ids(&home).is_empty());
+    save(revision(2, "Short")).expect("the same revision can try again");
+    assert_eq!(kept(home.path())["text"], "Short");
+}
+
+#[test]
+fn a_message_goes_when_the_file_cannot_change() {
+    let home = TempDir::new().expect("profile");
+    fs::create_dir(home.path().join(FILE)).expect("block the file");
+    let server = gateway();
+    for home in [Some(&home), None] {
+        let window = connected(home, &server);
+        let sent = send(&window, &Value::Null, "one", "One").expect("sent");
+        assert_eq!(sent["status"], "started");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_does_not_offer_a_sent_message() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new().expect("profile");
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let path = home.path().join(FILE);
+    let only =
+        r#"{"text":"","newChat":false,"messages":[{"id":"one","sessionId":null,"text":"One"}]}"#;
+    fs::write(&path, only).expect("save");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("lock the file");
+    send(&window, &Value::Null, "one", "One").expect("sent");
+    assert!(!path.exists());
 }
 
 #[test]
@@ -206,7 +299,7 @@ fn a_link_is_refused_and_only_the_owner_can_read_the_text() {
     let home = TempDir::new().expect("profile");
     let path = home.path().join(FILE);
     let other = home.path().join("other");
-    let theirs = r#"{"text":"Theirs","messages":[]}"#;
+    let theirs = r#"{"text":"Theirs","newChat":false,"messages":[]}"#;
     fs::write(&other, theirs).expect("other file");
     std::os::unix::fs::symlink(&other, &path).expect("link");
     assert_eq!(kept(home.path()), nothing());
