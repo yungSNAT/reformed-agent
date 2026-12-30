@@ -239,7 +239,7 @@ Most terminals send the same byte for `Enter` and `Shift+Enter`, so `Shift+Enter
 ## Interrupting the Agent
 
 - **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Ctrl+C is then ignored until you leave it alone for a second, so a double press does not close the chat. After that, press it again to exit
-- **`/stop`** does the same whilst a reply runs. It works only on its own, without other text. Unsent text and waiting messages are kept
+- **`/stop`** does the same whilst a reply runs. It works only on its own, without other text. Unsent text and waiting messages are kept, and `Enter` rests for half a second so that a second press does not send them. Whilst a command waits for your approval, press `Ctrl+C` instead
 - A terminal command that is still running is ended at once, along with the processes it started
 - **A message typed whilst a reply runs** does not interrupt it. The message waits its turn
 

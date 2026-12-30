@@ -126,7 +126,10 @@ pub(super) async fn submit_stop(
     }
     state.take_message(app);
     let stopped = stop_running_turn(app, state, active_agent_task, stream_events).await;
-    state.stopped_at = Some(Instant::now());
+    let now = Instant::now();
+    state.stopped_at = Some(now);
+    // A second Enter must not send the oldest waiting message or the text that came back.
+    state.approvals.rest_keys(now);
     stopped
 }
 

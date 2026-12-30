@@ -123,11 +123,16 @@ impl ApprovalPrompts {
         }
     }
 
+    /// Makes Enter and Esc wait until the keyboard has rested after `now`.
+    pub(super) fn rest_keys(&mut self, now: Instant) {
+        // `now` can be when a key was read, which must not end a later rest sooner.
+        self.resting_from = self.resting_from.max(Some(now));
+    }
+
     /// Makes Enter and Esc wait after a command put text in the composer. Typing starts the rest
     /// again, so that an Enter meant for the command or for new text does not send what came back.
     pub(super) fn composer_filled(&mut self, now: Instant) {
-        // `now` can be when a key was read, which must not end a later rest sooner.
-        self.resting_from = self.resting_from.max(Some(now));
+        self.rest_keys(now);
         self.typing_restarts_rest = true;
     }
 
@@ -137,7 +142,7 @@ impl ApprovalPrompts {
             .resting_from
             .is_none_or(|from| read_at.saturating_duration_since(from) >= REST);
         if !rested {
-            self.resting_from = self.resting_from.max(Some(read_at));
+            self.rest_keys(read_at);
         }
         rested
     }
