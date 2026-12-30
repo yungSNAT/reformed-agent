@@ -18,6 +18,7 @@ use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::rpc::resolve_loopback_target;
 use crate::sessions::StreamAccumulator;
+use crate::so_far::RepliesSoFar;
 use crate::state::AppState;
 
 use super::recovery_tests::SEEDED_SESSION;
@@ -85,7 +86,8 @@ fn approval_replies_confirm_only_the_answered_request() {
 
 #[test]
 fn approval_events_retain_the_exact_call_and_close_only_the_matching_card() {
-    let mut stream = StreamAccumulator::for_connection("connected".to_owned());
+    let mut stream =
+        StreamAccumulator::for_connection("connected".to_owned(), RepliesSoFar::default());
     let payload = json!({"command":"echo  hello ", "folder":"folder", "request_id":"id",
         "reasons":["confirmation"], "settings":r#"{"timeout":10}"#});
     let mut note = GatewayNotification {

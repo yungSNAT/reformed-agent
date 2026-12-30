@@ -19,7 +19,7 @@ By the end, you'll have:
 - Ollama serving one or more open-weight models
 - Hermes connected to Ollama as a custom endpoint
 - A working local agent that can edit files, run commands, and browse the web
-- Optional: a Telegram/Discord bot powered entirely by your own hardware
+- Optional: a Telegram bot powered entirely by your own hardware
 
 ## What You Need
 
@@ -31,12 +31,7 @@ By the end, you'll have:
 | **GPU** | Not required | NVIDIA GPU with 8+ GB VRAM speeds things up significantly |
 
 :::tip CPU-only works, but expect slower responses
-Ollama runs on CPU-only servers. A 9B model on a modern 8-core CPU gives ~10 tokens/sec. A 31B model on CPU is slower (~2–5 tokens/sec) — each response takes 30–120 seconds, but it works. A GPU dramatically improves this. For CPU-only setups, widen the API timeout via the env var (it's not a `config.yaml` key):
-
-```bash
-# ~/.hermes/.env
-HERMES_API_TIMEOUT=1800   # 30 minutes — generous for slow local models
-```
+Ollama runs on CPU-only servers. A 9B model on a modern 8-core CPU gives ~10 tokens/sec. A 31B model on CPU is slower (~2–5 tokens/sec) — each response takes 30–120 seconds, but it works. A GPU dramatically improves this. A reply fails if the model sends nothing for 15 minutes. You can't change that limit, so on a slow computer use a smaller model or a shorter context.
 :::
 
 ## Step 1: Install Ollama
@@ -200,7 +195,7 @@ For a 31B model on a 12 GB GPU, you'll get partial offload (~40 layers on GPU, r
 
 ## Step 7: Run as a Gateway Bot (Optional)
 
-Once Hermes works locally in the CLI, you can expose it as a Telegram or Discord bot — still running entirely on your hardware.
+Once Hermes works locally in the CLI, you can expose it as a Telegram bot — still running entirely on your hardware.
 
 ### Telegram
 
@@ -227,7 +222,7 @@ hermes gateway
 
 Now message your bot on Telegram — it responds using your local model.
 
-### Discord
+### Discord (send only for now)
 
 1. Create a Discord application at [discord.com/developers](https://discord.com/developers/applications)
 2. Add to config:
@@ -306,7 +301,7 @@ Your only cost is electricity — roughly $0.01–0.05 per session depending on 
 - **Terminal commands** — Hermes wraps the command, runs it, reads output regardless of model
 - **Web browsing** — the browser tool does the fetching; the model just interprets results
 - **Cron jobs and scheduled tasks** — work identically to cloud setups
-- **Multi-platform gateway** — Telegram, Discord, Slack all work with local models
+- **Multi-platform gateway** — Telegram, DingTalk and Weixin all work with local models
 
 ## What's Better with Cloud Models
 

@@ -72,6 +72,10 @@ pub(crate) struct MockFaults {
     pub(crate) ignore_submit: bool,
     /// What `session.resume` says about a message: `started`, or how its turn ended.
     pub(crate) submitted: Option<&'static str>,
+    /// `session.resume` finds the chat replying to another client's message.
+    pub(crate) replying: bool,
+    /// That reply ends before a client can name its message.
+    pub(crate) reply_ends: bool,
     /// A file that must exist whenever `prompt.submit` arrives.
     pub(crate) record_at: Option<&'static std::path::Path>,
 }

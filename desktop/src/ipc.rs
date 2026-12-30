@@ -43,6 +43,8 @@ use crate::sessions::SessionHistory;
 use crate::sessions::SessionListPage;
 use crate::sessions::StreamAccumulator;
 use crate::sessions::StreamEvent;
+use crate::so_far;
+use crate::so_far::RepliesSoFar;
 use crate::state::AppInfo;
 use crate::state::AppState;
 use crate::state::FirstFrameAck;
@@ -249,8 +251,7 @@ pub async fn load_session_history<R: Runtime>(
     let ledger = app.state::<TurnLedger>();
     let selection = ledger.start_selection();
     let client = state.active_client().await?;
-    let reply: Value = client
-        .request("session.resume", json!({ "session_id": trimmed }))
+    let reply = so_far::open_chat(&client, trimmed)
         .await
         .map_err(|err| err.to_string())?;
     let history = sessions::parse_session_history(trimmed, reply)?;
@@ -399,9 +400,10 @@ fn spawn_stream_forwarder<R: Runtime>(
     generation: u64,
     mut events: mpsc::Receiver<RpcEvent>,
     replay_epoch: String,
+    so_far: RepliesSoFar,
 ) {
     tokio::spawn(async move {
-        let mut accumulator = StreamAccumulator::for_connection(replay_epoch);
+        let mut accumulator = StreamAccumulator::for_connection(replay_epoch, so_far);
         while let Some(event) = events.recv().await {
             forward_rpc_event(&app, generation, &mut accumulator, event).await;
         }

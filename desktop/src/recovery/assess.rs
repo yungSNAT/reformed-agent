@@ -23,7 +23,6 @@ pub(super) struct Running {
     pub(super) admission_id: String,
     /// It still waits behind another client's turn.
     pub(super) queued: bool,
-    pub(super) streamed: Option<String>,
 }
 
 /// What the gateway says about a recorded turn.
@@ -97,7 +96,6 @@ struct Admission {
     input_id: Option<String>,
     status: String,
     text: String,
-    streamed_text: Option<String>,
 }
 
 /// Classifies a `session.resume` reply for `record` on a connection announcing `epoch`, with the
@@ -206,14 +204,9 @@ impl Admission {
     /// Only an admission still queued or started on the same gateway is rejoined.
     fn interrupted(self, same_gateway: bool) -> Outcome {
         let active = same_gateway && self.status != "unknown" && !self.admission_id.is_empty();
-        let streamed = self
-            .streamed_text
-            .filter(|_| self.status == "started")
-            .map(bounded);
         let running = active.then_some(Running {
             admission_id: self.admission_id,
             queued: self.status == "queued",
-            streamed,
         });
         Outcome::Interrupted {
             prompt: bounded(self.text),

@@ -10,10 +10,10 @@ Toolsets are named bundles of tools that control what the agent can do. They're 
 
 ## How Toolsets Work
 
-Every tool belongs to exactly one toolset. When you enable a toolset, all tools in that bundle become available to the agent. Toolsets come in three kinds:
+A tool can be in more than 1 toolset. When you enable a toolset, all tools in that bundle become available to the agent. Toolsets come in three kinds:
 
 - **Core** — A single logical group of related tools (e.g., `file` bundles `read_file`, `write_file`, `patch`, `search_files`)
-- **Composite** — Combines multiple core toolsets for a common scenario (e.g., `debugging` bundles file, terminal, and web tools)
+- **Composite** — Tools from several groups (e.g., `core` has the file, terminal, web, memory and skill tools that the command line offers by default)
 - **Platform** — A complete tool configuration for a specific deployment context (for example, `hermes-telegram` for Telegram)
 
 ## Configuring Toolsets
@@ -22,7 +22,7 @@ Every tool belongs to exactly one toolset. When you enable a toolset, all tools 
 
 ```bash
 hermes chat --toolsets web,file,terminal
-hermes chat --toolsets debugging        # composite — expands to file + terminal + web
+hermes chat --toolsets core             # the command line default
 hermes chat --toolsets all              # everything
 ```
 
@@ -68,68 +68,48 @@ Or in-session:
 
 | Toolset | Tools | Purpose |
 |---------|-------|---------|
-| `browser` | `browser_back`, `browser_cdp`, `browser_click`, `browser_console`, `browser_dialog`, `browser_get_images`, `browser_navigate`, `browser_press`, `browser_scroll`, `browser_snapshot`, `browser_type`, `browser_vision`, `web_search` | Core browser automation. Includes `web_search` as a fallback for quick lookups. `browser_cdp` and `browser_dialog` are gated at runtime — registered only when a CDP endpoint is reachable at session start (via `/browser connect`, `browser.cdp_url` config, Browserbase, or Camofox). `browser_dialog` works together with the `pending_dialogs` and `frame_tree` fields that `browser_snapshot` adds when a CDP supervisor is attached. |
+| `browser` | `browser_back`, `browser_click`, `browser_console`, `browser_get_images`, `browser_navigate`, `browser_press`, `browser_scroll`, `browser_snapshot`, `browser_type`, `browser_vision` | Browser automation. |
 | `clarify` | `clarify` | Ask the user a question when the agent needs clarification. In chat, the agent asks in its reply. The gateway does not offer this tool. |
 | `code_execution` | `execute_code` | Withheld in this release, so this toolset offers nothing. |
 | `cronjob` | `cronjob` | Schedule and manage recurring tasks. |
-| `debugging` | composite (`file` + `terminal` + `web`) | Debug bundle — file, process/terminal, web extract/search. |
 | `delegation` | `delegate_task` | Spawn isolated subagent instances for parallel work. |
-| `discord` | `discord` | Core Discord text/embed/DM actions (gateway-only). Active on the `hermes-discord` toolset. |
-| `discord_admin` | `discord_admin` | Discord moderation (bans, role changes, channel management). Active on the `hermes-discord` toolset; requires the bot to hold the relevant Discord permissions. |
-| `feishu_doc` | `feishu_doc_read` | Read Feishu/Lark document content. Used by the Feishu document-comment intelligent-reply handler. |
-| `feishu_drive` | `feishu_drive_add_comment`, `feishu_drive_list_comments`, `feishu_drive_list_comment_replies`, `feishu_drive_reply_comment` | Feishu/Lark drive comment operations. Scoped to the comment agent; not exposed on `hermes-cli` or other messaging toolsets. |
 | `core` | `clarify`, `delegate_task`, `memory`, `patch`, `process`, `read_file`, `search_files`, `session_search`, `skill_manage`, `skill_view`, `skills_list`, `terminal`, `todo`, `web_extract`, `web_search`, `write_file` | The command line default. |
 | `file` | `patch`, `read_file`, `search_files`, `write_file` | File reading, writing, searching, and editing. |
 | `homeassistant` | `ha_call_service`, `ha_get_state`, `ha_list_entities`, `ha_list_services` | Smart home control via Home Assistant. Only available when `HASS_TOKEN` is set. |
 | `computer_use` | `computer_use` | Background macOS desktop control via cua-driver — does not steal cursor/focus. Works with any tool-capable model. macOS only; requires `cua-driver` on `$PATH`. |
 | `image_gen` | `image_generate` | Text-to-image generation via FAL.ai (with opt-in OpenAI / xAI backends). |
-| `kanban` | `kanban_block`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_heartbeat`, `kanban_link`, `kanban_show` | Multi-agent coordination tools — only registered when the agent is spawned by the kanban dispatcher (`HERMES_KANBAN_TASK` env set). Lets workers mark tasks done with structured handoffs, block for human input, heartbeat during long ops, comment on threads, and (for orchestrators) fan out into child tasks. |
+| `kanban` | `kanban_attachments`, `kanban_block`, `kanban_complete`, `kanban_create`, `kanban_link`, `kanban_list`, `kanban_show`, `kanban_unblock` | Work on the [kanban](/user-guide/features/kanban) board. A worker that the board starts gets these without `kanban_list` and `kanban_unblock`. |
 | `memory` | `memory` | Persistent cross-session memory management. |
-| `messaging` | `send_message` | Send messages to other platforms (Telegram, Discord, etc.) from within a session. |
-| `moa` | `mixture_of_agents` | Multi-model consensus via Mixture of Agents. |
-| `safe` | `image_generate`, `vision_analyze`, `web_extract`, `web_search` (via `includes`) | Read-only research + media generation. No file writes, no terminal, no code execution. |
-| `search` | `web_search` | Web search only (without extract). |
+| `messaging` | `send_message` | Send messages to chat platforms. No platform toolset includes it. |
+| `mixture_of_agents` (or `moa`) | `mixture_of_agents` | Multi-model consensus via Mixture of Agents. |
+| `project` | `harness_cockpit`, `project_facts`, `project_tree`, `ultra_autonomy` | Facts about the current project. |
+| `security` | `osv_check`, `url_safety` | Checks for known vulnerabilities and unsafe addresses. |
 | `session_search` | `session_search` | Search past conversation sessions. |
 | `skills` | `skill_manage`, `skill_view`, `skills_list` | Skill CRUD and browsing. |
-| `spotify` | `spotify_albums`, `spotify_devices`, `spotify_library`, `spotify_playback`, `spotify_playlists`, `spotify_queue`, `spotify_search` | Native Spotify control (playback, queue, search, playlists, albums, library). Registered by the bundled `spotify` plugin. |
+| `spotify` | `spotify_albums`, `spotify_devices`, `spotify_library`, `spotify_playback`, `spotify_playlists`, `spotify_queue`, `spotify_search` | Native Spotify control (playback, queue, search, playlists, albums, library). |
 | `terminal` | `process`, `terminal` | Shell command execution and background process management. |
 | `todo` | `todo` | Task list management within a session. |
-| `tts` | `text_to_speech` | Text-to-speech audio generation. |
-| `vision` | `vision_analyze` | Image analysis via vision-capable models. |
-| `video` | `video_analyze` | Video analysis and understanding tools (opt-in, not in the default toolset — add explicitly via `--toolsets`). |
-| `web` | `web_extract`, `web_search` | Web search and page content extraction. |
-| `yuanbao` | `yb_query_group_info`, `yb_query_group_members`, `yb_search_sticker`, `yb_send_dm`, `yb_send_sticker` | Yuanbao DM/group actions and sticker search. Registered only on `hermes-yuanbao`. |
+| `tts` | `text_to_speech`, `tts_premium` | Text-to-speech audio generation. |
+| `video_gen` | `video_generate` | Video generation. |
+| `vision` | `video_analyze`, `vision_analyze` | Image and video analysis. There is no separate `video` toolset. |
+| `voice` | `transcription`, `voice_mode` | Speech-to-text and voice mode. |
+| `web` | `web_crawl`, `web_extract`, `web_search` | Web search and page content extraction. |
+| `x_search` | `x_search` | Search posts on X. |
 
 ## Platform Toolsets
 
-Platform toolsets define the complete tool configuration for a deployment target. Most messaging platforms use the same set as `hermes-cli`, except `clarify`, which the gateway does not offer:
+Platform toolsets define the complete tool configuration for a deployment target:
 
 | Toolset | Differences from `hermes-cli` |
 |---------|-------------------------------|
-| `hermes-cli` | Full toolset, and the command line default before `core`. Includes file, terminal, web, browser, memory, skills, vision, image_gen, todo, tts, delegation, cronjob, session_search, clarify, and `safe` (read-only) bundles plus the standard messaging tools. |
-| `hermes-acp` | Drops `clarify`, `cronjob`, `image_generate`, `send_message`, `text_to_speech`, and all four Home Assistant tools. Focused on coding tasks in IDE context. |
-| `hermes-api-server` | Drops `clarify`, `send_message`, and `text_to_speech`. Keeps everything else — suitable for programmatic access where user interaction isn't possible. |
-| `hermes-cron` | Same as `hermes-cli`. |
+| `hermes-cli` | The full list offered on the command line before `core`. |
+| `hermes-acp` | For editors. Leaves out `clarify`, `cronjob`, media generation, text-to-speech and Home Assistant. |
+| `hermes-api-server` | For programs. Leaves out `clarify`, skills, text-to-speech, video generation and Spotify. |
+| `hermes-cron` | For scheduled jobs. Leaves out `project`, `clarify`, `cronjob` and Home Assistant. |
 | `hermes-telegram` | Same as `hermes-cli`. |
-| `hermes-discord` | Adds `discord` and `discord_admin` on top of `hermes-cli`. |
-| `hermes-slack` | Same as `hermes-cli`. |
-| `hermes-whatsapp` | Same as `hermes-cli`. |
-| `hermes-signal` | Same as `hermes-cli`. |
-| `hermes-matrix` | Same as `hermes-cli`. |
-| `hermes-mattermost` | Same as `hermes-cli`. |
-| `hermes-email` | Same as `hermes-cli`. |
-| `hermes-sms` | Same as `hermes-cli`. |
-| `hermes-bluebubbles` | Same as `hermes-cli`. |
-| `hermes-dingtalk` | Same as `hermes-cli`. |
-| `hermes-feishu` | Adds the five `feishu_doc_*` / `feishu_drive_*` tools (only used by the document-comment handler, not the regular chat adapter). |
-| `hermes-qqbot` | Same as `hermes-cli`. |
-| `hermes-wecom` | Same as `hermes-cli`. |
-| `hermes-wecom-callback` | Same as `hermes-cli`. |
-| `hermes-weixin` | Same as `hermes-cli`. |
-| `hermes-yuanbao` | Adds the five `yb_*` tools (DM/group/sticker) on top of `hermes-cli`. |
-| `hermes-homeassistant` | Same as `hermes-cli` (the Home Assistant tools are already present by default and activate when `HASS_TOKEN` is set). |
-| `hermes-webhook` | Same as `hermes-cli`. |
-| `hermes-gateway` | Internal gateway orchestrator toolset — union of every `hermes-<platform>` toolset; used when the gateway needs to accept any message source. |
+| `hermes-discord`, `hermes-slack`, `hermes-whatsapp` | Same as `hermes-telegram`. |
+
+Other chat platforms use `hermes-telegram`. The gateway does not offer `clarify` on any of them.
 
 ## Dynamic Toolsets
 
@@ -147,28 +127,9 @@ mcp_servers:
 
 This creates a `mcp-github` toolset you can reference in `--toolsets` or platform configs.
 
-### Plugin toolsets
-
-Plugins can register their own toolsets via `ctx.register_tool()` during plugin initialization. These appear alongside built-in toolsets and can be enabled/disabled the same way.
-
-### Custom toolsets
-
-Define custom toolsets in `config.yaml` to create project-specific bundles:
-
-```yaml
-toolsets:
-  - hermes-cli
-custom_toolsets:
-  data-science:
-    - file
-    - terminal
-    - web
-    - vision
-```
-
 ### Wildcards
 
-- `all` or `*` — expands to every registered toolset (built-in + dynamic + plugin)
+- `all` or `*` — expands to every registered toolset
 
 ## Relationship to `hermes tools`
 

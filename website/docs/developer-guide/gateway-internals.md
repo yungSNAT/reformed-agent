@@ -6,7 +6,7 @@ description: "How the messaging gateway boots, authorizes users, routes sessions
 
 # Gateway Internals
 
-The messaging gateway is the long-running process that connects Hermes to 20+ external messaging platforms through a unified architecture.
+The messaging gateway is the long-running process that connects Hermes to 21 external messaging platforms, 14 of which only send for now, through a unified architecture.
 
 ## Key Files
 
@@ -110,12 +110,10 @@ Pairing state is persisted in `gateway/pairing.py` and survives restarts.
 
 ## Slash Command Dispatch
 
-All slash commands in the gateway flow through the same resolution pipeline:
+Slash commands from a chat go through `crates/hermes-gateway/src/commands.rs`:
 
-1. `resolve_command()` from `hermes_cli/commands.py` maps input to canonical name (handles aliases, prefix matching)
-2. The canonical name is checked against `GATEWAY_KNOWN_COMMANDS`
-3. Handler in `_handle_message()` dispatches based on canonical name
-4. Some commands are gated on config (`gateway_config_gate` on `CommandDef`)
+1. `canonical_command_name()` takes the command name from the message, in lower case and without the `/` or a bot name after `@`
+2. `handle_command()` returns what the gateway must do for that command
 
 ### Running-Agent Guard
 

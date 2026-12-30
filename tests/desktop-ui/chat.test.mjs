@@ -34,7 +34,7 @@ test("a background completion refreshes recovery and the list without changing a
   get("new-chat-btn").click();
   get("chat-input").value = "new draft";
   finished = true;
-  emit(stream, event("message_delta", { delta: "Do" }));
+  emit(stream, event("message_delta", { content: "Do" }));
   assert.equal(calls("list_sessions").length, 0);
   emit(stream, completed());
   await settle();
@@ -169,7 +169,7 @@ test("new chat replays only its own early events and stays complete after admiss
   emit(stream, completed({ session_id: "other", content: "wrong chat" }));
   emit(stream, completed({ session_id: "", content: "unknown chat" }));
   emit(stream, event("message_start"));
-  emit(stream, event("message_delta", { delta: "partial", blocks: [] }));
+  emit(stream, event("message_delta", { content: "partial", blocks: [] }));
   emit(stream, completed());
   const transcript = get("chat-transcript");
   assert.equal(transcript.querySelector(".role-assistant"), null);
@@ -252,11 +252,11 @@ test("a message whose turn has already ended leaves no reply running and an empt
   assert.match(get("chat-transcript").querySelector(".role-user").textContent, /question/);
 });
 
-test("deltas without a start accumulate and show a persistence warning on completion", async (t) => {
+test("pieces without a start show, and so does a persistence warning on completion", async (t) => {
   const { get, emit } = await openDesktop(t, { list_sessions: list });
   attach(emit);
-  for (const delta of ["first", " second"]) {
-    emit(stream, event("message_delta", { delta, blocks: [] }));
+  for (const content of ["first", "first second"]) {
+    emit(stream, event("message_delta", { content, blocks: [] }));
   }
   assert.equal(get("chat-transcript").querySelector(".role-assistant p").textContent, "first second");
   const blocks = [{ kind: "paragraph", children: [{ kind: "code", text: "safe" }] }];
@@ -276,8 +276,8 @@ test("a screen reader is given a reply once, when it has ended", async (t) => {
   const live = () => Array.from(
     get("chat-transcript").querySelector(".role-assistant").children, (el) => el.getAttribute("aria-live"),
   );
-  for (const delta of ["The", " quick", " fox"]) {
-    emit(stream, event("message_delta", { delta, blocks: [] }));
+  for (const content of ["The", "The quick", "The quick fox"]) {
+    emit(stream, event("message_delta", { content, blocks: [] }));
     await settle();
     assert.deepEqual(live(), ["off", "off"]);
   }
@@ -414,7 +414,7 @@ test("an Enter meant for Stop does not send the text in the message box", async 
   emit(stream, event("message_start"));
   get("chat-input").value = "A draft";
   get("chat-stop-btn").focus();
-  emit(stream, event("message_delta", { delta: "one", blocks: [] }));
+  emit(stream, event("message_delta", { content: "one", blocks: [] }));
   assert.equal(document.activeElement.id, "chat-stop-btn", "Stop keeps the focus during a reply");
   emit(stream, completed({ status: "interrupted" }));
   assert.equal(get("chat-stop-btn").disabled, true);
@@ -488,7 +488,7 @@ test("a message sent during another program's reply waits, then its reply goes b
     send_message: () => ({ ...ack, status: "queued" }),
   });
   attach(emit);
-  emit(stream, event("message_delta", { message_id: "other", delta: "Theirs", blocks: [] }));
+  emit(stream, event("message_delta", { message_id: "other", content: "Theirs", blocks: [] }));
   get("chat-input").value = "Mine";
   get("chat-send-btn").click();
   await settle();
@@ -524,7 +524,7 @@ test("a reopened chat starts its waiting messages one by one, in order", async (
   }));
   const waiting = "Waiting for its turn";
   assert.deepEqual(articles(get), [["Now", ""], ["Next", waiting], ["Last", waiting]]);
-  emit(stream, event("message_delta", { message_id: "a0", delta: "One", blocks: [] }));
+  emit(stream, event("message_delta", { message_id: "a0", content: "One", blocks: [] }));
   emit(stream, completed({ message_id: "a0", content: "One" }));
   // A turn that fails before it starts sends only its end.
   emit(stream, completed({ message_id: "a1", content: "", status: "failed", error: "It broke" }));
@@ -583,7 +583,7 @@ test("a queued message that has no reply to wait for says nothing and keeps its 
     send_message: () => ({ ...ack, admission_id: null, status: "queued" }),
   });
   attach(emit);
-  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  emit(stream, theirs("message_delta", { content: "Theirs", blocks: [] }));
   send(get, "Mine");
   await settle();
   emit(stream, completed({ message_id: "other", content: "Theirs" }));
@@ -628,7 +628,7 @@ test("a reply goes directly below its message, above a later one that was not se
     send_message: () => (sending = Promise.withResolvers()).promise,
   });
   attach(emit);
-  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  emit(stream, theirs("message_delta", { content: "Theirs", blocks: [] }));
   send(get, "Mine");
   sending.resolve({ ...ack, status: "queued" });
   await settle();
@@ -647,7 +647,7 @@ test("the focus stays on a waiting message's button when its reply starts", asyn
     send_message: () => ({ ...ack, status: "queued" }),
   });
   attach(emit);
-  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  emit(stream, theirs("message_delta", { content: "Theirs", blocks: [] }));
   send(get, "Mine");
   await settle();
   const button = () => get("chat-transcript").children[1].querySelector("button");
@@ -663,7 +663,7 @@ test("a message that the gateway accepted is not offered for sending again", asy
     send_message: () => ({ ...ack, status: "queued" }),
   });
   attach(emit);
-  emit(stream, theirs("message_delta", { delta: "Theirs", blocks: [] }));
+  emit(stream, theirs("message_delta", { content: "Theirs", blocks: [] }));
   send(get, "Mine");
   await settle();
   emit(stream, { kind: "gateway_disconnected" });

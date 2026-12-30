@@ -19,7 +19,7 @@ This page covers the fallback list, and the side tasks that have a model of thei
 Hermes uses your fallback list at 2 moments:
 
 - **When a request fails.** Hermes sends the request again with the model name of each entry, **to the provider that you are already using**. It does not change to the entry's provider.
-- **When a session starts.** If your main provider has no credentials, a chat session or the messaging gateway starts with the first entry whose provider has them. `hermes chat -q` does not do this.
+- **When a session starts.** If your main provider has no credentials, a chat session or the messaging gateway starts with the first entry whose provider has them. `reformed chat -q` does not do this.
 
 ### Configuration
 
@@ -54,8 +54,8 @@ At the start of a session, an entry counts only if its provider has what this ta
 | AI Gateway | `ai-gateway` | `AI_GATEWAY_API_KEY` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
 | TrustedRouter | `trustedrouter` (aliases `trusted-router`, `trustedrouter.com`) | `TRUSTEDROUTER_API_KEY` (optional: `TRUSTEDROUTER_BASE_URL`) |
-| Nous Portal | `nous` | `hermes setup` (OAuth) |
-| OpenAI Codex | `openai-codex` | `hermes setup` (ChatGPT OAuth) |
+| Nous Portal | `nous` | `reformed setup` (OAuth) |
+| OpenAI Codex | `openai-codex` | `reformed setup` (ChatGPT OAuth) |
 | GitHub Copilot | `copilot` | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` |
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` or Claude Code credentials |
 | z.ai / GLM | `zai` | `GLM_API_KEY` |
@@ -74,7 +74,7 @@ At the start of a session, an entry counts only if its provider has what this ta
 | Google AI Studio | `gemini` | `GOOGLE_API_KEY` (alias: `GEMINI_API_KEY`) |
 | xAI (Grok) | `xai` (alias `grok`) | `XAI_API_KEY` (optional: `XAI_BASE_URL`) |
 | AWS Bedrock | `bedrock` | Standard boto3 auth (`AWS_REGION` + `AWS_PROFILE` or `AWS_ACCESS_KEY_ID`) |
-| Qwen Portal (OAuth) | `qwen-oauth` | `hermes setup`, after you sign in with the Qwen CLI (optional: `HERMES_QWEN_BASE_URL`) |
+| Qwen Portal (OAuth) | `qwen-oauth` | `reformed setup`, after you sign in with the Qwen CLI (optional: `HERMES_QWEN_BASE_URL`) |
 | OpenCode Zen | `opencode-zen` | `OPENCODE_ZEN_API_KEY` |
 | OpenCode Go | `opencode-go` | `OPENCODE_GO_API_KEY` |
 | Kilo Code | `kilocode` | `KILOCODE_API_KEY` |
@@ -151,7 +151,7 @@ fallback_model:
 | Context | Fallback Supported |
 |---------|-------------------|
 | CLI sessions | ✔ |
-| `hermes chat -q` | ✔ for a failed request, ✘ at the start |
+| `reformed chat -q` | ✔ for a failed request, ✘ at the start |
 | Messaging gateway (Telegram, Discord, etc.) | ✔ |
 | Subagent delegation | ✔ (subagents inherit the fallback list) |
 | Cron jobs | ✘ (run with a fixed provider) |
@@ -180,7 +180,7 @@ The `vision_analyze` tool reads these variables from `~/.reformed-agent/.env`:
 
 ### Kanban specifier
 
-`hermes kanban specify` reads `auxiliary.triage_specifier` from `config.yaml`:
+`reformed kanban specify` reads `auxiliary.triage_specifier` from `config.yaml`:
 
 ```yaml
 auxiliary:

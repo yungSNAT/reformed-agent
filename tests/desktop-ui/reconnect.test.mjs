@@ -345,7 +345,7 @@ for (const failsFirst of [false, true]) {
       ...history("made", [{ ...message("u", "first words"), role: "user" }]), running: true,
     }));
     emit(stream, {
-      kind: "message_delta", session_id: "made", message_id: "r", seq: null, delta: "On it", blocks: [],
+      kind: "message_delta", session_id: "made", message_id: "r", seq: null, content: "On it", blocks: [],
     });
     const transcript = get("chat-transcript").textContent;
     assert.match(transcript, /first words.*On it/);
@@ -386,7 +386,7 @@ test("a first message whose chat reconnects before no answer still opens it", as
   await settle();
   assert.deepEqual(desktop.calls("load_session_history"), [{ sessionId: "made" }]);
   emit(stream, {
-    kind: "message_delta", session_id: "made", message_id: "r", seq: null, delta: "On it", blocks: [],
+    kind: "message_delta", session_id: "made", message_id: "r", seq: null, content: "On it", blocks: [],
   });
   const transcript = get("chat-transcript").textContent;
   assert.match(transcript, /first words.*On it/);

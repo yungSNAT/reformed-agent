@@ -6,6 +6,10 @@ description: "Set up the Microsoft Teams meeting summary pipeline with Microsoft
 
 # Microsoft Teams Meetings
 
+:::warning Not included
+Reformed Agent does not include a Microsoft Teams adapter yet. This page describes upstream Hermes Agent.
+:::
+
 Use the Teams meeting pipeline when you want Hermes to ingest Microsoft Graph meeting events, fetch transcripts first, fall back to recordings plus STT when needed, and deliver a structured summary to downstream sinks.
 
 This page focuses on setup and enablement:
@@ -61,14 +65,21 @@ These credentials are used by:
 
 ## Step 2: Enable the Graph Webhook Listener
 
-The webhook listener is a gateway platform named `msgraph_webhook`. At minimum, enable it and set a client state value:
+The webhook listener is a gateway platform named `msgraph_webhook`. At minimum, enable it in `config.yaml`:
+
+```yaml
+platforms:
+  msgraph_webhook:
+    enabled: true
+```
+
+Then set the client state value in `.env`, where the subscription commands read it:
 
 ```bash
-MSGRAPH_WEBHOOK_ENABLED=true
-MSGRAPH_WEBHOOK_PORT=8646
 MSGRAPH_WEBHOOK_CLIENT_STATE=<random-shared-secret>
-MSGRAPH_WEBHOOK_ACCEPTED_RESOURCES=communications/onlineMeetings
 ```
+
+Reformed Agent has no listener for these notifications yet. The rest of this step describes upstream Hermes Agent.
 
 The listener exposes:
 - `/msgraph/webhook` for Graph notifications

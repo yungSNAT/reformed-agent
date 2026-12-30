@@ -649,7 +649,7 @@ test("the badge says Opening until the chat opens, fails or gives way to another
 
   // A reply in the chat still shown does not hide that another one is opening.
   rows()[1].click();
-  emit(stream, { kind: "message_delta", session_id: "a", message_id: "m", delta: "Hi" });
+  emit(stream, { kind: "message_delta", session_id: "a", message_id: "m", content: "Hi" });
   assert.equal(badge(), "Opening");
   answers[1].reject(new Error("gone"));
   await settle();
@@ -844,7 +844,7 @@ test("the list marks every chat that still replies", async (t) => {
   assert.deepEqual(marked(), ["a", "b"]);
   assert.equal(document.activeElement.dataset.sessionId, "b");
   const row = rows()[1];
-  reply("message_delta", "b", { delta: "More", blocks: [] });
+  reply("message_delta", "b", { content: "More", blocks: [] });
   assert.equal(rows()[1], row, "a row that says the same is not drawn again");
 
   // A failed or stopped reply has ended too, and a late tool result does not start it again.

@@ -6,6 +6,10 @@ description: "Receive Microsoft Graph change notifications (meetings, calendar, 
 
 # Microsoft Graph Webhook Listener
 
+:::warning Not included
+Reformed Agent does not include a Microsoft Graph adapter yet. This page describes upstream Hermes Agent.
+:::
+
 The `msgraph_webhook` gateway platform is an inbound event listener. It's how Hermes receives **change notifications** from Microsoft Graph — "a Teams meeting ended," "a new message landed in this chat," "this calendar event was updated." Different from the `teams` platform (which is a chat bot users type to) — this one is M365 telling Hermes something happened, not a person.
 
 Right now the primary consumer is the Teams meeting summary pipeline: Graph notifies when a meeting produces a transcript, the pipeline fetches it, and Hermes posts a summary back into Teams. Other Graph resources (`/chats/.../messages`, `/users/.../events`) use the same listener — the pipeline consumers land with their own PRs.
@@ -29,15 +33,6 @@ platforms:
       client_state: "replace-with-a-strong-secret"
       accepted_resources:
         - "communications/onlineMeetings"
-```
-
-Or via env vars in `~/.hermes/.env` (auto-merged on startup):
-
-```bash
-MSGRAPH_WEBHOOK_ENABLED=true
-MSGRAPH_WEBHOOK_PORT=8646
-MSGRAPH_WEBHOOK_CLIENT_STATE=<generate-with-openssl-rand-hex-32>
-MSGRAPH_WEBHOOK_ACCEPTED_RESOURCES=communications/onlineMeetings
 ```
 
 Start the gateway: `hermes gateway run`. The listener exposes:
@@ -67,8 +62,6 @@ All settings go under `platforms.msgraph_webhook.extra`:
 | `max_seen_receipts` | `5000` | Dedupe cache size for notification IDs. Oldest entries evicted when the cap is hit. |
 | `allowed_source_cidrs` | `[]` (allow all) | Optional source-IP allowlist. See below. |
 
-Each setting also has an equivalent env var (`MSGRAPH_WEBHOOK_*`) that merges into the config at gateway startup — see the [environment variables reference](/reference/environment-variables#microsoft-graph-teams-meetings).
-
 ## Security Hardening
 
 ### clientState is the primary auth check
@@ -91,12 +84,6 @@ platforms:
         - "52.96.0.0/14"
         - "52.104.0.0/14"
         # ...add the current Microsoft 365 "Common" + "Teams" category egress ranges
-```
-
-Or as an env var:
-
-```bash
-MSGRAPH_WEBHOOK_ALLOWED_SOURCE_CIDRS="52.96.0.0/14,52.104.0.0/14"
 ```
 
 Empty allowlist = accept from anywhere (default; preserves dev-tunnel workflows). Invalid CIDR strings log a warning and are ignored. **Review the Microsoft IP list quarterly** — it changes.

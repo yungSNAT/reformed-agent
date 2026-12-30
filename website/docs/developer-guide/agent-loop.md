@@ -1,234 +1,165 @@
 ---
 sidebar_position: 3
 title: "Agent Loop Internals"
-description: "Detailed walkthrough of AIAgent execution, API modes, tools, callbacks, and fallback behavior"
+description: "How AgentLoop calls models, runs tools, reports progress, falls back and compacts"
 ---
 
 # Agent Loop Internals
 
-The core orchestration engine is `run_agent.py`'s `AIAgent` class — a large file (15k+ lines) that handles everything from prompt assembly to tool dispatch to provider failover.
+`AgentLoop` in `crates/hermes-agent/src/agent_loop.rs` runs a turn: it sends the conversation to the model, runs the tools that the model asks for and repeats until the model gives an answer. Its parts are in `crates/hermes-agent/src/agent_loop/`.
 
 ## Core Responsibilities
 
-`AIAgent` is responsible for:
+`AgentLoop`:
 
-- Assembling the effective system prompt and tool schemas via `prompt_builder.py`
-- Selecting the correct provider/API mode (chat_completions, codex_responses, anthropic_messages)
-- Making interruptible model calls with cancellation support
-- Executing tool calls (sequentially or concurrently via thread pool)
-- Maintaining conversation history in OpenAI message format
-- Handling compression, retries, and fallback model switching
-- Tracking iteration budgets across parent and child agents
-- Flushing persistent memory before context is lost
+- builds the system prompt and the list of tools
+- chooses the protocol for the provider
+- calls the model, and stops the call if the user interrupts
+- runs tool calls
+- keeps the message history
+- retries, falls back to another provider and compacts the history
+- limits the number of model calls in a turn
 
 ## Two Entry Points
 
-```python
-# Simple interface — returns final response string
-response = agent.chat("Fix the bug in main.py")
+Both methods take the messages and an optional list of tools, and return `Result<AgentResult, AgentError>`:
 
-# Full interface — returns dict with messages, metadata, usage stats
-result = agent.run_conversation(
-    user_message="Fix the bug in main.py",
-    system_message=None,           # auto-built if omitted
-    conversation_history=None,      # auto-loaded from session if omitted
-    task_id="task_abc123"
-)
-```
+| Method | File | Use |
+|--------|------|-----|
+| `run` | `agent_loop/methods_run.rs` | Returns the whole answer at the end |
+| `run_stream` | `agent_loop/methods_run_stream.rs` | Also passes each part of the answer to a callback as it arrives |
 
-`chat()` is a thin wrapper around `run_conversation()` that extracts the `final_response` field from the result dict.
+Both call `run_unified` in `agent_loop/run_core/driver.rs`, so the steps are the same.
+
+`AgentResult` is in `crates/hermes-core/src/types.rs`. It has the messages, the number of turns, token use and tool errors, and says whether the agent finished or was interrupted.
 
 ## API Modes
 
-Hermes supports three API execution modes, resolved from provider selection, explicit args, and base URL heuristics:
+`ApiMode` in `crates/hermes-agent/src/smart_model_routing.rs` has 4 values:
 
-| API mode | Used for | Client type |
-|----------|----------|-------------|
-| `chat_completions` | OpenAI-compatible endpoints (OpenRouter, custom, most providers) | `openai.OpenAI` |
-| `codex_responses` | OpenAI Codex / Responses API | `openai.OpenAI` with Responses format |
-| `anthropic_messages` | Native Anthropic Messages API | `anthropic.Anthropic` via adapter |
+| API mode | Used for |
+|----------|----------|
+| `chat_completions` | OpenAI-compatible endpoints, which is most providers and local servers |
+| `codex_responses` | The OpenAI Responses API |
+| `anthropic_messages` | The Anthropic Messages API |
+| `bedrock_converse` | Amazon Bedrock |
 
-The mode determines how messages are formatted, how tool calls are structured, how responses are parsed, and how caching/streaming works. All three converge on the same internal message format (OpenAI-style `role`/`content`/`tool_calls` dicts) before and after API calls.
+The conversation has the same `Message` type in every mode. The provider code converts it to and from each protocol.
 
-**Mode resolution order:**
-1. Explicit `api_mode` constructor arg (highest priority)
-2. Provider-specific detection (e.g., `anthropic` provider → `anthropic_messages`)
-3. Base URL heuristics (e.g., `api.anthropic.com` → `anthropic_messages`)
-4. Default: `chat_completions`
+**The mode comes from the first of these that applies:**
+
+1. The provider's configured `api_mode`
+2. The provider's address, through `detect_api_mode_for_url`. For example, `api.anthropic.com` gives `anthropic_messages`.
+3. The default, `chat_completions`
 
 ## Turn Lifecycle
 
-Each iteration of the agent loop follows this sequence:
-
 ```text
-run_conversation()
-  1. Generate task_id if not provided
-  2. Append user message to conversation history
-  3. Build or reuse cached system prompt (prompt_builder.py)
-  4. Check if preflight compression is needed (>50% context)
-  5. Build API messages from conversation history
-     - chat_completions: OpenAI format as-is
-     - codex_responses: convert to Responses API input items
-     - anthropic_messages: convert via anthropic_adapter.py
-  6. Inject ephemeral prompt layers (budget warnings, context pressure)
-  7. Apply prompt caching markers if on Anthropic
-  8. Make interruptible API call (_interruptible_api_call)
-  9. Parse response:
-     - If tool_calls: execute them, append results, loop back to step 5
-     - If text response: persist session, flush memory if needed, return
+run_unified()
+  1. Set up the turn and the system prompt                      run_core/setup.rs
+  2. Stop here if the user interrupted
+  3. Stop here if the turn has made its last allowed model call
+  4. Call the model, with retries                               run_core/llm_step.rs
+  5. Add the model's message to the history
+  6. No tool calls? Go to step 8
+  7. Run the tools, add the results and go back to step 2       run_core/tool_step.rs
+  8. Finish and return the result                               run_core/finalize.rs
 ```
 
 ### Message Format
 
-All messages use OpenAI-compatible format internally:
-
-```python
-{"role": "system", "content": "..."}
-{"role": "user", "content": "..."}
-{"role": "assistant", "content": "...", "tool_calls": [...]}
-{"role": "tool", "tool_call_id": "...", "content": "..."}
-```
-
-Reasoning content (from models that support extended thinking) is stored in `assistant_msg["reasoning"]` and optionally displayed via the `reasoning_callback`.
-
-### Message Alternation Rules
-
-The agent loop enforces strict message role alternation:
-
-- After the system message: `User → Assistant → User → Assistant → ...`
-- During tool calling: `Assistant (with tool_calls) → Tool → Tool → ... → Assistant`
-- **Never** two assistant messages in a row
-- **Never** two user messages in a row
-- **Only** `tool` role can have consecutive entries (parallel tool results)
-
-Providers validate these sequences and will reject malformed histories.
+A `Message` has a `MessageRole`: `System`, `User`, `Assistant` or `Tool`. An assistant message can have tool calls. Each result is a `Tool` message whose `tool_call_id` names the call that it answers. Keep a call and its result together when you change the history, because providers refuse a request that has only one of them.
 
 ## Interruptible API Calls
 
-API requests are wrapped in `_interruptible_api_call()` which runs the actual HTTP call in a background thread while monitoring an interrupt event:
+`run_core/mode.rs` waits for the model and for an interrupt at the same time, with `tokio::select!`. If the interrupt comes first, the loop drops the request.
 
-```text
-┌────────────────────────────────────────────────────┐
-│  Main thread                  API thread           │
-│                                                    │
-│   wait on:                     HTTP POST           │
-│    - response ready     ───▶   to provider         │
-│    - interrupt event                               │
-│    - timeout                                       │
-└────────────────────────────────────────────────────┘
-```
+- `interrupt.rs` has the stop signal.
+- `steer.rs` has messages that the user sends to guide a turn that is still running.
 
-When interrupted (user sends new message, `/stop` command, or signal):
-- The API thread is abandoned (response discarded)
-- The agent can process the new input or shut down cleanly
-- No partial response is injected into conversation history
+For what the user sees, see [CLI](/user-guide/cli).
 
 ## Tool Execution
 
 ### Sequential vs Concurrent
 
-When the model returns tool calls:
+`execute_tool_calls` in `agent_loop/methods_tools_background.rs` runs a batch:
 
-- **Single tool call** → executed directly in the main thread
-- **Multiple tool calls** → executed concurrently via `ThreadPoolExecutor`
-  - Exception: tools marked as interactive (e.g., `clarify`) force sequential execution
-  - Results are reinserted in the original tool call order regardless of completion order
+- `delegate_task` calls that the orchestrator handles run first, one at a time.
+- The other calls run together as Tokio tasks, up to the concurrency limit.
+- If the user stops the turn, calls that have not started are skipped. Each skipped call gets a result that says so.
 
 ### Execution Flow
 
 ```text
-for each tool_call in response.tool_calls:
-    1. Resolve handler from tools/registry.py
-    2. Fire pre_tool_call plugin hook
-    3. Check if dangerous command (tools/approval.py)
-       - If dangerous: invoke approval_callback, wait for user
-    4. Execute handler with args + task_id
-    5. Fire post_tool_call plugin hook
-    6. Append {"role": "tool", "content": result} to history
+execute_tool_turn()
+  1. Check that each tool exists and that its arguments are valid JSON
+  2. Limit the number of delegate_task calls
+  3. Fire the pre_tool_call hook and on_tool_start
+  4. Run the batch through the registry in crates/hermes-tools/src/registry.rs
+  5. Add the results to the history
 ```
 
-### Agent-Level Tools
-
-Some tools are intercepted by `run_agent.py` *before* reaching `handle_function_call()`:
-
-| Tool | Why intercepted |
-|------|--------------------|
-| `todo` | Reads/writes agent-local task state |
-| `memory` | Writes to persistent memory files with character limits |
-| `session_search` | Queries session history via the agent's session DB |
-| `delegate_task` | Spawns subagent(s) with isolated context |
-
-These tools modify agent state directly and return synthetic tool results without going through the registry.
+The `terminal` tool checks a command against `crates/hermes-tools/src/approval.rs` before it runs it.
 
 ## Callback Surfaces
 
-`AIAgent` supports platform-specific callbacks that enable real-time progress in the CLI, gateway, and ACP integrations:
+`AgentCallbacks` in `agent_loop/runtime_state.rs` lets each entry point show progress. Every callback is optional:
 
-| Callback | When fired | Used by |
-|----------|-----------|---------|
-| `tool_progress_callback` | Before/after each tool execution | CLI spinner, gateway progress messages |
-| `thinking_callback` | When model starts/stops thinking | CLI "thinking..." indicator |
-| `reasoning_callback` | When model returns reasoning content | CLI reasoning display, gateway reasoning blocks |
-| `clarify_callback` | When `clarify` tool is called | CLI input prompt |
-| `step_callback` | After each complete agent turn | Gateway step tracking, ACP progress |
-| `stream_delta_callback` | Each streaming token (when enabled) | CLI streaming display |
-| `tool_gen_callback` | When tool call is parsed from stream | CLI tool preview in spinner |
-| `status_callback` | State changes (thinking, executing, etc.) | ACP status updates |
+| Callback | When it runs |
+|----------|--------------|
+| `on_thinking` | The model sends reasoning text |
+| `on_stream_delta` | A part of the answer arrives |
+| `on_tool_start` | A tool call begins |
+| `on_tool_complete` | A tool call finishes |
+| `on_tool_outcome` | Straight after `on_tool_complete`, to say whether the call failed |
+| `on_step_complete` | A model response is complete |
+| `status_callback` | There is a notice, such as a retry or a nearly full context |
+| `background_review_callback` | A background review of memory or skills ends |
+| `background_delegation_callback` | A background subagent finishes |
 
-## Budget and Fallback Behavior
+## Budget and Fallback Behaviour
 
-### Iteration Budget
+### Turn Limit
 
-The agent tracks iterations via `IterationBudget`:
+`max_turns` limits the model calls in a turn. The default is 250, and 0 means no limit. At the limit, `handle_max_iterations` asks the model for a summary of the work so far.
 
-- Default: 90 iterations (configurable via `agent.max_turns`)
-- Each agent gets its own budget. Subagents get independent budgets capped at `delegation.max_iterations` (default 50) — total iterations across parent + subagents can exceed the parent's cap
-- At 100%, the agent stops and returns a summary of work done
+A subagent has its own limit, `delegation.max_iterations`. The default is 0, which means no limit. See [Delegation](/user-guide/features/delegation).
 
 ### Fallback Model
 
-When the primary model fails (429 rate limit, 5xx server error, 401/403 auth error):
+Set `fallback_model`, or a list in `fallback_models`, in `config.yaml`. When the main provider keeps failing, the loop tries each fallback in order. See [Fallback Providers](/user-guide/features/fallback-providers).
 
-1. Check `fallback_providers` list in config
-2. Try each fallback in order
-3. On success, continue the conversation with the new provider
-4. On 401/403, attempt credential refresh before failing over
+## Compaction and Persistence
 
-The fallback system also covers auxiliary tasks independently — vision, compression, web extraction, and session search each have their own fallback chain configurable via the `auxiliary.*` config section.
+### When Compaction Runs
 
-## Compression and Persistence
+- When the history is over 80% of the context budget
+- When a provider refuses a request because it is too long
 
-### When Compression Triggers
+### What Happens
 
-- **Preflight** (before API call): If conversation exceeds 50% of model's context window
-- **Gateway auto-compression**: If conversation exceeds 85% (more aggressive, runs between turns)
-
-### What Happens During Compression
-
-1. Memory is flushed to disk first (preventing data loss)
-2. Middle conversation turns are summarized into a compact summary
-3. The last N messages are preserved intact (`compression.protect_last_n`, default: 20)
-4. Tool call/result message pairs are kept together (never split)
-5. A new session lineage ID is generated (compression creates a "child" session)
+`agent_loop/compaction_gate.rs` first moves old tool results out of the history. If that is not enough, `ContextCompressor` in `context.rs` replaces older messages with a summary and keeps the recent ones. If the history fills again straight away, automatic compaction can pause and warn the user.
 
 ### Session Persistence
 
-After each turn:
-- Messages are saved to the session store (SQLite via `hermes_state.py`)
-- Memory changes are flushed to `MEMORY.md` / `USER.md`
-- The session can be resumed later via `/resume` or `hermes chat --resume`
+At the end of a turn, `session_persistence.rs` saves the conversation in SQLite. Continue it later with `/resume` or `reformed chat --resume`.
 
 ## Key Source Files
 
+Paths are relative to `crates/hermes-agent/src/`:
+
 | File | Purpose |
 |------|---------|
-| `run_agent.py` | AIAgent class — the complete agent loop |
-| `agent/prompt_builder.py` | System prompt assembly from memory, skills, context files, personality |
-| `agent/context_engine.py` | ContextEngine ABC — pluggable context management |
-| `agent/context_compressor.py` | Default engine — lossy summarization algorithm |
-| `agent/prompt_caching.py` | Anthropic prompt caching markers and cache metrics |
-| `agent/auxiliary_client.py` | Auxiliary LLM client for side tasks (vision, summarization) |
-| `model_tools.py` | Tool schema collection, `handle_function_call()` dispatch |
+| `agent_loop.rs` | `AgentLoop` and its modules |
+| `agent_loop/run_core/` | The steps of a turn |
+| `agent_loop/methods_tools_background.rs` | Runs tools and handles the turn limit |
+| `agent_loop/methods_prompt_llm.rs` | Builds the system prompt and the model request |
+| `agent_loop/compaction_gate.rs` | Decides when to compact |
+| `context.rs` | `SystemPromptBuilder`, `ContextManager` and `ContextCompressor` |
+| `provider.rs` | Provider clients |
+| `fallback.rs` | Fallback chain |
+| `sub_agent_orchestrator.rs` | Subagents |
 
 ## Related Docs
 

@@ -318,3 +318,47 @@ fn the_history_of_another_chat_is_not_opened() {
     let other = json!({"session_id":"other", "messages":[]});
     assert!(parse_session_history("selected", other).is_err());
 }
+
+#[test]
+fn opening_a_chat_asks_for_the_start_of_its_reply() {
+    let home = TempDir::new().expect("profile directory");
+    let faults = MockFaults {
+        replying: true,
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    let connected: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let chosen: SessionHistory = invoke_ok(
+        &webview,
+        "load_session_history",
+        json!({ "sessionId": SEEDED_SESSION }),
+    );
+    for chat in [connected.active_session.expect("a chat"), chosen] {
+        let reply = chat.messages.last().expect("a reply");
+        assert_eq!(
+            (reply.id.as_str(), reply.content.as_str()),
+            ("adm-9", "**One** two")
+        );
+    }
+    let state = webview.state::<AppState>();
+    let client = tauri::async_runtime::block_on(state.active_client()).expect("connected");
+    let start = client.replies_so_far().finish("adm-9", None);
+    assert_eq!(start, "**One** two", "the stream gets it");
+}
+
+#[test]
+fn a_reply_that_ends_whilst_its_chat_opens_does_not_show_twice() {
+    let home = TempDir::new().expect("profile directory");
+    let faults = MockFaults {
+        replying: true,
+        reply_ends: true,
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    let connected: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let chat = connected.active_session.expect("a chat");
+    assert!(chat.running, "the end of the reply is still on its way");
+    assert!(chat.messages.iter().all(|row| row.id != "adm-9"));
+}

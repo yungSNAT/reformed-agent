@@ -11,164 +11,124 @@ This page is the top-level map of Hermes Agent internals. Use it to orient yours
 ## System Overview
 
 ```text
-┌─────────────────────────────────────────────────────────────────────┐
-│                        Entry Points                                  │
-│                                                                      │
-│  CLI (cli.py)    Gateway (gateway/run.py)    ACP (acp_adapter/)     │
-│  Batch Runner    API Server                  Python Library          │
-└──────────┬──────────────┬───────────────────────┬───────────────────┘
-           │              │                       │
-           ▼              ▼                       ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                     AIAgent (run_agent.py)                          │
-│                                                                     │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐               │
-│  │ Prompt       │  │ Provider     │  │ Tool         │               │
-│  │ Builder      │  │ Resolution   │  │ Dispatch     │               │
-│  │ (prompt_     │  │ (runtime_    │  │ (model_      │               │
-│  │  builder.py) │  │  provider.py)│  │  tools.py)   │               │
-│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘               │
-│         │                 │                 │                       │
-│  ┌──────┴───────┐  ┌──────┴───────┐  ┌──────┴───────┐               │
-│  │ Compression  │  │ 3 API Modes  │  │ Tool Registry│               │
-│  │ & Caching    │  │ chat_compl.  │  │ (registry.py)│               │
-│  │              │  │ codex_resp.  │  │ 70+ tools    │               │
-│  │              │  │ anthropic    │  │ 28 toolsets  │               │
-│  └──────────────┘  └──────────────┘  └──────────────┘               │
-└─────────┴─────────────────┴─────────────────┴───────────────────────┘
-           │                                    │
-           ▼                                    ▼
-┌───────────────────┐              ┌──────────────────────┐
-│ Session Storage   │              │ Tool Backends         │
-│ (SQLite + FTS5)   │              │ Terminal (7 backends) │
-│ hermes_state.py   │              │ Browser (5 backends)  │
-│ gateway/session.py│              │ Web (4 backends)      │
-└───────────────────┘              │ MCP (dynamic)         │
-                                   │ File, Vision, etc.    │
-                                   └──────────────────────┘
+Entry points
+  Command line and terminal interface   crates/hermes-cli
+  Messaging gateway and API server      crates/hermes-gateway
+  Editor integration (ACP)              crates/hermes-acp
+  Desktop gateway                       crates/hermes-desktop-gateway
+  Scheduled jobs                        crates/hermes-cron
+        |
+        v
+Agent loop                              crates/hermes-agent
+  System prompt      src/context.rs
+  Model calls        src/provider.rs, built by crates/hermes-provider-runtime
+  Tool calls         src/agent_loop/run_core/tool_step.rs
+  Compaction         src/agent_loop/compaction_gate.rs
+        |                               |
+        v                               v
+Session storage                         Tools: crates/hermes-tools
+  hermes-agent/src/                       Terminal: crates/hermes-environments
+  session_persistence.rs                  MCP: crates/hermes-mcp
+  (SQLite)                                Skills: crates/hermes-skills
 ```
 
 ## Directory Structure
 
+The repository is a Cargo workspace. These are the parts you are most likely to change:
+
 ```text
-hermes-agent/
-├── run_agent.py              # AIAgent — core conversation loop (large file)
-├── cli.py                    # HermesCLI — interactive terminal UI (large file)
-├── model_tools.py            # Tool discovery, schema collection, dispatch
-├── toolsets.py               # Tool groupings and platform presets
-├── hermes_state.py           # SQLite session/state database with FTS5
-├── hermes_constants.py       # HERMES_HOME, profile-aware paths
-├── batch_runner.py           # Batch trajectory generation
-│
-├── agent/                    # Agent internals
-│   ├── prompt_builder.py     # System prompt assembly
-│   ├── context_engine.py     # ContextEngine ABC (pluggable)
-│   ├── context_compressor.py # Default engine — lossy summarization
-│   ├── prompt_caching.py     # Anthropic prompt caching
-│   ├── auxiliary_client.py   # Auxiliary LLM for side tasks (vision, summarization)
-│   ├── model_metadata.py     # Model context lengths, token estimation
-│   ├── models_dev.py         # models.dev registry integration
-│   ├── anthropic_adapter.py  # Anthropic Messages API format conversion
-│   ├── display.py            # KawaiiSpinner, tool preview formatting
-│   ├── skill_commands.py     # Skill slash commands
-│   ├── memory_manager.py    # Memory manager orchestration
-│   ├── memory_provider.py   # Memory provider ABC
-│   └── trajectory.py         # Trajectory saving helpers
-│
-├── hermes_cli/               # CLI subcommands and setup
-│   ├── main.py               # Entry point — all `hermes` subcommands (large file)
-│   ├── config.py             # DEFAULT_CONFIG, OPTIONAL_ENV_VARS, migration
-│   ├── commands.py           # COMMAND_REGISTRY — central slash command definitions
-│   ├── auth.py               # PROVIDER_REGISTRY, credential resolution
-│   ├── runtime_provider.py   # Provider → api_mode + credentials
-│   ├── models.py             # Model catalog, provider model lists
-│   ├── model_switch.py       # /model command logic (CLI + gateway shared)
-│   ├── setup.py              # Interactive setup wizard (large file)
-│   ├── skin_engine.py        # CLI theming engine
-│   ├── skills_config.py      # hermes skills — enable/disable per platform
-│   ├── skills_hub.py         # /skills slash command
-│   ├── tools_config.py       # hermes tools — enable/disable per platform
-│   ├── plugins.py            # PluginManager — discovery, loading, hooks
-│   ├── callbacks.py          # Terminal callbacks (clarify, sudo, approval)
-│   └── gateway.py            # hermes gateway start/stop
-│
-├── tools/                    # Tool implementations (one file per tool)
-│   ├── registry.py           # Central tool registry
-│   ├── approval.py           # Dangerous command detection
-│   ├── terminal_tool.py      # Terminal orchestration
-│   ├── process_registry.py   # Background process management
-│   ├── file_tools.py         # read_file, write_file, patch, search_files
-│   ├── web_tools.py          # web_search, web_extract
-│   ├── browser_tool.py       # 10 browser automation tools
-│   ├── code_execution_tool.py # execute_code (withheld in this release)
-│   ├── delegate_tool.py      # Subagent delegation
-│   ├── mcp_tool.py           # MCP client (large file)
-│   ├── credential_files.py   # File-based credential passthrough
-│   ├── env_passthrough.py    # Env var passthrough for sandboxes
-│   ├── ansi_strip.py         # ANSI escape stripping
-│   └── environments/         # Terminal backends (local, docker, ssh, modal, daytona, singularity)
-│
-├── gateway/                  # Messaging platform gateway
-│   ├── run.py                # GatewayRunner — message dispatch (large file)
-│   ├── session.py            # SessionStore — conversation persistence
-│   ├── delivery.py           # Outbound message delivery
-│   ├── pairing.py            # DM pairing authorization
-│   ├── hooks.py              # Hook discovery and lifecycle events
-│   ├── mirror.py             # Cross-session message mirroring
-│   ├── status.py             # Token locks, profile-scoped process tracking
-│   ├── builtin_hooks/        # Extension point for always-registered hooks (none shipped)
-│   └── platforms/            # 20 adapters: telegram, discord, slack, whatsapp,
-│                             #   signal, matrix, mattermost, email, sms,
-│                             #   dingtalk, feishu, wecom, wecom_callback, weixin,
-│                             #   bluebubbles, qqbot, homeassistant, webhook, api_server,
-│                             #   yuanbao
-│
-├── acp_adapter/              # ACP server (VS Code / Zed / JetBrains)
-├── cron/                     # Scheduler (jobs.py, scheduler.py)
-├── plugins/memory/           # Memory provider plugins
-├── plugins/context_engine/   # Context engine plugins
-├── environments/             # RL training environments (Atropos)
-├── skills/                   # Bundled skills (always available)
-├── optional-skills/          # Official optional skills (install explicitly)
-├── website/                  # Docusaurus documentation site
-└── tests/                    # Pytest suite (~3,000+ tests)
+reformed-agent/
+├── crates/
+│   ├── hermes-core/              # Shared types and traits: Message, AgentResult, LlmProvider
+│   ├── hermes-config/            # config.yaml, the home folder and message translations
+│   ├── hermes-agent/             # The agent
+│   │   └── src/
+│   │       ├── agent_loop.rs     # AgentLoop; its parts are in agent_loop/
+│   │       ├── context.rs        # System prompt, message history and compaction
+│   │       ├── provider.rs       # Requests to model providers
+│   │       ├── fallback.rs       # Chain of fallback providers
+│   │       ├── interrupt.rs      # Stop requests
+│   │       ├── memory_manager.rs # Memory; the providers are in memory_plugins/
+│   │       ├── plugins.rs        # Plugin manifests and hook types
+│   │       ├── session_persistence.rs
+│   │       └── sub_agent_orchestrator.rs
+│   ├── hermes-provider-runtime/  # Builds a provider from the configuration
+│   ├── hermes-intelligence/      # Model metadata, prices and auxiliary model calls
+│   ├── hermes-cli/               # The `reformed` program
+│   │   └── src/
+│   │       ├── cli.rs            # Commands and flags
+│   │       ├── main.rs           # Runs each command
+│   │       ├── tui.rs            # Terminal interface
+│   │       ├── commands/         # Slash commands
+│   │       └── kanban/           # Kanban board and its tools
+│   ├── hermes-tools/             # Built-in tools
+│   │   └── src/
+│   │       ├── registry.rs       # Tool registry
+│   │       ├── register_builtins.rs
+│   │       ├── toolset.rs        # Toolsets
+│   │       ├── approval.rs       # Checks for dangerous commands
+│   │       ├── tools/            # The tools
+│   │       └── backends/         # The services behind them
+│   ├── hermes-environments/      # Terminal backends
+│   ├── hermes-gateway/           # Messaging gateway
+│   │   └── src/
+│   │       ├── gateway.rs        # Message routing
+│   │       ├── session.rs        # Chat sessions
+│   │       ├── delivery.rs       # Outgoing messages
+│   │       ├── pairing.rs        # Pairing codes for new users
+│   │       ├── hooks.rs          # Gateway hooks
+│   │       └── platforms/        # One adapter for each platform
+│   ├── hermes-cron/              # Scheduler
+│   ├── hermes-acp/               # ACP server for editors
+│   ├── hermes-mcp/               # MCP client and server
+│   ├── hermes-skills/            # Skills
+│   └── hermes-desktop-gateway/   # Local service for the desktop app and ui-tui
+├── desktop/                      # Desktop app
+├── ui-tui/                       # TypeScript terminal interface, run from a checkout
+├── skills/                       # Bundled skills
+├── optional-skills/              # Skills that you install yourself
+├── plugins/                      # Plugin files kept from the Python project; not run
+└── website/                      # This site
 ```
+
+Unit tests are beside the code that they test. The `hermes-*-parity-tests` crates compare the port with recorded behaviour and check that the guides match the code.
 
 ## Data Flow
 
 ### CLI Session
 
 ```text
-User input → HermesCLI.process_input()
-  → AIAgent.run_conversation()
-    → prompt_builder.build_system_prompt()
-    → runtime_provider.resolve_runtime_provider()
-    → API call (chat_completions / codex_responses / anthropic_messages)
-    → tool_calls? → model_tools.handle_function_call() → loop
-    → final response → display → save to SessionDB
+Prompt
+  → hermes-cli starts or resumes a session
+  → AgentLoop::run_stream()
+    → build the system prompt, or reuse the session's
+    → call the model
+    → tool calls? run them, add the results and call the model again
+    → final answer
+  → show the answer and save the session
 ```
 
 ### Gateway Message
 
 ```text
-Platform event → Adapter.on_message() → MessageEvent
-  → GatewayRunner._handle_message()
-    → authorize user
-    → resolve session key
-    → create AIAgent with session history
-    → AIAgent.run_conversation()
-    → deliver response back through adapter
+Message from a platform
+  → adapter in hermes-gateway/src/platforms/
+  → Gateway::route_message()
+    → check that the sender is allowed
+    → find or create the session
+    → run the agent with that session's history
+  → send the answer back through the adapter
 ```
 
 ### Cron Job
 
 ```text
-Scheduler tick → load due jobs from jobs.json
-  → create fresh AIAgent (no history)
-  → inject attached skills as context
-  → run job prompt
-  → deliver response to target platform
-  → update job state and next_run
+Scheduler finds a job that is due (hermes-cron/src/scheduler.rs)
+  → start an agent with no history (hermes-cron/src/runner.rs)
+  → add the skills attached to the job
+  → run the prompt
+  → deliver the answer
+  → save the job's state and next run time
 ```
 
 ## Recommended Reading Order
@@ -176,7 +136,7 @@ Scheduler tick → load due jobs from jobs.json
 If you are new to the codebase:
 
 1. **This page** — orient yourself
-2. **[Agent Loop Internals](./agent-loop.md)** — how AIAgent works
+2. **[Agent Loop Internals](./agent-loop.md)** — how `AgentLoop` works
 3. **[Prompt Assembly](./prompt-assembly.md)** — system prompt construction
 4. **[Provider Runtime Resolution](./provider-runtime.md)** — how providers are selected
 5. **[Adding Providers](./adding-providers.md)** — practical guide to adding a new provider
@@ -190,89 +150,82 @@ If you are new to the codebase:
 
 ### Agent Loop
 
-The synchronous orchestration engine (`AIAgent` in `run_agent.py`). Handles provider selection, prompt construction, tool execution, retries, fallback, callbacks, compression, and persistence. Supports three API modes for different provider backends.
+`AgentLoop` in `crates/hermes-agent/src/agent_loop.rs` is asynchronous and runs on Tokio. It calls the model, runs tools, retries, falls back to another provider, compacts the history and reports progress. It speaks 4 provider protocols.
 
 → [Agent Loop Internals](./agent-loop.md)
 
 ### Prompt System
 
-Prompt construction and maintenance across the conversation lifecycle:
+`crates/hermes-agent/src/context.rs` has 2 main parts:
 
-- **`prompt_builder.py`** — Assembles the system prompt from: personality (SOUL.md), memory (MEMORY.md, USER.md), skills, context files (AGENTS.md, .hermes.md), tool-use guidance, and model-specific instructions
-- **`prompt_caching.py`** — Applies Anthropic cache breakpoints for prefix caching
-- **`context_compressor.py`** — Summarizes middle conversation turns when context exceeds thresholds
+- **`SystemPromptBuilder`** joins the personality (`SOUL.md`), memory, skills and context files such as `AGENTS.md`.
+- **`ContextManager`** holds the messages and shortens the history when it is near the limit.
 
 → [Prompt Assembly](./prompt-assembly.md), [Context Compression & Prompt Caching](./context-compression-and-caching.md)
 
 ### Provider Resolution
 
-A shared runtime resolver used by CLI, gateway, cron, ACP, and auxiliary calls. Maps `(provider, model)` tuples to `(api_mode, api_key, base_url)`. Handles 18+ providers, OAuth flows, credential pools, and alias resolution.
+`crates/hermes-provider-runtime/src/lib.rs` turns the configured provider and model into a client with an address, a key and a protocol. Provider names, aliases and key variables are in `crates/hermes-core/src/providers.rs`.
 
-→ [Provider Runtime Resolution](./provider-runtime.md)
+→ [Provider Runtime Resolution](./provider-runtime.md), [Adding Providers](./adding-providers.md)
 
 ### Tool System
 
-Central tool registry (`tools/registry.py`) with 70+ registered tools across ~28 toolsets. Each tool file self-registers at import time. The registry handles schema collection, dispatch, availability checking, and error wrapping. Terminal tools support 7 backends (local, Docker, SSH, Daytona, Modal, Singularity, Vercel Sandbox).
+`crates/hermes-tools/src/registry.rs` holds the registered tools, their schemas and their availability checks. `register_builtins.rs` registers the built-in tools at start-up, and `toolset.rs` groups them. Terminal commands can run in 6 backends: local, Docker, SSH, Singularity, Modal and Daytona.
 
-→ [Tools Runtime](./tools-runtime.md)
+→ [Tools Runtime](./tools-runtime.md), [Toolsets Reference](/reference/toolsets-reference)
 
 ### Session Persistence
 
-SQLite-based session storage with FTS5 full-text search. Sessions have lineage tracking (parent/child across compressions), per-platform isolation, and atomic writes with contention handling.
+`crates/hermes-agent/src/session_persistence.rs` saves conversations in SQLite, with full-text search where it is available.
 
 → [Session Storage](./session-storage.md)
 
 ### Messaging Gateway
 
-Long-running process with 20 platform adapters, unified session routing, user authorization (allowlists + DM pairing), slash command dispatch, hook system, cron ticking, and background maintenance.
+A long-running process that receives chat messages, checks who sent them, keeps a session for each chat, runs hooks and starts scheduled jobs. Some platforms can only send. The guide for each platform says so.
 
 → [Gateway Internals](./gateway-internals.md)
 
 ### Plugin System
 
-Three discovery sources: `~/.hermes/plugins/` (user), `.hermes/plugins/` (project), and pip entry points. Plugins register tools, hooks, and CLI commands through a context API. Two specialized plugin types exist: memory providers (`plugins/memory/`) and context engines (`plugins/context_engine/`). Both are single-select — only one of each can be active at a time, configured via `hermes plugins` or `config.yaml`.
+Reformed Agent reads the `plugin.yaml` file of each plugin in the home folder's `plugins/` directory, but it does not run Python plugin code. Memory providers are compiled into `crates/hermes-agent/src/memory_plugins/`.
 
-→ Plugin Guide, Memory Provider Plugin
+→ [Plugins](/user-guide/features/plugins)
 
 ### Cron
 
-First-class agent tasks (not shell tasks). Jobs store in JSON, support multiple schedule formats, can attach skills and scripts, and deliver to any platform.
+Each scheduled job is an agent task. `crates/hermes-cron/src/persistence.rs` saves each job in a JSON file.
 
 → [Cron Internals](./cron-internals.md)
 
 ### ACP Integration
 
-Exposes Hermes as an editor-native agent over stdio/JSON-RPC for VS Code, Zed, and JetBrains.
+`crates/hermes-acp` lets an editor use the agent through the Agent Client Protocol, which sends JSON-RPC over standard input and output.
 
 → [ACP Internals](./acp-internals.md)
-
-### RL / Environments / Trajectories
-
-Full environment framework for evaluation and RL training. Integrates with Atropos, supports multiple tool-call parsers, and generates ShareGPT-format trajectories.
-
-→ Environments, Benchmarks & Data Generation, [Trajectories & Training Format](./trajectory-format.md)
 
 ## Design Principles
 
 | Principle | What it means in practice |
 |-----------|--------------------------|
-| **Prompt stability** | System prompt doesn't change mid-conversation. No cache-breaking mutations except explicit user actions (`/model`). |
-| **Observable execution** | Every tool call is visible to the user via callbacks. Progress updates in CLI (spinner) and gateway (chat messages). |
-| **Interruptible** | API calls and tool execution can be cancelled mid-flight by user input or signals. |
-| **Platform-agnostic core** | One AIAgent class serves CLI, gateway, ACP, batch, and API server. Platform differences live in the entry point, not the agent. |
-| **Loose coupling** | Optional subsystems (MCP, plugins, memory providers, RL environments) use registry patterns and check_fn gating, not hard dependencies. |
-| **Profile isolation** | Each profile (`hermes -p <name>`) gets its own HERMES_HOME, config, memory, sessions, and gateway PID. Multiple profiles run concurrently. |
+| **Prompt stability** | A session reuses its system prompt, so that a provider can cache it. |
+| **Observable execution** | The agent reports each tool call through `AgentCallbacks`. |
+| **Interruptible** | You can stop a model call or a batch of tools before it finishes. |
+| **Platform-agnostic core** | The CLI, gateway, API server, editors and scheduled jobs all use `AgentLoop`. Differences between platforms stay in the entry point. |
+| **Loose coupling** | Optional tools have an availability check. If it fails, the model does not see the tool. |
+| **Profile isolation** | Each profile (`reformed -p <name>`) has its own home folder, configuration, memory and sessions. |
 
-## File Dependency Chain
+## Crate Dependencies
 
 ```text
-tools/registry.py  (no deps — imported by all tool files)
-       ↑
-tools/*.py  (each calls registry.register() at import time)
-       ↑
-model_tools.py  (imports tools/registry + triggers tool discovery)
-       ↑
-run_agent.py, cli.py, batch_runner.py, environments/
+hermes-core, hermes-config       shared types and settings
+        ↑
+hermes-tools                     tools and their registry
+        ↑
+hermes-agent                     agent loop
+        ↑
+hermes-cli, hermes-gateway       entry points
 ```
 
-This chain means tool registration happens at import time, before any agent instance is created. Any `tools/*.py` file with a top-level `registry.register()` call is auto-discovered — no manual import list needed.
+To add a tool, implement `ToolHandler` from `hermes-core` and register it in `crates/hermes-tools/src/register_builtins.rs`. Nothing is found automatically.

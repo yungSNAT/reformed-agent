@@ -199,24 +199,8 @@ Restricting toolsets keeps the subagent focused and prevents accidental side eff
 
 ## Constraints
 
-- **Default 3 parallel tasks**: batches default to 3 concurrent subagents (configurable via `delegation.max_concurrent_children` in config.yaml, no hard ceiling, only a floor of 1)
-- **Nested delegation is opt-in**: leaf subagents (default) cannot call `delegate_task`, `clarify`, `memory`, or `send_message`. Orchestrator subagents (`role="orchestrator"`) retain `delegate_task` for further delegation, but only when `delegation.max_spawn_depth` is raised above the default of 1 (1-3 supported); the other three remain blocked. Disable globally via `delegation.orchestrator_enabled: false`.
-
-### Tuning Concurrency and Depth
-
-| Config | Default | Range | Effect |
-|--------|---------|-------|--------|
-| `max_concurrent_children` | 3 | >=1 | Parallel batch size per `delegate_task` call |
-| `max_spawn_depth` | 1 | 1-3 | How many delegation levels can spawn further |
-
-Example: running 30 parallel workers with nested subagents:
-
-```yaml
-delegation:
-  max_concurrent_children: 30
-  max_spawn_depth: 2
-```
-
+- **1 call from each reply**: Hermes runs 1 `delegate_task` call from each model reply and drops any others in the same reply. You can't change this limit. With `background=true` the agent can start the next task before the first one ends.
+- **Depth**: `delegation.max_spawn_depth` in `config.yaml` sets the depth at which agents can no longer delegate (default `4`, lowest `1`).
 - **Separate terminals** — each subagent gets its own terminal session with separate working directory and state
 - **No conversation history** — subagents see only the `goal` and `context` the parent agent passes when calling `delegate_task`
 - **No turn cap by default** (matching upstream v1.0). Set `delegation.max_iterations` in `config.yaml` to restore a turn cap for simple tasks.

@@ -18,7 +18,7 @@ const event = (kind, data = {}) => ({
   kind, session_id: "current", message_id: "reply", seq: null, ...data,
 });
 const delta = event("message_delta", {
-  delta: "Part", blocks: [{ kind: "code_block", language: "", code }],
+  content: "Part", blocks: [{ kind: "code_block", language: "", code }],
 });
 const completed = event("message_complete", {
   content: "Done", blocks: [], status: "complete", reply_saved: true, error: null, warning: null,
