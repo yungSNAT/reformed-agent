@@ -286,11 +286,11 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
     let reply = wait_for_reply(&events, &admission_id);
     assert_eq!(reply, (ANSWER.to_owned(), true));
     let pieces = events.lock().expect("stream lock");
-    let whole = pieces.iter().all(|event| match event {
-        StreamEvent::MessageDelta { content, .. } => content.trim_start().starts_with(PREFIX),
-        _ => true,
+    let said = pieces.iter().find_map(|event| match event {
+        StreamEvent::MessageDelta { content, .. } => Some(content.trim_start()),
+        _ => None,
     });
-    assert!(whole, "each piece comes with the start: {pieces:?}");
+    assert_eq!(said, Some(ANSWER), "a piece comes with the start");
     drop(pieces);
     assert!(!record.exists(), "a finished turn is no longer recorded");
     assert_saved_once(&webview, &ack.session_id);

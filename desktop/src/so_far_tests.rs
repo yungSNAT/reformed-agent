@@ -120,7 +120,14 @@ fn later_pieces_join_the_start_wherever_the_stream_picked_the_reply_up() {
     assert_eq!(drawn(&mut stream, Some(4), "c"), "c");
     so_far.note(&history);
     assert_eq!(drawn(&mut stream, Some(5), "d"), "a😀bcd");
-    // It holds some of them, and one that is still on its way.
+    // It holds only the first of them.
+    let (history, mut stream, so_far) = opened("a😀b");
+    assert_ne!(so_far.finish(REPLY, None), "");
+    assert_eq!(drawn(&mut stream, Some(3), "b"), "b");
+    assert_eq!(drawn(&mut stream, Some(4), "c"), "bc");
+    so_far.note(&history);
+    assert_eq!(drawn(&mut stream, Some(5), "d"), "a😀bcd");
+    // It holds all of them, and one that is still on its way.
     let (history, mut stream, so_far) = opened("a😀bcd");
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(3), "b"), "b");

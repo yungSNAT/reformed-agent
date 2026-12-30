@@ -276,6 +276,8 @@ test("a piece that arrives whilst its chat opens shows once, unless the chat has
     ["One two three", ["One two"], "One two three"],
     ["One", ["One two"], "One two"],
     ["One", [], "One"],
+    // The app can send a piece before it knows the start.
+    ["three four", ["One two"], "One two"],
   ]) {
     rows(get)[0].click();
     emit(stream, piece(early));
@@ -286,26 +288,41 @@ test("a piece that arrives whilst its chat opens shows once, unless the chat has
     rows(get)[1].click();
     await settle();
   }
-  // What the page still knows of an earlier reply does not belong to the next one.
-  emit(stream, { ...piece("One two"), kind: "message_complete", status: "complete" });
+  // The gateway's answer has all that came before the app asked, so an older piece is of no use.
+  emit(stream, piece("Before", "earlier"));
   rows(get)[0].click();
+  answer.resolve(running());
+  await settle();
+  assert.deepEqual(replied(get), []);
+  // This reply ends, and the next one has said nothing yet when the chat opens.
+  rows(get)[0].click();
+  emit(stream, piece("One two"));
+  emit(stream, { ...piece("One two"), kind: "message_complete", status: "complete" });
+  answer.resolve(running());
+  await settle();
   answer.resolve(running());
   await settle();
   assert.deepEqual(replied(get), []);
 });
 
-test("a piece that arrives before the app says it is connected is kept, and an older one is not", async (t) => {
-  const { emit, get } = await openDesktop(t, {
-    list_sessions: () => page([session("last")]), load_session_history: () => running(),
+for (const [where, lost, shown] of [
+  ["on the new connection is kept", false, "One two three"],
+  ["on one that was lost is not", true, "One two"],
+]) {
+  test(`a piece that arrives before the app says it is connected, ${where}`, async (t) => {
+    const connects = (...said) =>
+      outcome({ ...page([session("last")]), active_session: running(...said) });
+    const { emit, get } = await openDesktop(t, {
+      list_sessions: () => page([session("last")]), connect_gateway: () => connects(),
+    });
+    emit(stream, piece("One two three"));
+    if (lost) emit(stream, { kind: "gateway_disconnected" });
+    emit(attached, connects("One two"));
+    assert.deepEqual(replied(get), [shown]);
+    // The app does not say how a reply ended if that was before Connect took effect.
+    emit(stream, piece("One two three four"));
+    get("gateway-connect-btn").click();
+    await settle();
+    assert.deepEqual(replied(get), []);
   });
-  const connects = () =>
-    emit(attached, outcome({ ...page([session("last")]), active_session: running("One two") }));
-  emit(stream, piece("One two three"));
-  connects();
-  assert.deepEqual(replied(get), ["One two three"]);
-  // The app loads the chat again, and says nothing of the reply that has ended since.
-  emit(stream, { kind: "gateway_disconnected" });
-  connects();
-  await settle();
-  assert.deepEqual(replied(get), []);
-});
+}

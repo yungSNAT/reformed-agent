@@ -206,7 +206,8 @@ const appState = {
   chatChosen: false,
   // A chat that got a message whilst a history loaded, so that history may be older.
   staleChat: null,
-  // The newest piece of each chat's running reply, which can arrive before that chat is drawn.
+  // The newest piece of each chat's running reply since the app asked for a chat, because it can
+  // arrive before that chat is drawn.
   lastPieces: new Map(),
   // Names the gateway process, which forgets those chats when it ends.
   replayEpoch: "",
@@ -1462,7 +1463,7 @@ function applySessionHistory(history, toEnd = true) {
   setReplying(history.session_id, Boolean(history.running));
   const piece = history.running && appState.lastPieces.get(history.session_id);
   const shown = piece && appState.messages.find(({ id }) => id === piece.message_id);
-  if (piece && !(shown?.content.length >= piece.content.length)) applyMessageStreamEvent(piece);
+  if (piece && piece.content.startsWith(shown?.content ?? "")) applyMessageStreamEvent(piece);
   renderSessionSidebar();
   renderTranscript(toEnd);
   void loadChatSettings();
@@ -2035,6 +2036,7 @@ async function handleSelectSession(sessionId, returning = false) {
   // A history that is older than the end of its reply says that the chat still replies.
   const ends = new Map(appState.replyEnds);
   appState.staleChat = null;
+  appState.lastPieces.clear();
   if (sessionId !== null) announce("Opening chat.");
   const errorEl = document.getElementById("chat-error");
   if (errorEl) {
@@ -2802,6 +2804,7 @@ async function handleConnectGateway(explicitUrl) {
     resultEl.textContent = "Connecting...";
   }
   try {
+    appState.lastPieces.clear();
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
     });
