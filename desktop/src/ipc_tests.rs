@@ -255,6 +255,61 @@ fn mock_builder_connects_and_loads_imported_history() {
 }
 
 #[test]
+fn a_disconnect_during_the_prefix_request_keeps_the_previous_gateway() {
+    let home = TempDir::new().expect("profile directory");
+    let first = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = super::recovery_tests::attached_app(home.path(), &first);
+    let original: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let captured = listen_stream(&webview);
+    let faults = MockFaults {
+        replying: true,
+        events_before_resume: 1,
+        drop_before_prefix: true,
+        ..MockFaults::default()
+    };
+    let candidate = BlockingMockGateway::start(None, SetupMode::Unconfigured, faults, true);
+
+    let switched = invoke_raw(&webview, "connect_gateway", json!({"url": candidate.url}));
+    assert!(switched.is_err(), "accepted a disconnected gateway");
+    let still_connected: GatewayStatus = invoke_ok(&webview, "gateway_status", json!({}));
+    assert_eq!(still_connected, original.status);
+    let page: SessionListPage = invoke_ok(&webview, "list_sessions", json!({}));
+    assert_eq!(page.sessions, original.sessions);
+    assert!(captured.lock().expect("events").is_empty());
+}
+
+#[test]
+fn opening_a_running_chat_keeps_events_queued_ahead_of_its_reply() {
+    let home = TempDir::new().expect("profile directory");
+    let count = crate::rpc::RpcConfig::default().event_capacity + 1;
+    let faults = MockFaults {
+        replying: true,
+        events_before_resume: count,
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = super::recovery_tests::attached_app(home.path(), &server);
+    let captured = listen_stream(&webview);
+
+    let opened: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let chat = opened.active_session.expect("the running chat");
+    let reply = chat.messages.last().expect("the reply so far");
+    assert_eq!(reply.content, "**One** two");
+
+    let events = wait_for_events(&captured, count);
+    assert_eq!(events.len(), count);
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(
+            event,
+            &StreamEvent::ApprovalClosed {
+                session_id: chat.session_id.clone(),
+                request_id: index.to_string(),
+            }
+        );
+    }
+}
+
+#[test]
 fn mock_builder_streams_deltas_cancels_turn_and_emits_disconnect() {
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
     let webview = build_mock_webview(AppState::new(true, false, Some(server.url.clone())));

@@ -44,9 +44,15 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     owned_run: Option<u64>,
 ) -> Result<Option<(u64, ConnectOutcome)>, String> {
     let state = app.state::<AppState>();
-    let (normalized_url, mut client, events, replay_epoch) =
+    let (normalized_url, mut client, mut events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
-    let hydrated = match hydrate_candidate(&app, &mut client).await {
+    let (hydrated, pending) = match hydrate_with_events(
+        hydrate_candidate(&app, &mut client),
+        &mut events,
+        RpcConfig::default().max_frame_bytes,
+    )
+    .await
+    {
         Ok(data) => data,
         Err(err) => {
             client.close();
@@ -66,7 +72,14 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     else {
         return Ok(None);
     };
-    spawn_stream_forwarder(app, generation, events, replay_epoch.clone(), so_far);
+    spawn_stream_forwarder(
+        app,
+        generation,
+        pending,
+        events,
+        replay_epoch.clone(),
+        so_far,
+    );
     Ok(Some((
         generation,
         ConnectOutcome {
@@ -78,6 +91,38 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
             onboarding,
         },
     )))
+}
+
+// A resume can subscribe us before its answer arrives. A full event channel then
+// blocks the same socket that reads the answer. Hold at most one frame's worth
+// of notifications and publish them only if this client wins the connection.
+async fn hydrate_with_events(
+    hydration: impl Future<Output = Result<HydratedGateway, String>>,
+    events: &mut mpsc::Receiver<RpcEvent>,
+    mut remaining: usize,
+) -> Result<(HydratedGateway, Vec<RpcEvent>), String> {
+    let mut hydration = std::pin::pin!(hydration);
+    let mut pending = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut hydration => return Ok((result?, pending)),
+            event = events.recv() => {
+                let note = match event {
+                    Some(RpcEvent::Notification(note)) => note,
+                    Some(RpcEvent::Disconnected { reason }) => return Err(reason),
+                    None => return Err(rpc::RpcError::Closed.to_string()),
+                };
+                remaining = serde_json::to_vec(&note)
+                    .ok()
+                    .and_then(|bytes| remaining.checked_sub(size_of::<RpcEvent>() + bytes.len()))
+                    .ok_or_else(|| {
+                        rpc::RpcError::Protocol("too many events during connection").to_string()
+                    })?;
+                pending.push(RpcEvent::Notification(note));
+            }
+        }
+    }
 }
 
 async fn dial_candidate(
@@ -114,6 +159,10 @@ async fn hydrate_candidate<R: Runtime>(
         }
         None => load_latest_session(&state, client, &page.sessions).await?,
     };
+    // The optional prefix request can fail because the gateway disconnected.
+    if client.is_closed() {
+        return Err(rpc::RpcError::Closed.to_string());
+    }
     Ok(HydratedGateway {
         setup,
         page,
@@ -221,4 +270,43 @@ pub(super) async fn load_latest_session(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use super::RpcEvent;
+    use super::hydrate_with_events;
+    use super::json;
+    use super::mpsc;
+    use super::rpc;
+
+    #[tokio::test]
+    async fn a_closed_or_overloaded_gateway_cannot_take_over() {
+        let (sender, mut events) = mpsc::channel(2);
+        let note =
+            serde_json::from_value(json!({"type": "message.delta", "payload": {"text": "part"}}))
+                .expect("a notification");
+        let room = size_of::<RpcEvent>() + serde_json::to_vec(&note).expect("JSON").len();
+        let event = RpcEvent::Notification(note);
+        sender.send(event.clone()).await.expect("first event");
+        sender.send(event).await.expect("second event");
+        let overflow = hydrate_with_events(pending(), &mut events, room).await;
+        assert!(overflow.is_err_and(|err| err.contains("too many events")));
+        assert!(events.is_empty());
+
+        let reason = "lost the gateway".to_owned();
+        sender
+            .send(RpcEvent::Disconnected {
+                reason: reason.clone(),
+            })
+            .await
+            .expect("disconnect");
+        let lost = hydrate_with_events(pending(), &mut events, room).await;
+        assert!(lost.is_err_and(|err| err == reason));
+        drop(sender);
+        let closed = hydrate_with_events(pending(), &mut events, room).await;
+        assert!(closed.is_err_and(|err| err == rpc::RpcError::Closed.to_string()));
+    }
 }

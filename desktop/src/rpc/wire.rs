@@ -9,6 +9,7 @@ use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 
 use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 use url::Url;
@@ -86,7 +87,7 @@ pub fn resolve_loopback_target(raw: &str) -> Result<LoopbackTarget, RpcError> {
 }
 
 /// Gateway event notification matching `hermes-gateway-v1` `params`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct GatewayNotification {
     #[serde(rename = "type")]
     pub kind: String,

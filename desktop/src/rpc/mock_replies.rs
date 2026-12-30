@@ -268,6 +268,19 @@ fn add_submission(chat: &mut Value, submitted: &str, params: &Value) {
     });
 }
 
+fn approval_closed(session: &str, seq: usize) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "approval.closed",
+            "session_id": session,
+            "seq": seq,
+            "payload": { "request_id": seq.to_string() }
+        }
+    })
+}
+
 async fn reply_session_resume(
     ws: &mut WebSocketStream<TcpStream>,
     state: &ServerState,
@@ -306,8 +319,19 @@ async fn reply_session_resume(
             "error": { "code": 4001, "message": "session_not_found" }
         }),
     };
+    drop(guard);
     if let Some(submitted) = state.faults.submitted {
         add_submission(&mut reply["result"], submitted, params);
+    }
+    if params["submission_id"] == "elsewhere" {
+        for seq in 0..state.faults.events_before_resume {
+            let event = approval_closed(target_id, seq);
+            let _ = ws.send(Message::text(event.to_string())).await;
+        }
+        if state.faults.drop_before_prefix {
+            let _ = ws.send(Message::Close(None)).await;
+            return true;
+        }
     }
     let _ = ws.send(Message::text(reply.to_string())).await;
     false
