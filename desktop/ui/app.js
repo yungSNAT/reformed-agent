@@ -1197,7 +1197,7 @@ function renderHeading() {
 // button. A chat with no saved message, or whose name has not loaded, has no name to change.
 function syncRename() {
   const id = appState.activeSessionId;
-  if (appState.renaming?.id !== id) appState.renaming = null;
+  if (appState.renaming && appState.renaming.id !== id) appState.renaming = null;
   const open = appState.renaming !== null;
   const named = appState.sessions.some((chat) => chat.id === id && chat.title !== undefined);
   hideNotice(document.getElementById("chat-rename-form"), !open);
