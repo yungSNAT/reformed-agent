@@ -28,6 +28,28 @@ fn luna_default_keeps_explicit_settings_and_other_models() {
 }
 
 #[test]
+fn luna_keeps_sampling_settings_only_for_the_plain_name_without_reasoning() {
+    // OpenRouter, which uses the qualified name, lists no sampling settings for this model.
+    for (model, effort, kept) in [
+        ("gpt-6-luna", "none", true),
+        ("gpt-6-luna", "low", false),
+        ("openai/gpt-6-luna", "none", false),
+    ] {
+        let mut body = serde_json::json!({
+            "model": model, "temperature": 0.1, "top_p": 0.5, "logprobs": true, "top_logprobs": 2,
+        });
+        if effort != "none" {
+            body["reasoning_effort"] = effort.into();
+        }
+        apply_luna_chat_settings(&mut body);
+        assert_eq!(body["reasoning_effort"], effort);
+        for field in ["temperature", "top_p", "logprobs", "top_logprobs"] {
+            assert_eq!(body.get(field).is_some(), kept, "{model} {effort} {field}");
+        }
+    }
+}
+
+#[test]
 fn canonical_ids_and_aliases_are_globally_unique() {
     let mut seen = BTreeSet::new();
     for e in MODEL_CAPABILITIES {
