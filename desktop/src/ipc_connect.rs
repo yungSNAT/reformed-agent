@@ -110,7 +110,6 @@ async fn hydrate_candidate<R: Runtime>(
     let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
         Some(history) => {
             client.set_recovery(&history.session_id);
-            client.replies_so_far().note(&history);
             Some(history)
         }
         None => load_latest_session(&state, client, &page.sessions).await?,
@@ -214,7 +213,6 @@ pub(super) async fn load_latest_session(
         match so_far::open_chat(client, id).await {
             Ok(reply) => {
                 if let Ok(history) = sessions::parse_session_history(id, reply) {
-                    client.replies_so_far().note(&history);
                     return Ok(Some(history));
                 }
             }

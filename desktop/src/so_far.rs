@@ -19,7 +19,6 @@ use crate::rpc::RpcError;
 use crate::sessions::ChatMessageView;
 use crate::sessions::MessageRole;
 use crate::sessions::MessageStatus;
-use crate::sessions::SessionHistory;
 use crate::sessions::bound_utf8;
 
 /// The starts that one connection knows, by message id, until its stream has used them.
@@ -31,13 +30,11 @@ impl RepliesSoFar {
         self.0.lock().expect("replies so far should lock")
     }
 
-    /// Keeps the text of each reply in `history` that still runs.
-    pub(crate) fn note(&self, history: &SessionHistory) {
-        for message in &history.messages {
-            if message.status == MessageStatus::Streaming {
-                self.lock()
-                    .insert(message.id.clone(), message.content.clone());
-            }
+    /// Keeps the start of the reply that `answer` shows running. The client does this as it reads the
+    /// answer, so that the stream knows the start before any later piece.
+    pub(crate) fn note(&self, answer: &Value) {
+        if let Some((id, start)) = started(answer).and_then(start_of) {
+            self.lock().insert(id.to_owned(), start.to_owned());
         }
     }
 
@@ -115,12 +112,8 @@ fn units(text: &str) -> usize {
 
 /// What a running reply says so far. Its later pieces carry the same id.
 pub(crate) fn running_reply(row: &Value) -> Option<ChatMessageView> {
-    let id = row["admission_id"].as_str().filter(|id| !id.is_empty())?;
-    let text = row["streamed_text"]
-        .as_str()
-        .filter(|_| row["status"] == "started")?;
-    let content = bound_utf8(text, MAX_INPUT_BYTES);
-    (!content.trim().is_empty()).then(|| ChatMessageView {
+    let (id, content) = start_of(row).filter(|_| row["status"] == "started")?;
+    Some(ChatMessageView {
         id: id.to_owned(),
         role: MessageRole::Assistant,
         content: content.to_owned(),
@@ -155,6 +148,13 @@ pub(crate) async fn with_start(
     let again: Value = client.request("session.resume", params).await.ok()?;
     let runs = started(&again).is_some_and(|row| row["admission_id"] == running["admission_id"]);
     runs.then_some(again)
+}
+
+/// The id of a reply and what it says so far.
+fn start_of(row: &Value) -> Option<(&str, &str)> {
+    let id = row["admission_id"].as_str().filter(|id| !id.is_empty())?;
+    let text = bound_utf8(row["streamed_text"].as_str()?, MAX_INPUT_BYTES);
+    (!text.trim().is_empty()).then_some((id, text))
 }
 
 fn started(chat: &Value) -> Option<&Value> {

@@ -9,7 +9,6 @@ use serde_json::json;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::rpc::GatewayNotification;
 use crate::sessions::MessageStatus;
-use crate::sessions::SessionHistory;
 use crate::sessions::StreamAccumulator;
 use crate::sessions::StreamEvent;
 use crate::sessions::parse_session_history;
@@ -18,27 +17,23 @@ use super::RepliesSoFar;
 
 const REPLY: &str = "adm-9";
 
-/// A chat that has replied `text` so far, opened by this app.
-fn opened(text: &str) -> (SessionHistory, StreamAccumulator, RepliesSoFar) {
+/// The gateway's answer about a chat that has replied `text` so far, and the stream that comes after.
+fn opened(text: &str) -> (Value, StreamAccumulator, RepliesSoFar) {
     let started = json!({
         "status": "started", "admission_id": REPLY, "input_id": "i1", "text": "go",
         "prompt_message_id": 7, "streamed_text": text
     });
     let queued =
         json!({ "status": "queued", "admission_id": "a2", "text": "next", "streamed_text": "no" });
-    let history = parse_session_history(
-        "s1",
-        json!({
-            "running": true,
-            "messages": [{ "id": 7, "role": "user", "content": "go" }],
-            "pending": [started, queued]
-        }),
-    )
-    .expect("a running chat");
+    let answer = json!({
+        "running": true,
+        "messages": [{ "id": 7, "role": "user", "content": "go" }],
+        "pending": [started, queued]
+    });
     let so_far = RepliesSoFar::default();
-    so_far.note(&history);
+    so_far.note(&answer);
     let stream = StreamAccumulator::for_connection("epoch".to_owned(), so_far.clone());
-    (history, stream, so_far)
+    (answer, stream, so_far)
 }
 
 fn event(kind: &str, payload: Value) -> GatewayNotification {
@@ -85,7 +80,8 @@ fn finished(stream: &mut StreamAccumulator, text: &str) -> String {
 
 #[test]
 fn a_chat_that_replies_opens_with_what_it_says_so_far() {
-    let (history, ..) = opened("**One** two");
+    let chat = |text| parse_session_history("s1", opened(text).0).expect("a running chat");
+    let history = chat("**One** two");
     let rows: Vec<_> = history
         .messages
         .iter()
@@ -100,7 +96,7 @@ fn a_chat_that_replies_opens_with_what_it_says_so_far() {
         ]
     );
     assert_eq!(shown(&json!(history.messages[1].blocks)), "One two");
-    assert_eq!(opened(" \n").0.messages.len(), 2, "nothing said yet");
+    assert_eq!(chat(" \n").messages.len(), 2, "nothing said yet");
 }
 
 #[test]
@@ -115,23 +111,23 @@ fn later_pieces_join_the_start_wherever_the_stream_picked_the_reply_up() {
     assert_eq!(piece(&mut stream, Some(3), "b"), None);
     assert_eq!(drawn(&mut stream, Some(4), "c"), "a😀bc");
     // The start arrives after the first pieces.
-    let (history, mut stream, so_far) = opened("a😀b");
+    let (answer, mut stream, so_far) = opened("a😀b");
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(4), "c"), "c");
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(drawn(&mut stream, Some(5), "d"), "a😀bcd");
     // It holds only the first of them.
-    let (history, mut stream, so_far) = opened("a😀b");
+    let (answer, mut stream, so_far) = opened("a😀b");
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(3), "b"), "b");
     assert_eq!(drawn(&mut stream, Some(4), "c"), "bc");
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(drawn(&mut stream, Some(5), "d"), "a😀bcd");
     // It holds all of them, and one that is still on its way.
-    let (history, mut stream, so_far) = opened("a😀bcd");
+    let (answer, mut stream, so_far) = opened("a😀bcd");
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(3), "b"), "b");
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(piece(&mut stream, Some(4), "c"), None);
     assert_eq!(piece(&mut stream, Some(5), "d"), None);
     assert_eq!(drawn(&mut stream, Some(6), "e"), "a😀bcde");
@@ -139,10 +135,10 @@ fn later_pieces_join_the_start_wherever_the_stream_picked_the_reply_up() {
 
 #[test]
 fn a_start_that_arrives_after_the_last_piece_still_counts() {
-    let (history, mut stream, so_far) = opened("First part. ");
+    let (answer, mut stream, so_far) = opened("First part. ");
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(12), "Last part."), "Last part.");
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(
         finished(&mut stream, "Last part."),
         "First part. Last part."
@@ -154,25 +150,25 @@ fn a_reply_past_the_limit_keeps_only_its_beginning() {
     let text = "a".repeat(MAX_INPUT_BYTES);
     let past = MAX_INPUT_BYTES as u64 + 9;
     // The stream has the reply from its first word, and the person opens the chat again.
-    let (history, mut stream, so_far) = opened(&text);
+    let (answer, mut stream, so_far) = opened(&text);
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(0), &text).len(), text.len());
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(drawn(&mut stream, Some(past), "z"), text);
     // The stream joined the reply only after the limit.
-    let (history, mut stream, so_far) = opened(&text);
+    let (answer, mut stream, so_far) = opened(&text);
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(past), "z"), "z");
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(finished(&mut stream, ""), text);
 }
 
 #[test]
 fn a_stream_that_has_the_whole_reply_ignores_the_start() {
-    let (history, mut stream, so_far) = opened("One");
+    let (answer, mut stream, so_far) = opened("One");
     assert_ne!(so_far.finish(REPLY, None), "");
     assert_eq!(drawn(&mut stream, Some(0), "One"), "One");
-    so_far.note(&history);
+    so_far.note(&answer);
     assert_eq!(drawn(&mut stream, Some(3), " two"), "One two");
     let (_, mut stream, _) = opened("One");
     assert_eq!(

@@ -251,7 +251,6 @@ pub async fn load_session_history<R: Runtime>(
         .await
         .map_err(|err| err.to_string())?;
     let history = sessions::parse_session_history(trimmed, reply)?;
-    client.replies_so_far().note(&history);
     ledger.confirm_selection(&state, &client, selection, trimmed);
     Ok(history)
 }
