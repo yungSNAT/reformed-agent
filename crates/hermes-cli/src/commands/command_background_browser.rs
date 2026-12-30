@@ -782,6 +782,7 @@ pub fn continue_saved_chat(
         app.discard_current_session_if_empty();
     }
     app.messages = messages;
+    app.history_redone_from = Some(0);
     // Before the model, which is also recorded under the session ID.
     app.resume_session_id(id);
     if let Some(model) = model.filter(|model| !model.eq_ignore_ascii_case(&app.current_model)) {

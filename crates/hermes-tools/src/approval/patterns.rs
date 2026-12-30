@@ -85,6 +85,10 @@ static FORMAT_DISK: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// An env file below an expansion (`>"$dir/.env"`, read as `>/.env`).
+static ENV_FILE_BELOW_EXPANSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)/\.env\b").unwrap());
+
 static COLON_DEVICE_REDIRECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i):\s*>\s*(/dev/[^\s;&|<>]*)").unwrap());
 

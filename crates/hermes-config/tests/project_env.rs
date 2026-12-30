@@ -299,3 +299,46 @@ fn only_an_ignored_project_env_file_is_named_and_only_once() {
         }
     }
 }
+
+/// Such a file used to choose the managed settings, so a person must hear that it no longer does.
+#[test]
+fn a_managed_folder_named_only_in_the_home_env_file_is_reported_once() {
+    const MANAGED: &str = "HERMES_MANAGED_DIR";
+    let project = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let managed = managed.path().to_str().unwrap();
+    let same = format!("HERMES_MANAGED_DIR=\"{managed}/\"\n");
+    for (contents, started_with, notices) in [
+        ("HERMES_MANAGED_DIR=/srv/policy\n", None, 1),
+        ("HERMES_MANAGED_DIR=/srv/policy\n", Some(""), 1),
+        ("HERMES_MANAGED_DIR=/srv/policy\n", Some(managed), 1),
+        (same.as_str(), Some(managed), 0),
+        (
+            "PROJECT_FIXTURE_JOINED=12345HERMES_MANAGED_DIR='/srv/policy'\n",
+            None,
+            1,
+        ),
+        ("HERMES_MANAGED_DIR=\"\"\n", None, 0),
+        // Another variable where names keep their case.
+        (
+            "hermes_managed_dir=/srv/policy\n",
+            None,
+            usize::from(cfg!(windows)),
+        ),
+        ("PROJECT_FIXTURE_HOME=/srv/policy\n", None, 0),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".env");
+        std::fs::write(&file, contents).unwrap();
+        let vars: Vec<_> = started_with.map(|dir| (MANAGED, dir)).into_iter().collect();
+        let seen = start(project.path(), home.path(), &vars);
+        let notice = format!(
+            "Ignored {MANAGED} in {}, so the managed settings it points to do not apply.",
+            file.display()
+        );
+        let case = format!("{contents:?}, {started_with:?}: {}", seen.stderr);
+        assert_eq!(seen.stderr.matches(&notice).count(), notices, "{case}");
+        let kept = value(&seen.env, MANAGED).filter(|dir| !dir.is_empty());
+        assert_eq!(kept, started_with.filter(|dir| !dir.is_empty()), "{case}");
+    }
+}

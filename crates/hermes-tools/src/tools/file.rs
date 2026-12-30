@@ -550,6 +550,34 @@ pub(crate) fn check_read_path_access_with(
     Ok(path.to_owned())
 }
 
+/// Whether the folder rules protect `dir`. A name such as `credential_guard` marks only a file
+/// as protected, so `dir` is judged through a plain file name below it.
+pub(crate) fn is_protected_dir(dir: &Path, guard: &CredentialGuard) -> bool {
+    guard.is_protected_file(&dir.join("_"))
+}
+
+/// [`check_read_path_access_with`] for a file or folder to search on this machine. Only the
+/// folder rules judge a folder.
+pub(crate) fn check_search_root(
+    path: &Path,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<PathBuf, ToolError> {
+    if let Some(local) = crate::credential_guard::local_write_path(path) {
+        let dir = hermes_config::file_safety::canonical_local_io_path(&local);
+        // The chain refuses a remote share before `is_dir` can contact it.
+        let (blocked, chain) = safety.check_read_chain(&dir);
+        if blocked.is_none()
+            && chain.iter().all(|hop| !is_protected_dir(hop, guard))
+            && dir.is_dir()
+        {
+            return Ok(dir);
+        }
+    }
+    let raw = path.to_string_lossy();
+    check_read_path_access_with(&raw, true, cfg!(windows), guard, safety).map(PathBuf::from)
+}
+
 #[derive(Clone, Copy)]
 struct TailSpec {
     n: u64,
@@ -1345,6 +1373,22 @@ mod tests {
     use super::*;
     use hermes_core::{AgentError, CommandOutput};
 
+    #[test]
+    fn a_search_may_start_at_a_folder_or_a_file_but_not_at_a_credential() {
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["notes.txt", ".env"] {
+            std::fs::write(dir.path().join(name), "a=1").unwrap();
+        }
+        let root = |path: &Path| check_search_root(path, &guard, &safety);
+        assert!(root(dir.path()).unwrap().is_dir());
+        assert!(root(&dir.path().join("notes.txt")).unwrap().is_file());
+        root(&dir.path().join(".env")).unwrap_err();
+        // Another user's home, which only a shell resolves.
+        root(Path::new("~nobody/notes.txt")).unwrap_err();
+    }
+
     /// Counts its writes; optional fixed read payload for oversized-read tests.
     #[derive(Default)]
     struct MockBackend(std::sync::atomic::AtomicUsize, Option<String>);
@@ -1391,7 +1435,9 @@ mod tests {
             .execute(json!({"path": "/tmp/test.txt"}))
             .await
             .unwrap();
-        assert!(result.contains("/tmp/test.txt"));
+        // The backend is given the absolute path, which on Windows names a drive.
+        let path = std::path::absolute("/tmp/test.txt").unwrap();
+        assert_eq!(result, format!("contents of {}", path.display()));
     }
 
     #[tokio::test]

@@ -34,11 +34,13 @@ async fn handle_connection(
     let auth_header = req.headers.single("authorization");
     let chronos_fire_route = method == "POST" && path == "/api/cron/fire";
 
-    if let Some(expected) = runtime
+    let configured_token = runtime
         .auth_token
         .as_deref()
-        .filter(|_| !chronos_fire_route)
-    {
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+
+    if let Some(expected) = configured_token.filter(|_| !chronos_fire_route) {
         if !is_valid_bearer_auth(auth_header, expected) {
             write_json(
                 &mut writer,
@@ -50,7 +52,7 @@ async fn handle_connection(
         }
     }
 
-    if runtime.auth_token.is_none() && !chronos_fire_route {
+    if configured_token.is_none() && !chronos_fire_route {
         if let Some(header) = origin_guard::refused_header(&header_text) {
             warn!(peer = %peer, header, "Refusing API request without an auth token; set platforms.api_server.auth_token in config.yaml to let in a client that can send it as a Bearer token");
             write_json(

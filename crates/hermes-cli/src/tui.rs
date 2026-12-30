@@ -11,7 +11,7 @@
 //! - Status bar with model/session info (9.6)
 //! - Theme/skin engine support (9.8)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{Stdout, Write};
 use std::time::{Duration, Instant};
 
@@ -52,17 +52,23 @@ use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
 mod approval_prompt;
 pub(crate) use approval_prompt::{enter_is_early, list_usable_from};
 mod backtrack;
+mod colour_depth;
 mod core;
 mod draft_saver;
 mod message_box;
+mod one_line;
 mod queued_messages;
 mod rendering;
 mod run_loop;
+mod session_notes;
 mod state;
 mod state_part2;
 mod state_part3;
 mod stream;
+mod sub_agent_list;
 mod tab_status;
+mod todo_panel;
+mod workspace;
 
 use backtrack::BacktrackEdit;
 // `self::`, as `core` alone is ambiguous with the standard crate.

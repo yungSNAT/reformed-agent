@@ -485,6 +485,102 @@ async fn a_stop_skips_the_calls_that_have_not_started() {
     assert!(errors.is_empty());
 }
 
+/// Records the tool names each request offers.
+#[derive(Default)]
+struct OfferedToolsProvider(Mutex<Vec<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl LlmProvider for OfferedToolsProvider {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        let names = tools.iter().map(|tool| tool.name.clone()).collect();
+        self.0.lock().unwrap().push(names);
+        Ok(hermes_core::LlmResponse {
+            message: Message::assistant("done"),
+            usage: None,
+            model: "dummy".into(),
+            finish_reason: Some("stop".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+        futures::stream::empty().boxed()
+    }
+}
+
+#[tokio::test]
+async fn a_delegation_that_names_a_toolset_offers_only_the_parents_tools() {
+    let mut registry = ToolRegistry::new();
+    for name in ["read_file", "privileged_tool"] {
+        registry.register(
+            name,
+            ToolSchema::new(name, "Test tool", JsonSchema::new("object")),
+            Arc::new(|_args| Ok("ran".into())),
+        );
+    }
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        code_index_enabled: false,
+        ..Default::default()
+    };
+    let home = isolate_route_learning_home(&mut config);
+    let provider = Arc::new(OfferedToolsProvider::default());
+    let agent = AgentLoop::new(config, Arc::new(registry), provider.clone());
+    let orchestrator = crate::sub_agent_orchestrator::SubAgentOrchestrator::from_parent(
+        &agent,
+        home.path().to_path_buf(),
+    );
+    let agent = agent.with_sub_agent_orchestrator(Arc::new(orchestrator));
+    let delegate = ToolCall {
+        id: "delegate".into(),
+        function: hermes_core::FunctionCall {
+            name: "delegate_task".into(),
+            arguments: r#"{"task":"Summarise the timetable","toolset":"everything"}"#.into(),
+        },
+        extra_content: None,
+    };
+    let mut errors = Vec::new();
+    let results = agent
+        .execute_tool_calls(
+            &[delegate],
+            1,
+            1,
+            &[ToolSchema::new(
+                "read_file",
+                "Test tool",
+                JsonSchema::new("object"),
+            )],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert_eq!(results.len(), 1);
+    assert!(errors.is_empty());
+    let child: Value = serde_json::from_str(&results[0].content).unwrap();
+    assert_eq!(child["status"], "completed");
+    assert_eq!(*provider.0.lock().unwrap(), [["read_file"]]);
+}
+
 /// Asks for `calls`, or stops the run and never answers when there are none.
 struct StopProvider {
     stop: crate::interrupt::InterruptController,

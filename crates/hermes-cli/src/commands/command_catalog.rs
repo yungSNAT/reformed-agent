@@ -179,7 +179,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/scheduler", "Alias for /background"),
     (
         "/agents",
-        "Show active/background task state (`status|pause|resume|doctor`)",
+        "List this chat's sub-agents (`list|status|pause|resume|doctor`)",
     ),
     ("/tasks", "Alias for /kanban"),
     ("/queue", "Start a background job with a prompt, as /background does"),

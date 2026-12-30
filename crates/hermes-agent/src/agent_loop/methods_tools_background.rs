@@ -886,11 +886,9 @@ impl AgentLoop {
                         .get("context")
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
-                    inherited_tool_schemas: if requested_toolset.is_none() {
-                        tool_schemas.to_vec()
-                    } else {
-                        Vec::new()
-                    },
+                    // Always pass the parent's tool surface so requesting an explicit
+                    // toolset name cannot widen a child beyond the parent's capabilities.
+                    inherited_tool_schemas: tool_schemas.to_vec(),
                     toolset: requested_toolset,
                     model: parsed
                         .get("model")

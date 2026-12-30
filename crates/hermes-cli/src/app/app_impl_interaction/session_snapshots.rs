@@ -37,9 +37,32 @@ impl App {
         merged
     }
 
+    /// Take the messages an agent run returned. A run can add system messages, which are not shown,
+    /// so each of the chat's own lines stays behind the shown message it followed.
+    pub(super) fn take_run_messages(&mut self, messages: Vec<hermes_core::Message>) {
+        let is_shown = |msg: &&hermes_core::Message| msg.role != hermes_core::MessageRole::System;
+        for line in &mut self.ui_messages {
+            let before = self.messages.iter().take(line.insert_at);
+            let shown = before.filter(is_shown).count();
+            let ends = (1..).zip(&messages).filter(|(_, msg)| is_shown(msg));
+            let mut ends = std::iter::once(0).chain(ends.map(|(end, _)| end));
+            line.insert_at = ends.nth(shown).unwrap_or(usize::MAX);
+        }
+        self.messages = messages;
+        self.prune_ui_after_current_messages();
+    }
+
     pub(crate) fn prune_ui_after_current_messages(&mut self) {
         let cap = self.messages.len();
         self.ui_messages.retain(|m| m.insert_at <= cap);
+    }
+
+    /// After a command shortened the conversation, keep its line and the others past the end there.
+    pub(crate) fn move_ui_to_current_messages(&mut self) {
+        let end = self.messages.len();
+        for line in &mut self.ui_messages {
+            line.insert_at = line.insert_at.min(end);
+        }
     }
 
     /// Add what one agent run spent to the session's running total, which
@@ -71,8 +94,7 @@ impl App {
         if let Some(usage) = usage {
             self.session_usage = Some(merge_usage_stats(self.session_usage.take(), &usage));
         }
-        self.messages = result.messages;
-        self.prune_ui_after_current_messages();
+        self.take_run_messages(result.messages);
     }
 
     /// Apply finalized messages and persist the session snapshot.
@@ -81,6 +103,9 @@ impl App {
         mut result: hermes_core::AgentResult,
     ) -> Result<(), AgentError> {
         let compressed = std::mem::take(&mut result.compressed_transcripts);
+        if !compressed.is_empty() {
+            self.history_redone_from = Some(0);
+        }
         self.apply_agent_result(result);
         self.persist_compressed_session_snapshot(&compressed).map(|_| ())
     }
@@ -109,36 +134,6 @@ impl App {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             if matches!(status, "queued" | "running") {
-                active += 1;
-            }
-        }
-        active
-    }
-
-    /// Count sub-agent lineage files still marked as started.
-    pub fn active_subagent_count(&self) -> usize {
-        let subagents_dir = hermes_config::hermes_home().join("subagents");
-        let mut active = 0usize;
-        let entries = match std::fs::read_dir(subagents_dir) {
-            Ok(entries) => entries,
-            Err(_) => return 0,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|v| v.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(content) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) else {
-                continue;
-            };
-            let status = value
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if matches!(status, "started" | "running" | "background_pending") {
                 active += 1;
             }
         }
