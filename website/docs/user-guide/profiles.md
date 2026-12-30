@@ -15,7 +15,7 @@ When you create a profile, it automatically becomes its own command. Create a pr
 ## Quick start
 
 ```bash
-hermes profile create coder       # creates profile + "coder" command alias
+reformed profile create coder       # creates profile + "coder" command alias
 coder setup                       # configure API keys and model
 coder chat                        # start chatting
 ```
@@ -27,7 +27,7 @@ That's it. `coder` is now its own Hermes profile with its own config, memory, an
 ### Blank profile
 
 ```bash
-hermes profile create mybot
+reformed profile create mybot
 ```
 
 Creates a fresh profile with bundled skills seeded. Run `mybot setup` to configure API keys, model, and gateway tokens.
@@ -35,7 +35,7 @@ Creates a fresh profile with bundled skills seeded. Run `mybot setup` to configu
 ### Clone config only (`--clone`)
 
 ```bash
-hermes profile create work --clone
+reformed profile create work --clone
 ```
 
 Copies your current profile's `config.yaml`, `.env`, and `SOUL.md` into the new profile. Same API keys and model, but fresh sessions and memory. Edit `~/.reformed-agent/profiles/work/.env` for different API keys, or `~/.reformed-agent/profiles/work/SOUL.md` for a different personality.
@@ -43,7 +43,7 @@ Copies your current profile's `config.yaml`, `.env`, and `SOUL.md` into the new 
 ### Clone everything (`--clone-all`)
 
 ```bash
-hermes profile create backup --clone-all
+reformed profile create backup --clone-all
 ```
 
 Copies **everything** — config, API keys, personality, all memories, full session history, skills, cron jobs, plugins. A complete snapshot. Useful for backups or forking an agent that already has context.
@@ -51,7 +51,7 @@ Copies **everything** — config, API keys, personality, all memories, full sess
 ### Clone from a specific profile
 
 ```bash
-hermes profile create work --clone-from coder
+reformed profile create work --clone-from coder
 ```
 
 `--clone-from` implies a config clone, so this copies `coder`'s model, personality, and turn limit even when `--clone` is omitted. Add `--clone-all` when you want the full profile snapshot instead of config-only cloning.
@@ -75,28 +75,28 @@ coder skills list             # list coder's skills
 coder config set model anthropic:claude-sonnet-4-6
 ```
 
-The alias works with every hermes subcommand — it's just `hermes -p <name>` under the hood.
+The alias works with every reformed subcommand — it's just `reformed -p <name>` under the hood.
 
 ### The `-p` flag
 
 You can also target a profile explicitly with any command:
 
 ```bash
-hermes -p coder chat
-hermes --profile=coder doctor
-hermes chat -p coder -q "hello"    # works in any position
+reformed -p coder chat
+reformed --profile=coder doctor
+reformed chat -p coder -q "hello"    # works in any position
 ```
 
-### Sticky default (`hermes profile use`)
+### Sticky default (`reformed profile use`)
 
 ```bash
-hermes profile use coder
-hermes chat                   # now targets coder
-hermes tools                  # configures coder's tools
-hermes profile use default    # switch back
+reformed profile use coder
+reformed chat                   # now targets coder
+reformed tools                  # configures coder's tools
+reformed profile use default    # switch back
 ```
 
-Sets a default so plain `hermes` commands target that profile. Like `kubectl config use-context`.
+Sets a default so plain `reformed` commands target that profile. Like `kubectl config use-context`.
 
 ### Knowing where you are
 
@@ -104,7 +104,7 @@ The CLI always shows which profile is active:
 
 - **Prompt**: `coder ❯` instead of `❯`
 - **Banner**: Shows `Profile: coder` on startup
-- **`hermes profile`**: Shows current profile name, path, model, gateway status
+- **`reformed profile`**: Shows current profile name, path, model, gateway status
 
 ## Profiles vs workspaces vs sandboxing
 
@@ -215,10 +215,10 @@ terminal:
 
 ## Updating
 
-`hermes update` pulls code once (shared) and syncs new bundled skills to **all** profiles automatically:
+`reformed update` pulls code once (shared) and syncs new bundled skills to **all** profiles automatically:
 
 ```bash
-hermes update
+reformed update
 # → Code updated (12 commits)
 # → Skills synced: default (up to date), coder (+2 new), assistant (+2 new)
 ```
@@ -228,35 +228,35 @@ User-modified skills are never overwritten.
 ## Managing profiles
 
 ```bash
-hermes profile list           # show all profiles with status
-hermes profile show coder     # detailed info for one profile
-hermes profile rename coder dev-bot   # rename (updates alias + service)
-hermes profile export coder   # export to coder.tar.gz
-hermes profile import coder.tar.gz   # import from archive
+reformed profile list           # show all profiles with status
+reformed profile show coder     # detailed info for one profile
+reformed profile rename coder dev-bot   # rename (updates alias + service)
+reformed profile export coder   # export to coder.tar.gz
+reformed profile import coder.tar.gz   # import from archive
 ```
 
 ## Deleting a profile
 
 ```bash
-hermes profile delete coder
+reformed profile delete coder
 ```
 
 This stops the gateway, removes the systemd/launchd service, removes the command alias, and deletes all profile data. You'll be asked to type the profile name to confirm.
 
-Use `--yes` to skip confirmation: `hermes profile delete coder --yes`
+Use `--yes` to skip confirmation: `reformed profile delete coder --yes`
 
 :::note
-You cannot delete the default profile (`~/.reformed-agent`). To remove everything, use `hermes uninstall`.
+You cannot delete the default profile (`~/.reformed-agent`). To remove everything, use `reformed uninstall`.
 :::
 
 ## Tab completion
 
 ```bash
 # Bash
-eval "$(hermes completion bash)"
+eval "$(reformed completion bash)"
 
 # Zsh
-eval "$(hermes completion zsh)"
+eval "$(reformed completion zsh)"
 ```
 
 Add the line to your `~/.bashrc` or `~/.zshrc` for persistent completion. Completes profile names after `-p`, profile subcommands, and top-level commands.
@@ -270,17 +270,3 @@ This is separate from terminal working directory. Tool execution starts from `te
 Local terminal commands also keep your real operating-system `HOME` by default. If you want tools launched from a profile to use an isolated home directory, set `terminal.home_mode: profile`; Hermes will use `$HERMES_HOME/home` for local terminal subprocesses while still exposing `HERMES_REAL_HOME` for tools that need the host user's original home.
 
 The default profile is simply `~/.reformed-agent` itself.
-
-## Sharing profiles as distributions
-
-A profile you built on one machine can be packaged as a **git repository** and installed with one command on another machine — your own workstation, a teammate's laptop, or a community user's environment. The shared package includes the SOUL, config, skills, cron jobs, and MCP connections. Credentials, memories, and sessions stay per-machine.
-
-```bash
-# Install a whole agent from a git repo
-hermes profile install github.com/you/research-bot --alias
-
-# Update later when the author ships a new version (keeps your memories + .env)
-hermes profile update research-bot
-```
-
-See  for the full guide — authoring, publishing, update semantics, security model, and use cases.

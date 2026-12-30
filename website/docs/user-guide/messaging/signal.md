@@ -1,10 +1,14 @@
 ---
 sidebar_position: 6
 title: "Signal"
-description: "Set up Hermes Agent as a Signal messenger bot via signal-cli daemon"
+description: "Send messages from Reformed Agent to Signal (send only for now)"
 ---
 
 # Signal Setup
+
+:::warning Sending only
+Reformed Agent can send the agent's messages and the results of scheduled jobs to Signal, but does not receive messages: the agent never sees or answers one. It sends through a REST service that accepts `POST /v2/send`, not the signal-cli JSON-RPC daemon set up below. The daemon setup and chat behaviour on this page describe upstream Hermes Agent.
+:::
 
 Hermes connects to Signal through the [signal-cli](https://github.com/AsamK/signal-cli) daemon running in HTTP mode. The adapter streams messages in real-time via SSE (Server-Sent Events) and sends responses via JSON-RPC.
 
@@ -104,11 +108,14 @@ SIGNAL_HTTP_URL=http://127.0.0.1:8080
 SIGNAL_ACCOUNT=+1234567890
 
 # Security (recommended)
-SIGNAL_ALLOWED_USERS=+1234567890,+0987654321    # Comma-separated E.164 numbers or UUIDs
+# Comma-separated E.164 numbers or UUIDs
+SIGNAL_ALLOWED_USERS=+1234567890,+0987654321
 
 # Optional
-SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2     # Enable groups (omit to disable, * for all)
-SIGNAL_HOME_CHANNEL=+1234567890                  # Default delivery target for cron jobs
+# Enable groups (omit to disable, * for all)
+SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2
+# Default delivery target for cron jobs
+SIGNAL_HOME_CHANNEL=+1234567890
 ```
 
 Then start the gateway:

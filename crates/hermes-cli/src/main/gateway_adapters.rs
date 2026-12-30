@@ -434,6 +434,7 @@ async fn register_gateway_adapters(
                 "WhatsApp Cloud sends only and is not live-tested. The CLI has no inbound \
                  webhook route."
             );
+            print_send_only_start_notice("WhatsApp Cloud");
             gateway
                 .register_adapter("whatsapp_cloud", Arc::new(adapter))
                 .await;
@@ -486,6 +487,7 @@ async fn register_gateway_adapters(
         let line_cfg = LineConfig::from_platform_config(platform_cfg);
         if let Some(adapter) = log_adapter_init_result("LINE", LineAdapter::new(line_cfg)) {
             tracing::warn!("LINE uses push messages only. The CLI has no inbound webhook route.");
+            print_send_only_start_notice("LINE");
             gateway.register_adapter("line", Arc::new(adapter)).await;
         }
     }
@@ -734,6 +736,7 @@ async fn register_gateway_adapters(
                 "Google Chat sends only and is not live-tested. The CLI has no inbound callback \
                  route. The access token is not renewed, so sends fail once it expires."
             );
+            print_send_only_start_notice("Google Chat");
             gateway
                 .register_adapter("google_chat", Arc::new(adapter))
                 .await;

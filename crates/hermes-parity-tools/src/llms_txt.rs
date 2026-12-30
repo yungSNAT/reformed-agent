@@ -25,7 +25,7 @@ getting-started/termux | Termux (Android)
 getting-started/nix-setup | Nix Setup
 ## Using Hermes
 user-guide/cli | CLI
-user-guide/tui | TUI (Ink terminal UI)
+user-guide/tui | TUI (terminal UI from a source checkout)
 user-guide/configuration | Configuration
 user-guide/configuring-models | Configuring Models
 user-guide/sessions | Sessions
@@ -77,7 +77,7 @@ user-guide/messaging/webhooks | Webhooks
 integrations/index | Integrations Overview
 integrations/providers | Providers
 user-guide/features/mcp | MCP (Model Context Protocol)
-user-guide/features/acp | ACP (Agent Context Protocol)
+user-guide/features/acp | ACP (Agent Client Protocol)
 user-guide/features/api-server | API Server
 user-guide/features/honcho | Honcho Memory
 user-guide/features/provider-routing | Provider Routing

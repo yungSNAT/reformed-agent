@@ -45,7 +45,7 @@ What you'll see:
 | `/goal resume` | Resume the loop (resets the turn counter back to zero). |
 | `/goal clear` | Drop the goal entirely. |
 
-Works identically on the CLI and every gateway platform (Telegram, Discord, Slack, Matrix, Signal, WhatsApp, SMS, iMessage, Webhook, API server, and the web dashboard).
+Works identically on the CLI and every gateway platform that can receive messages (such as Telegram, DingTalk, Weixin, Webhook and the API server).
 
 ## Behavior details
 
