@@ -266,6 +266,29 @@ fn a_link_with_valid_host_or_special_delimiter_formats_explicitly() {
 }
 
 #[test]
+fn marks_in_an_address_that_stays_visible_are_not_formatting() {
+    assert_converts(&[
+        (
+            "[*open*](http://nas:5000/search?q=*foo*)",
+            "\\[_open_\\]\\(http://nas:5000/search?q\\=\\*foo\\*\\)",
+        ),
+        (
+            "*see [open](http://nas/*a) now*",
+            "_see \\[open\\]\\(http://nas/\\*a\\) now_",
+        ),
+        (
+            "![x](http://nas/~~a~~`b`) *c*",
+            "\\!\\[x\\]\\(http://nas/\\~\\~a\\~\\~\\`b\\`\\) _c_",
+        ),
+        (
+            "[open](http://nas/my\\_file \"*a*\")",
+            "\\[open\\]\\(http://nas/my\\_file \"\\*a\\*\"\\)",
+        ),
+        ("[a](nas/*b*)", "\\[a\\]\\(nas/_b_\\)"),
+    ]);
+}
+
+#[test]
 fn a_link_labelled_with_its_address_shows_it_once() {
     let link = "[http://nas:5000/a](http://nas:5000/a)";
     assert_converts(&[
