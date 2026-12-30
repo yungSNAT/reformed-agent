@@ -17,26 +17,42 @@ use serde_json::Value;
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
 
 /// Luna defaults to medium reasoning, but Chat Completions tools require none.
-/// Keep explicit settings and the caller's output limit.
+/// Keep other explicit settings and the caller's output limit, and send 1 effort setting.
 pub fn apply_luna_chat_settings(body: &mut Value) {
-    if !matches!(
-        body["model"].as_str(),
-        Some(DEFAULT_OPENAI_MODEL | "openai/gpt-6-luna")
-    ) {
+    let Some(fields) = body.as_object_mut().filter(|fields| {
+        matches!(
+            fields.get("model").and_then(Value::as_str),
+            Some(DEFAULT_OPENAI_MODEL | "openai/gpt-6-luna")
+        )
+    }) else {
         return;
+    };
+    let direct = fields["model"] == DEFAULT_OPENAI_MODEL;
+    if direct {
+        // OpenAI reads the effort at the top level only. A `reasoning` object wins, as elsewhere,
+        // but its Chat Completions takes function calls with no effort other than none.
+        let reasoning = fields.remove("reasoning").unwrap_or_default();
+        let tools = fields.get("tools").and_then(Value::as_array);
+        if tools.is_some_and(|tools| !tools.is_empty()) || reasoning["enabled"] == false {
+            fields.insert("reasoning_effort".into(), "none".into());
+        } else if let Some(effort) = reasoning.get("effort") {
+            fields.insert("reasoning_effort".into(), effort.clone());
+        }
     }
-    if let Some(fields) = body.as_object_mut() {
+    if fields.contains_key("reasoning") {
+        fields.remove("reasoning_effort");
+    } else {
         fields
             .entry("reasoning_effort")
             .or_insert_with(|| Value::from("none"));
-        if fields["reasoning_effort"] != "none" || fields["model"] == "openai/gpt-6-luna" {
-            for field in ["temperature", "top_p", "logprobs", "top_logprobs"] {
-                fields.remove(field);
-            }
+    }
+    if !direct || fields["reasoning_effort"] != "none" {
+        for field in ["temperature", "top_p", "logprobs", "top_logprobs"] {
+            fields.remove(field);
         }
-        if let Some(limit) = fields.remove("max_tokens") {
-            fields.entry("max_completion_tokens").or_insert(limit);
-        }
+    }
+    if let Some(limit) = fields.remove("max_tokens") {
+        fields.entry("max_completion_tokens").or_insert(limit);
     }
 }
 

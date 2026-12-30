@@ -50,6 +50,45 @@ fn luna_keeps_sampling_settings_only_for_the_plain_name_without_reasoning() {
 }
 
 #[test]
+fn luna_sends_one_effort_and_a_chosen_one_wins() {
+    let (plain, qualified) = ("gpt-6-luna", "openai/gpt-6-luna");
+    let high = serde_json::json!({"effort": "high"});
+    let off = serde_json::json!({"enabled": false, "effort": "high"});
+    let budget = serde_json::json!({"max_tokens": 5});
+    let (no_tools, tools) = (
+        serde_json::json!([]),
+        serde_json::json!([{"type": "function"}]),
+    );
+    for (model, reasoning, tools, effort, nested, samples) in [
+        (plain, &high, &no_tools, "high", false, false),
+        (plain, &high, &tools, "none", false, true),
+        (plain, &off, &no_tools, "none", false, true),
+        (plain, &budget, &no_tools, "low", false, false),
+        (plain, &budget, &tools, "none", false, true),
+        (qualified, &high, &tools, "", true, false),
+        (qualified, &off, &no_tools, "", true, false),
+    ] {
+        let mut body = serde_json::json!({
+            "model": model, "reasoning": reasoning, "reasoning_effort": "low", "temperature": 0.1,
+            "tools": tools,
+        });
+        apply_luna_chat_settings(&mut body);
+        let label = format!("{model} {reasoning} {tools}");
+        assert_eq!(
+            body["reasoning_effort"].as_str().unwrap_or(""),
+            effort,
+            "{label}"
+        );
+        assert_eq!(
+            body.get("reasoning"),
+            nested.then_some(reasoning),
+            "{label}"
+        );
+        assert_eq!(body.get("temperature").is_some(), samples, "{label}");
+    }
+}
+
+#[test]
 fn canonical_ids_and_aliases_are_globally_unique() {
     let mut seen = BTreeSet::new();
     for e in MODEL_CAPABILITIES {
