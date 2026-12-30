@@ -1009,7 +1009,7 @@ fn cli_model_flag_keeps_the_provider_in_the_settings() {
         (Some("openai:gpt-5.5"), &["-m", "gpt-4o", "--provider", "nous"], "nous:gpt-4o"),
         // A provider given with the model takes the place of the one in the settings.
         (Some("ollama:qwen3:8b"), &["-m", "mistral:7b", "--provider", "mistral"], "mistral:7b"),
-        (None, &["-m", "llama3:8b", "--provider", "ollama"], "ollama:llama3:8b"),
+        (None, &["-m", "llama3:8b", "--provider", "ollama"], "ollama-local:llama3:8b"),
         (Some("ollama:qwen3:8b"), &["-m", "a/b:free", "--provider", "openrouter"], "openrouter:a/b:free"),
     ] {
         let mut cfg = GatewayConfig {
