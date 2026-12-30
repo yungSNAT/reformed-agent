@@ -737,15 +737,20 @@ pub(super) fn render_highlighted_code_line(
     Line::from(spans)
 }
 
+/// The cells of a line that looks like a table row by itself, as at least 2 have text.
 pub(in crate::tui) fn parse_table_cells(line: &str) -> Option<Vec<String>> {
+    let cells = table_cells(line);
+    let filled = cells.iter().filter(|cell| !cell.is_empty()).count();
+    (filled >= 2).then_some(cells)
+}
+
+/// The cells of a table row, with the blank ones.
+pub(super) fn table_cells(line: &str) -> Vec<String> {
     let trimmed = line.trim();
-    if !trimmed.contains('|') {
-        return None;
-    }
     let bordered = trimmed.starts_with('|');
     let mut word = String::new();
     let mut in_address = false;
-    let cells: Vec<String> = trimmed
+    let mut cells: Vec<String> = trimmed
         .split(|ch: char| {
             // `\|` is a sign in a cell. So is a `|` in an address, unless the row has borders.
             let splits = ch == '|' && !word.ends_with('\\') && (bordered || !in_address);
@@ -760,18 +765,16 @@ pub(in crate::tui) fn parse_table_cells(line: &str) -> Option<Vec<String>> {
             }
             splits
         })
-        .map(str::trim)
-        .filter(|cell| !cell.is_empty())
-        .map(|cell| cell.replace("\\|", "|"))
+        .map(|cell| cell.trim().replace("\\|", "|"))
         .collect();
-    if cells.len() < 2 {
-        return None;
+    // Outside the borders there is no cell.
+    if bordered {
+        cells.remove(0);
     }
-    Some(cells)
-}
-
-pub(in crate::tui) fn content_width_for_table_row(cells: usize, min_per_cell: usize) -> usize {
-    cells.saturating_mul(min_per_cell).max(8)
+    if cells.last().is_some_and(String::is_empty) {
+        cells.pop();
+    }
+    cells
 }
 
 pub(in crate::tui) fn message_fingerprint(msg: &hermes_core::Message) -> u64 {

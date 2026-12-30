@@ -182,8 +182,8 @@ jobs:
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
-      # Each shard typically spends 5 minutes on setup and its baseline, then 35
-      # seconds on each mutation. Aim for 10 per shard, up to 8 shards. Above 512 mutations,
+      # Each shard typically spends 7 to 11 minutes on setup and its baseline, then 40 to
+      # 130 seconds on each mutation. Aim for 10 per shard, up to 16 shards. Above 1024 mutations,
       # add only the shards needed to keep every job within its budget of 64.
       - name: Count the mutants and plan the shards
         id: plan
@@ -208,7 +208,7 @@ jobs:
             exit 1
           fi
           n=$(( (count + 9) / 10 ))
-          if (( n > 8 )); then n=8; fi
+          if (( n > 16 )); then n=16; fi
           if (( count > n * 64 )); then n=$(( (count + 63) / 64 )); fi
           shards=$(jq -cn --argjson n "$n" '[range($n)]')
           echo "shard_count=${n}" >> "$GITHUB_OUTPUT"
@@ -225,7 +225,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 16
       matrix:
         shard: ${{ fromJSON(needs.diff.outputs.shards) }}
     env:

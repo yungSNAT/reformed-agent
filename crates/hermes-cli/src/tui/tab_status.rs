@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Opt-in OSC 21337 indicators. Only fixed labels reach the terminal.
+//! The tab's title, and opt-in OSC 21337 indicators that hold only fixed labels.
 use std::io::Write;
 
 use super::PickerKind;
@@ -16,11 +16,14 @@ pub(super) struct TabStatus<W: Write> {
     prefix: &'static str,
     suffix: &'static str,
     last: Option<&'static str>,
+    titled: bool,
+    title: String,
 }
 
 impl<W: Write> TabStatus<W> {
     pub(super) fn new(output: W, env: impl Fn(&str) -> Option<String>) -> Self {
-        let enabled = match env("HERMES_TUI_TAB_STATUS").as_deref() {
+        let choice = env("HERMES_TUI_TAB_STATUS");
+        let enabled = match choice.as_deref() {
             None => env("USER_TYPE").as_deref() == Some("ant"),
             Some(value) => value == "1",
         };
@@ -44,6 +47,8 @@ impl<W: Write> TabStatus<W> {
             prefix,
             suffix,
             last: None,
+            titled: choice.as_deref() != Some("0"),
+            title: String::new(),
         }
     }
 
@@ -56,6 +61,18 @@ impl<W: Write> TabStatus<W> {
             IDLE
         };
         self.set(Some(label));
+    }
+
+    /// Names the tab. `title` must hold no control characters.
+    pub(super) fn set_title(&mut self, title: String) {
+        if !self.titled || title == self.title {
+            return;
+        }
+        // A title that cannot be written must not interrupt an active turn.
+        let result = write!(self.output, "\x1b]0;{title}\x07").and_then(|()| self.output.flush());
+        if result.is_ok() {
+            self.title = title;
+        }
     }
 
     fn set(&mut self, label: Option<&'static str>) {
@@ -80,6 +97,7 @@ impl<W: Write> TabStatus<W> {
 impl<W: Write> Drop for TabStatus<W> {
     fn drop(&mut self) {
         self.set(None);
+        self.set_title(String::new());
     }
 }
 
@@ -129,6 +147,37 @@ mod tests {
             (name == "HERMES_TUI_TAB_STATUS").then(|| "1".to_owned())
         }));
         assert!(unused.is_empty());
+    }
+
+    #[test]
+    fn a_title_is_written_when_it_changes_and_cleared_at_the_end() {
+        let titles = |choice: Option<&str>| {
+            let mut bytes = Vec::new();
+            {
+                let mut tab = TabStatus::new(&mut bytes, |name| {
+                    let choice = choice.map(str::to_owned);
+                    choice.filter(|_| name == "HERMES_TUI_TAB_STATUS")
+                });
+                for title in ["one", "one", "two"] {
+                    tab.set_title(title.to_owned());
+                }
+            }
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(titles(None), "\x1b]0;one\x07\x1b]0;two\x07\x1b]0;\x07");
+        assert_eq!(titles(Some("0")), "");
+    }
+
+    #[test]
+    fn a_title_that_was_not_written_is_tried_again() {
+        let mut full = [];
+        let mut spare = [0u8; 20];
+        let mut tab = TabStatus::new(&mut full[..], |_| None);
+        tab.set_title("one".to_owned());
+        tab.output = &mut spare[..];
+        tab.set_title("one".to_owned());
+        drop(tab);
+        assert!(spare.starts_with(b"\x1b]0;one\x07\x1b]0;\x07"));
     }
 
     #[test]

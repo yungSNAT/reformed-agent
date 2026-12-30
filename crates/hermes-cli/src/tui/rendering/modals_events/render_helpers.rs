@@ -73,15 +73,12 @@ pub(in crate::tui) fn render_completions_popup(
             let desc = crate::commands::help_for(cmd).unwrap_or("");
             // Without colour, only the mark tells the selected row apart.
             let mark = if selected == Some(i) { "▶" } else { " " };
-            let mut text = if desc.is_empty() {
+            let text = if desc.is_empty() {
                 format!("{mark} {cmd}")
             } else {
                 format!("{mark} {cmd:<18} {desc}")
             };
-            if text.width() > row_width {
-                text = fit_status_line(&text, row_width.saturating_sub(1)) + "…";
-            }
-            Line::from(Span::styled(text, style))
+            Line::from(Span::styled(truncate_columns(text, row_width), style))
         })
         .collect();
 
@@ -184,6 +181,7 @@ pub(in crate::tui) fn render_picker_modal(
         height: footer_height,
     };
 
+    let read_only = matches!(modal.kind, PickerKind::SubAgents);
     let (start, end) = modal.visible_window();
     let items: Vec<Line<'static>> = if modal.filtered_indices.is_empty() && !modal.items.is_empty()
     {
@@ -234,6 +232,13 @@ pub(in crate::tui) fn render_picker_modal(
                     absolute_number, item.label
                 );
                 let available = rows_area.width.saturating_sub(2) as usize;
+                if read_only {
+                    // One line, so a long detail or label must not push out the other.
+                    let detail = truncate_columns(item.detail.clone(), available / 3);
+                    let detail = format!(" • {detail}");
+                    let label = truncate_columns(text, available.saturating_sub(detail.width()));
+                    return Line::from(Span::styled(label + &detail, row_style));
+                }
                 let primary = truncate_chars(&text, available);
                 if item.detail.is_empty() {
                     Line::from(vec![Span::styled(primary, row_style)])
@@ -251,12 +256,12 @@ pub(in crate::tui) fn render_picker_modal(
             })
             .collect()
     };
-    frame.render_widget(
-        Paragraph::new(Text::from(items))
-            .style(Style::default().bg(colors.status_bar_bg))
-            .wrap(Wrap { trim: true }),
-        rows_area,
-    );
+    let mut rows =
+        Paragraph::new(Text::from(items)).style(Style::default().bg(colors.status_bar_bg));
+    if !read_only {
+        rows = rows.wrap(Wrap { trim: true });
+    }
+    frame.render_widget(rows, rows_area);
 
     let query_line = match &modal.kind {
         PickerKind::InteractiveQuestion { prompt } => {
@@ -288,6 +293,8 @@ pub(in crate::tui) fn render_picker_modal(
         "↑↓ move • PgUp/PgDn page • Space toggle • Enter confirm • Esc close"
     } else if matches!(modal.kind, PickerKind::ModelProvider) {
         "↑↓ move • 1-9/0 quick-pick • d disconnect • Enter select • Esc close"
+    } else if read_only {
+        "↑↓ move • PgUp/PgDn page • Esc close"
     } else {
         "↑↓ move • PgUp/PgDn page • 1-9/0 quick-pick • Enter select • Esc close"
     };
@@ -565,6 +572,14 @@ pub(in crate::tui) fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(take).collect();
     out.push('…');
     out
+}
+
+/// Cuts `text` to `width` columns, with `…` where it was cut.
+fn truncate_columns(text: String, width: usize) -> String {
+    if text.width() <= width {
+        return text;
+    }
+    fit_status_line(&text, width.saturating_sub(1)) + "…"
 }
 
 pub(in crate::tui) fn fit_status_line(text: &str, width: usize) -> String {

@@ -255,6 +255,12 @@ pub struct App {
     /// Unique identifier for the current session.
     pub session_id: String,
 
+    /// When this process started the application.
+    pub(crate) process_started_at: jiff::Timestamp,
+
+    /// The same moment on a clock that nobody can set back.
+    pub(crate) process_clock: Instant,
+
     /// Whether the application loop is still running.
     pub running: bool,
 
@@ -302,6 +308,9 @@ pub struct App {
     pub pending_image_hint: Option<String>,
     /// Optional durable objective for the current interactive session.
     pub session_objective: Option<String>,
+    /// Where in `transcript_messages` a command such as `/retry` or `/load` began to send or load
+    /// them again, until the TUI has read it.
+    pub(crate) history_redone_from: Option<usize>,
     /// User text staged back into the composer by commands such as `/undo`.
     pending_input_prefill: Option<String>,
     /// One-shot user prompt queued by slash commands such as `/prompt`.
@@ -373,6 +382,8 @@ impl Clone for App {
             messages: self.messages.clone(),
             ui_messages: self.ui_messages.clone(),
             session_id: self.session_id.clone(),
+            process_started_at: self.process_started_at,
+            process_clock: self.process_clock,
             running: self.running,
             current_model: self.current_model.clone(),
             last_usage: self.last_usage.clone(),
@@ -392,6 +403,7 @@ impl Clone for App {
             pending_theme: self.pending_theme.clone(),
             pending_image_hint: self.pending_image_hint.clone(),
             session_objective: self.session_objective.clone(),
+            history_redone_from: self.history_redone_from,
             pending_input_prefill: self.pending_input_prefill.clone(),
             pending_agent_seed: self.pending_agent_seed.clone(),
             pending_system_notes: self.pending_system_notes.clone(),

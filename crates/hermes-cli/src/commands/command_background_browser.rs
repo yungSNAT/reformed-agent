@@ -788,6 +788,7 @@ pub fn continue_saved_chat(
     }
     app.messages = messages;
     app.ui_messages.clear();
+    app.history_redone_from = Some(0);
     if let Some(model) = model.filter(|model| !model.eq_ignore_ascii_case(&app.current_model)) {
         app.switch_model(model);
     }

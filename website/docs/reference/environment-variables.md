@@ -393,7 +393,8 @@ These related settings are in `config.yaml`:
 | `HERMES_TUI_LIGHT` | Set the TypeScript TUI to light (`1`) or dark (`0`). This setting takes priority over the other theme hints. |
 | `HERMES_TUI_THEME` | Choose `light` or `dark` for the TypeScript TUI. |
 | `HERMES_TUI_BACKGROUND` | Give the TypeScript TUI a 3 or 6 digit hexadecimal background hint such as `E5E4E2` or `000000`. |
-| `HERMES_TUI_TAB_STATUS` | Set to `1` to show activity in a compatible terminal tab during a native Rust TUI session. Set to `0` to disable it. A non-empty `NO_COLOR` value suppresses the indicator. |
+| `HERMES_TUI_TAB_STATUS` | Set to `1` to show activity in a compatible terminal tab during a native Rust TUI session. Set to `0` to turn off both the indicator and the [tab title](../user-guide/cli.md#tab-title). A non-empty `NO_COLOR` value suppresses the indicator but not the title. |
+| `HERMES_TUI_TRUECOLOR` | Set to `1` to use 24-bit colour in the native Rust TUI or `0` to keep its skins to 256 colours. If it is unset, the TUI follows `COLORTERM`, where `truecolor` and `24bit` mean 24-bit colour and any other value means 256 colours. If that is unset too, it goes by the terminal. In the TypeScript TUI, `1` also turns on 24-bit colour, except in tmux or when `NO_COLOR` is set, and `0` has no effect. |
 
 ## Session Settings
 

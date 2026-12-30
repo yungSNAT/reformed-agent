@@ -304,7 +304,7 @@ fn command_subcommand_overrides(cmd: &str) -> &'static [&'static str] {
         "/pet" => &[
             "status", "on", "off", "toggle", "list", "set", "mood", "dock", "speed",
         ],
-        "/agents" => &["status", "pause", "resume", "doctor"],
+        "/agents" => &["list", "status", "pause", "resume", "doctor"],
         "/objective" => &[
             "status",
             "verify",

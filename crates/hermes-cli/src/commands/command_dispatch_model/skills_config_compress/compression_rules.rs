@@ -511,6 +511,7 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     }
 
     let replaced = std::mem::replace(&mut app.messages, compressed);
+    app.move_ui_to_current_messages();
     // Compacted by hand: lift any automatic-compaction pause.
     app.agent.refill_watch().reset();
     let after_count = app.messages.len();
