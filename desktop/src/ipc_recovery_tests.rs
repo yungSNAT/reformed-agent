@@ -423,6 +423,25 @@ fn a_record_that_can_be_read_by_now_is_checked_with_the_gateway() {
 }
 
 #[test]
+fn stop_names_a_rejoined_message_only_once_it_is_being_answered() {
+    for (submitted, named) in [("started", true), ("queued", false)] {
+        let home = TempDir::new().expect("tempdir");
+        let path = home.path().join(SHARED_RECORD);
+        write_record(home.path(), SEEDED_SESSION);
+        let server = answering(submitted);
+        let webview = attached_app(home.path(), &server);
+        let ledger = webview.state::<TurnLedger>();
+        // The second connection finds the same message with a file that it cannot read.
+        for file in ["whole", "damaged"] {
+            invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+            let target = ledger.stop_target(SEEDED_SESSION);
+            assert_eq!(target.is_some(), named, "{submitted}, {file}");
+            fs::write(&path, "{ corrupt").expect("damaged");
+        }
+    }
+}
+
+#[test]
 fn a_shared_token_connection_never_sends_over_a_held_record() {
     let home = TempDir::new().expect("tempdir");
     let token = "0123456789abcdef0123456789abcdef";

@@ -272,17 +272,17 @@ async fn reply_session_resume(
     };
     if let Some(submitted) = state.faults.submitted {
         let input = &params["submission_id"];
-        let started = submitted == "started";
+        let running = matches!(submitted, "started" | "queued");
         let admission = json!({
-            "admission_id": "adm-1", "input_id": input, "status": "started", "text": "hello"
+            "admission_id": "adm-1", "input_id": input, "status": submitted, "text": "hello"
         });
         reply["result"]["replay_epoch"] = json!("epoch-mock-1");
-        reply["result"]["pending"] = json!(Vec::from_iter(started.then_some(admission)));
+        reply["result"]["pending"] = json!(Vec::from_iter(running.then_some(admission)));
         reply["result"]["submission"] = json!({
             "input_id": input,
             "admission_id": "adm-1",
             "ref": { "session_id": target_id },
-            "status": if started { "started" } else { "terminal" },
+            "status": if running { submitted } else { "terminal" },
             "outcome": submitted,
         });
     }
