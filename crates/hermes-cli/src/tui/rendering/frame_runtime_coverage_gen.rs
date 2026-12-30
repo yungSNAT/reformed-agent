@@ -2,7 +2,6 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::*;
-use ratatui::text::Line;
 use std::time::Duration;
 
 #[test]
