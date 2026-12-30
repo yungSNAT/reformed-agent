@@ -64,6 +64,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   content: string;
  *   blocks?: Array<Record<string, unknown>>;
  *   status?: string;
+ *   order?: number;
  *   admission_id?: string;
  *   toolCalls?: ToolCall[];
  *   el?: HTMLElement;
@@ -118,6 +119,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   stopping: Set<string>;
  *   waiting: Array<{ sessionId: string; message: ChatMessage }>;
  *   sendingTo: Set<string>;
+ *   typedCount: number;
  *   staleChat: string | null;
  *   replayEpoch: string;
  *   sessionsNextOffset: number | null;
@@ -172,6 +174,8 @@ const appState = {
   // Messages that go when the reply in their chat ends, oldest first.
   waiting: [],
   sendingTo: new Set(),
+  // Numbers the messages in the order that the person sent them.
+  typedCount: 0,
   // A chat that got a message whilst a history loaded, so that history may be older.
   staleChat: null,
   // Names the gateway process, which forgets those chats when it ends.
@@ -2012,10 +2016,11 @@ async function handleSendMessage(event) {
 // Keeps a message until the reply in its chat ends. One that has waited before stays first.
 function holdMessage(message, sessionId, first) {
   message.status = "held";
-  appState.waiting[first ? "unshift" : "push"]({ sessionId, message });
+  appState.waiting.push({ sessionId, message });
+  appState.waiting.sort((a, b) => a.message.order - b.message.order);
   if (appState.activeSessionId !== sessionId) return;
   if (first) addAboveWaiting(message, ["held", "unsent"]);
-  else placeMessage(message);
+  else placeMessage(message, appState.messages.find(({ status, order }) => status === "held" && order > message.order));
   renderTranscript();
   if (!first) announce("Your message is waiting for its turn.");
 }
@@ -2052,6 +2057,7 @@ function settleWaiting(sessionId) {
 // Sends a message to its chat, which need not be the one on screen. `typed` tells a message that
 // the person sends now from one that has waited.
 async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
+  if (typed) optimisticMsg.order = ++appState.typedCount;
   const { sendingTo, waiting } = appState;
   const queue = sendingTo.has(targetSessionId) || waiting.some((entry) => entry.sessionId === targetSessionId);
   if (typed && queue) {
