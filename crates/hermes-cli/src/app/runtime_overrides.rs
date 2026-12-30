@@ -2,13 +2,6 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 fn apply_cli_runtime_overrides(config: &mut GatewayConfig, cli: &Cli) {
-    if let Some(ref model) = cli.model {
-        let settings = config.model.as_deref();
-        config.model = Some(match cli.provider {
-            Some(_) => config.keep_settings_provider(settings, model),
-            None => config.keep_startup_provider(settings, model),
-        });
-    }
     if let Some(ref personality) = cli.personality {
         config.personality = Some(personality.clone());
     }
@@ -25,12 +18,18 @@ fn apply_cli_runtime_overrides(config: &mut GatewayConfig, cli: &Cli) {
         } else {
             normalize_runtime_provider_name(provider)
         };
-        let existing_model = config.model.as_deref().unwrap_or("dynamic").trim();
-        let model_name = existing_model
-            .split_once(':')
-            .map(|(_, name)| name.trim())
-            .unwrap_or(existing_model);
-        config.model = Some(format!("{provider}:{model_name}"));
+        config.model = Some(if let Some(model) = &cli.model {
+            config.replace_provider(&provider, model)
+        } else {
+            let existing_model = config.model.as_deref().unwrap_or("dynamic").trim();
+            let model_name = existing_model
+                .split_once(':')
+                .map(|(_, name)| name.trim())
+                .unwrap_or(existing_model);
+            format!("{provider}:{model_name}")
+        });
+    } else if let Some(model) = &cli.model {
+        config.model = Some(config.keep_startup_provider(config.model.as_deref(), model));
     }
 }
 

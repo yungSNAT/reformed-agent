@@ -84,6 +84,8 @@ use hermes_cron::{
     cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
     FileJobPersistence,
 };
+use hermes_gateway::gateway::resolve_model_for_gateway;
+use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",
     feature = "gateway-dingtalk",
@@ -94,8 +96,6 @@ use hermes_cron::{
     feature = "gateway-wecom-callback",
     feature = "gateway-weixin"
 ))]
-use hermes_gateway::gateway::resolve_model_for_gateway;
-use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 use hermes_gateway::gateway::IncomingMessage as GatewayIncomingMessage;
 use hermes_gateway::gateway::{GroupAccessMode, PlatformAccessPolicy};
 use hermes_gateway::hooks::HookRegistry;
