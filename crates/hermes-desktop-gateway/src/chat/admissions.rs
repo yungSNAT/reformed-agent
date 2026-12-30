@@ -5,10 +5,10 @@
 //! `desktop_admissions.db` in the Hermes home, written before the client is told the prompt was
 //! taken, moved to `started` before its turn calls the model and settled before its last event.
 //! It is apart from the sessions database, so a long hold on that one (an index rebuild, another
-//! process's transaction) neither refuses nor delays a prompt. A gateway that
-//! starts again finds what the last one left (see `Chat::claim_admissions`): `queued` prompts
-//! run again in order, on the model their session chose, and a `started` one becomes `unknown`,
-//! never run twice.
+//! process's transaction) refuses no prompt, and delays asking the model by `PROMPT_SAVE_WAIT`
+//! at most. A gateway that starts again finds what the last one left (see
+//! `Chat::claim_admissions`): `queued` prompts run again in order, on the model their session
+//! chose, and a `started` one becomes `unknown`, never run twice.
 //!
 //! One gateway a home records: it holds `desktop_admissions.lock` for its life. Both files are
 //! the owner's alone. A settled row keeps no prompt text, only a SHA-256 of it to refuse a
@@ -25,6 +25,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use super::defaults::{DefaultsStoreError, FieldPatch, SessionDefaults, TurnModelConfig};
+use super::prompt_recovery::recorded_images;
 use super::session::Queued;
 use crate::attach::StagedImage;
 
@@ -47,7 +48,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         canonical INTEGER NOT NULL, sequence INTEGER NOT NULL, text TEXT NOT NULL,
         images TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER,
         updated_at INTEGER NOT NULL, digest TEXT NOT NULL, model TEXT, error TEXT,
-        reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0);
+        reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0, prompt_base TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS desktop_admissions_input
         ON desktop_admissions (session_id, input_id);
     CREATE TABLE IF NOT EXISTS desktop_session_policy (
@@ -65,7 +66,7 @@ const COLUMNS: &str = "SELECT admission_id, session_id, input_id, canonical, seq
                        images, status, generation, digest, model, error, \
                        COALESCE((SELECT MAX(generation) FROM desktop_admissions AS turns \
                                  WHERE turns.session_id = desktop_admissions.session_id), 0), \
-                       reasoning_effort, settings_revision \
+                       reasoning_effort, settings_revision, prompt_base \
                        FROM desktop_admissions";
 
 /// How long a settled admission is kept as a receipt, and how many are kept at most. A prompt
@@ -94,6 +95,7 @@ const SET: &str = "UPDATE desktop_admissions SET status = ?2,
         images = CASE WHEN ?5 THEN '[]' ELSE images END,
         model = CASE WHEN ?5 THEN NULL ELSE model END,
         reasoning_effort = CASE WHEN ?5 THEN NULL ELSE reasoning_effort END,
+        prompt_base = NULL,
         error = ?6
     WHERE admission_id = ?1 AND status IN ('queued', 'started')";
 
@@ -110,15 +112,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a gateway waits for the lock of one that is stopping as it starts.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-
-/// The image types a staged image can have (`attach::image_kind`).
-const IMAGE_TYPES: [&str; 5] = [
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/bmp",
-];
 
 /// The admissions of the home this gateway owns.
 pub(super) struct Admissions {
@@ -155,6 +148,8 @@ pub(super) struct Row {
     pub(super) error: Option<String>,
     /// The highest generation recorded for its session in any state, settled ones included.
     pub(super) highest: u64,
+    /// Digest of the intended transcript when the prompt write was still unconfirmed.
+    pub(super) prompt_base: Option<String>,
 }
 
 /// The SHA-256 of `text`, in hex, as a row keeps it.
@@ -205,8 +200,9 @@ fn schema_ready(db: &Connection) -> rusqlite::Result<bool> {
     let cols = stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(cols.iter().any(|c| c == "reasoning_effort")
-        && cols.iter().any(|c| c == "settings_revision"))
+    Ok(["prompt_base", "reasoning_effort", "settings_revision"]
+        .iter()
+        .all(|name| cols.iter().any(|c| c == name)))
 }
 
 fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
@@ -217,6 +213,7 @@ fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     tx.execute_batch(SCHEMA)?;
     // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
     for ddl in [
+        "ALTER TABLE desktop_admissions ADD COLUMN prompt_base TEXT",
         "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
         "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
     ] {
@@ -619,18 +616,6 @@ impl Admissions {
 }
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    let images: String = row.get(6)?;
-    let images = serde_json::from_str::<Vec<(PathBuf, String, usize)>>(&images)
-        .ok()
-        .and_then(|images| {
-            images
-                .into_iter()
-                .map(|(path, mime, bytes)| {
-                    let mime = IMAGE_TYPES.into_iter().find(|t| *t == mime)?;
-                    Some(StagedImage { path, mime, bytes })
-                })
-                .collect()
-        });
     Ok(Row {
         admission_id: row.get(0)?,
         session_id: row.get(1)?,
@@ -638,7 +623,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         canonical: row.get(3)?,
         sequence: row.get::<_, i64>(4)? as u64,
         text: row.get(5)?,
-        images,
+        images: recorded_images(&row.get::<_, String>(6)?),
         status: row.get(7)?,
         generation: row.get::<_, Option<i64>>(8)?.map(|g| g as u64),
         digest: row.get(9)?,
@@ -647,6 +632,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         highest: row.get::<_, i64>(12)? as u64,
         reasoning_effort: row.get(13)?,
         settings_revision: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u64,
+        prompt_base: row.get(15)?,
     })
 }
 
@@ -682,6 +668,11 @@ mod tests {
         let conn = Connection::open(&store.db).unwrap();
         assert!(!schema_ready(&conn).unwrap());
         conn.execute_batch(SCHEMA).unwrap();
+        conn.execute("ALTER TABLE desktop_admissions DROP COLUMN prompt_base", [])
+            .unwrap();
+        assert!(!schema_ready(&conn).unwrap());
+        ensure_schema(&conn).unwrap();
+        assert!(schema_ready(&conn).unwrap());
         // Missing the deduplication unique index must fail readiness even when all columns exist.
         conn.execute("DROP INDEX desktop_admissions_input", [])
             .unwrap();
@@ -691,7 +682,7 @@ mod tests {
             "DROP TABLE desktop_admissions;
              CREATE TABLE desktop_admissions (
                  admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
-                 reasoning_effort TEXT
+                 reasoning_effort TEXT, prompt_base TEXT
              );
              CREATE UNIQUE INDEX desktop_admissions_input
                  ON desktop_admissions (session_id, input_id) WHERE input_id IS NOT NULL;",
@@ -703,7 +694,7 @@ mod tests {
             "DROP TABLE desktop_admissions;
              CREATE TABLE desktop_admissions (
                  admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
-                 settings_revision INTEGER NOT NULL DEFAULT 0
+                 settings_revision INTEGER NOT NULL DEFAULT 0, prompt_base TEXT
              );
              CREATE UNIQUE INDEX desktop_admissions_input
                  ON desktop_admissions (session_id, input_id) WHERE input_id IS NOT NULL;",

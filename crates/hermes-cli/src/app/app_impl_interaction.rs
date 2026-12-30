@@ -35,9 +35,7 @@ impl App {
             return Ok(());
         }
 
-        // Store in input history
-        self.input_history.push(trimmed.to_string());
-        self.history_index = self.input_history.len();
+        self.remember_input(trimmed);
 
         if crate::commands::is_slash_command(trimmed, Some(&self.config)) {
             if self.stream_handle.is_some() {

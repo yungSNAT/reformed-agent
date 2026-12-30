@@ -100,6 +100,36 @@ fn a_running_turn_on_the_same_gateway_is_rejoined_without_resubmitting() {
 }
 
 #[test]
+fn a_restarted_gateway_restores_the_saved_transcript_once_without_rejoining() {
+    let mut reply = snapshot(json!([admission("unknown")]), Value::Null);
+    reply["running"] = json!(false);
+    reply["messages"] = json!([
+        {"role": "user", "content": "run the tool"},
+        {"role": "assistant", "content": "partial reply"}
+    ]);
+    let (outcome, history) = classify(&record(Some("old")), Ok(reply), EPOCH);
+    assert_eq!(outcome, interrupted(None));
+    let history = history.expect("saved interrupted transcript");
+    assert!(!history.running);
+    assert_eq!(history.messages.len(), 2);
+    assert_eq!(history.messages[0].content, "run the tool");
+    assert_eq!(history.messages[1].content, "partial reply");
+}
+
+#[test]
+fn an_interrupted_chat_is_not_restored_empty_or_whilst_something_else_runs_in_it() {
+    let asked = json!([{"role": "user", "content": "run the tool"}]);
+    for (running, messages) in [(false, json!([])), (true, asked)] {
+        let mut reply = snapshot(json!([admission("unknown")]), Value::Null);
+        reply["running"] = json!(running);
+        reply["messages"] = messages;
+        let (outcome, history) = classify(&record(Some("old")), Ok(reply), EPOCH);
+        assert_eq!(outcome, interrupted(None));
+        assert!(history.is_none());
+    }
+}
+
+#[test]
 fn an_interrupted_turn_elsewhere_is_shown_but_never_rejoined() {
     let started = || snapshot(json!([admission("started")]), Value::Null);
     let owned = outcome_of(&record(None), started());

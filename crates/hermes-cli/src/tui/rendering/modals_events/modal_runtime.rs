@@ -606,8 +606,7 @@ pub(in crate::tui) async fn process_modal_confirm(
         }
         PickerKind::InteractiveQuestion { prompt } => {
             let chosen = item.value.trim().to_string();
-            state.input = format!("{prompt}\nAnswer: {chosen}");
-            state.cursor_position = state.input.len();
+            state.put_before_message(format!("{prompt}\nAnswer: {chosen}"));
             state.close_modal();
             state.status_message = "Interactive answer inserted. Press Enter to send.".to_string();
             state.refresh_completions_for_app(Some(app));
