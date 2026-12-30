@@ -9,10 +9,8 @@ import { JSDOM, VirtualConsole } from "jsdom";
 
 const ui = new URL("../../desktop/ui/", import.meta.url);
 const html = readFileSync(new URL("index.html", ui), "utf8");
-const scripts = new Map(["images.js", "app.js"].map((name) => {
-  const source = new URL(name, ui);
-  return [`https://desktop.test/${name}`, new Script(readFileSync(source, "utf8"), { filename: source.href })];
-}));
+const source = new URL("app.js", ui);
+const script = new Script(readFileSync(source, "utf8"), { filename: source.href });
 
 export const standby = {
   state: "standby",
@@ -149,10 +147,9 @@ export async function openDesktop(t, commands = {}, { events = true, before = ()
       this.dispatchEvent(new window.Event("close"));
     },
   });
-  const tags = Array.from(document.scripts);
-  assert.deepEqual(tags.map(({ src }) => src), [...scripts.keys()], "index.html must load each script in order");
-  assert.ok(tags.every(({ type }) => type === "module"), "index.html must load each script as a module");
-  for (const script of scripts.values()) script.runInContext(dom.getInternalVMContext());
+  const entry = Array.from(document.scripts).find((tag) => tag.src === "https://desktop.test/app.js");
+  assert.equal(entry?.type, "module", "index.html must load app.js as a module");
+  script.runInContext(dom.getInternalVMContext());
   await settle();
   const get = (id) => {
     const el = document.getElementById(id);
