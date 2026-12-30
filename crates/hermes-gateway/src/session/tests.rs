@@ -463,3 +463,59 @@ async fn conversation_spend_persists_until_command_or_idle_reset() {
     ));
     assert_eq!(reset.generation.spent_usd(), 0.0);
 }
+
+#[test]
+fn infer_session_type_requires_group_prefix_boundary_or_suffix() {
+    for chat_id in [
+        "-1001234567",
+        "120363012345@g.us",
+        "group",
+        "group1",
+        "group:ops",
+        "group_eng",
+        "group-alerts",
+        "group/team",
+        "GROUP:42",
+        "  group.1  ",
+    ] {
+        assert_eq!(
+            SessionManager::infer_session_type(chat_id),
+            SessionType::Group,
+            "expected group for {chat_id:?}"
+        );
+    }
+    for chat_id in [
+        "my-group-project",
+        "workgroup",
+        "alice_group",
+        "grouped",
+        "subgrouping",
+        "group\u{00e9}",
+        "dm-12345",
+        "grou",
+        "",
+    ] {
+        assert_eq!(
+            SessionManager::infer_session_type(chat_id),
+            SessionType::Dm,
+            "expected dm for {chat_id:?}"
+        );
+    }
+}
+
+#[test]
+fn compose_session_key_only_isolates_real_groups_per_user() {
+    let mgr = SessionManager::with_group_isolation(SessionConfig::default(), true);
+    assert_eq!(
+        mgr.compose_session_key("webhook", "my-group-project", "alice"),
+        "webhook:my-group-project"
+    );
+    assert_eq!(
+        mgr.compose_session_key("webhook", "group:ops", "alice"),
+        "webhook:group:ops:alice"
+    );
+    assert_eq!(
+        mgr.compose_session_key("telegram", "-100123", "alice"),
+        "telegram:-100123:alice"
+    );
+}
