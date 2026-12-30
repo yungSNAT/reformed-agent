@@ -89,6 +89,7 @@ pub(super) enum PickerKind {
     Skin,
     InteractiveQuestion { prompt: String },
     Backtrack,
+    SubAgents,
 }
 
 #[derive(Debug, Clone)]

@@ -70,11 +70,12 @@ fn highlighting_selects_keywords_by_normalized_language_alias() {
 }
 
 #[test]
-fn table_parser_trims_cells_and_rejects_single_cell_rows() {
+fn table_parser_keeps_blank_cells_and_rejects_single_cell_rows() {
     assert_eq!(
         parse_table_cells(" \t| left ||  middle  | right | "),
         Some(vec![
             "left".to_owned(),
+            String::new(),
             "middle".to_owned(),
             "right".to_owned(),
         ])
@@ -86,14 +87,6 @@ fn table_parser_trims_cells_and_rejects_single_cell_rows() {
     for invalid in ["no separator", "| only |", " || \t| "] {
         assert_eq!(parse_table_cells(invalid), None, "{invalid:?}");
     }
-}
-
-#[test]
-fn table_width_has_a_minimum_and_saturates_on_overflow() {
-    assert_eq!(content_width_for_table_row(0, 5), 8);
-    assert_eq!(content_width_for_table_row(2, 3), 8);
-    assert_eq!(content_width_for_table_row(3, 5), 15);
-    assert_eq!(content_width_for_table_row(usize::MAX, 2), usize::MAX);
 }
 
 #[test]

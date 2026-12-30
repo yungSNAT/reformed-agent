@@ -611,9 +611,8 @@ pub(in crate::tui) async fn process_modal_confirm(
             state.status_message = "Interactive answer inserted. Press Enter to send.".to_string();
             state.refresh_completions_for_app(Some(app));
         }
-        PickerKind::Backtrack => {
-            state.backtrack_begin_edit(app, &item.value);
-        }
+        PickerKind::Backtrack => state.backtrack_begin_edit(app, &item.value),
+        PickerKind::SubAgents => {}
     }
     Ok(())
 }
@@ -818,6 +817,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                         .saturating_add(content.chars().count());
                 }
                 if let Some(extra) = delta.extra.as_ref() {
+                    state.todos.on_event(extra);
                     if let Some(control) = extra.get("control").and_then(|v| v.as_str()) {
                         if control == "mute_post_response" {
                             state.stream_muted = extra
@@ -831,12 +831,8 @@ pub(in crate::tui) fn process_stream_lane_event(
                     if let Some(ui_event) = extra.get("ui_event").and_then(|v| v.as_str()) {
                         match ui_event {
                             "tool_start" => {
-                                let tool = extra
-                                    .get("tool")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("tool")
-                                    .trim()
-                                    .to_string();
+                                let tool = extra["tool"].as_str().unwrap_or("tool");
+                                let tool = tool.trim().to_string();
                                 if !tool.is_empty()
                                     && !state.active_tools.iter().any(|t| t == &tool)
                                 {

@@ -263,6 +263,7 @@ async fn session_checkpoints_compare_merge_and_rewind_local_messages() {
     .await;
     assert!(merged.contains("appended_unique_messages: 1"), "{merged}");
     assert!(merged.contains("merged_total_messages: 3"), "{merged}");
+    assert_eq!(app.history_redone_from.take(), Some(0));
     let expected = ["shared question", "right reply", "left reply"];
     assert_eq!(
         app.messages

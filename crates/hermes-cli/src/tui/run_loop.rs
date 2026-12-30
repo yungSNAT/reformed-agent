@@ -138,6 +138,8 @@ pub(crate) fn draw_slash_command_frame(
     input: &str,
     draw: impl FnOnce(&App, &mut TuiState) -> Result<(), AgentError>,
 ) -> Result<Option<String>, AgentError> {
+    // Before the command runs, which can take minutes.
+    app.push_ui_user(input.trim());
     let key = crate::billing::prepare_tui_charge_key(input);
     if let Some(key) = &key {
         app.push_ui_assistant(format!("Billing charge idempotency key: {key}"));
@@ -223,6 +225,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     if let Some(reason) = crate::skin_engine::active_skin_refusal() {
         app.push_ui_assistant(reason);
     }
+    session_notes::show_setup_notice(&mut app);
 
     // Spawn crossterm event reader on a dedicated thread. Crossterm polling and
     // reads are synchronous; running them on the Tokio runtime can make abort
@@ -276,8 +279,11 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     'main_loop: while app.running {
         // Here, as the frame tick can wait for as long as other events keep coming.
         state.draft_saver.tick(Instant::now());
+        needs_redraw |= start_day(&mut state, jiff::Zoned::now().date());
         needs_redraw |= show_provider_lists(&mut state).await;
         needs_redraw |= show_provider_models(&mut state, &app).await;
+        needs_redraw |= state.workspace.poll(&app);
+        needs_redraw |= sub_agent_list::show(&mut state).await;
         app.command_approval
             .ask_through(Some(approval_sender.clone()));
         tui.set_mouse_capture(app.mouse_enabled())
@@ -295,6 +301,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
             needs_redraw = true;
         }
 
+        // Before the next message is sent, as that one arrives now.
+        forget_redone_times(&mut state, &mut app);
         if let Some(task) = queued_messages::send_next(&mut app, &mut state, tui.stream_sender()) {
             active_agent_task = Some(task);
         }
@@ -519,6 +527,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     drop(tab);
     tui.restore()
         .map_err(|e| AgentError::Config(e.to_string()))?;
+    // The terminal may be gone by now.
+    let _ = write!(std::io::stdout(), "{}", session_notes::resume_hint(&app));
 
     Ok(())
 }
@@ -743,6 +753,10 @@ pub(super) async fn try_handle_tui_slash_command(
 }
 
 async fn run_tui_slash_command(app: &mut App, state: &mut TuiState, input: &str) -> bool {
+    if sub_agent_list::is_list_command(input) {
+        sub_agent_list::open(state, app);
+        return true;
+    }
     let Some((cmd, args)) = parse_slash_parts(input) else {
         return false;
     };
