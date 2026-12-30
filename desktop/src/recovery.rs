@@ -32,7 +32,6 @@ use crate::rpc::RpcClient;
 use crate::rpc::RpcError;
 use crate::sessions;
 use crate::sessions::SessionHistory;
-use crate::so_far;
 use crate::state::AppState;
 
 use assess::Outcome;
@@ -139,6 +138,15 @@ pub struct TurnLedger {
     /// Kept until dismissed, so a page that loads after the connect still shows it. Always
     /// locked after `held`.
     notice: Mutex<Vec<RecoveryNotice>>,
+}
+
+/// The result of checking the saved turn before a new connection takes over.
+pub(crate) struct PendingRecovery {
+    target: Target,
+    saved: Saved,
+    known: Option<TurnRecord>,
+    outcome: Outcome,
+    pub(crate) history: Option<SessionHistory>,
 }
 
 impl TurnLedger {
@@ -410,65 +418,89 @@ impl TurnLedger {
         Ok(false)
     }
 
-    /// Asks the gateway about a recorded turn after connecting, without sending it again, and
-    /// returns the verified transcript of a running or interrupted turn.
+    /// Asks the gateway about the recorded turn without changing the live connection's record.
+    pub(crate) async fn check_recovery(
+        &self,
+        state: &AppState,
+        client: &RpcClient,
+    ) -> Option<PendingRecovery> {
+        let (target, saved, known) = {
+            let held = self.lock();
+            let (target, saved) = saved_for(state)?;
+            let live = held.as_ref().filter(|turn| turn.live);
+            (target, saved, live.and_then(|turn| turn.record.clone()))
+        };
+        let record = match &saved {
+            Saved::Valid { record, .. } => Some(record),
+            Saved::Invalid { .. } | Saved::Unreadable => known.as_ref(),
+            Saved::Absent => None,
+        };
+        let (outcome, history) = match record {
+            Some(record) => assess::resume(client, record).await,
+            None => (Outcome::Unknown, None),
+        };
+        Some(PendingRecovery {
+            target,
+            saved,
+            known,
+            outcome,
+            history,
+        })
+    }
+
+    /// The current connection can settle its own check immediately.
     pub(crate) async fn recover(
         &self,
         state: &AppState,
         client: &RpcClient,
     ) -> Option<SessionHistory> {
-        let (target, saved, waited_for) = {
-            let mut held = self.lock();
-            let (target, saved) = saved_for(state)?;
-            if matches!(saved, Saved::Absent) {
-                *held = None;
+        self.apply_recovery(self.check_recovery(state, client).await?)
+    }
+
+    /// Only the connection that won the switch can settle or retire a recorded turn.
+    pub(crate) fn apply_recovery(&self, check: PendingRecovery) -> Option<SessionHistory> {
+        let target = check.target;
+        let mut held = self.lock();
+        let (bytes, lost) = match check.saved {
+            Saved::Absent => {
+                if held
+                    .as_ref()
+                    .is_some_and(|turn| is_absent(&turn.target.path))
+                {
+                    *held = None;
+                }
+                return None;
             }
-            let live = held.as_ref().filter(|turn| turn.live);
-            (target, saved, live.and_then(|turn| turn.record.clone()))
-        };
-        let (bytes, lost) = match saved {
-            Saved::Absent => return None,
             Saved::Valid { record, bytes } => {
-                return self.check(client, target, record, bytes).await;
+                let session_id = Some(record.session_id.clone());
+                let assessed = (check.outcome, check.history);
+                let result = self.settle(&mut held, target, Some(bytes), session_id, assessed);
+                if let Some(turn) = held.as_mut().filter(|turn| turn.live) {
+                    turn.record.get_or_insert(record);
+                }
+                return result;
             }
             Saved::Invalid { bytes } => (Some(bytes), Outcome::Unknown),
             Saved::Unreadable => (None, Outcome::Unreadable),
         };
-        let Some(known) = waited_for else {
-            return self.settle(&mut self.lock(), target, bytes, None, (lost, None));
+        let Some(known) = check.known else {
+            if held.as_ref().is_some_and(|turn| turn.live) {
+                return None;
+            }
+            return self.settle(&mut held, target, bytes, None, (lost, None));
         };
-        let (outcome, history) = resume(client, &known).await;
-        let mut held = self.lock();
         let turn = held
             .as_mut()
             .filter(|turn| turn.live && turn.record.as_ref() == Some(&known))?;
-        if let Some(run) = outcome.running() {
+        if let Some(run) = check.outcome.running() {
             turn.admission_id = Some(run.admission_id.clone());
             turn.queued = run.queued;
-        } else if !matches!(outcome, Outcome::Unconfirmed) {
+        } else if !matches!(check.outcome, Outcome::Unconfirmed) {
             return self.settle(&mut held, target, bytes, None, (lost, None));
         }
         // The reply may still run, so what is in the file waits until it ends.
-        self.show(notice_for(outcome));
-        history
-    }
-
-    /// Asks about the turn that a readable record names.
-    async fn check(
-        &self,
-        client: &RpcClient,
-        target: Target,
-        record: TurnRecord,
-        bytes: Vec<u8>,
-    ) -> Option<SessionHistory> {
-        let assessed = resume(client, &record).await;
-        let mut held = self.lock();
-        let session_id = Some(record.session_id.clone());
-        let history = self.settle(&mut held, target, Some(bytes), session_id, assessed);
-        if let Some(turn) = held.as_mut().filter(|turn| turn.live) {
-            turn.record.get_or_insert(record);
-        }
-        history
+        self.show(notice_for(check.outcome));
+        check.history
     }
 
     fn settle(
@@ -528,25 +560,6 @@ impl TurnLedger {
         }
         history
     }
-}
-
-/// What the gateway says of a recorded turn, with its transcript while it runs or if it was cut
-/// short.
-async fn resume(client: &RpcClient, record: &TurnRecord) -> (Outcome, Option<SessionHistory>) {
-    let params = json!({
-        "session_id": record.session_id,
-        "submission_id": record.submission_id,
-    });
-    let reply = client.request::<Value>("session.resume", params).await;
-    // This app's message can wait behind the reply to another one.
-    let from_start = match &reply {
-        Ok(chat) => so_far::with_start(client, &record.session_id, chat).await,
-        Err(_) => None,
-    };
-    let (outcome, history) = assess::classify(record, reply, client.replay_epoch());
-    let from_start =
-        from_start.and_then(|chat| sessions::parse_session_history(&record.session_id, chat).ok());
-    (outcome, history.map(|shown| from_start.unwrap_or(shown)))
 }
 
 /// The fixed message for an outcome; `None` shows nothing.

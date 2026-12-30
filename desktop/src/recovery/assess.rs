@@ -7,11 +7,14 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::markdown::MAX_INPUT_BYTES;
+use crate::rpc::RpcClient;
 use crate::rpc::RpcError;
 use crate::sessions;
 use crate::sessions::SessionHistory;
+use crate::so_far;
 
 use super::TurnRecord;
 
@@ -96,6 +99,27 @@ struct Admission {
     input_id: Option<String>,
     status: String,
     text: String,
+}
+
+/// Retrieves a recorded turn and, if available, the start of the reply.
+pub(super) async fn resume(
+    client: &RpcClient,
+    record: &TurnRecord,
+) -> (Outcome, Option<SessionHistory>) {
+    let params = json!({
+        "session_id": record.session_id,
+        "submission_id": record.submission_id,
+    });
+    let reply = client.request::<Value>("session.resume", params).await;
+    // This app's message can wait behind the reply to another one.
+    let from_start = match &reply {
+        Ok(chat) => so_far::with_start(client, &record.session_id, chat).await,
+        Err(_) => None,
+    };
+    let (outcome, history) = classify(record, reply, client.replay_epoch());
+    let from_start =
+        from_start.and_then(|chat| sessions::parse_session_history(&record.session_id, chat).ok());
+    (outcome, history.map(|shown| from_start.unwrap_or(shown)))
 }
 
 /// Classifies a `session.resume` reply for `record` on a connection announcing `epoch`, with the
