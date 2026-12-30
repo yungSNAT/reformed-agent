@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { history, message, settle } from "./shell.mjs";
-import { BEHIND, chats, ended, openChat, said, stream, unsent, WAITS } from "./waiting.mjs";
+import { BEHIND, chats, ended, openChat, said, saidNotSent, stream, unsent, WAITS } from "./waiting.mjs";
 
 test("waiting messages of 2 chats go oldest first, also out of sight", async (t) => {
   const { calls, end, gateway, open, rows, send } = await openChat(t);
@@ -293,14 +293,22 @@ test("another program's reply does not free a message, and it asks only once", a
 });
 
 test("a lost connection keeps a message that waits for another chat", async (t) => {
-  const { emit, gateway, open, rows, send } = await openChat(t);
+  const desktop = await openChat(t);
+  const { emit, gateway, open, rows, send } = desktop;
   await send("One");
+  await send("Two");
+  await send("Three");
   await open("other");
   await send("Here");
   emit(stream, { kind: "gateway_disconnected", reason: "closed" });
   await settle();
   assert.deepEqual(gateway.sent, ["One"]);
   assert.deepEqual(rows(), [["Here", "Not sent"]]);
+  // Both chats at once, and each only once.
+  assert.equal(
+    saidNotSent(desktop),
+    "Your message to \u2018current\u2019 was not sent. Your waiting message was not sent.",
+  );
 });
 
 test("a new chat's message on its way keeps its place before a later one", async (t) => {

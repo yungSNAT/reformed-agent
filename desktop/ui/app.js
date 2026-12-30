@@ -300,6 +300,15 @@ function announce(message, area = "sr-live") {
   }
 }
 
+const unsentNews = new Set();
+
+// Messages of several chats can come back at once, so what is new in the same moment is read as one.
+function announceUnsent(message) {
+  if (unsentNews.size === 0) queueMicrotask(() => unsentNews.clear());
+  unsentNews.add(message);
+  announce([...unsentNews].join(" "), UNSENT_NEWS);
+}
+
 // `shown` names what the button copies, so that a late answer about something else is dropped.
 function wireCopyButton(button, text, errorEl, report, shown = () => null) {
   const label = button.textContent;
@@ -1994,7 +2003,7 @@ function searchOlderSessions() {
 function typedInNewChat() {
   const { activeSessionId, restoredText } = appState;
   const typed = document.getElementById("chat-input").value;
-  return activeSessionId === null && typed !== "" && !(restoredText && typed.includes(restoredText));
+  return activeSessionId === null && typed !== "" && !restoredText;
 }
 
 // Says whether the person pressed New chat, chose a setting for it or typed a message in it.
@@ -2162,7 +2171,7 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   row.append(copyButton("Copy message", text), dismissBtn);
   box.append(reasonEl, textEl, row);
   document.getElementById("unsent-messages").append(box);
-  announce(reasonEl.textContent, UNSENT_NEWS);
+  announceUnsent(reasonEl.textContent);
   if (stayed) appState.unsentBelow.push({ sessionId, message, box, describe });
 }
 
@@ -2332,7 +2341,7 @@ function stopWaiting(sessionId = null, upTo = Infinity) {
   appState.waiting = appState.waiting.filter((entry) => !stopped.includes(entry));
   for (const { sessionId: chat, message } of stopped) {
     message.status = "unsent";
-    if (appState.messages.includes(message)) announce("Your waiting message was not sent.", UNSENT_NEWS);
+    if (appState.messages.includes(message)) announceUnsent("Your waiting message was not sent.");
     else showUnsentMessage(chat, message, "", true);
   }
   if (stopped.length > 0) renderTranscript();
@@ -3163,6 +3172,10 @@ function aboutMottoForBuffer(buffer) {
 }
 
 function handleGlobalKeydown(event) {
+  // The answer to a message on its way would never reach a page that loads again.
+  if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) {
+    event.preventDefault();
+  }
   // The page also receives the Escape that closes a window.
   if (document.querySelector("dialog[open]")) return;
   if (event.key === "Escape") {
@@ -3300,7 +3313,11 @@ function wireEvents() {
   }
   const chatInput = document.getElementById("chat-input");
   if (chatInput) {
-    chatInput.addEventListener("input", saveUnsentSoon);
+    chatInput.addEventListener("input", () => {
+      // Text that came back is for the last chat, also once it is corrected. What follows it is new.
+      if (!chatInput.value) appState.restoredText = "";
+      saveUnsentSoon();
+    });
     chatInput.addEventListener("keydown", (event) => {
       // Enter also picks a word in an input method. WebKit then reports only the old key code, 229.
       const composing = event.isComposing || event.keyCode === 229;
@@ -3405,9 +3422,11 @@ function wireEvents() {
     event.preventDefault();
     showLinkDialog(link.href);
   });
-  // The web view's own link menu can download an address before the person has seen it.
+  // The web view's own menu can load the page again, and on a link it can download an address before
+  // the person has seen it. For text, it copies and pastes.
   document.addEventListener("contextmenu", (event) => {
-    if (event.target.closest('a[target="_blank"]')) event.preventDefault();
+    const forText = event.target.closest("input, textarea") || !document.getSelection().isCollapsed;
+    if (!forText || event.target.closest('a[target="_blank"]')) event.preventDefault();
   });
 
   // A waiting command stays at the top of the window. The page scrolls a control clear of it when

@@ -102,16 +102,24 @@ pub(crate) async fn save<R: Runtime>(app: AppHandle<R>, kept: Kept) -> Result<()
 pub(crate) async fn before_send<R: Runtime>(
     app: &AppHandle<R>,
     id: Option<String>,
+    text: &str,
 ) -> Result<(), String> {
     let Some(id) = id else { return Ok(()) };
+    let text = text.to_owned();
     let first = in_home(app.clone(), move |home, progress| {
-        let first = progress.gone.insert(id);
-        if first {
-            let _ = read(home)
-                .and_then(|unsent| progress.write(home, unsent))
-                .or_else(|_| write(home, &Unsent::default()));
+        if !progress.gone.insert(id.clone()) {
+            return Ok(false);
         }
-        Ok(first)
+        let _ = read(home)
+            .and_then(|mut unsent| {
+                // Without its ID, the file is from before it left the message box.
+                if unsent.messages.iter().all(|msg| msg.id != id) && unsent.text.trim() == text {
+                    unsent.text.clear();
+                }
+                progress.write(home, unsent)
+            })
+            .or_else(|_| write(home, &Unsent::default()));
+        Ok(true)
     });
     // Without a profile folder, no file can offer the message again.
     if first.await == Ok(false) {

@@ -70,17 +70,40 @@ test("a web link shows its real site and whole address, and only Open sends it",
   assert.deepEqual(calls("open_link"), [{ address: "http://example.com:8080/a?b=1&c=%3Ci%3E#d" }]);
 });
 
-test("a click on a link never moves the app window or opens the web view's own menu", async (t) => {
+test("a click on a link never moves the app window", async (t) => {
   const { document, links, window } = await open(t, {}, reply("a", {
     kind: "link", href: "https://example.com/", children: [{ kind: "code", text: "code" }],
   }));
-  for (const kind of ["click", "contextmenu"]) {
-    const allowed = (target) =>
-      target.dispatchEvent(new window.MouseEvent(kind, { bubbles: true, cancelable: true }));
-    assert.equal(allowed(links()[0]), false);
-    assert.equal(allowed(links()[0].firstChild), false);
-    assert.equal(allowed(document.querySelector(".skip-link")), true);
-  }
+  const allowed = (target) =>
+    target.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.equal(allowed(links()[0]), false);
+  assert.equal(allowed(links()[0].firstChild), false);
+  assert.equal(allowed(document.querySelector(".skip-link")), true);
+});
+
+test("the web view's own menu opens only for text, and never on a link", async (t) => {
+  const { document, get, links, window } = await open(t, {}, reply("a", link("https://example.com/")));
+  const allowed = (target) =>
+    target.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  const page = get("workspace-heading");
+  assert.equal(allowed(get("chat-input")), true, "to paste");
+  assert.equal(allowed(page), false, "it would offer to load the page again");
+  document.getSelection().selectAllChildren(page);
+  assert.equal(allowed(page), true, "to copy");
+  assert.equal(allowed(links()[0]), false);
+});
+
+test("no key loads the page again, which would lose the answer to a message", async (t) => {
+  const { document, window } = await open(t, {}, reply("a", link("https://example.com/")));
+  const allowed = (key, held = {}) =>
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...held }));
+  assert.equal(allowed("F5"), false);
+  assert.equal(allowed("F5", { ctrlKey: true }), false);
+  assert.equal(allowed("r", { ctrlKey: true }), false);
+  assert.equal(allowed("R", { ctrlKey: true, shiftKey: true }), false);
+  assert.equal(allowed("r", { metaKey: true }), false);
+  assert.equal(allowed("r"), true);
+  assert.equal(allowed("f", { ctrlKey: true }), true, "to find text");
 });
 
 test("anything but a web address stays plain text with its address", async (t) => {

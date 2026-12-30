@@ -34,9 +34,7 @@ fn blocked(home: &Path) -> TurnLedger {
 }
 
 fn begins(ledger: &TurnLedger, home: &Path) -> bool {
-    ledger
-        .begin(&owned_state(home), "s-1", "sub-1", Some("e"))
-        .is_ok()
+    ledger.begin(&owned_state(home), "s-1", "sub-1", Some("e")) == Ok(None)
 }
 
 #[test]
@@ -123,7 +121,8 @@ fn a_reply_that_never_ended_does_not_hide_a_record_that_cannot_be_used() {
         ledger.settle(&mut ledger.lock(), target, bytes, None, (outcome, None));
         let view = ledger.view(true);
         assert_eq!((view.movable, view.dismissible), (unreadable, !unreadable));
-        assert_eq!(ledger.replying_chat(), None);
+        let next = ledger.begin(&owned_state(home.path()), "s-1", "sub-2", Some("e"));
+        assert!(next.is_err(), "no reply runs that a message could wait for");
     }
 }
 
