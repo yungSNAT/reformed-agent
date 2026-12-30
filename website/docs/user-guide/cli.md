@@ -46,7 +46,9 @@ hermes -w chat -q "Fix issue #123" # Single query in a new worktree
 <img className="docs-terminal-figure" src={require("@site/static/img/docs/cli-layout.svg").default} alt="Stylized preview of the Hermes CLI layout showing the banner, conversation area, and fixed input prompt." />
 <p className="docs-figure-caption">The Hermes CLI banner, conversation stream, and fixed input prompt rendered as a stable docs figure instead of fragile text art.</p>
 
-The header shows the first 8 characters of the session ID and the main key bindings.
+The header shows the session and the main key bindings. A session with a random ID shows the first 8 characters of it, and one with a name, such as `march-bas`, shows the whole name. If the terminal is too narrow for the name, its end is cut and marked with `…`.
+
+Each message in the conversation is indented, and text that is too long for a line continues at the same indent. A word that is longer than a line, such as a file path, is split. Code, tables and reasoning continue at the left edge instead.
 
 ### Status Bar
 
@@ -61,7 +63,7 @@ A persistent status bar sits below the input area, updating in real time:
 | State | `✓ INSERT` when idle. During a turn, `PROCESSING` with the elapsed time, a progress bar and the current stage |
 | Model name | Current model (not shown during a turn) |
 | Message count | Messages in the conversation |
-| Session | First 8 characters of the session ID |
+| Session | First 8 characters of a random session ID, or the session's name. A name of up to 12 columns shows whole. A longer one uses the room that the rest of the bar leaves, and ends in `…` if it is cut |
 | View | `compact` or `detailed` chat, `ts:on` when timestamps show and the state of the activity lane |
 | Jobs | `bg:N` for running background jobs and `⛓:N` for running subagents, shown only when there are any |
 | Mouse | Whether mouse scrolling is on (see `/mouse`) |

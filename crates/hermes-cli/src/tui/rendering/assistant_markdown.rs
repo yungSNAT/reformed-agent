@@ -10,7 +10,9 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
     content: &str,
     styles: &crate::theme::ResolvedStyles,
     colors: &crate::theme::RatatuiColors,
+    content_width: u16,
 ) -> Vec<Line<'static>> {
+    let content_width = usize::from(content_width);
     let mut rendered: Vec<Line<'static>> = Vec::new();
     let mut in_code_block = false;
     let mut code_lang = String::new();
@@ -35,13 +37,15 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         .bg(colors.background)
         .add_modifier(Modifier::BOLD);
 
-    let inline_line = |prefix: Span<'static>, text: &str, style: Style| {
-        let mut spans = vec![prefix];
-        push_inline_spans(
-            &mut spans,
-            inline_markdown_chars(text, style, inline_code_style),
-        );
-        Line::from(spans)
+    let inline_lines = |prefix: Span<'static>, text: &str, style: Style| {
+        let chars = inline_markdown_chars(text, style, inline_code_style);
+        let mut spans = vec![prefix.clone()];
+        push_inline_spans(&mut spans, chars.iter().copied());
+        let line = Line::from(spans);
+        if line.width() <= content_width {
+            return vec![line];
+        }
+        wrap_inline_markdown(prefix, &chars, content_width)
     };
 
     let strict_gate = strict_default_language_output_enabled();
@@ -112,7 +116,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
             // Avoid byte-index slicing with a char-count offset on multibyte text.
             let rest = trimmed.trim_start_matches('#').trim_start();
             if !rest.is_empty() {
-                rendered.push(inline_line(
+                rendered.extend(inline_lines(
                     Span::styled(
                         format!("    {} ", "#".repeat(heading_level)),
                         Style::default()
@@ -127,7 +131,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         }
 
         if let Some(quote) = trimmed.strip_prefix('>').map(str::trim_start) {
-            rendered.push(inline_line(
+            rendered.extend(inline_lines(
                 Span::styled("    ▎ ", quote_style),
                 quote,
                 quote_style,
@@ -150,7 +154,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
             } else {
                 ("    • ", body)
             };
-            rendered.push(inline_line(
+            rendered.extend(inline_lines(
                 Span::styled(bullet, bullet_style),
                 body,
                 styles.assistant_response,
@@ -181,7 +185,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         }
 
         if let Some((marker, body)) = parse_markdown_numbered_marker(trimmed) {
-            rendered.push(inline_line(
+            rendered.extend(inline_lines(
                 Span::styled(format!("    {marker} "), bullet_style),
                 body,
                 styles.assistant_response,
@@ -192,7 +196,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
         rendered.extend(wrap_inline_markdown(
             Span::styled("    ", styles.assistant_response),
             &inline_markdown_chars(trimmed, styles.assistant_response, inline_code_style),
-            TRANSCRIPT_CONTENT_WRAP_COLS,
+            content_width,
         ));
     }
 

@@ -16,7 +16,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
     state: &mut TuiState,
     styles: &crate::theme::ResolvedStyles,
     colors: &crate::theme::RatatuiColors,
-    divider: &str,
+    content_width: u16,
 ) {
     // Hide internal orchestration/system payloads from the chat transcript.
     if matches!(msg.role, hermes_core::MessageRole::System) {
@@ -26,6 +26,8 @@ pub(in crate::tui) fn append_transcript_message_lines(
         lines.push(Line::from(String::new()));
     }
     *rendered_messages += 1;
+    // What the margin of 4 columns leaves for the text.
+    let text_width = usize::from(content_width).saturating_sub(4);
     let (glyph, label, label_style, body_style) = role_visuals(msg.role, styles, colors);
     let stamp = if state.show_timestamps {
         state
@@ -53,7 +55,8 @@ pub(in crate::tui) fn append_transcript_message_lines(
     if let Some(content) = msg.content.as_deref() {
         match msg.role {
             hermes_core::MessageRole::Assistant => {
-                let assistant_lines = render_assistant_markdown_lines(content, styles, colors);
+                let assistant_lines =
+                    render_assistant_markdown_lines(content, styles, colors, content_width);
                 lines.extend(collapse_render_lines_with_notice(
                     assistant_lines,
                     max_assistant_render_lines(),
@@ -77,7 +80,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
                         .bg(colors.background),
                 )]));
                 for line in all_lines.iter().take(shown) {
-                    for segment in hard_wrap_segments(line, TRANSCRIPT_CONTENT_WRAP_COLS) {
+                    for segment in hard_wrap_segments(line, text_width) {
                         lines.push(render_inline_with_code(
                             "    ",
                             &segment,
@@ -99,7 +102,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
             }
             _ => {
                 for line in strip_ansi(content).lines() {
-                    for segment in hard_wrap_segments(line, TRANSCRIPT_CONTENT_WRAP_COLS) {
+                    for segment in hard_wrap_segments(line, text_width) {
                         lines.push(render_inline_with_code(
                             "    ",
                             &segment,
@@ -165,7 +168,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
     }
     if matches!(state.view_density, ViewDensity::Detailed) {
         lines.push(Line::from(vec![Span::styled(
-            divider.to_string(),
+            transcript_divider(content_width),
             Style::default()
                 .fg(colors.status_bar_dim)
                 .bg(colors.background),
@@ -182,7 +185,6 @@ pub(in crate::tui) fn build_transcript_lines(
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut rendered_messages = 0usize;
-    let divider = transcript_divider(content_width);
 
     for (msg_idx, msg) in messages.iter().enumerate() {
         append_transcript_message_lines(
@@ -193,7 +195,7 @@ pub(in crate::tui) fn build_transcript_lines(
             state,
             styles,
             colors,
-            &divider,
+            content_width,
         );
     }
 
@@ -211,7 +213,7 @@ pub(in crate::tui) fn build_transcript_lines(
         ]));
         // A running reply can end in the middle of a terminal code.
         let arrived = &state.stream_buffer[..unfinished_escape_at(&state.stream_buffer)];
-        let stream_lines = render_assistant_markdown_lines(arrived, styles, colors);
+        let stream_lines = render_assistant_markdown_lines(arrived, styles, colors, content_width);
         lines.extend(tail_render_lines_with_notice(
             stream_lines,
             MAX_STREAM_RENDER_LINES,
@@ -225,7 +227,7 @@ pub(in crate::tui) fn build_transcript_lines(
                 .add_modifier(Modifier::BOLD),
         )]));
         lines.push(Line::from(vec![Span::styled(
-            divider,
+            transcript_divider(content_width),
             Style::default()
                 .fg(colors.status_bar_dim)
                 .bg(colors.background),

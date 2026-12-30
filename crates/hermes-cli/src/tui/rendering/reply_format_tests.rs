@@ -175,6 +175,7 @@ pub(super) fn reply_lines(content: &str) -> Vec<Line<'static>> {
         content,
         &theme.resolved_styles(),
         &theme.colors.to_ratatui_colors(),
+        80,
     )
 }
 

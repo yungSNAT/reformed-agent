@@ -88,7 +88,7 @@ hermes resume 3f2a9c1e-7b4d-4e0a-9c55-2d8e61f0a7b3
 hermes resume 3f2a9c1e
 ```
 
-The status bar shows the first 8 characters of the current session's ID. Full IDs can be found with `hermes sessions list`.
+The header and the status bar show the first 8 characters of the current session's ID, or its name if the ID is a name, such as `march-bas`. Full IDs can be found with `hermes sessions list`.
 
 ### Conversation Recap on Resume
 

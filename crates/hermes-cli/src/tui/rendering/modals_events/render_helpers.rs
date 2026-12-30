@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::*;
 
 /// Render slash-command completions as a popup over the conversation panel.
@@ -425,21 +427,23 @@ pub(in crate::tui) fn status_message_style(
     }
 }
 
-/// Render the status bar at the bottom of the screen.
-pub(in crate::tui) fn render_status(
-    frame: &mut Frame,
-    app: &App,
-    state: &TuiState,
-    area: Rect,
-    colors: &crate::theme::RatatuiColors,
-) {
+/// The first 8 characters of a random ID, or as much of a chosen name as fits `width` columns.
+pub(in crate::tui) fn session_label(id: &str, width: usize) -> String {
+    if uuid::Uuid::parse_str(id).is_ok() {
+        id[..8].to_string()
+    } else {
+        one_line::keep_start(&one_line::plain(id), width)
+    }
+}
+
+/// Everything in the status bar, with `session` as the label of the session.
+fn status_line_text(app: &App, state: &TuiState, session: &str) -> String {
     let processing_indicator = if state.processing {
         format!("⟳{}", state.spinner_char())
     } else {
         "✓".to_string()
     };
     let model = &app.current_model;
-    let session = &app.session_id[..app.session_id.floor_char_boundary(8)];
     let msg_count = state
         .transcript_cache
         .total_messages
@@ -449,10 +453,6 @@ pub(in crate::tui) fn render_status(
     } else {
         String::new()
     };
-
-    let base = Style::default()
-        .fg(colors.status_bar_text)
-        .bg(colors.status_bar_bg);
 
     let mut status_text = if state.processing {
         let elapsed = state.processing_elapsed().as_secs_f64();
@@ -523,8 +523,25 @@ pub(in crate::tui) fn render_status(
             status_text.push_str(&format!(" | {frame_token}"));
         }
     }
-    let status_text = crate::battery::in_status_line(status_text);
-    let clipped = fit_status_line(&status_text, area.width.saturating_sub(1) as usize);
+    crate::battery::in_status_line(status_text)
+}
+
+/// Render the status bar at the bottom of the screen.
+pub(in crate::tui) fn render_status(
+    frame: &mut Frame,
+    app: &App,
+    state: &TuiState,
+    area: Rect,
+    colors: &crate::theme::RatatuiColors,
+) {
+    let base = Style::default()
+        .fg(colors.status_bar_text)
+        .bg(colors.status_bar_bg);
+    let width = area.width.saturating_sub(1) as usize;
+    // Past 12 columns, a name only takes room that the rest of the bar leaves.
+    let others = status_line_text(app, state, "").width();
+    let session = session_label(&app.session_id, width.saturating_sub(others).max(12));
+    let clipped = fit_status_line(&status_line_text(app, state, &session), width);
     let line_style = if state.status_message.is_empty() {
         base
     } else {
@@ -606,8 +623,9 @@ pub(in crate::tui) fn fit_status_line(text: &str, width: usize) -> String {
     out
 }
 
-pub(in crate::tui) fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<String> {
-    let width = max_chars.max(1);
+/// Splits `text` between words, or inside a word that is longer than a line of `max_columns`.
+pub(in crate::tui) fn hard_wrap_segments(text: &str, max_columns: usize) -> Vec<String> {
+    let width = max_columns.max(1);
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
@@ -617,25 +635,20 @@ pub(in crate::tui) fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<St
     let mut current_len = 0usize;
 
     for token in trimmed.split_whitespace() {
-        let token_len = token.chars().count();
+        let token_len = token.width();
         if token_len > width {
             if !current.is_empty() {
                 segments.push(std::mem::take(&mut current));
                 current_len = 0;
             }
-            let mut chunk = String::new();
-            let mut chunk_len = 0usize;
-            for ch in token.chars() {
-                chunk.push(ch);
-                chunk_len += 1;
-                if chunk_len >= width {
-                    segments.push(std::mem::take(&mut chunk));
-                    chunk_len = 0;
+            for cluster in token.graphemes(true) {
+                let cluster_len = cluster.width();
+                if !current.is_empty() && current_len + cluster_len > width {
+                    segments.push(std::mem::take(&mut current));
+                    current_len = 0;
                 }
-            }
-            if !chunk.is_empty() {
-                current = chunk;
-                current_len = chunk_len;
+                current.push_str(cluster);
+                current_len += cluster_len;
             }
             continue;
         }

@@ -1818,7 +1818,6 @@ mod tests {
         let full = build_transcript_lines(&messages, &mut full_state, &styles, &colors, 80);
 
         let mut inc_state = TuiState::default();
-        let divider = transcript_divider(80);
         let mut lines = Vec::new();
         let mut rendered = 0usize;
         for (idx, msg) in messages.iter().enumerate() {
@@ -1830,7 +1829,7 @@ mod tests {
                 &mut inc_state,
                 &styles,
                 &colors,
-                &divider,
+                80,
             );
         }
 
@@ -1881,7 +1880,7 @@ mod tests {
             "to=functions.memory 天安中彩樣\n{reply}\nregular line 大家好\ntie\u{302}\u{301}ng\nA\u{1b}B\u{9b}C\nD\u{7}E\u{8}F"
         );
         let render = || {
-            render_assistant_markdown_lines(&content, &styles, &colors)
+            render_assistant_markdown_lines(&content, &styles, &colors, 80)
                 .iter()
                 .map(|line| line.to_string().trim().to_owned())
                 .collect::<Vec<_>>()
@@ -1914,7 +1913,7 @@ mod tests {
         let code = "let note = (42, \"fixture text\");";
         let content = format!("~~~rust\n{code}\n~~~");
 
-        let lines = render_assistant_markdown_lines(&content, &styles, &colors);
+        let lines = render_assistant_markdown_lines(&content, &styles, &colors, 80);
         assert_eq!(lines.len(), 3);
         assert!(lines[0].to_string().contains("code (rust)"));
         assert_eq!(lines[1].to_string(), format!("    │ {code}"));
@@ -1944,7 +1943,8 @@ mod tests {
         let colors = theme.colors.to_ratatui_colors();
         let styles = theme.resolved_styles();
         let code = "let note = \"draft";
-        let lines = render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors);
+        let lines =
+            render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors, 80);
 
         assert_eq!(lines[1].to_string(), format!("    │ {code}"));
         let string = lines[1].spans.last().unwrap();
@@ -1977,7 +1977,7 @@ mod tests {
             "1. Continue\n",
             "2) Finish",
         );
-        let lines = render_assistant_markdown_lines(content, &styles, &colors);
+        let lines = render_assistant_markdown_lines(content, &styles, &colors, 80);
         let text: Vec<_> = lines.iter().map(Line::to_string).collect();
         assert_eq!(text.len(), 8, "{text:?}");
         assert_eq!(text[0], "    ## Checks");
@@ -2230,7 +2230,7 @@ mod assistant_markdown_render_tests {
         let colors = theme.colors.to_ratatui_colors();
         for fence in ["```", "~~~", "````", "~~~~"] {
             let content = format!("{fence}\nLibrary notes\n{fence}\nFollow the result.");
-            let lines = render_assistant_markdown_lines(&content, &styles, &colors);
+            let lines = render_assistant_markdown_lines(&content, &styles, &colors, 80);
             let text: Vec<_> = lines.iter().map(Line::to_string).collect();
             assert_eq!(
                 text,

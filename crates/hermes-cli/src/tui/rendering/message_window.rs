@@ -74,7 +74,6 @@ pub(in crate::tui) fn render_messages(
             let start_idx = state.transcript_cache.total_messages;
             let mut lines = std::mem::take(&mut state.transcript_cache.lines);
             let mut rendered_messages = state.transcript_cache.rendered_messages;
-            let divider = transcript_divider(wrap_width);
             for (msg_idx, msg) in transcript.iter().enumerate().skip(start_idx) {
                 append_transcript_message_lines(
                     &mut lines,
@@ -84,7 +83,7 @@ pub(in crate::tui) fn render_messages(
                     state,
                     styles,
                     colors,
-                    &divider,
+                    wrap_width,
                 );
             }
             state.transcript_cache = TranscriptCache {
@@ -130,14 +129,11 @@ pub(in crate::tui) fn render_messages(
                     .saturating_mul(new_len)
                     .checked_div(old_len)
                     .unwrap_or(0);
-                if let Some(new_idx) =
-                    find_anchor_line_index(&new_lines, &anchor_text, expected_idx)
-                {
-                    let new_len = new_lines.len();
-                    let visible = viewport_rows.min(new_len.max(1));
-                    let new_hidden = new_len.saturating_sub((new_idx + visible).min(new_len));
-                    state.scroll_offset = new_hidden;
-                }
+                // A line that wraps in another place at the new width is not found.
+                let new_idx = find_anchor_line_index(&new_lines, &anchor_text, expected_idx)
+                    .unwrap_or(expected_idx);
+                let visible = viewport_rows.min(new_len.max(1));
+                state.scroll_offset = new_len.saturating_sub((new_idx + visible).min(new_len));
             }
             state.transcript_cache = TranscriptCache {
                 fingerprint,

@@ -534,7 +534,8 @@ pub(super) fn push_inline_spans(
     }
 }
 
-/// `hard_wrap_segments` for styled characters, with `margin` before each line.
+/// `hard_wrap_segments` for styled characters in lines of `width` columns, with `margin` before the
+/// first and blanks as wide before the others.
 pub(super) fn wrap_inline_markdown(
     margin: Span<'static>,
     chars: &[(char, Style)],
@@ -542,10 +543,14 @@ pub(super) fn wrap_inline_markdown(
 ) -> Vec<Line<'static>> {
     let text: String = chars.iter().map(|(ch, _)| ch).collect();
     let mut rest = chars.iter();
-    hard_wrap_segments(&text, width)
+    let indent = margin.width();
+    let blank = Span::styled(" ".repeat(indent), margin.style);
+    let margins = std::iter::once(margin).chain(std::iter::repeat(blank));
+    hard_wrap_segments(&text, width.saturating_sub(indent))
         .iter()
-        .map(|segment| {
-            let mut spans = vec![margin.clone()];
+        .zip(margins)
+        .map(|(segment, margin)| {
+            let mut spans = vec![margin];
             // Wrapping only drops blanks or turns them into spaces.
             let styled = segment.chars().filter_map(|ch| {
                 rest.find(|(from, _)| *from == ch || (ch == ' ' && from.is_whitespace()))

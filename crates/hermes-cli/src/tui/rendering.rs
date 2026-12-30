@@ -5,6 +5,8 @@ mod assistant_markdown;
 mod frame_runtime;
 mod header_live_details;
 mod inline_markdown;
+#[cfg(test)]
+mod line_width_tests;
 mod message_times;
 mod message_window;
 mod modals_events;
