@@ -2220,30 +2220,32 @@ todo("update", id=1, status="completed")
 Use the `cronjob` tool to schedule periodic experiment checks:
 
 ```
-cronjob("create", {
-  "schedule": "*/30 * * * *",  # Every 30 minutes
-  "prompt": "Check experiment status:
+cronjob(action="create",
+  name="experiment-status",
+  schedule="*/30 * * * *",  # Every 30 minutes
+  task="Check experiment status:
     1. ps aux | grep run_experiment
     2. tail -30 logs/experiment_haiku.log
     3. ls results/haiku_baselines/
     4. If complete: read results, compute Borda scores, 
        git add -A && git commit -m 'Add Haiku results' && git push
     5. Report: table of results, key finding, next step
-    6. If nothing changed: respond with [SILENT]"
-})
+    6. If nothing changed: respond with [SILENT]")
 ```
+
+Schedules are 5-field cron expressions in UTC, so convert a local time first. The tool saves each result with the job and does not send it. To have results sent, ask the user to run `reformed cron edit <job-id> --deliver <destination>`, where the destination is for example `telegram:<chat-id>`, or `inbox` to read them with `reformed cron inbox`.
 
 **[SILENT] protocol**: When nothing has changed since the last check, respond with exactly `[SILENT]`. This suppresses notification delivery to the user. Only report when there are genuine changes worth knowing about.
 
 **Deadline tracking**:
 ```
-cronjob("create", {
-  "schedule": "0 9 * * *",  # Daily at 9am
-  "prompt": "NeurIPS 2025 deadline: May 22. Today is {date}. 
+cronjob(action="create",
+  name="paper-deadline",
+  schedule="0 9 * * *",  # Daily at 9am UTC
+  task="NeurIPS 2025 deadline: May 22. Today is {date}.
     Days remaining: {compute}. 
     Check todo list — are we on track? 
-    If <7 days: warn user about remaining tasks."
-})
+    If <7 days: warn user about remaining tasks.")
 ```
 
 ### Communication Patterns
