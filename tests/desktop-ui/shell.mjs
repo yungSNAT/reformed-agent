@@ -84,7 +84,9 @@ function nativeHost(commands, calls, errors) {
         return id;
       },
       async invoke(name, args) {
-        calls.push([name, structuredClone(args)]);
+        // Each message has an ID of its own, which only the app compares.
+        const { messageId, ...told } = args;
+        calls.push([name, structuredClone(told)]);
         const handle = commands[name] ?? defaults[name];
         if (!handle) {
           const err = new Error(`Unexpected desktop command: ${name}`);
