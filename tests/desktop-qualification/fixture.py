@@ -41,8 +41,13 @@ def fixture_case(msgs):
 
 def tool_reply(key, message):
     text = str(message.get("content", "")).lower()
-    denials = ["denied", "refused", "approval", "rejected", "not allowed", "not approved"]
-    outcome = "denied" if any(word in text for word in denials) else "reported"
+    denied = "did not allow this command" in text
+    if key == "allow106" and text.strip() == "[exit code: 0]":
+        outcome = "reported"
+    elif key in ("refuse107", "repeat111") and denied and "[exit code:" not in text:
+        outcome = "denied"
+    else:
+        return None
     write(
         "outcomes.jsonl",
         {"case": key, "outcome": outcome, "marker": ("marker" in text), "at": time.time()},
@@ -56,6 +61,8 @@ def assistant_reply(key, msgs, ref):
     followup = msgs and msgs[-1].get("role") == "tool"
     if followup:
         out["content"] = tool_reply(key, msgs[-1])
+        if out["content"] is None:
+            return None
     elif key in ["allow106", "refuse107", "repeat111"]:
         if sys.platform == "win32":
             cmd = (base / "request.txt").read_text(encoding="ascii")
