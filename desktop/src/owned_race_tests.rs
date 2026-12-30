@@ -187,7 +187,7 @@ fn install_supervisor_stops_newly_started_supervisor_when_already_stopped() {
     let sup = Supervisor::start(cfg, Arc::new(move |s: &EngineState| _ = tx.send(s.clone())));
 
     let stopped_slot = OwnedGateway::new();
-    stopped_slot.shutdown_supervisor();
+    drop(stopped_slot.retire_supervisor_slot());
     assert!(!stopped_slot.install_supervisor(|| sup));
     let has_stopped_sup = stopped_slot
         .inner
@@ -210,7 +210,7 @@ fn install_supervisor_stops_newly_started_supervisor_when_already_stopped() {
     assert!(active_slot.install_supervisor(|| sup2));
     assert!(!active_slot.install_supervisor(|| panic!("live supervisor replaced")));
     assert!(active_slot.inner.lock().expect("lock").supervisor.is_some());
-    active_slot.shutdown_supervisor();
+    drop(active_slot.retire_supervisor_slot());
 }
 
 async fn start_handshake_paused_gateway(
