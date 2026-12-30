@@ -250,6 +250,8 @@ const appState = {
 };
 let unsentTimer = null;
 let unsentRevision = 0;
+// How often this window has saved a name for each chat, so that an older answer cannot replace it.
+const nameSaves = new Map();
 let retryTimer = null;
 let retryPause = SAVE_PAUSE;
 
@@ -1277,6 +1279,8 @@ async function saveChatName(event) {
   const was = sessionName(appState.sessions.find((chat) => chat.id === form.id));
   // The field cannot change during a save, so that the name on screen is the one that is saved.
   form.saving = true;
+  const save = (nameSaves.get(form.id) ?? 0) + 1;
+  nameSaves.set(form.id, save);
   input.readOnly = true;
   document.getElementById("chat-rename-hint").hidden = false;
   try {
@@ -1294,7 +1298,7 @@ async function saveChatName(event) {
     const error = unsure
       ? `${why} The new name of ${chat} may have been saved.`
       : `Could not rename ${chat}: ${why}`;
-    if (unsure) void readChatName(form.id, () => true);
+    if (unsure) void readChatName(form.id, () => nameSaves.get(form.id) === save);
     if (!here) {
       const errorEl = document.getElementById("chat-error");
       errorEl.textContent = error;
@@ -2443,6 +2447,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       sessionId: targetSessionId,
       text,
       messageId: going.message.id,
+      // The save above is the first that lists this message, so an older one must not follow it.
+      unsentRevision,
       // The app opens the last chat that the person used, which may be another one by now.
       ...(!typed && (!shown || openingChat()) && { waited: true }),
     });

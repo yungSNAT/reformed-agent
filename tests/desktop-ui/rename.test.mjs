@@ -176,6 +176,25 @@ for (const [why, saved] of [
   });
 }
 
+test("a late look at the old name does not replace a newer one", async (t) => {
+  const looks = [];
+  const { button, get, save } = await open(t, {
+    chat_name({ title }) {
+      if (title === "Payroll") throw "The gateway did not answer in time.";
+      if (title) return title;
+      looks.push(Promise.withResolvers());
+      return looks.at(-1).promise;
+    },
+  });
+  button.click();
+  await save("Payroll");
+  await save("BAS notes");
+  assert.equal(get("workspace-heading").textContent, "BAS notes");
+  looks[0].resolve("Payroll");
+  await settle();
+  assert.equal(get("workspace-heading").textContent, "BAS notes");
+});
+
 // An open chat that is older than the listed ones has a row that this window made.
 const older = {
   list_sessions: ({ offset }) => ({

@@ -92,7 +92,7 @@ struct ApprovalArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SendMessageArgs {
+pub(crate) struct SendMessageArgs {
     #[serde(default)]
     session_id: Option<String>,
     text: String,
@@ -100,6 +100,9 @@ struct SendMessageArgs {
     waited: bool,
     #[serde(default)]
     message_id: Option<String>,
+    /// The first save of the unsent text that lists the message by its ID.
+    #[serde(default)]
+    unsent_revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -267,19 +270,16 @@ fn check_text(text: &str) -> Result<(), String> {
 /// Submits a user prompt to an existing session or creates a new canonical session first. One that
 /// has `waited` goes by itself, so its chat does not become the last one that the person used. Only
 /// 1 message with the same `message_id` goes. An error always means that this call sent nothing.
-pub async fn send_message<R: Runtime>(
+pub(crate) async fn send_message<R: Runtime>(
     app: AppHandle<R>,
-    session_id: Option<String>,
-    text: String,
-    waited: bool,
-    message_id: Option<String>,
+    msg: SendMessageArgs,
 ) -> Result<SendMessageAck, String> {
-    check_text(&text)?;
+    check_text(&msg.text)?;
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
     let ledger = app.state::<TurnLedger>();
-    let selection = (!waited).then(|| ledger.start_selection()).flatten();
-    let sid = resolve_or_create_session(&client, &state, session_id).await?;
+    let selection = (!msg.waited).then(|| ledger.start_selection()).flatten();
+    let sid = resolve_or_create_session(&client, &state, msg.session_id).await?;
     let submission_id = state.next_op_id("sub");
     let canonical = client.has_session_authority();
     let epoch = canonical.then(|| client.replay_epoch());
@@ -287,11 +287,13 @@ pub async fn send_message<R: Runtime>(
         return Ok(sessions::held_ack(sid, submission_id, &replying));
     }
     // After the ledger, so that a message that has to wait never leaves the file.
-    if let Err(already_sent) = unsent::before_send(&app, message_id.clone(), &text).await {
+    let id = msg.message_id;
+    let taken = unsent::before_send(&app, id.clone(), &msg.text, msg.unsent_revision);
+    if let Err(refused) = taken.await {
         ledger.settle_submit(&submission_id, &Ok(json!({ "status": "terminal" })));
-        return Err(already_sent);
+        return Err(refused);
     }
-    let mut params = json!({ "session_id": sid, "text": text });
+    let mut params = json!({ "session_id": sid, "text": msg.text });
     if canonical {
         params["submission_id"] = json!(submission_id);
         params["approval_cards"] = json!(true);
@@ -306,7 +308,7 @@ pub async fn send_message<R: Runtime>(
         }
     }
     if let Err(refused @ RpcError::Rpc { .. }) = &reply {
-        unsent::give_back(&state, message_id.as_deref()).await;
+        unsent::give_back(&state, id.as_deref()).await;
         return Err(refused.to_string());
     }
     // The gateway may hold the message, so the page keeps it in the chat it was sent to.
@@ -494,9 +496,7 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                     });
                 }
                 "send_message" => {
-                    dispatch_async(invoke, |app, msg: SendMessageArgs| {
-                        send_message(app, msg.session_id, msg.text, msg.waited, msg.message_id)
-                    });
+                    dispatch_async(invoke, send_message);
                 }
                 "cancel_turn" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {

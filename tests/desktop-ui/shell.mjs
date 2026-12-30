@@ -85,8 +85,8 @@ function nativeHost(commands, calls, errors) {
         return id;
       },
       async invoke(name, args) {
-        // Each message has an ID of its own, which only the app compares.
-        const { messageId, ...told } = args;
+        // Each message has an ID of its own and the number of a save, which only the app compares.
+        const { messageId, unsentRevision, ...told } = args;
         calls.push([name, structuredClone(told)]);
         const handle = commands[name] ?? defaults[name];
         if (!handle) {

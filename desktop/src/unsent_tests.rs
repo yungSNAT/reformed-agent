@@ -13,8 +13,11 @@ use tauri::WebviewWindow;
 use tauri::test::MockRuntime;
 use tempfile::TempDir;
 
+use super::ALREADY_SENT;
 use super::FILE;
+use super::FILE_STUCK;
 use super::MAX_BYTES;
+use super::Progress;
 use super::Unsent;
 use super::read;
 use super::write;
@@ -230,6 +233,72 @@ fn a_newer_save_that_fails_does_not_keep_a_sent_message() {
     assert!(kept_ids(&home).is_empty());
     save(revision(2, "Short")).expect("the same revision can try again");
     assert_eq!(kept(home.path())["text"], "Short");
+}
+
+#[test]
+fn a_draft_saved_before_the_send_cannot_land_after_it() {
+    let home = TempDir::new().expect("profile");
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let save = |unsent| invoke_raw(&window, "save_unsent", unsent).expect("save");
+    let args = json!({ "text": "One", "messageId": "one", "unsentRevision": 3 });
+    invoke_raw(&window, "send_message", args).expect("sent");
+    save(revision(2, "One"));
+    assert_eq!(
+        kept(home.path()),
+        nothing(),
+        "this save is from before the send"
+    );
+    save(messages(3, &["one", "two"]));
+    assert_eq!(kept_ids(&home), ["two"], "this one knows of the send");
+}
+
+/// Until it is dropped, nothing can replace or delete the file.
+#[cfg(windows)]
+fn hold(home: &TempDir) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    // Other programs may read and write it.
+    let file = options.read(true).share_mode(3);
+    file.open(home.path().join(FILE)).expect("open the file")
+}
+
+#[cfg(unix)]
+fn hold(home: &TempDir) -> impl Drop {
+    use std::os::unix::fs::PermissionsExt;
+    struct Held(std::path::PathBuf);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)).expect("unlock");
+        }
+    }
+    let path = home.path().to_owned();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).expect("lock the folder");
+    Held(path)
+}
+
+#[test]
+fn a_message_that_a_stuck_file_still_offers_does_not_go() {
+    for (left, id, refused) in [
+        (messages(1, &["one"]), "one", true),
+        (messages(1, &["one"]), "two", false),
+        (revision(1, "One "), "one", true),
+    ] {
+        let home = TempDir::new().expect("profile");
+        let unsent = serde_json::from_value(left.clone()).expect("unsent text");
+        write(home.path(), &unsent).expect("save");
+        let mut progress = Progress::default();
+        let mut take_out = || progress.take_out(home.path(), id.to_owned(), "One");
+        let held = hold(&home);
+        assert_eq!(take_out(), refused.then_some(FILE_STUCK), "{left} {id}");
+        drop(held);
+        let again = (!refused).then_some(ALREADY_SENT);
+        assert_eq!(
+            take_out(),
+            again,
+            "it goes once the file is free: {left} {id}"
+        );
+    }
 }
 
 #[test]

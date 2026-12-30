@@ -9,6 +9,7 @@ use std::time::Duration;
 use tauri::Manager;
 use tempfile::TempDir;
 
+use crate::ipc::SendMessageArgs;
 use crate::ipc::send_message;
 use crate::recovery::RecoveryView;
 use crate::rpc::RpcClient;
@@ -71,14 +72,14 @@ fn send_unanswered_with_mode(
         let state = webview.state::<AppState>();
         state.install_client(client, server.url.clone()).await;
         let sid = Some(SEEDED_SESSION.to_owned());
-        send_message(
-            webview.app_handle().clone(),
-            sid,
-            "hello".to_owned(),
-            false,
-            None,
-        )
-        .await
+        let msg = SendMessageArgs {
+            session_id: sid,
+            text: "hello".to_owned(),
+            waited: false,
+            message_id: None,
+            unsent_revision: 0,
+        };
+        send_message(webview.app_handle().clone(), msg).await
     });
     (webview, sent, server)
 }

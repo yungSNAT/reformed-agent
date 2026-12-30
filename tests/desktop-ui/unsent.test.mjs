@@ -29,6 +29,27 @@ test("the text in the message box comes back, and the last chat still opens", as
   assert.equal(profile.file, null);
 });
 
+test("a send names the first save that lists its message", async (t) => {
+  const profile = newProfile();
+  const [keep, states, going] = [save(profile), [], []];
+  const { send } = await openApp(t, profile, {
+    save_unsent(state) {
+      states.push(state);
+      return keep(state);
+    },
+    send_message(message) {
+      going.push(message);
+      leave(profile, message.messageId);
+      return { session_id: "current", submission_id: "sub", admission_id: "r1", status: "started" };
+    },
+  });
+  await send("One");
+  const [{ messageId, unsentRevision }] = going;
+  const first = states.find(({ messages }) => messages.some(({ id }) => id === messageId));
+  assert.equal(first.revision, unsentRevision);
+  assert.equal(first.text, "", "the message box is empty by then");
+});
+
 test("the text comes back before a gateway that is slow to start", async (t) => {
   const profile = newProfile({
     text: "Draft", messages: [{ sessionId: "current", text: "One" }, { sessionId: "other", text: "Two" }],

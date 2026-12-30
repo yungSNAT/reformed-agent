@@ -28,6 +28,7 @@ const MAX_BYTES: u64 = 8_388_608;
 
 /// The page looks for this text.
 const ALREADY_SENT: &str = "This message was already sent.";
+const FILE_STUCK: &str = "Not sent. The app could not update its file of unsent text, desktop-unsent, in the profile folder. Close any program that uses that file, then send the message again.";
 
 /// Has no `Debug`, so the text cannot reach a log line.
 #[derive(Default, Deserialize, Serialize)]
@@ -37,6 +38,12 @@ struct Unsent {
     /// Whether the person typed `text` in a new chat, so that it does not come back in another one.
     new_chat: bool,
     messages: Vec<Message>,
+}
+
+impl Unsent {
+    fn lists(&self, id: &str) -> bool {
+        self.messages.iter().any(|msg| msg.id == id)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -61,7 +68,7 @@ struct Kept {
 /// What this process did with the unsent text. It outlives a page that loads again.
 #[derive(Default)]
 pub(crate) struct Progress {
-    /// The newest state in the file.
+    /// The newest state in the file, or one that a send has overtaken.
     newest: u64,
     /// The messages that went to the gateway.
     gone: HashSet<String>,
@@ -72,6 +79,30 @@ impl Progress {
     fn write(&self, home: &Path, mut unsent: Unsent) -> io::Result<()> {
         unsent.messages.retain(|msg| !self.gone.contains(&msg.id));
         write(home, &unsent)
+    }
+
+    /// Takes the message out of the file, or gives the reason why it must not go. If the file cannot
+    /// change, no file is better than one that offers a sent message again.
+    fn take_out(&mut self, home: &Path, id: String, text: &str) -> Option<&'static str> {
+        if !self.gone.insert(id.clone()) {
+            return Some(ALREADY_SENT);
+        }
+        // Without its ID, the file is from before the message left the message box.
+        let typed = |unsent: &Unsent| !unsent.lists(&id) && unsent.text.trim() == text;
+        let taken = read(home)
+            .and_then(|mut unsent| {
+                if typed(&unsent) {
+                    unsent.text.clear();
+                }
+                self.write(home, unsent)
+            })
+            .or_else(|_| write(home, &Unsent::default()));
+        let harmless = |unsent: Unsent| !unsent.lists(&id) && !typed(&unsent);
+        if taken.is_ok() || read(home).is_ok_and(harmless) {
+            return None;
+        }
+        self.gone.remove(&id);
+        Some(FILE_STUCK)
     }
 }
 
@@ -108,35 +139,25 @@ async fn save<R: Runtime>(app: AppHandle<R>, kept: Kept) -> Result<(), String> {
     .await
 }
 
-/// Takes the message that goes next out of the file, or says that it has gone before. If the file
-/// cannot change, no file is better than one that offers a sent message again.
+/// Takes the message that goes next out of the file. An error means that it must not go. The page
+/// lists it by its ID from `revision` on, so an older save that runs later must not bring it back.
 pub(crate) async fn before_send<R: Runtime>(
     app: &AppHandle<R>,
     id: Option<String>,
     text: &str,
+    revision: u64,
 ) -> Result<(), String> {
     let Some(id) = id else { return Ok(()) };
     let text = text.to_owned();
-    let first = in_home(app.clone(), move |home, progress| {
-        if !progress.gone.insert(id.clone()) {
-            return Ok(false);
-        }
-        let _ = read(home)
-            .and_then(|mut unsent| {
-                // Without its ID, the file is from before it left the message box.
-                if unsent.messages.iter().all(|msg| msg.id != id) && unsent.text.trim() == text {
-                    unsent.text.clear();
-                }
-                progress.write(home, unsent)
-            })
-            .or_else(|_| write(home, &Unsent::default()));
-        Ok(true)
+    let refused = in_home(app.clone(), move |home, progress| {
+        progress.newest = progress.newest.max(revision.saturating_sub(1));
+        Ok(progress.take_out(home, id, &text))
     });
-    // Without a profile folder, no file can offer the message again.
-    if first.await == Ok(false) {
-        return Err(ALREADY_SENT.to_owned());
+    match refused.await {
+        Ok(Some(why)) => Err(why.to_owned()),
+        // Without a profile folder, no file can offer the message again.
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Lets the person send a message again that did not go after all.
