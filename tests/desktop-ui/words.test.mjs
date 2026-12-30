@@ -80,7 +80,7 @@ test("a message still on its way when the connection drops says it may not have 
   assert.doesNotMatch(head(), /May not/);
   emit(stream, { kind: "gateway_disconnected" });
   assert.match(head(), /^YouMay not have been sent/);
-  sending.reject(new Error("closed"));
+  sending.resolve({ session_id: "made", submission_id: "sub", admission_id: null, status: "unconfirmed" });
   await settle();
   assert.match(head(), /^YouMay not have been sent/);
   assert.equal(document.querySelector(".chat-message p").textContent, "Compare the budgets");

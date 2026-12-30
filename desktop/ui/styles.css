@@ -666,6 +666,11 @@ button {
     max-height: none;
   }
 
+  /* Messages that were not sent take room below the chat, so keep some of it for the chat. */
+  .chat-transcript {
+    min-height: 12rem;
+  }
+
   #chat-empty,
   .chat-composer {
     flex-shrink: 0;

@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { history, message, outcome, settle } from "./shell.mjs";
-import { attached, chats, ended, openChat, said, saidNotSent, stream, unsent, WAITS } from "./waiting.mjs";
+import {
+  attached, BEHIND, chats, ended, openChat, said, saidNotSent, stream, unsent, WAITS,
+} from "./waiting.mjs";
 
 test("messages sent during a reply wait, then go one by one, oldest first", async (t) => {
   const desktop = await openChat(t);
@@ -606,7 +608,7 @@ for (const [how, data] of [
     await send("One");
     await open("other");
     await send("Here");
-    assert.deepEqual(rows(), [["Here", WAITS]]);
+    assert.deepEqual(rows(), [["Here", BEHIND]]);
     assert.equal(said(desktop), "Your message is waiting for its turn.");
     assert.equal(get("chat-input").value, "");
     assert.equal(get("chat-error").hidden, true);

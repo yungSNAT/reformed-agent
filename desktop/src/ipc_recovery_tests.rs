@@ -208,12 +208,12 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
     assert!(path.exists(), "the turn is still running");
     let waits = send(Some(&held.session_id), "next");
     assert_eq!(waits.status, "held", "the page keeps it for later");
-    let fresh = send(None, "in a new chat");
-    assert_eq!(
-        fresh.status, "held_elsewhere",
-        "it waits for the other chat"
-    );
-    assert_ne!(fresh.session_id, held.session_id);
+    for chat in [None, Some(SEEDED_SESSION)] {
+        let other = send(chat, "in another chat");
+        assert_eq!(other.status, "held_elsewhere", "{chat:?} waits");
+        assert_ne!(other.session_id, held.session_id);
+        assert!(chat.is_none_or(|id| id == other.session_id));
+    }
     let stopped: CancelTurnAck = invoke_ok(
         &webview,
         "cancel_turn",

@@ -385,18 +385,19 @@ for (const [when, target, leave] of [
     assert.match(document.body.textContent, /the budgets/, "the text is still on the page");
     const [notice, ...more] = get("unsent-messages").children;
     assert.equal(more.length, 0);
+    const said = `Your message to ${target} was not sent. The gateway refused it.`;
+    // News of the other chat does not replace it.
+    assert.equal(get("sr-live-unsent").textContent, said);
     const [reason, unsent] = notice.querySelectorAll("p");
-    assert.equal(
-      reason.textContent,
-      `Your message to ${target} was not sent. The gateway refused it.`
-    );
-    assert.equal(reason.getAttribute("role"), "alert");
+    assert.equal(reason.textContent, said);
     assert.equal(unsent.textContent, text);
 
-    // It outlasts the next message and the next chat, until the person dismisses it.
-    get("new-chat-btn").click();
+    // It outlasts the next message and the next chat, until the person deletes it. One for a new
+    // chat goes back there.
+    if (target !== "a new chat") get("new-chat-btn").click();
     get("chat-form").requestSubmit();
     const [copy, dismiss] = notice.querySelectorAll("button");
+    assert.equal(dismiss.textContent, "Delete message");
     copy.click();
     await settle();
     assert.deepEqual(copied, [text]);

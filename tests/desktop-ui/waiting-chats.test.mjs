@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { history, message, settle } from "./shell.mjs";
-import { ended, openChat, stream, unsent, WAITS } from "./waiting.mjs";
+import { BEHIND, chats, ended, openChat, said, stream, unsent, WAITS } from "./waiting.mjs";
 
 test("waiting messages of 2 chats go oldest first, also out of sight", async (t) => {
   const { calls, end, gateway, open, rows, send } = await openChat(t);
@@ -34,7 +34,7 @@ test("a failed reply stops only the messages of its own chat", async (t) => {
   await open("other");
   await send("Here");
   await send("Here too");
-  assert.deepEqual(rows(), [["Here", WAITS], ["Here too", WAITS]]);
+  assert.deepEqual(rows(), [["Here", BEHIND], ["Here too", BEHIND]]);
   await end({ status: "failed" });
   assert.deepEqual(gateway.sent, ["One", "Here"]);
   assert.deepEqual(unsent(desktop).map(([, text]) => text), ["Two"]);
@@ -75,13 +75,13 @@ test("a new chat waits for another chat's reply, and stays in the list", async (
   get("new-chat-btn").click();
   await settle();
   await send("A new one");
-  assert.deepEqual(rows(), [["A new one", WAITS]]);
+  assert.deepEqual(rows(), [["A new one", BEHIND]]);
   assert.equal(get("chat-send-btn").disabled, false);
   assert.match(get("session-list").querySelector("[aria-current]").textContent, /A new one/);
   assert.equal(calls("session_settings").at(-1).sessionId, "fresh");
   await open("current");
   await open("A new one");
-  assert.deepEqual(rows(), [["A new one", WAITS]]);
+  assert.deepEqual(rows(), [["A new one", BEHIND]]);
   await send("And more");
   await end();
   assert.deepEqual(gateway.sent, ["One", "A new one"]);
@@ -108,7 +108,7 @@ test("a new chat that the person left before its answer still waits", async (t) 
   assert.deepEqual(rows(), [], "the chat on screen shows nothing of it");
   await send("Here");
   assert.equal(get("chat-error").hidden, true);
-  assert.deepEqual(rows(), [["Here", WAITS]]);
+  assert.deepEqual(rows(), [["Here", BEHIND]]);
   await end();
   assert.deepEqual(gateway.sent, ["One", "A new one"]);
   await end();
@@ -164,7 +164,7 @@ for (const [what, say, goes] of [
     if (say) emit(stream, ended("r9", say));
     await open("other");
     await send("Here");
-    assert.deepEqual(rows(), [["Here", WAITS]]);
+    assert.deepEqual(rows(), [["Here", BEHIND]]);
     late.resolve();
     await settle();
     // Only a normal end sends the next message of the same chat.
@@ -194,7 +194,7 @@ test("a message that asks again keeps its place among the chats", async (t) => {
   assert.deepEqual(rows(), [["A new one", ""]]);
 });
 
-for (const [where, chat] of [["another chat", "other"], ["the same chat", "current"]]) {
+for (const [where, chat, waits] of [["another chat", "other", BEHIND], ["the same chat", "current", WAITS]]) {
   test(`2 quick messages keep their order whilst ${where} replies`, async (t) => {
     const answer = Promise.withResolvers();
     let late = false;
@@ -213,7 +213,7 @@ for (const [where, chat] of [["another chat", "other"], ["the same chat", "curre
     await send("Three");
     answer.resolve(accept({ sessionId: chat, text: "Two" }));
     await settle();
-    assert.deepEqual(rows().slice(-2), [["Two", WAITS], ["Three", WAITS]]);
+    assert.deepEqual(rows().slice(-2), [["Two", waits], ["Three", waits]]);
     await end();
     await end();
     assert.deepEqual(gateway.sent, ["One", "Two", "Three"]);
@@ -252,7 +252,7 @@ for (const chat of ["current", null]) {
     emit(stream, ended(first.admission_id, { session_id: first.session_id }));
     await open("other");
     await send("Here");
-    assert.deepEqual(rows(), [["Here", WAITS]]);
+    assert.deepEqual(rows(), [["Here", BEHIND]]);
     gateway.replies = null;
     answer.resolve(first);
     await settle();
@@ -274,6 +274,7 @@ test("the answer to another chat's message does not make a waiting one ask again
   answer.resolve(first);
   await settle();
   assert.equal(calls("send_message").length, 2);
+  assert.equal(said(desktop), "Your message is waiting for its turn.", "the person saw the first one go");
   await end();
   assert.deepEqual(gateway.sent, ["One", "Here"]);
 });
@@ -286,7 +287,7 @@ test("another program's reply does not free a message, and it asks only once", a
   emit(stream, ended("theirs", { session_id: "third" }));
   await settle();
   assert.equal(calls("send_message").length, 3);
-  assert.deepEqual(rows(), [["Here", WAITS]]);
+  assert.deepEqual(rows(), [["Here", BEHIND]]);
   await end();
   assert.deepEqual(gateway.sent, ["One", "Here"]);
 });
@@ -300,4 +301,139 @@ test("a lost connection keeps a message that waits for another chat", async (t) 
   await settle();
   assert.deepEqual(gateway.sent, ["One"]);
   assert.deepEqual(rows(), [["Here", "Not sent"]]);
+});
+
+test("a new chat's message on its way keeps its place before a later one", async (t) => {
+  const answer = Promise.withResolvers();
+  let late = false;
+  const desktop = await openChat(t, {
+    send_message(args) {
+      if (!late) return desktop.accept(args);
+      late = false;
+      return answer.promise;
+    },
+  });
+  const { accept, end, gateway, get, open, send } = desktop;
+  await send("One");
+  get("new-chat-btn").click();
+  await settle();
+  late = true;
+  await send("A new one");
+  const held = accept({ sessionId: null, text: "A new one" });
+  await open("other");
+  await send("Here");
+  await end();
+  assert.deepEqual(gateway.sent, ["One"]);
+  answer.resolve(held);
+  await settle();
+  assert.deepEqual(gateway.sent, ["One", "A new one"]);
+  await end();
+  assert.deepEqual(gateway.sent, ["One", "A new one", "Here"]);
+});
+
+test("a failed reply stops its own messages before another chat's message is answered", async (t) => {
+  const answer = Promise.withResolvers();
+  const desktop = await openChat(t, {
+    send_message: (args) => (args.text === "Here" ? answer.promise : desktop.accept(args)),
+  });
+  const { accept, end, gateway, open, rows, send } = desktop;
+  await send("One");
+  await send("Two");
+  await open("other");
+  await send("Here");
+  const held = accept({ sessionId: "other", text: "Here" });
+  await end({ status: "failed" });
+  assert.deepEqual(unsent(desktop).map(([, text]) => text), ["Two"]);
+  await open("current");
+  await send("Three");
+  assert.deepEqual(gateway.sent, ["One", "Three"]);
+  answer.resolve(held);
+  await settle();
+  assert.deepEqual(rows(), [["Three", ""], ["Two", "Not sent"]]);
+});
+
+// 'Two' was not sent, and 'Three' waits below it for the reply in the other chat. A test can set a
+// `late.answer` for the next message.
+async function waitsBelowUnsent(t) {
+  const late = { answer: null };
+  const desktop = await openChat(t, {
+    send_message: (args) => late.answer?.promise ?? desktop.accept(args),
+  });
+  const { end, open, rows, send } = desktop;
+  await send("One");
+  await send("Two");
+  await end({ status: "failed" });
+  await open("other");
+  await send("Here");
+  await open("current");
+  await send("Three");
+  assert.deepEqual(rows(), [["Two", "Not sent"], ["Three", BEHIND]]);
+  return { ...desktop, late };
+}
+
+test("a message that asks again keeps its place and the focus until it goes", async (t) => {
+  const { button, calls, document, emit, end, get, rows } = await waitsBelowUnsent(t);
+  button("Three", "Edit message").focus();
+  const asked = calls("send_message").length;
+  emit(stream, ended("theirs", { session_id: "third" }));
+  await settle();
+  assert.equal(calls("send_message").length, asked + 1);
+  assert.deepEqual(rows(), [["Two", "Not sent"], ["Three", BEHIND]]);
+  assert.equal(document.activeElement, button("Three", "Edit message"));
+  await end();
+  assert.deepEqual(rows(), [["Three", ""], ["Two", "Not sent"]]);
+  assert.equal(document.activeElement, get("chat-input"));
+});
+
+test("a message that waited goes above a reply that came before its answer", async (t) => {
+  const { accept, emit, end, late, rows } = await waitsBelowUnsent(t);
+  late.answer = Promise.withResolvers();
+  await end();
+  const ack = accept({ sessionId: "current", text: "Three" });
+  emit(stream, ended(ack.admission_id));
+  late.answer.resolve(ack);
+  await settle();
+  assert.deepEqual(rows(), [["Three", ""], [`Reply ${ack.admission_id}`, ""], ["Two", "Not sent"]]);
+});
+
+test("a screen reader hears what happens in chats that are not on screen", async (t) => {
+  const desktop = await openChat(t);
+  const { end, gateway, get, open, send } = desktop;
+  await send("One");
+  await open("other");
+  await send("Here");
+  get("new-chat-btn").click();
+  await settle();
+  // Both come at once, so the second sentence must not replace the first.
+  await end();
+  assert.equal(
+    said(desktop),
+    "The reply in \u2018current\u2019 has ended. Your message to \u2018other\u2019 was sent.",
+  );
+  await end();
+  assert.equal(said(desktop), "The reply in \u2018other\u2019 has ended.");
+  await open("current");
+  await send("Two");
+  await send("Three");
+  await end();
+  assert.deepEqual(gateway.sent, ["One", "Here", "Two", "Three"]);
+  assert.equal(said(desktop), "Your message is waiting for its turn.", "the chat on screen shows the rest");
+});
+
+test("a chat that left the list has no name to say", async (t) => {
+  let listed = chats();
+  const desktop = await openChat(t, { list_sessions: () => listed });
+  const { emit, end, open, send } = desktop;
+  await send("One");
+  await open("other");
+  await send("Here");
+  await open("current");
+  listed = { ...listed, sessions: listed.sessions.slice(0, 1) };
+  // The list loads again after any reply in a chat that is not on screen.
+  emit(stream, ended("theirs", { session_id: "third" }));
+  await settle();
+  for (const what of ["its message goes", "its reply ends"]) {
+    await end();
+    assert.equal(said(desktop), "Your message to an earlier chat was sent.", what);
+  }
 });

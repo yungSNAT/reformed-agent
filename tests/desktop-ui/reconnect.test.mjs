@@ -249,13 +249,10 @@ test("text typed before the first connection is not moved to another chat", asyn
   assert.equal(get("chat-input").value, "early draft");
 });
 
-for (const [arrived, failsFirst, answer] of [
-  [false, false, "an error"], [false, true, "an error"], [true, false, "an error"], [true, true, "an error"],
-  [false, false, "no answer"], [false, true, "no answer"], [true, false, "no answer"], [true, true, "no answer"],
-]) {
+for (const [arrived, failsFirst] of [[false, false], [false, true], [true, false], [true, true]]) {
   const what = arrived ? "is shown once" : "stays in the chat";
   const order = failsFirst ? "before" : "after";
-  test(`a message that ${arrived ? "arrived" : "was lost"} with ${answer} ${order} the drop ${what}`, async (t) => {
+  test(`a message that ${arrived ? "arrived" : "was lost"} with no answer ${order} the drop ${what}`, async (t) => {
     const sending = Promise.withResolvers();
     const { emit, get, loads } = await openOlder(t, {
       list_sessions: () => ({ sessions: [session("older")], next_offset: null }),
@@ -273,8 +270,7 @@ for (const [arrived, failsFirst, answer] of [
     get("chat-input").value = "on its way";
     get("chat-send-btn").click();
     if (!failsFirst) drop(emit);
-    if (answer === "no answer") sending.resolve(unconfirmed("older"));
-    else sending.reject("The connection to the gateway closed.");
+    sending.resolve(unconfirmed("older"));
     await settle();
     assert.equal(get("chat-input").value, "");
     if (failsFirst) drop(emit);
@@ -306,7 +302,7 @@ for (const arrived of [false, true]) {
     get("chat-input").value = "yes";
     get("chat-send-btn").click();
     drop(emit);
-    sending.reject("The connection to the gateway closed.");
+    sending.resolve(unconfirmed("older"));
     loads.push(history("older", arrived ? [...before(), yes("u2")] : before()));
     emit(attached, outcome(newest()));
     await settle();
@@ -470,7 +466,7 @@ for (const [what, leave] of [
     const desktop = await loseMessage(t);
     const { get, loads, reconnect, sending } = desktop;
     const shown = () => get("chat-transcript").textContent;
-    sending.reject("The connection to the gateway closed.");
+    sending.resolve(unconfirmed("older"));
     await settle();
     const older = () => loads.push(history("older", [message("a", "First answer")]));
     older();
@@ -496,7 +492,7 @@ for (const [what, leave] of [
 test("a message is kept once when its chat is left before its send fails", async (t) => {
   const { get, sending } = await loseMessage(t);
   get("new-chat-btn").click();
-  sending.reject("The connection to the gateway closed.");
+  sending.resolve(unconfirmed("older"));
   await settle();
   assert.equal(get("unsent-messages").children.length, 1);
 });
@@ -525,7 +521,7 @@ test("a message whose sending fails after its chat was left is kept once", async
   await reconnect();
   assert.match(get("chat-transcript").textContent, /May not have been sent.*on its way/);
   get("new-chat-btn").click();
-  sending.reject("The connection to the gateway closed.");
+  sending.resolve(unconfirmed("older"));
   await settle();
   assert.equal(get("unsent-messages").children.length, 1);
 });

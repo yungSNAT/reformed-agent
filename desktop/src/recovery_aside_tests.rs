@@ -8,12 +8,12 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use crate::recovery::MAX_RECORD_BYTES;
-use crate::recovery::MAX_SET_ASIDE;
-use crate::recovery::OWNED_RECORD;
 use crate::recovery::Outcome;
 use crate::recovery::Target;
 use crate::recovery::TurnLedger;
+use crate::recovery::record::MAX_RECORD_BYTES;
+use crate::recovery::record::MAX_SET_ASIDE;
+use crate::recovery::record::OWNED_RECORD;
 
 use super::is_held;
 use super::kept_line;

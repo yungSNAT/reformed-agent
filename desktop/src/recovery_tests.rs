@@ -16,17 +16,17 @@ use crate::rpc::RpcError;
 use crate::state::AppState;
 
 use super::EARLY_COMPLETIONS;
-use super::MAX_ID_BYTES;
-use super::OWNED_RECORD;
 use super::Outcome;
 use super::RecoveryView;
-use super::SHARED_RECORD;
 use super::Saved;
 use super::Target;
 use super::TurnLedger;
 use super::TurnRecord;
 use super::assess::Running;
 use super::read_saved;
+use super::record::MAX_ID_BYTES;
+use super::record::OWNED_RECORD;
+use super::record::SHARED_RECORD;
 
 #[path = "recovery_aside_tests.rs"]
 mod aside;
@@ -127,11 +127,10 @@ fn a_held_or_existing_record_blocks_the_next_turn() {
     ledger
         .begin(&state, "s-1", "desktop-sub-1", Some("e"))
         .expect("records");
-    let err = ledger
-        .begin(&state, "s-1", "desktop-sub-2", Some("e"))
-        .expect_err("one turn at a time");
-    assert!(err.contains("previous reply"), "{err}");
-    assert_eq!(ledger.replying_chat().as_deref(), Some("s-1"));
+    let replying = ledger
+        .begin(&state, "s-2", "desktop-sub-2", Some("e"))
+        .expect("the message can wait");
+    assert_eq!(replying.as_deref(), Some("s-1"), "one turn at a time");
 
     let path = home.path().join(OWNED_RECORD);
     let before = fs::read(&path).expect("record");
@@ -335,11 +334,10 @@ fn a_record_whose_turn_cannot_finish_here_ignores_replies_and_completions() {
     ledger.settle_submit("sub-1", &Ok(json!({ "status": "terminal" })));
     ledger.complete(&complete("s-1", None));
     assert!(path.exists() && is_held(&ledger));
-    assert_eq!(
-        ledger.replying_chat(),
-        None,
-        "nothing would send a held message"
-    );
+    let err = ledger
+        .begin(&owned_state(home.path()), "s-1", "sub-2", Some("e"))
+        .expect_err("nothing would send a held message");
+    assert!(err.contains("previous reply"), "{err}");
 }
 
 #[cfg(unix)]

@@ -8,6 +8,7 @@ import { history, openDesktop, outcome, session, settle } from "./shell.mjs";
 export const stream = "desktop://chat-stream";
 export const attached = "desktop://gateway-connected";
 export const WAITS = "Waiting for its turn";
+export const BEHIND = "Waiting for another chat\u2019s reply";
 export const chats = () => ({ sessions: [session("current"), session("other")], next_offset: null });
 const event = (kind, data = {}) => ({
   kind, session_id: "current", message_id: "r1", seq: null, ...data,

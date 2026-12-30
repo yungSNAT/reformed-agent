@@ -8,11 +8,11 @@ use std::fs;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::recovery::OWNED_RECORD;
 use crate::recovery::Outcome;
-use crate::recovery::SHARED_RECORD;
 use crate::recovery::Target;
 use crate::recovery::TurnLedger;
+use crate::recovery::record::OWNED_RECORD;
+use crate::recovery::record::SHARED_RECORD;
 use crate::rpc::RpcError;
 
 use super::complete;
