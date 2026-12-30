@@ -10,7 +10,7 @@
 //! `_` is never a mark. Chat about code is full of `snake_case` and `__init__.py`, and models write
 //! emphasis with `*`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 /// Characters that MarkdownV2 reserves outside code.
 const RESERVED: &str = "_*[]()~`>#+-=|{}.!\\";
@@ -315,25 +315,26 @@ fn tokenize(text: &str, in_link: bool) -> (Vec<Token<'_>>, Vec<Run>) {
     let mut tokens = Vec::new();
     let mut runs = Vec::new();
     let mut ready = String::new();
-    let brackets = (!in_link).then(|| LinkBrackets {
-        square: match_brackets(text, '[', ']'),
-        round: match_brackets(text, '(', ')'),
-    });
+    let mut links = (!in_link).then(|| Links::new(text));
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let prev_len = rest.len();
         let start = text.len() - prev_len;
         let image = c == '!' && rest[1..].starts_with('[');
+        let in_address = links.as_ref().is_some_and(|l| l.address.contains(&start));
         if let Some(escaped) = escaped_mark(rest) {
             push_escaped(&mut ready, escaped);
             rest = &rest[2..];
+        } else if in_address {
+            push_escaped(&mut ready, c);
+            rest = &rest[c.len_utf8()..];
         } else if let Some((code, len)) = code_span(rest) {
             ready.push('`');
             push_code(&mut ready, code);
             ready.push('`');
             rest = &rest[len..];
         } else if let Some((label, target, len)) =
-            link(text, start + usize::from(image), brackets.as_ref())
+            link(text, start + usize::from(image), links.as_mut())
         {
             tokens.push(Token::Ready(std::mem::take(&mut ready)));
             tokens.push(Token::Link { label, target });
@@ -441,21 +442,34 @@ fn code_span(text: &str) -> Option<(&str, usize)> {
     None
 }
 
-struct LinkBrackets {
+struct Links {
+    /// Pairs of brackets.
     square: HashMap<usize, usize>,
     round: HashMap<usize, usize>,
+    /// Where the last target that stays visible as text is.
+    address: Range<usize>,
+}
+
+impl Links {
+    fn new(text: &str) -> Self {
+        Self {
+            square: match_brackets(text, '[', ']'),
+            round: match_brackets(text, '(', ')'),
+            address: 0..0,
+        }
+    }
 }
 
 /// The label and target of the link that starts at `start` in `text`, and its byte length.
 fn link<'a>(
     text: &'a str,
     start: usize,
-    brackets: Option<&LinkBrackets>,
+    links: Option<&mut Links>,
 ) -> Option<(&'a str, &'a str, usize)> {
-    let brackets = brackets?;
-    let label_end = *brackets.square.get(&start)?;
+    let links = links?;
+    let label_end = *links.square.get(&start)?;
     let dest_open = label_end + 1;
-    let dest_end = *brackets.round.get(&dest_open)?;
+    let dest_end = *links.round.get(&dest_open)?;
     let label = &text[start + 1..label_end];
     let destination = &text[dest_open + 1..dest_end];
     let (target, title) = destination
@@ -466,19 +480,55 @@ fn link<'a>(
         .strip_prefix('<')
         .and_then(|target| target.strip_suffix('>'))
         .unwrap_or(target);
-    let opens = LINK_SCHEMES.iter().any(|scheme| {
-        target.len() > scheme.len()
-            && target
-                .get(..scheme.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-    });
-    let titled = title.is_empty() || title.trim_start().starts_with(['"', '\'', '(']);
     let shown = if label.trim().is_empty() {
         target
     } else {
         label
     };
-    (opens && titled).then_some((shown, target, dest_end + 1 - start))
+    let scheme = LINK_SCHEMES.iter().find(|scheme| {
+        target.len() > scheme.len()
+            && target
+                .get(..scheme.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })?;
+    let titled = title.is_empty() || title.trim_start().starts_with(['"', '\'', '(']);
+    if !titled {
+        return None;
+    }
+    if *scheme != "tg://" && shown.trim() != target && !telegram_keeps_host(&target[scheme.len()..])
+    {
+        links.address = dest_open..dest_end;
+        return None;
+    }
+    Some((shown, target, dest_end + 1 - start))
+}
+
+/// Whether Telegram keeps a web link to `address` (scheme stripped). When Telegram drops a target,
+/// such as `localhost:3000` (no dot and not an IPv6 address), it shows the label alone, so we
+/// leave the link unparsed to keep the address visible, unless the label is the address.
+fn telegram_keeps_host(address: &str) -> bool {
+    let authority = address
+        .split(['/', '?', '#', '\\'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host_port.rsplit_once(':') {
+        Some((name, port)) if !port.contains(']') => {
+            if port.parse::<std::num::NonZeroU16>().is_err() {
+                return false;
+            }
+            name
+        }
+        _ => host_port,
+    };
+    if let Some(rest) = host.strip_prefix('[') {
+        return rest
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    !host.contains([']', ':'])
+        && !host.contains("..")
+        && host.split('.').filter(|label| !label.is_empty()).count() >= 2
 }
 
 /// Pair matching unescaped brackets across `text` in one linear pass.
