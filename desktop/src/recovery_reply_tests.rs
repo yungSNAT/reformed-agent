@@ -130,7 +130,6 @@ fn a_late_acknowledgement_says_whether_the_message_still_waits() {
             running: Some(Running {
                 admission_id: "adm-1".to_owned(),
                 queued,
-                streamed: None,
             }),
         };
         ledger.settle_unanswered(&sent, running);

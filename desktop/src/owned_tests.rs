@@ -493,7 +493,7 @@ fn connect_owned_run_ignores_stale_runs_and_closes_client_when_shutdown_races_ha
             tokio::time::timeout(Duration::from_secs(3), entered.notified())
                 .await
                 .expect("paused gateway must be reached");
-            app.state::<OwnedGateway>().shutdown_supervisor();
+            drop(app.state::<OwnedGateway>().retire_supervisor_slot());
             resume.notify_one();
         };
         tokio::join!(connect_fut, stop_fut);

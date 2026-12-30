@@ -83,7 +83,6 @@ fn a_running_turn_on_the_same_gateway_is_rejoined_without_resubmitting() {
         interrupted(Some(Running {
             admission_id: "adm-1".to_owned(),
             queued: false,
-            streamed: Some("partial".to_owned()),
         }))
     );
     let history = history.expect("a running turn streams into its session's history");
@@ -96,7 +95,6 @@ fn a_running_turn_on_the_same_gateway_is_rejoined_without_resubmitting() {
         interrupted(Some(Running {
             admission_id: "adm-1".to_owned(),
             queued: true,
-            streamed: None,
         }))
     );
 }
@@ -274,14 +272,11 @@ fn oversized_gateway_text_is_bounded_before_display() {
     let huge = "x".repeat(MAX_INPUT_BYTES + 64);
     let mut long = admission("started");
     long["text"] = json!(huge);
-    long["streamed_text"] = json!(huge);
     let reply = snapshot(json!([long]), Value::Null);
-    let Outcome::Interrupted { prompt, running } = outcome_of(&record(Some(EPOCH)), reply) else {
+    let Outcome::Interrupted { prompt, .. } = outcome_of(&record(Some(EPOCH)), reply) else {
         panic!("a started admission is interrupted");
     };
     assert_eq!(prompt.len(), MAX_INPUT_BYTES);
-    let streamed = running.and_then(|run| run.streamed).expect("streamed text");
-    assert_eq!(streamed.len(), MAX_INPUT_BYTES);
 
     let mut unsaved = receipt("terminal", Some("completed"), Some("reply_not_saved"));
     unsaved["unsaved_reply"] = json!(huge);

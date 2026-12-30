@@ -23,6 +23,8 @@ use crate::rpc::mock_server::MockBehavior;
 use crate::rpc::mock_server::MockFaults;
 use crate::rpc::mock_server::SetupMode;
 use crate::sessions::CancelTurnAck;
+use crate::sessions::ConnectOutcome;
+use crate::sessions::MessageStatus;
 use crate::sessions::SendMessageAck;
 use crate::sessions::SessionHistory;
 use crate::sessions::StreamAccumulator;
@@ -488,6 +490,30 @@ fn stop_names_a_rejoined_message_only_once_it_is_being_answered() {
             fs::write(&path, "{ corrupt").expect("damaged");
         }
     }
+}
+
+#[test]
+fn a_reply_that_this_apps_message_waits_behind_shows_from_its_start() {
+    let home = TempDir::new().expect("tempdir");
+    write_record(home.path(), SEEDED_SESSION);
+    let faults = MockFaults {
+        submitted: Some("queued"),
+        replying: true,
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    let connected: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let chat = connected.active_session.expect("the recovered chat");
+    let rows = chat.messages.iter().rev().take(2);
+    let rows: Vec<_> = rows.map(|row| (row.content.as_str(), row.status)).collect();
+    assert_eq!(
+        rows,
+        [
+            ("hello", MessageStatus::Queued),
+            ("**One** two", MessageStatus::Streaming),
+        ]
+    );
 }
 
 #[test]

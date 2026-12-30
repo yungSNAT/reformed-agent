@@ -36,6 +36,7 @@ use crate::rpc::wire;
 use crate::rpc::wire::GatewayNotification;
 use crate::rpc::wire::LoopbackTarget;
 use crate::rpc::wire::RpcFrame;
+use crate::so_far::RepliesSoFar;
 
 type ReplySender = oneshot::Sender<Result<Value, RpcError>>;
 
@@ -71,6 +72,7 @@ pub struct RpcClient {
     session_authority: bool,
     replay_epoch: Arc<str>,
     recovered: Option<Arc<RecoveredSession>>,
+    so_far: RepliesSoFar,
 }
 
 impl RpcClient {
@@ -86,7 +88,8 @@ impl RpcClient {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (evt_tx, evt_rx) = mpsc::channel(config.event_capacity.max(1));
 
-        tokio::spawn(io_loop(socket, cmd_rx, evt_tx, config));
+        let so_far = RepliesSoFar::default();
+        tokio::spawn(io_loop(socket, cmd_rx, evt_tx, so_far.clone(), config));
 
         let client = Self {
             commands: cmd_tx,
@@ -95,6 +98,7 @@ impl RpcClient {
             session_authority: ready.session_authority,
             replay_epoch: Arc::from(ready.replay_epoch.as_str()),
             recovered: None,
+            so_far,
         };
         Ok((client, evt_rx, ready.replay_epoch))
     }
@@ -109,6 +113,11 @@ impl RpcClient {
     pub(crate) fn initial_recovery(&self) -> Option<&str> {
         let recovered = self.recovered.as_ref()?;
         (!recovered.superseded.load(Ordering::Acquire)).then_some(&recovered.id)
+    }
+
+    /// The starts of running replies, which this connection's stream needs.
+    pub(crate) fn replies_so_far(&self) -> &RepliesSoFar {
+        &self.so_far
     }
 
     pub(crate) fn note_selection(&self) {
@@ -175,6 +184,7 @@ async fn io_loop(
     socket: WsStream,
     mut commands: mpsc::UnboundedReceiver<ClientCommand>,
     events: mpsc::Sender<RpcEvent>,
+    so_far: RepliesSoFar,
     config: RpcConfig,
 ) {
     let (mut sink, mut stream) = socket.split();
@@ -185,6 +195,7 @@ async fn io_loop(
         &mut pending,
         &mut commands,
         &events,
+        &so_far,
         &config,
     )
     .await;
@@ -215,6 +226,7 @@ async fn serve_loop(
     pending: &mut HashMap<u64, ReplySender>,
     commands: &mut mpsc::UnboundedReceiver<ClientCommand>,
     events: &mpsc::Sender<RpcEvent>,
+    so_far: &RepliesSoFar,
     config: &RpcConfig,
 ) -> Result<(), RpcError> {
     loop {
@@ -227,7 +239,7 @@ async fn serve_loop(
             }
             frame = stream.next() => {
                 let frame = frame.ok_or(RpcError::Closed)?;
-                handle_incoming(frame, sink, pending, events, config.write_timeout).await?;
+                handle_incoming(frame, sink, pending, events, so_far, config.write_timeout).await?;
             }
         }
     }
@@ -269,12 +281,15 @@ async fn handle_incoming(
     sink: &mut SplitSink<WsStream, Message>,
     pending: &mut HashMap<u64, ReplySender>,
     events: &mpsc::Sender<RpcEvent>,
+    so_far: &RepliesSoFar,
     write_timeout: Duration,
 ) -> Result<(), RpcError> {
     match frame {
         Ok(Message::Close(_)) => Err(RpcError::Closed),
         Err(err) => Err(connect::map_ws_error(err)),
-        Ok(Message::Text(text)) => dispatch_text_frame(text.as_str(), pending, events).await,
+        Ok(Message::Text(text)) => {
+            dispatch_text_frame(text.as_str(), pending, events, so_far).await
+        }
         Ok(Message::Ping(payload)) => {
             write_message(sink, Message::Pong(payload), write_timeout).await
         }
@@ -287,9 +302,13 @@ async fn dispatch_text_frame(
     text: &str,
     pending: &mut HashMap<u64, ReplySender>,
     events: &mpsc::Sender<RpcEvent>,
+    so_far: &RepliesSoFar,
 ) -> Result<(), RpcError> {
     match wire::parse_frame(text)? {
         RpcFrame::Reply { id, result } => {
+            if let Ok(answer) = &result {
+                so_far.note(answer);
+            }
             if let Some(reply) = pending.remove(&id) {
                 let _ = reply.send(result);
             }
@@ -318,6 +337,7 @@ mod unit_tests {
 
     use futures_util::StreamExt;
     use serde_json::json;
+    use tokio::sync::mpsc;
     use tokio::sync::oneshot;
 
     use crate::rpc::connect::RpcConfig;
@@ -328,7 +348,25 @@ mod unit_tests {
     use crate::rpc::wire::resolve_loopback_target;
 
     use super::ClientCommand;
+    use super::RepliesSoFar;
+    use super::dispatch_text_frame;
     use super::handle_command;
+
+    #[tokio::test]
+    async fn the_start_of_a_reply_is_known_before_the_next_frame_is_read() {
+        let row = json!({ "status": "started", "admission_id": "adm-1", "streamed_text": "One" });
+        let answer = json!({ "jsonrpc": "2.0", "id": 7, "result": { "pending": [row] } });
+        let (events, _received) = mpsc::channel(1);
+        let so_far = RepliesSoFar::default();
+        // The caller has not taken the answer yet.
+        let (reply, _waits) = oneshot::channel();
+        let mut pending = HashMap::from([(7, reply)]);
+        dispatch_text_frame(&answer.to_string(), &mut pending, &events, &so_far)
+            .await
+            .expect("reads the answer");
+        assert!(pending.is_empty());
+        assert_eq!(so_far.finish("adm-1", None), "One");
+    }
 
     #[tokio::test]
     async fn skips_queued_command_whose_caller_already_dropped() {

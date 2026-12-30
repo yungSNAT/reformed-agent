@@ -75,14 +75,8 @@ impl OwnedGateway {
         }
     }
 
-    /// Stops and joins any active child supervisor so no orphan engine process remains.
-    pub fn shutdown_supervisor(&self) {
-        if let Some(mut sup) = self.retire_supervisor_slot() {
-            sup.stop();
-        }
-    }
-
     /// Marks owned recovery retired under lock and returns any supervisor to stop outside locks.
+    /// Dropping it stops and joins it, so no orphan engine process remains.
     pub(crate) fn retire_supervisor_slot(&self) -> Option<Supervisor> {
         let mut slot = self
             .inner
@@ -274,8 +268,10 @@ fn replace_supervisor<R: Runtime>(
 
 /// Gracefully closes the active RPC connection and stops/reaps the child gateway on exit.
 pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+    // Retired first, or the supervisor could take this for a lost connection and connect again.
+    let supervisor = app.state::<OwnedGateway>().retire_supervisor_slot();
     app.state::<AppState>().close_active_client_now();
-    app.state::<OwnedGateway>().shutdown_supervisor();
+    drop(supervisor);
 }
 
 /// Publishes why the active WebSocket closed and, when it was the supervisor's, has it reconnect.

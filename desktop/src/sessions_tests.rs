@@ -392,7 +392,7 @@ fn caps_emitted_delta_to_max_input_bytes() {
     ));
     assert!(matches!(
         capped,
-        Some(StreamEvent::MessageDelta { delta, .. }) if delta.len() == MAX_INPUT_BYTES
+        Some(StreamEvent::MessageDelta { content, .. }) if content.len() == MAX_INPUT_BYTES
     ));
     let tail = acc.translate(&make_note(
         "message.delta",
@@ -402,7 +402,7 @@ fn caps_emitted_delta_to_max_input_bytes() {
     ));
     assert!(matches!(
         tail,
-        Some(StreamEvent::MessageDelta { delta, .. }) if delta.is_empty()
+        Some(StreamEvent::MessageDelta { content, .. }) if content.len() == MAX_INPUT_BYTES
     ));
 }
 
