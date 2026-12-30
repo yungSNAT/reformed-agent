@@ -1286,6 +1286,7 @@ function applySessionHistory(history, toEnd = true) {
   if (!history) {
     appState.activeSessionId = null;
     appState.messages = [];
+    returnUnsentMessages();
     updateStreamingControls(false);
     renderSessionSidebar();
     renderTranscript(true);
@@ -1852,7 +1853,8 @@ function typedInNewChat() {
 // Says whether the person pressed New chat, chose a setting for it or typed a message in it.
 function keepsNewChat() {
   const { activeSessionId, messages, newChat } = appState;
-  return typedInNewChat() || (activeSessionId === null && newChat && messages.length === 0);
+  const unused = messages.every(({ status }) => status === "unsent");
+  return typedInNewChat() || (activeSessionId === null && newChat && unused);
 }
 
 // `returning` loads the chat that is on screen again, after the connection was lost. Without an
@@ -1967,7 +1969,8 @@ async function replaceEmptyChat() {
   const unsent = { messages: [] };
   keepUnsentMessages(unsent);
   startNewChat();
-  appState.messages = unsent.messages;
+  // Others for a new chat can have come back from the list below.
+  appState.messages.unshift(...unsent.messages);
   renderTranscript(true);
   appState.chatSettings = chatSettings;
   for (const setting of ["model", "reasoning_effort"]) {
@@ -1983,7 +1986,6 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   const box = document.createElement("div");
   box.className = "field-error unsent-message";
   const reasonEl = document.createElement("p");
-  reasonEl.setAttribute("role", "alert");
   const what = stayed ? "was not sent" : "may not have been sent";
   // After the app opens, the list of chats loads later than this message.
   const describe = () => {
@@ -2000,7 +2002,8 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   const dismissBtn = document.createElement("button");
   dismissBtn.type = "button";
   dismissBtn.className = "btn-secondary";
-  dismissBtn.textContent = "Dismiss";
+  // It holds the only copy of a message that never left.
+  dismissBtn.textContent = stayed ? "Delete message" : "Dismiss";
   dismissBtn.addEventListener("click", () => {
     box.remove();
     appState.unsentBelow = appState.unsentBelow.filter((entry) => entry.box !== box);
@@ -2012,6 +2015,7 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   row.append(copyButton("Copy message", text), dismissBtn);
   box.append(reasonEl, textEl, row);
   document.getElementById("unsent-messages").append(box);
+  announce(reasonEl.textContent);
   if (stayed) appState.unsentBelow.push({ sessionId, message, box, describe });
 }
 
@@ -2107,6 +2111,8 @@ async function restoreUnsent() {
   for (const { id, sessionId, text: content } of messages) {
     showUnsentMessage(sessionId, userMessage(content, id), "", true);
   }
+  // A screen reader reads only this, not each message above.
+  if (text || messages.length > 0) announce("What you had not sent is back. The app has not sent it.");
   returnUnsentMessages();
   renderTranscript();
   updateStreamingControls(appState.streaming);
@@ -2125,11 +2131,15 @@ function sendingIsOff() {
 
 async function handleSendMessage(event) {
   event.preventDefault();
-  if (sendingIsOff()) {
-    return;
-  }
   const inputEl = document.getElementById("chat-input");
   const errorEl = document.getElementById("chat-error");
+  if (sendingIsOff()) {
+    if (!appState.gatewayConnected) {
+      errorEl.textContent = "Not sent. The app is not connected to a gateway.";
+      errorEl.hidden = false;
+    }
+    return;
+  }
   const text = inputEl ? inputEl.value.trim() : "";
 
   if (errorEl) {

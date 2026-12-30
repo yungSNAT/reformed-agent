@@ -337,7 +337,7 @@ test("a save that fails never stops the page, and it goes on trying", async (t) 
   await send("One");
   assert.deepEqual(profile.sent, ["One"]);
   assert.equal(profile.file.text, "");
-  press("Dismiss", "unsent-messages");
+  press("Delete message", "unsent-messages");
   await pause();
   assert.equal(profile.file, null);
 });
@@ -459,7 +459,7 @@ test("a message that comes back after its chat opened goes into that chat", asyn
   assert.deepEqual(list(), []);
 });
 
-test("the text for a chat that no longer exists stays in the list until it is dismissed", async (t) => {
+test("the text for a chat that no longer exists stays in the list until it is deleted", async (t) => {
   const profile = newProfile({ text: "", messages: [{ sessionId: "gone", text: "One" }] });
   const { get, list, open, pause, press } = await openApp(t, profile, {
     load_session_history() {
@@ -471,7 +471,7 @@ test("the text for a chat that no longer exists stays in the list until it is di
   assert.deepEqual(list(), [below("an earlier chat", "One")]);
   await pause();
   assert.equal(profile.file.messages[0].text, "One");
-  press("Dismiss", "unsent-messages");
+  press("Delete message", "unsent-messages");
   assert.equal(get("unsent-messages").children.length, 0);
   await pause();
   assert.equal(profile.file, null);
@@ -674,4 +674,51 @@ test("a page that loads again after the clock went back still saves", async (t) 
   const { type } = await openApp(t, profile);
   type("Draft");
   assert.equal(profile.file.text, "Draft");
+});
+
+test("a message for a new chat can be sent again after New chat, which stays open", async (t) => {
+  const profile = newProfile({ text: "", messages: [{ sessionId: null, text: "One" }] });
+  const { document, get, list, press, rows } = await openApp(t, profile);
+  assert.equal(get("workspace-heading").textContent, "current");
+  assert.deepEqual(list(), [below("a new chat", "One")]);
+  get("new-chat-btn").click();
+  assert.deepEqual([list(), rows()], [[], [notSent("One")]]);
+  assert.equal(document.activeElement, get("chat-input"));
+  press("Send message", "chat-transcript");
+  await settle();
+  assert.deepEqual(profile.sent, ["One"]);
+
+  const waiting = newProfile({ text: "", messages: [{ sessionId: null, text: "One" }] });
+  const next = await openApp(t, waiting, { gateway_status: () => standby });
+  next.get("new-chat-btn").click();
+  next.emit(attached, outcome({ ...chats(), active_session: history("current") }));
+  await settle();
+  assert.equal(next.get("workspace-heading").textContent, "New chat");
+  assert.deepEqual(next.rows(), [notSent("One")]);
+});
+
+const BACK = "What you had not sent is back. The app has not sent it.";
+for (const [what, file, said] of [
+  ["text", { text: "Draft", messages: [] }, BACK],
+  ["messages", { text: "", messages: [{ sessionId: "other", text: "One" }, { sessionId: "gone", text: "Two" }] }, BACK],
+  ["nothing", null, ""],
+]) {
+  test(`a screen reader hears once that ${what} came back`, async (t) => {
+    const { get } = await openApp(t, newProfile(file), { gateway_status: () => standby });
+    assert.equal(get("sr-live").textContent, said);
+    assert.equal(get("unsent-messages").querySelector("[role=alert]"), null);
+  });
+}
+
+test("Enter without a gateway says why the text that came back stays", async (t) => {
+  const profile = newProfile({ text: "Draft", messages: [] });
+  const { emit, get, key } = await openApp(t, profile, { gateway_status: () => standby });
+  key("Enter", {}, get("chat-input"));
+  assert.equal(get("chat-error").hidden, false);
+  assert.equal(get("chat-error").textContent, "Not sent. The app is not connected to a gateway.");
+  assert.equal(get("chat-input").value, "Draft");
+  assert.deepEqual(profile.sent, []);
+  emit(attached, outcome({ ...chats(), active_session: history("current") }));
+  await settle();
+  assert.equal(get("chat-error").hidden, true);
 });
