@@ -312,6 +312,33 @@ fn each_table_in_a_reply_has_its_own_columns() {
 }
 
 #[test]
+fn numbered_tables_stay_apart_and_a_first_column_keeps_its_numbers() {
+    let rows = "|---|---|\n| x | y |";
+    assert_eq!(
+        text(&format!("1. | A | B |\n{rows}\n2. | C | D |\n{rows}")),
+        [
+            "1.",
+            "│ A │ B │",
+            "├───┼───┤",
+            "│ x │ y │",
+            "2.",
+            "│ C │ D │",
+            "├───┼───┤",
+            "│ x │ y │",
+        ]
+    );
+    assert_eq!(
+        text("No. | Item\n--- | ---\n1. | Rent\n2. | Power"),
+        [
+            "│ No. │ Item  │",
+            "├─────┼───────┤",
+            "│  1. │ Rent  │",
+            "│  2. │ Power │",
+        ]
+    );
+}
+
+#[test]
 fn another_block_or_a_hidden_line_is_not_a_row() {
     let table = "| A | B |\n|---|---|\n| x | y |";
     for block in [
@@ -321,6 +348,8 @@ fn another_block_or_a_hidden_line_is_not_a_row() {
         "  - a | b",
         "* a | b",
         "+ a | b",
+        "2. a | b",
+        "  2) a | b",
         "```a|b",
         "~~~a|b",
     ] {

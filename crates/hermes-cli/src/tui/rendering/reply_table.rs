@@ -31,7 +31,11 @@ pub(super) fn take_table(
         cells
     };
     let mut rows = vec![cells(first), cells(&rule)];
-    while let Some(row) = lines.next_if(|line| is_row(line)) {
+    // Under a rule with borders, `2.` starts the next list item. Without them it can be a cell.
+    let next_item = |line: &str| {
+        has_border(&rule) && parse_markdown_numbered_marker(line.trim_start()).is_some()
+    };
+    while let Some(row) = lines.next_if(|line| is_row(line) && !next_item(line)) {
         rows.push(cells(&row));
     }
     Some(rows)
