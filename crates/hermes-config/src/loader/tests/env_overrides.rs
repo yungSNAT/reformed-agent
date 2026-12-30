@@ -1125,6 +1125,44 @@ fn a_provider_is_local_or_custom_unless_a_catalogue_covers_it() {
     }
 }
 
+#[test]
+fn a_new_provider_replaces_the_one_in_the_model_name() {
+    let own = "llm_providers: {qwen: {base_url: 'https://qwen.invalid/v1'}}\n";
+    for (settings, provider, model, expected) in [
+        ("{}", "openai", "ollama:qwen3:8b", "openai:qwen3:8b"),
+        ("{}", "openai", "qwen:7b", "openai:7b"),
+        // Ollama has models called `qwen`, unless that is a provider in the settings.
+        ("{}", "ollama", "qwen:7b", "ollama:qwen:7b"),
+        (own, "ollama", "qwen:7b", "ollama:7b"),
+    ] {
+        let config: GatewayConfig = serde_yaml::from_str(settings).unwrap();
+        let actual = config.replace_provider(provider, model);
+        assert_eq!(actual, expected, "{settings}{provider} {model}");
+    }
+}
+
+#[test]
+fn a_provider_entry_gives_its_model_only_when_it_has_one() {
+    let entries = "llm_providers:
+  nous: {model: hermes-4}
+  other: {model: 'openai:gpt-5.5'}
+  blank: {model: ' '}
+  lab: {model: Lab}
+";
+    let config: GatewayConfig = serde_yaml::from_str(entries).unwrap();
+    for (name, expected) in [
+        ("nous", Some("nous:hermes-4")),
+        (" NOUS ", Some("nous:hermes-4")),
+        ("other", Some("openai:gpt-5.5")),
+        ("blank", None),
+        ("lab", None),
+        ("missing", None),
+    ] {
+        let model = config.provider_default_model(name);
+        assert_eq!(model.as_deref(), expected, "{name}");
+    }
+}
+
 /// `HERMES_MODEL=typed` with Ollama and `settings` in the profile gives `expected`.
 fn assert_env_model(settings: &str, key: Option<&str>, typed: &str, expected: &str) {
     let home = tempfile::tempdir().unwrap();

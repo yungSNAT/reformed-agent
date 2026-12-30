@@ -322,6 +322,42 @@ fn a_changed_managed_policy_or_a_failed_lock_stops_the_save() {
 }
 
 #[test]
+fn an_address_stays_only_with_the_provider_that_the_old_model_names() {
+    for (block, selection, expected) in [
+        (
+            "{default: 'ollama:old', base_url: 'https://a.invalid'}",
+            "ollama:new",
+            "{default: new, base_url: 'https://a.invalid', provider: ollama}",
+        ),
+        (
+            "{default: {model: 'ollama:old', base_url: 'https://a.invalid'}}",
+            "ollama:new",
+            "{default: {model: new, base_url: 'https://a.invalid'}, provider: ollama}",
+        ),
+        (
+            "{default: 'ollama:old', base_url: 'https://a.invalid'}",
+            "openai:new",
+            "{default: new, provider: openai}",
+        ),
+        (
+            "{default: old, base_url: 'https://a.invalid'}",
+            "openai:new",
+            "{default: new, provider: openai}",
+        ),
+        // The provider setting comes before the one in the name.
+        (
+            "{default: 'openai:old', base_url: 'https://a.invalid', provider: ollama}",
+            "openai:new",
+            "{default: new, provider: openai}",
+        ),
+    ] {
+        let mut root = yaml(&format!("model: {block}"));
+        assert!(model::select(&mut root, selection, None).unwrap());
+        assert_eq!(root["model"], yaml(expected), "{block} {selection}");
+    }
+}
+
+#[test]
 fn a_new_provider_does_not_inherit_the_previous_inline_endpoint_on_reload() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();
