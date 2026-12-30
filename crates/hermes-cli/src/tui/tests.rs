@@ -1053,6 +1053,7 @@ mod tests {
 
     include!("tests/queued_messages_contract.rs");
     include!("tests/queued_messages_settle_contract.rs");
+    include!("tests/stop_command_contract.rs");
     include!("tests/path_message_contract.rs");
     include!("tests/message_box_contract.rs");
     include!("tests/message_box_draft_contract.rs");

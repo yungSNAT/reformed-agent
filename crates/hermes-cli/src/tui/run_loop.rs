@@ -353,6 +353,17 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         let is_submit = is_submit_shortcut(&key, &state.input);
 
                         if is_submit {
+                            if queued_messages::submit_stop(
+                                &mut app,
+                                &mut state,
+                                &mut active_agent_task,
+                                &mut tui.stream_events,
+                            )
+                            .await
+                            {
+                                needs_redraw = true;
+                                continue;
+                            }
                             if !can_submit_input(&mut app, &mut state) {
                                 needs_redraw = true;
                                 continue;
@@ -577,7 +588,7 @@ pub(super) async fn handle_ctrl_c(
     }
 }
 
-/// Ctrl+C whilst a turn runs: ends its work and keeps the interface and the conversation.
+/// Ctrl+C or `/stop` whilst a turn runs: ends its work and keeps the interface and the conversation.
 /// Returns `false` when no turn runs.
 pub(super) async fn stop_running_turn(
     app: &mut App,

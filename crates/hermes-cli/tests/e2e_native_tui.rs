@@ -1032,6 +1032,15 @@ streaming:
 
 #[tokio::test]
 async fn native_tui_ctrl_c_ends_a_running_command_and_keeps_the_chat_open() {
+    assert_native_tui_stops_a_running_command(b"\x03").await;
+}
+
+#[tokio::test]
+async fn native_tui_stop_command_ends_a_running_command_and_keeps_the_chat_open() {
+    assert_native_tui_stops_a_running_command(b"\x1b[200~/stop\x1b[201~\r").await;
+}
+
+async fn assert_native_tui_stops_a_running_command(stop: &[u8]) {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
     std::fs::create_dir(&home).unwrap();
@@ -1101,8 +1110,10 @@ streaming:
     .await
     .expect("the command starts");
 
-    terminal.write_all(b"\x03").unwrap();
+    terminal.write_all(stop).unwrap();
     read_until(&mut terminal, b"interrupted]").await;
+    // Enter rests for half a second after `/stop`.
+    sleep(Duration::from_millis(600)).await;
     timeout(Duration::from_secs(12), async {
         // Signal 0 only checks that the process exists.
         while unsafe { libc::kill(pid, 0) } == 0 {

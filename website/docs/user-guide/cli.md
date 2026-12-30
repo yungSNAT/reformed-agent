@@ -239,6 +239,7 @@ Most terminals send the same byte for `Enter` and `Shift+Enter`, so `Shift+Enter
 ## Interrupting the Agent
 
 - **`Ctrl+C`** stops the running reply or tool and keeps the conversation so far. Ctrl+C is then ignored until you leave it alone for a second, so a double press does not close the chat. After that, press it again to exit
+- **`/stop`** does the same whilst a reply runs. It works only on its own, without other text. Unsent text and waiting messages are kept, and `Enter` rests for half a second so that a second press does not send them. Whilst a command waits for your approval, press `Ctrl+C` instead
 - A terminal command that is still running is ended at once, along with the processes it started
 - **A message typed whilst a reply runs** does not interrupt it. The message waits its turn
 
@@ -247,7 +248,7 @@ Most terminals send the same byte for `Enter` and `Shift+Enter`, so `Shift+Enter
 Press `Enter` whilst a reply runs and your message joins a queue. The bottom border of the input box shows how many messages wait and the start of the next one.
 
 - When the reply ends normally, the oldest message is sent as the next turn. The others wait for that reply, and so on
-- After `Ctrl+C`, an error or a reply that was cut short, nothing is sent by itself. The border then says 'not sent'. Press `Enter` with an empty input box to send the oldest message. You can also type something else first: once a reply ends normally, the queue moves again
+- After `Ctrl+C`, `/stop`, an error or a reply that was cut short, nothing is sent by itself. The border then says 'not sent'. Press `Enter` with an empty input box to send the oldest message. You can also type something else first: once a reply ends normally, the queue moves again
 - If you close the chat, the waiting messages and any text in the input box are kept as 1 unsent draft. It returns to the input box when you resume that session
 - Waiting messages and unsent text stay with their conversation. After `/new`, `/load`, `/resume` or another command that changes the session, they are the unsent draft of the earlier one. After `/reset` or another command that replaces the conversation but keeps the session, they return to the input box. They also return there if the draft cannot be saved. Nothing is sent. `Enter` and `Esc` then do nothing until you have not typed or pasted for half a second, so a key meant for the command does not send or clear that text
 - `/undo` puts the undone prompt in the input box by itself, with the same half-second wait. The waiting messages keep waiting
@@ -258,7 +259,7 @@ To redirect the running reply instead, type `/steer <text>`. The agent reads the
 
 To see what this chat's subagents are doing, type `/agents`. The list also opens whilst a reply runs, and the reply goes on behind it. The running ones come first, then those that ended last, up to 20, each with its status, time, task and model. You can only look at the list. Press `Esc` to close it, and type `/agents` again for newer times.
 
-Other slash commands are refused during a reply and stay in the input box. A slash command never joins the queue, so a waiting message cannot run as a command, but a message that starts with a file path, such as `/etc/hosts`, can wait. For a folder at the top level, type `/tmp/`, because `/tmp` reads as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type is handled when it ends.
+Other slash commands are refused during a reply and stay in the input box. A slash command never joins the queue, so a waiting message cannot run as a command, but a message that starts with a file path, such as `/etc/hosts`, can wait. For a folder at the top level, type `/tmp/`, because `/tmp` reads as a command. A slash command that starts a reply itself, such as `/retry`, holds the keyboard: what you type, `/stop` included, is handled when it ends. Press `Ctrl+C` to stop that reply.
 
 ### Busy Input Mode
 
@@ -268,7 +269,7 @@ The `display.busy_input_mode` setting chooses what `Enter` does with plain text 
 |------|--------------|
 | `queue` | The message waits its turn. This is also what happens when the setting is missing or unknown |
 | `steer` | The message redirects the running reply, as `/steer <text>` does |
-| `interrupt` | Not available in this interface. It works as `queue`. To interrupt, press `Ctrl+C` and then send your message |
+| `interrupt` | Not available in this interface. It works as `queue`. To interrupt, press `Ctrl+C` or send `/stop`, and then send your message |
 
 ```yaml
 # ~/.reformed-agent/config.yaml
