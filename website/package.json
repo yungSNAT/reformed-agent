@@ -30,6 +30,7 @@
     "@easyops-cn/docusaurus-search-local": "^0.55.1",
     "@mdx-js/react": "^3.0.0",
     "domutils": "file:../plugins/platforms/photon/sidecar/domutils-compat",
+    "html-minifier-terser": "file:html-minifier-compat",
     "prism-react-renderer": "^2.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -44,6 +45,7 @@
   "overrides": {
     "css-what": "8.1.0",
     "domutils": "$domutils",
+    "html-minifier-terser": "$html-minifier-terser",
     "webpack-bundle-analyzer": {
       "sirv": "3.0.2"
     },

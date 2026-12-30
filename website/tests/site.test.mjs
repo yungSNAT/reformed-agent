@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import test from 'node:test';
+import {getHtmlMinifier} from '@docusaurus/bundler';
 import {parse} from '@easyops-cn/docusaurus-search-local/dist/server/server/utils/parse.js';
 import 'domutils/version.test.mjs';
 import PrettyError from 'pretty-error';
@@ -41,6 +42,16 @@ test('the site serves the root llms.txt', () => {
 test('the build can still format a documentation error', () => {
   const text = new PrettyError().render(new Error('Missing guide'), false, false);
   assert.match(text, /Missing guide/);
+});
+
+test('Docusaurus minifies a page through the adapter, with every option known', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const {minify} = await getHtmlMinifier({type: 'terser'});
+  const page =
+    '<!DOCTYPE html PUBLIC "-//W3C//DTD HTML 4.01//EN"><link rel="stylesheet" type="text/css" href="a.css"><script type="text/javascript">let a = 1;</script>';
+  const {code} = await minify(page);
+  assert.equal(code, '<!doctype html><link rel="stylesheet" href="a.css"><script>let a=1</script>');
+  assert.equal(warnings.mock.callCount(), 0);
 });
 
 test('the production build excludes the local story gallery', () => {
