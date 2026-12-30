@@ -340,6 +340,8 @@
                         .count(),
                     2
                 );
+                // The provider:model argument of the real script completes from the catalogue.
+                assert!(stdout.contains(r#"claude-3-opus"):_reformed_agent_model_values"#));
                 assert_eq!(
                     stdout
                         .matches("_reformed_agent_provider_values() {")

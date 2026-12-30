@@ -251,6 +251,170 @@ async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
     );
 }
 
+#[tokio::test]
+async fn chat_quiets_terminal_tracing_but_keeps_query_diagnostics() {
+    let sandbox = tempfile::tempdir().expect("sandbox");
+    let root = sandbox.path();
+    std::fs::write(root.join("prompt.txt"), "/help").expect("query file");
+    for (args, debug) in [
+        (&["chat"][..], false),
+        (&["chat", "--query", "/help"], true),
+        (&["chat", "--query-file", "prompt.txt"], true),
+        (&["chat", "-z", "/help"], true),
+    ] {
+        let out = isolated_hermes(root)
+            .env("RUST_LOG", "debug")
+            .args(args)
+            .output()
+            .await
+            .expect("chat");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.contains("Hermes Agent starting"),
+            debug,
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chat_sends_the_requested_skill_and_respects_ignore_rules() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": "deterministic",
+            "choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]
+        })))
+        .expect(5)
+        .mount(&server)
+        .await;
+    let sandbox = tempfile::tempdir().expect("sandbox");
+    let root = sandbox.path();
+    write_query_provider_config(root, &server.uri(), &[]);
+    std::fs::write(root.join("question.txt"), "Today?").expect("query file");
+    let config_path = root.join("hermes/config.yaml");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["system_prompt"] = "Custom weather prompt".into();
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    let skill = root.join("hermes/skills/forecast");
+    std::fs::create_dir_all(&skill).expect("skill folder");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: forecast\ndescription: A fixture\n---\nReport rainfall in millimetres.",
+    )
+    .expect("skill");
+    std::fs::write(root.join("hermes/SOUL.md"), "Local soul marker").expect("soul");
+    std::fs::write(root.join("AGENTS.md"), "Local rule marker").expect("rules");
+    for args in [
+        &["-q", "Today?"][..],
+        &[
+            "-q",
+            "Today?",
+            "--preload-skill",
+            "forecast",
+            "--ignore-rules",
+        ],
+        &["-z", "Today?", "--preload-skill", "forecast", "--yolo"],
+        &["--oneshot", "Today?", "--preload-skill", "forecast"],
+        &[
+            "--query-file",
+            "question.txt",
+            "--preload-skill",
+            "forecast",
+        ],
+    ] {
+        let mut command = isolated_hermes(root);
+        if args.contains(&"--oneshot") {
+            // Use the same App construction as an interactive terminal.
+            command.env("HERMES_ONESHOT_APP_RUNTIME", "1");
+        }
+        let output = tokio::time::timeout(QUERY_TIMEOUT, command.arg("chat").args(args).output())
+            .await
+            .expect("chat timed out")
+            .expect("chat");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).contains("YOLO mode requested"),
+            args.contains(&"--yolo")
+        );
+    }
+    let requests = server.received_requests().await.expect("requests");
+    let messages = |i: usize| {
+        let body: serde_json::Value = requests[i].body_json().expect("request body");
+        body["messages"].to_string()
+    };
+    assert!(messages(0).contains("Local soul marker"));
+    assert!(messages(0).contains("Local rule marker"));
+    assert!(!messages(0).contains("Report rainfall in millimetres."));
+    for request in &requests[1..] {
+        let body: serde_json::Value = request.body_json().expect("request body");
+        let turns = body["messages"].as_array().expect("messages");
+        let system = turns
+            .iter()
+            .find(|m| m["role"] == "system")
+            .expect("system message");
+        let prompt = system["content"].as_str().expect("system text");
+        assert_eq!(prompt.matches("Custom weather prompt").count(), 1);
+        assert!(prompt.contains("Custom weather prompt\n\n[SYSTEM:"));
+        assert_eq!(prompt.matches("Report rainfall in millimetres.").count(), 1);
+        assert_eq!(
+            turns
+                .iter()
+                .filter(|turn| turn["role"] == "user" && turn["content"] == "Today?")
+                .count(),
+            1
+        );
+    }
+    assert!(messages(1).contains("Local soul marker"));
+    assert!(!messages(1).contains("Local rule marker"));
+
+    for (args, expected) in [
+        (&["chat"][..], "requires a terminal"),
+        (&["chat", "--yolo"], "does not support --yolo"),
+    ] {
+        let out = isolated_hermes(root).args(args).output().await.unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
+    }
+
+    config["skills"] = serde_json::json!({"disabled": ["forecast"]});
+    std::fs::write(&config_path, config.to_string()).expect("disabled skill");
+    for (flag, name) in [
+        ("-q", "missing"),
+        ("-q", "forecast"),
+        ("-q", "  "),
+        ("-z", "missing"),
+    ] {
+        let out = isolated_hermes(root)
+            .args([
+                "chat",
+                flag,
+                "Today?",
+                "--preload-skill",
+                name,
+                "--output-format=json",
+            ])
+            .output()
+            .await
+            .expect("chat");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("--preload-skill") && error.contains(name),
+            "{error}"
+        );
+    }
+}
+
 fn write_query_provider_config(sandbox: &std::path::Path, base_url: &str, tools: &[&str]) {
     let home = sandbox.join("hermes");
     std::fs::create_dir(&home).unwrap();
@@ -2016,4 +2180,118 @@ async fn whatsapp_hints_name_the_installed_command() {
         assert!(output.status.success(), "{output:?}");
         assert!(stdout.contains(hint), "{config:?} {action}: {stdout}");
     }
+}
+
+#[tokio::test]
+async fn chat_query_keeps_the_chosen_model_and_suggests_close_matches() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/ollama/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "model": "deterministic",
+            "choices": [{"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/anthropic/v1/messages"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "type": "error",
+            "error": {"type": "not_found_error", "message": "model not found: claude-typo"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let sandbox = tempfile::tempdir().expect("sandbox");
+    let root = sandbox.path();
+    let home = root.join("hermes");
+    std::fs::create_dir(&home).expect("hermes home");
+    let config = serde_json::json!({
+        "model": {
+            "default": "qwen3:8b",
+            "provider": "ollama",
+            "base_url": format!("{}/ollama/v1", server.uri()),
+        },
+        "tools": [],
+        "streaming": {"enabled": false},
+    });
+    std::fs::write(home.join("config.yaml"), config.to_string()).expect("config");
+
+    for args in [
+        &["chat", "--query", "Today?"][..],
+        &[
+            "chat",
+            "--query",
+            "Today?",
+            "--provider",
+            "ollama",
+            "-m",
+            "llama3.2",
+        ],
+    ] {
+        let output = tokio::time::timeout(
+            QUERY_TIMEOUT,
+            isolated_hermes(root)
+                .env("HTTPS_PROXY", "http://127.0.0.1:1")
+                .args(args)
+                .output(),
+        )
+        .await
+        .expect("chat timed out")
+        .expect("chat");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(!stdout.contains("Model remediation:"), "{args:?}: {stdout}");
+        assert!(!stderr.contains("Model remediation:"), "{args:?}: {stderr}");
+    }
+
+    let missing = tokio::time::timeout(
+        QUERY_TIMEOUT,
+        isolated_hermes(root)
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("ANTHROPIC_API_KEY", "test-key")
+            .env("ANTHROPIC_BASE_URL", format!("{}/anthropic", server.uri()))
+            .args(["chat", "--query", "Today?", "-m", "anthropic:claude-typo"])
+            .output(),
+    )
+    .await
+    .expect("anthropic chat timed out")
+    .expect("anthropic chat");
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(!missing.status.success(), "{missing:?}");
+    assert!(stderr.contains("Model remediation suggestion"), "{stderr}");
+    assert!(stderr.contains("claude-typo"), "{stderr}");
+
+    let requests = server.received_requests().await.expect("requests");
+    let sent: Vec<(String, serde_json::Value)> = requests
+        .into_iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .map(|request| {
+            let body: serde_json::Value = request.body_json().expect("request body");
+            (request.url.path().to_string(), body["model"].clone())
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (
+                "/ollama/v1/chat/completions".to_string(),
+                serde_json::json!("qwen3:8b"),
+            ),
+            (
+                "/ollama/v1/chat/completions".to_string(),
+                serde_json::json!("llama3.2"),
+            ),
+            (
+                "/anthropic/v1/messages".to_string(),
+                serde_json::json!("claude-typo"),
+            ),
+        ]
+    );
 }

@@ -27,7 +27,7 @@ pub enum CliCommand {
     ///
     /// Examples:
     ///   reformed model                    — show current model
-    ///   reformed model openai:gpt-4o      — switch to gpt-4o via openai provider
+    ///   reformed model openai:gpt-5.5     — switch to gpt-5.5 via openai provider
     Model(ModelArgs),
 
     /// List or manage available tools.
@@ -47,7 +47,7 @@ pub enum CliCommand {
     /// Examples:
     ///   reformed config                   — show the configuration, with secret values as ***
     ///   reformed config get model         — get a specific config key
-    ///   reformed config set model gpt-4o  — set a config key
+    ///   reformed config set model gpt-5.5 — set a config key
     Config(ConfigArgs),
 
     /// Start or manage the gateway server.
@@ -257,7 +257,7 @@ pub enum CliCommand {
     ///
     /// Examples:
     ///   reformed lumio                    — login to Lumio via OAuth
-    ///   reformed lumio --model gpt-4o     — login and set model
+    ///   reformed lumio --model gpt-5.5    — login and set model
     ///   reformed lumio logout             — remove saved Lumio token
     ///   reformed lumio status             — show current Lumio login status
     Lumio(LumioArgs),
@@ -278,7 +278,7 @@ pub struct ModelArgs {
     /// Print provider completion candidates, one per line.
     #[arg(long, hide = true)]
     pub completion_providers: bool,
-    /// Provider:model identifier (e.g. "openai:gpt-4o", "anthropic:claude-3-opus").
+    /// Provider:model identifier (e.g. "openai:gpt-5.5", "anthropic:claude-3-opus").
     pub provider_model: Option<String>,
 }
 
@@ -921,7 +921,7 @@ pub struct ChatArgs {
     /// Preload a skill before chatting.
     #[arg(long)]
     pub preload_skill: Option<String>,
-    /// Skip confirmation for dangerous tools.
+    /// Report whether the current session allows YOLO mode. Approval rules still apply.
     #[arg(long)]
     pub yolo: bool,
 }
@@ -1323,7 +1323,7 @@ pub struct Cli {
     )]
     pub worktree: Option<String>,
 
-    /// Override the default model (e.g. "openai:gpt-4o").
+    /// Override the default model (e.g. "openai:gpt-5.5").
     #[arg(short = 'm', long, global = true)]
     pub model: Option<String>,
 

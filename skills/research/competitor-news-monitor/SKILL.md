@@ -46,10 +46,12 @@ Use `rss-feeds` (optional) or `blogwatcher` (optional, stateful) for feeds, `red
 
 ```
 cronjob(action="create",
-        schedule="every monday 9am",
-        prompt="Load the competitor-news-monitor skill and run the tick for the watch contract at ~/.hermes/competitor-watches/<watch-slug>.json.",
-        deliver=<user's destination>)
+        name="competitor-watch-<watch-slug>",
+        schedule="0 9 * * 1",
+        task="Load the competitor-news-monitor skill and run the tick for the watch contract at ~/.hermes/competitor-watches/<watch-slug>.json.")
 ```
+
+Schedules are 5-field cron expressions in UTC, so convert a local time first. The tool saves each result with the job and does not send it. To have results sent, ask the user to run `reformed cron edit <job-id> --deliver <destination>`, where the destination is for example `telegram:<chat-id>`, or `inbox` to read them with `reformed cron inbox`.
 
 Done when each requested event category has at least one intended primary source or a documented gap, and the job exists.
 

@@ -263,7 +263,7 @@ fn vision_endpoint_defaults_to_legacy_openai_env() {
     assert_eq!(cfg.provider, "openai");
     assert_eq!(cfg.api_key, "sk-openai");
     assert_eq!(cfg.base_url, "https://openai.example/v1");
-    assert_eq!(cfg.model, "gpt-4o");
+    assert_eq!(cfg.model, "gpt-6-luna");
 }
 
 #[test]
@@ -320,13 +320,13 @@ const PROVIDER_DEFAULTS: &[(&str, &str, &str, &str)] = &[
         " Open_Router ",
         "OPENROUTER_API_KEY",
         "https://openrouter.ai/api/v1",
-        "openai/gpt-4o",
+        "openai/gpt-6-luna",
     ),
     (
         "NousResearch",
         "HERMES_MOA_API_KEY",
         "https://inference-api.nousresearch.com/v1",
-        "openai/gpt-4o",
+        "openai/gpt-6-luna",
     ),
     (
         "google_ai_studio",

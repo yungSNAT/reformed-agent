@@ -560,6 +560,18 @@ mod tests {
     }
 
     #[test]
+    fn luna_default_chat_without_a_configured_model() {
+        let resolved = resolve_cli_chat_provider_model_with(
+            None,
+            None,
+            Some("openai"),
+            test_normalize_provider_model,
+        )
+        .unwrap();
+        assert_eq!(resolved, "openai:gpt-6-luna");
+    }
+
+    #[test]
     fn resolve_cli_chat_provider_model_applies_provider_override() {
         let resolved = resolve_cli_chat_provider_model_with(
             Some("gpt-4o"),

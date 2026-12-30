@@ -757,12 +757,15 @@
             openai
                 .resolve_reliability_degrade_model("openai:gpt-4o", None)
                 .as_deref(),
-            Some("openai:gpt-4o-mini")
+            Some("openai:gpt-6-luna")
         );
         assert_eq!(
             openai.resolve_cost_degrade_model().as_deref(),
-            Some("openai:gpt-4o-mini")
+            Some("openai:gpt-6-luna")
         );
+        assert!(openai
+            .resolve_retry_failover_chain("openai:gpt-6-luna", true)
+            .is_empty());
     }
 
     #[test]

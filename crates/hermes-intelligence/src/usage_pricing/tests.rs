@@ -112,6 +112,9 @@ fn test_calculate_cost_openai_subscription_and_unknown() {
         request_count: 1,
         ..Default::default()
     };
+    let luna = calculate_cost("gpt-6-luna", &usage, Some("openai"), None);
+    assert!((luna.amount_usd.unwrap() - 0.00035).abs() < 1e-12);
+
     let openai = calculate_cost("gpt-4o", &usage, Some("openai"), None);
     assert_eq!(openai.status, CostStatus::Estimated);
     assert!(openai.amount_usd.expect("openai cost should exist") > 0.0);

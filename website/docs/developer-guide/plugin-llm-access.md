@@ -352,7 +352,7 @@ plugins:
         # Models are matched literally against whatever string the
         # plugin sends — Hermes does not look anything up.
         allowed_models:
-          - openai/gpt-4o-mini
+          - openai/gpt-6-luna
           - anthropic/claude-3-5-haiku
 
         # Allow cross-agent calls (rare).

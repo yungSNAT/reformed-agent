@@ -934,7 +934,7 @@ model_list:
       api_key: sk-ant-...
   - model_name: "best"
     litellm_params:
-      model: openai/gpt-4o
+      model: openai/gpt-5.5
       api_key: sk-...
 router_settings:
   routing_strategy: "latency-based-routing"

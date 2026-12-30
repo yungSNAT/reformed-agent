@@ -75,6 +75,9 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
         .env("HERMES_QUERY_DISABLE_TOOLS", "1")
         .env_remove("HERMES_QUORUM_AUTO_ARM")
         .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+        .env_remove("HERMES_YOLO_MODE")
+        .env_remove("HERMES_SESSION_KEY")
+        .env_remove("HERMES_INTERACTIVE")
         .args([
             "chat",
             "--query-file",
@@ -90,7 +93,12 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
     let record: Value = serde_json::from_str(stdout).unwrap();
     assert_eq!(record["reply"], reply);
     let notices = String::from_utf8_lossy(&output.stderr);
-    assert!(notices.contains("YOLO mode"));
+    assert!(notices.contains("YOLO mode requested"));
+    assert!(
+        notices.contains("dangerous commands need approval"),
+        "{notices}"
+    );
+    assert!(!notices.contains("confirmations disabled"));
     assert!(notices.contains("HERMES_QUERY_DISABLE_TOOLS=1"));
 }
 

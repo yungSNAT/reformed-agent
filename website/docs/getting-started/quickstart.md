@@ -36,7 +36,7 @@ Or set the model directly as `<provider>:<model>`:
 
 ```bash
 reformed model                  # show the current model
-reformed model openai:gpt-4o    # set the default model
+reformed model openai:gpt-5.5   # set the default model
 ```
 
 ## 3. Where settings live

@@ -58,16 +58,18 @@ Populate both from the step-2 reads, then show the result (step 8). Done when th
 
 ### 4. Schedule the refresh
 
-Only after step 3 succeeded, schedule the tick. If the daily all-dashboards sweep from `/suggestions` is already scheduled and its cadence suits, it will pick this dashboard up — say so and stop. Otherwise create a per-dashboard job whose prompt names the state file:
+Only after step 3 succeeded, schedule the tick. If the daily all-dashboards sweep from `/suggestions` is already scheduled and its cadence suits, it will pick this dashboard up — say so and stop. Otherwise create a per-dashboard job whose task names the state file:
 
 ```
 cronjob(action="create",
+        name="dashboard-<slug>",
         schedule=<cadence from the contract, e.g. "0 8 * * *">,
-        prompt="Load the live-dashboard skill and run the refresh tick for the dashboard at <absolute path to dashboards/<slug>/dashboard.json>.",
-        deliver=<user's destination>)
+        task="Load the live-dashboard skill and run the refresh tick for the dashboard at <absolute path to dashboards/<slug>/dashboard.json>.")
 ```
 
-Pick a cadence that respects source rate limits. Done when a job covering this dashboard exists and its prompt names the state-file path (or the sweep).
+Schedules are 5-field cron expressions in UTC, so convert a local time first. The tool saves each result with the job and does not send it. To have results sent, ask the user to run `reformed cron edit <job-id> --deliver <destination>`, where the destination is for example `telegram:<chat-id>`, or `inbox` to read them with `reformed cron inbox`.
+
+Pick a cadence that respects source rate limits. Done when a job covering this dashboard exists and its task names the state-file path (or the sweep).
 
 ## Procedure — Tick (each scheduled run)
 

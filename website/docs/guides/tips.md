@@ -147,7 +147,7 @@ Instead of running terminal commands one at a time, ask the agent to write a scr
 
 ### Choose the Right Model
 
-Use `/model` to switch models mid-session. Use a frontier model (Claude Sonnet/Opus, GPT-4o) for complex reasoning and architecture decisions. Switch to a faster model for simple tasks like formatting, renaming, or boilerplate generation.
+Use `/model` to switch models mid-session. Use a frontier model (Claude Sonnet/Opus, GPT-5.5) for complex reasoning and architecture decisions. Switch to a faster model for simple tasks like formatting, renaming, or boilerplate generation.
 
 :::tip
 Run `/usage` periodically to see your token consumption. Run `hermes insights` in a shell to see how many sessions and messages you had over the last 30 days.

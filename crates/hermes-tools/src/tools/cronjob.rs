@@ -72,209 +72,188 @@ impl CronjobHandler {
     pub fn new(backend: Arc<dyn CronjobBackend>) -> Self {
         Self { backend }
     }
+
+    async fn execute_create(&self, params: &Value) -> Result<String, ToolError> {
+        let name = required_str(params, "name")?;
+        let schedule = required_str(params, "schedule")?;
+        let task = required_str(params, "task")?;
+        let toolset = params.get("toolset").and_then(Value::as_str);
+        let context_from = params.get("context_from");
+        let script = params.get("script").and_then(Value::as_str);
+        let no_agent = params.get("no_agent").and_then(Value::as_bool);
+        let workdir = params.get("workdir");
+        self.backend
+            .create(
+                name,
+                schedule,
+                task,
+                toolset,
+                context_from,
+                script,
+                no_agent,
+                workdir,
+            )
+            .await
+    }
+
+    async fn execute_update(&self, params: &Value) -> Result<String, ToolError> {
+        let id = required_str(params, "id")?;
+        let schedule = params.get("schedule").and_then(Value::as_str);
+        let task = params.get("task").and_then(Value::as_str);
+        let enabled = params.get("enabled").and_then(Value::as_bool);
+        let context_from = params.get("context_from");
+        let script = params.get("script").and_then(Value::as_str);
+        let no_agent = params.get("no_agent").and_then(Value::as_bool);
+        let workdir = params.get("workdir");
+        self.backend
+            .update(
+                id,
+                schedule,
+                task,
+                enabled,
+                context_from,
+                script,
+                no_agent,
+                workdir,
+            )
+            .await
+    }
+}
+
+fn required_str<'a>(params: &'a Value, field: &str) -> Result<&'a str, ToolError> {
+    params
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ToolError::InvalidParams(format!("Missing '{field}' parameter")))
+}
+
+fn core_schema_props() -> IndexMap<String, Value> {
+    let mut props = IndexMap::new();
+    props.insert(
+        "action".into(),
+        json!({
+            "type": "string",
+            "description": "Action to perform",
+            "enum": ["create", "list", "update", "pause", "resume", "remove", "run"]
+        }),
+    );
+    props.insert(
+        "id".into(),
+        json!({
+            "type": "string",
+            "description": "Cron job ID (for update, pause, resume, remove, run)"
+        }),
+    );
+    props.insert(
+        "name".into(),
+        json!({
+            "type": "string",
+            "description": "Cron job name (for create)"
+        }),
+    );
+    props.insert(
+        "schedule".into(),
+        json!({
+            "type": "string",
+            "description": "Cron schedule expression in UTC (e.g. '0 9 * * *' for 09:00 UTC daily). Convert a local time to UTC first."
+        }),
+    );
+    props.insert(
+        "task".into(),
+        json!({
+            "type": "string",
+            "description": "Task description for the cron job"
+        }),
+    );
+    props.insert(
+        "script".into(),
+        json!({
+            "type": "string",
+            "description": "Optional script path or inline script content."
+        }),
+    );
+    props
+}
+
+fn runtime_schema_props(props: &mut IndexMap<String, Value>) {
+    props.insert(
+        "toolset".into(),
+        json!({
+            "type": "string",
+            "description": "Toolset to assign to the cron job's agent"
+        }),
+    );
+    props.insert(
+        "no_agent".into(),
+        json!({
+            "type": "boolean",
+            "description": "Run script-only mode (skip LLM/agent loop). Requires `script`."
+        }),
+    );
+    props.insert(
+        "workdir".into(),
+        json!({
+            "type": ["string", "null"],
+            "description": "Absolute working directory for this cron job. Empty string or null clears it on update."
+        }),
+    );
+    props.insert(
+        "enabled".into(),
+        json!({
+            "type": "boolean",
+            "description": "Whether the cron job is enabled (for update)"
+        }),
+    );
+    props.insert(
+        "context_from".into(),
+        json!({
+            "oneOf": [
+                {
+                    "type": "string",
+                    "description": "A single job ID whose most recent output should be injected into this job's prompt."
+                },
+                {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "A list of job IDs to use as context in order."
+                },
+                {
+                    "type": "null",
+                    "description": "On update, clears any existing context sources."
+                }
+            ]
+        }),
+    );
 }
 
 #[async_trait]
 impl ToolHandler for CronjobHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
-        let action = params
-            .get("action")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| ToolError::InvalidParams("Missing 'action' parameter".into()))?;
-
+        let action = required_str(&params, "action")?;
         match action {
-            "create" => {
-                let name = params
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'name' parameter".into()))?;
-                let schedule =
-                    params
-                        .get("schedule")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| {
-                            ToolError::InvalidParams("Missing 'schedule' parameter".into())
-                        })?;
-                let task = params
-                    .get("task")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'task' parameter".into()))?;
-                let toolset = params.get("toolset").and_then(|v| v.as_str());
-                let context_from = params.get("context_from");
-                let script = params.get("script").and_then(|v| v.as_str());
-                let no_agent = params.get("no_agent").and_then(|v| v.as_bool());
-                let workdir = params.get("workdir");
-                self.backend
-                    .create(
-                        name,
-                        schedule,
-                        task,
-                        toolset,
-                        context_from,
-                        script,
-                        no_agent,
-                        workdir,
-                    )
-                    .await
-            }
+            "create" => self.execute_create(&params).await,
             "list" => self.backend.list().await,
-            "update" => {
-                let id = params
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'id' parameter".into()))?;
-                let schedule = params.get("schedule").and_then(|v| v.as_str());
-                let task = params.get("task").and_then(|v| v.as_str());
-                let enabled = params.get("enabled").and_then(|v| v.as_bool());
-                let context_from = params.get("context_from");
-                let script = params.get("script").and_then(|v| v.as_str());
-                let no_agent = params.get("no_agent").and_then(|v| v.as_bool());
-                let workdir = params.get("workdir");
-                self.backend
-                    .update(
-                        id,
-                        schedule,
-                        task,
-                        enabled,
-                        context_from,
-                        script,
-                        no_agent,
-                        workdir,
-                    )
-                    .await
-            }
-            "pause" => {
-                let id = params
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'id' parameter".into()))?;
-                self.backend.pause(id).await
-            }
-            "resume" => {
-                let id = params
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'id' parameter".into()))?;
-                self.backend.resume(id).await
-            }
-            "remove" => {
-                let id = params
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'id' parameter".into()))?;
-                self.backend.remove(id).await
-            }
-            "run" => {
-                let id = params
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| ToolError::InvalidParams("Missing 'id' parameter".into()))?;
-                self.backend.run(id).await
-            }
+            "update" => self.execute_update(&params).await,
+            "pause" => self.backend.pause(required_str(&params, "id")?).await,
+            "resume" => self.backend.resume(required_str(&params, "id")?).await,
+            "remove" => self.backend.remove(required_str(&params, "id")?).await,
+            "run" => self.backend.run(required_str(&params, "id")?).await,
             other => Err(ToolError::InvalidParams(format!(
-                "Unknown action: '{}'. Use create, list, update, pause, resume, remove, or run.",
-                other
+                "Unknown action: '{other}'. Use create, list, update, pause, resume, remove, or run."
             ))),
         }
     }
 
     fn schema(&self) -> ToolSchema {
-        let mut props = IndexMap::new();
-        props.insert(
-            "action".into(),
-            json!({
-                "type": "string",
-                "description": "Action to perform",
-                "enum": ["create", "list", "update", "pause", "resume", "remove", "run"]
-            }),
-        );
-        props.insert(
-            "id".into(),
-            json!({
-                "type": "string",
-                "description": "Cron job ID (for update, pause, resume, remove, run)"
-            }),
-        );
-        props.insert(
-            "name".into(),
-            json!({
-                "type": "string",
-                "description": "Cron job name (for create)"
-            }),
-        );
-        props.insert(
-            "schedule".into(),
-            json!({
-                "type": "string",
-                "description": "Cron schedule expression in UTC (e.g. '0 9 * * *' for 09:00 UTC daily). Convert a local time to UTC first."
-            }),
-        );
-        props.insert(
-            "task".into(),
-            json!({
-                "type": "string",
-                "description": "Task description for the cron job"
-            }),
-        );
-        props.insert(
-            "script".into(),
-            json!({
-                "type": "string",
-                "description": "Optional script path or inline script content."
-            }),
-        );
-        props.insert(
-            "toolset".into(),
-            json!({
-                "type": "string",
-                "description": "Toolset to assign to the cron job's agent"
-            }),
-        );
-        props.insert(
-            "no_agent".into(),
-            json!({
-                "type": "boolean",
-                "description": "Run script-only mode (skip LLM/agent loop). Requires `script`."
-            }),
-        );
-        props.insert(
-            "workdir".into(),
-            json!({
-                "type": ["string", "null"],
-                "description": "Absolute working directory for this cron job. Empty string or null clears it on update."
-            }),
-        );
-        props.insert(
-            "enabled".into(),
-            json!({
-                "type": "boolean",
-                "description": "Whether the cron job is enabled (for update)"
-            }),
-        );
-        props.insert(
-            "context_from".into(),
-            json!({
-                "oneOf": [
-                    {
-                        "type": "string",
-                        "description": "A single job ID whose most recent output should be injected into this job's prompt."
-                    },
-                    {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "A list of job IDs to use as context in order."
-                    },
-                    {
-                        "type": "null",
-                        "description": "On update, clears any existing context sources."
-                    }
-                ]
-            }),
-        );
+        let mut props = core_schema_props();
+        runtime_schema_props(&mut props);
 
         tool_schema(
             "cronjob",
-            "Manage cron jobs: create, list, update, pause, resume, remove, or run scheduled tasks.",
+            "Manage cron jobs: create, list, update, pause, resume, remove, or run scheduled tasks. \
+             A result is saved with its job and not sent. To have it sent, the user runs \
+             `reformed cron edit <id> --deliver <destination>`, such as `telegram:<chat id>`, or \
+             `inbox` to read it with `reformed cron inbox`.",
             JsonSchema::object(props, vec!["action".into()]),
         )
     }
@@ -370,7 +349,38 @@ mod tests {
     #[tokio::test]
     async fn test_cronjob_schema() {
         let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
-        assert_eq!(handler.schema().name, "cronjob");
+        let schema = handler.schema();
+        assert_eq!(schema.name, "cronjob");
+        assert!(schema.description.contains("reformed cron edit"));
+        assert!(schema.description.contains("reformed cron inbox"));
+        let keys: Vec<&str> = schema
+            .parameters
+            .properties
+            .as_ref()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "action",
+                "id",
+                "name",
+                "schedule",
+                "task",
+                "script",
+                "toolset",
+                "no_agent",
+                "workdir",
+                "enabled",
+                "context_from",
+            ]
+        );
+        assert_eq!(
+            schema.parameters.required.as_deref(),
+            Some(&["action".to_string()][..])
+        );
     }
 
     #[tokio::test]

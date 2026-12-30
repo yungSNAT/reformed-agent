@@ -56,7 +56,7 @@ mod coverage_agent_loop_part4 {
 
             // With route metadata + rate-limit retry exhaustion (model == BUILTIN_DEGRADE_MODEL so failover chain is empty)
             let mut rl_cfg = base_cfg(home.path());
-            rl_cfg.model = "openai:gpt-4o-mini".into();
+            rl_cfg.model = "openai:gpt-6-luna".into();
             rl_cfg.retry.max_retries = 1;
             rl_cfg.retry.base_delay_ms = 1;
             rl_cfg.retry.max_delay_ms = 2;

@@ -1064,8 +1064,8 @@ fn enhance_zsh_provider_completion(mut script: String) -> String {
         ":PROVIDER:_reformed_agent_provider_values",
     );
     script = script.replace(
-        "Provider\\:model identifier (e.g. \"openai\\:gpt-4o\", \"anthropic\\:claude-3-opus\"):_default",
-        "Provider\\:model identifier (e.g. \"openai\\:gpt-4o\", \"anthropic\\:claude-3-opus\"):_reformed_agent_model_values",
+        "Provider\\:model identifier (e.g. \"openai\\:gpt-5.5\", \"anthropic\\:claude-3-opus\"):_default",
+        "Provider\\:model identifier (e.g. \"openai\\:gpt-5.5\", \"anthropic\\:claude-3-opus\"):_reformed_agent_model_values",
     );
     script.push_str(
         r#"

@@ -96,7 +96,7 @@ const APPROVALS_KEYS: &[&str] = &[
 ];
 const APPROVALS_MANUAL: &str =
     "Saved approval mode for this profile: manual. In this session: dangerous commands need approval.";
-const APPROVALS_OFF_INACTIVE: &str = "Saved approval mode for this profile: off. In this session: the saved off is not active, so dangerous commands still need approval. It applies only to attended local CLI and TUI sessions; cron, webhook, gateway and unattended runs stay protected.";
+const APPROVALS_OFF_INACTIVE: &str = "Saved approval mode for this profile: off. In this session: the saved off is not active, so dangerous commands still need approval. It requires an attended local CLI or TUI session with HERMES_INTERACTIVE=1. Cron, webhook, gateway and unattended runs stay protected.";
 const APPROVALS_OFF_ACTIVE: &str = "Saved approval mode for this profile: off. In this session: dangerous commands run without approval; hardline blocks still apply.";
 
 /// The saved `off` is reported active only in an attended local session.

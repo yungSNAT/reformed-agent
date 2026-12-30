@@ -1011,14 +1011,15 @@ impl SqliteSessionSearchBackend {
     fn summary_client_from_env() -> Option<SessionSummaryClient> {
         let model = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_MODEL")
             .ok()
-            .or_else(|| std::env::var("HERMES_MODEL").ok())
-            .unwrap_or_else(|| "gpt-4o-mini".to_string());
+            .or_else(|| std::env::var("HERMES_MODEL").ok());
         let model = model
+            .as_deref()
+            .unwrap_or_default()
             .split(':')
             .next_back()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("gpt-4o-mini")
+            .unwrap_or(hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL)
             .to_string();
 
         let base_url = std::env::var("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL")
@@ -1068,7 +1069,7 @@ impl SqliteSessionSearchBackend {
 
         let url = format!("{}/chat/completions", summary_client.base_url);
         for attempt in 0..3 {
-            let request_body = json!({
+            let mut request_body = json!({
                 "model": summary_client.model,
                 "messages": [
                     {"role": "system", "content": system_prompt},
@@ -1077,6 +1078,7 @@ impl SqliteSessionSearchBackend {
                 "temperature": 0.1,
                 "max_tokens": MAX_SUMMARY_TOKENS,
             });
+            hermes_core::model_capabilities::apply_luna_chat_settings(&mut request_body);
             let mut req = summary_client
                 .client
                 .post(&url)

@@ -873,7 +873,7 @@ auxiliary:
   # Image analysis (vision_analyze tool + browser screenshots)
   vision:
     provider: "auto"           # "auto", "openrouter", "nous", "codex", "main", etc.
-    model: ""                  # e.g. "openai/gpt-4o", "google/gemini-2.5-flash"
+    model: ""                  # e.g. "openai/gpt-6-luna", "google/gemini-2.5-flash"
     base_url: ""               # Custom OpenAI-compatible endpoint (overrides provider)
     api_key: ""                # API key for base_url (falls back to OPENAI_API_KEY)
     timeout: 120               # seconds — LLM API call timeout; vision payloads need generous timeout
@@ -998,18 +998,18 @@ The shape mirrors what OpenRouter accepts in the chat completions request body. 
 
 ### Changing the Vision Model
 
-To use GPT-4o instead of Gemini Flash for image analysis:
+To use GPT-6 Luna instead of Gemini Flash for image analysis:
 
 ```yaml
 auxiliary:
   vision:
-    model: "openai/gpt-4o"
+    model: "openai/gpt-6-luna"
 ```
 
 Or via environment variable (in `~/.hermes/.env`):
 
 ```bash
-AUXILIARY_VISION_MODEL=openai/gpt-4o
+AUXILIARY_VISION_MODEL=openai/gpt-6-luna
 ```
 
 ### Provider Options
@@ -1019,7 +1019,7 @@ These options apply to **auxiliary task configs** (`auxiliary:`, `compression:`,
 | Provider | Description | Requirements |
 |----------|-------------|-------------|
 | `"auto"` | Best available (default). Vision tries OpenRouter → Nous → Codex. | — |
-| `"openrouter"` | Force OpenRouter — routes to any model (Gemini, GPT-4o, Claude, etc.) | `OPENROUTER_API_KEY` |
+| `"openrouter"` | Force OpenRouter — routes to any model (Gemini, GPT-5.5, Claude, etc.) | `OPENROUTER_API_KEY` |
 | `"nous"` | Force Nous Portal | `hermes auth` |
 | `"codex"` | Force Codex OAuth (ChatGPT account). Supports vision (gpt-5.3-codex). | `hermes model` → Codex |
 | `"minimax-oauth"` | Force MiniMax OAuth (browser login, no API key). Uses MiniMax-M2.7-highspeed for auxiliary tasks. | `hermes model` → MiniMax (OAuth) |
@@ -1058,7 +1058,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "main"
-    model: "gpt-4o"       # or "gpt-4o-mini" for cheaper
+    model: "gpt-6-luna"
 ```
 
 **Using OpenRouter for vision** (route to any model):
@@ -1066,7 +1066,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "openrouter"
-    model: "openai/gpt-4o"      # or "google/gemini-2.5-flash", etc.
+    model: "openai/gpt-6-luna" # or "google/gemini-2.5-flash", etc.
 ```
 
 **Using Codex OAuth** (ChatGPT Pro/Plus account — no API key needed):
@@ -1142,6 +1142,8 @@ In the terminal, the `/reasoning` command changes the active provider's effort u
 ```
 
 `/reasoning off` hides the thinking, as `/reasoning hide` does. It doesn't turn reasoning off.
+
+With GPT-6 Luna directly from OpenAI, reasoning stays off whenever the agent has tools, whatever effort you set. OpenAI accepts tools there only with reasoning off. OpenRouter accepts both.
 
 `/reasoning none` works with DeepSeek, DeepInfra, Fireworks, Reka, Upstage and OpenRouter, with Kimi K2 models before K2.7 on Kimi, with MiniMax M3 at MiniMax's default address or `https://api.minimax.io/v1`, and with DeepSeek and those Kimi models on OpenCode Go. Some models always reason, whichever provider serves them. Where reasoning can't be turned off, the command says so and changes nothing. OpenRouter refuses requests that turn reasoning off for a model that always reasons. If that happens, run `/reasoning auto`.
 

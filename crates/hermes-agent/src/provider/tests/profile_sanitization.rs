@@ -2,6 +2,74 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 #[test]
+fn luna_requests_carry_the_chosen_effort_once() {
+    let openai = OpenAiProvider::new("fixture").inner;
+    let openrouter =
+        GenericProvider::new("https://openrouter.ai/api/v1", "fixture", "openai/gpt-6-luna");
+    let high = serde_json::json!({"effort": "high"});
+    let medium = serde_json::json!({"enabled": true, "effort": "medium"});
+    let none = Value::Null;
+    let tool = [ToolSchema::new("read", "Read", hermes_core::JsonSchema::new("object"))];
+    for (provider, extra, effort, reasoning) in [
+        (&openai, serde_json::json!({"reasoning": high}), "high", &none),
+        (&openai, serde_json::json!({"reasoning_config": high}), "high", &none),
+        (&openai, serde_json::json!({"reasoning_effort": "high"}), "high", &none),
+        (&openrouter, serde_json::json!({"reasoning": high}), "", &high),
+        (&openrouter, serde_json::json!({"reasoning_config": high}), "", &high),
+        (&openrouter, serde_json::json!({"supports_reasoning": true}), "", &medium),
+        (&openrouter, serde_json::json!({}), "none", &none),
+    ] {
+        let mut extra = extra;
+        if std::ptr::eq(provider, &openrouter) {
+            extra["provider_profile"] = "openrouter".into();
+        }
+        // OpenAI takes function calls with no effort other than none. OpenRouter takes any.
+        let with_tool = if effort == "high" { "none" } else { effort };
+        for (tools, effort) in [(&tool[..0], effort), (&tool[..], with_tool)] {
+            let body = provider.chat_request_body(ChatRequestParams {
+                messages: &[],
+                tools,
+                max_tokens: None,
+                temperature: None,
+                effective_model: &provider.model,
+                extra_body: Some(&extra),
+                stream: false,
+            });
+            let label = format!("{extra} with {} tools", tools.len());
+            assert_eq!(body["reasoning_effort"].as_str().unwrap_or(""), effort, "{label}");
+            assert_eq!(&body["reasoning"], reasoning, "{label}");
+        }
+    }
+}
+
+#[test]
+fn luna_default_chat_supports_tools_and_output_limits() {
+    let provider = OpenAiProvider::new("fixture").inner;
+    assert_eq!(provider.model, "gpt-6-luna");
+    let tools = [ToolSchema::new(
+        "read",
+        "Read",
+        hermes_core::JsonSchema::new("object"),
+    )];
+    for stream in [false, true] {
+        let body = provider.chat_request_body(ChatRequestParams {
+            messages: &[],
+            tools: &tools,
+            max_tokens: Some(16),
+            temperature: Some(0.1),
+            effective_model: &provider.model,
+            extra_body: None,
+            stream,
+        });
+        assert_eq!(body["model"], "gpt-6-luna");
+        assert_eq!(body["tools"][0]["function"]["name"], "read");
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["max_completion_tokens"], 16);
+        assert!(body.get("max_tokens").is_none());
+    }
+}
+
+#[test]
 fn test_format_tools_for_openai_api_shape() {
     let tools = vec![ToolSchema::new(
         "read_file",

@@ -340,8 +340,8 @@ fn default_vision_base_url(provider: &str) -> Option<&'static str> {
 
 fn default_vision_model(provider: &str) -> Option<&'static str> {
     match provider {
-        "openai" | "custom" => Some("gpt-4o"),
-        "openrouter" | "nous" => Some("openai/gpt-4o"),
+        "openai" | "custom" => Some(hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL),
+        "openrouter" | "nous" => Some("openai/gpt-6-luna"),
         "gemini" => Some("gemini-2.5-flash"),
         "xai" => Some("grok-2-vision-1212"),
         "zai" => Some("glm-4.5v"),
@@ -427,11 +427,12 @@ impl VisionBackend for OpenAiVisionBackend {
         let models = [self.model.as_str()];
         let client = client_for("Image reading", &url, &models, self.http_client()?, timeout)?;
         let image_content = self.encode_image_if_local(image_url).await?;
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "messages": [{"role": "user", "content": [{"type": "text", "text": question}, image_content]}],
             "max_tokens": 1024,
         });
+        hermes_core::model_capabilities::apply_luna_chat_settings(&mut body);
         let resp = client
             .post(url)
             .header("Authorization", format!("Bearer {}", self.api_key))

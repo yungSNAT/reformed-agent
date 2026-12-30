@@ -368,7 +368,7 @@ pub fn resolve_cli_chat_provider_model_for_config_with<S: AsRef<str>>(
     let mut current_model = config_model
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .unwrap_or("gpt-4o")
+        .unwrap_or(hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL)
         .to_string();
 
     if let Some(model) = model_override {

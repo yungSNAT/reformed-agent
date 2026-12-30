@@ -29,7 +29,7 @@ use crate::providers_extra::{
 mod default_models {
     pub const OPENROUTER: &str = "google/gemini-3-flash-preview";
     pub const ANTHROPIC: &str = "claude-haiku-4-5-20251001";
-    pub const OPENAI: &str = "gpt-4o-mini";
+    pub const OPENAI: &str = hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL;
     pub const ZAI: &str = "glm-4.5-flash";
     pub const KIMI: &str = "kimi-k2-turbo-preview";
     pub const MINIMAX: &str = "MiniMax-M3";
@@ -734,6 +734,11 @@ fn register_kimi_direct_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn luna_default_helper() {
+        assert_eq!(default_models::OPENAI, "gpt-6-luna");
+    }
 
     #[test]
     fn main_runtime_registers_provider_specific_model_and_vision_capability() {

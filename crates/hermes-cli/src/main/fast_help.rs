@@ -92,7 +92,7 @@ Options:
   -C, --config-dir <CONFIG_DIR>    Override the configuration directory path
       --profile <NAME>             Use a Hermes profile home: `default` is the root home, another name its `profiles/<name>` folder (upstream Hermes's profiles; `-p` is `--personality` here)
   -w, --worktree[=<NAME>]          Start the conversation in a git worktree of its own, new unless `-w=NAME` names an earlier one
-  -m, --model <MODEL>              Override the default model (e.g. "openai:gpt-4o")
+  -m, --model <MODEL>              Override the default model (e.g. "openai:gpt-5.5")
       --provider <PROVIDER>        Override the provider for this invocation (e.g. "nous", "anthropic")
   -z, --oneshot <ONESHOT>          One-shot prompt mode (non-interactive), aliasing upstream `-z`
       --allow-tools                Force-enable tools in one-shot/query mode (`-z` / `chat --query`)
@@ -122,7 +122,7 @@ Options:
           Start the conversation in a git worktree of its own, new unless `-w=NAME` names an earlier one
 
   -m, --model <MODEL>
-          Override the default model (e.g. "openai:gpt-4o")
+          Override the default model (e.g. "openai:gpt-5.5")
 
       --provider <PROVIDER>
           Override the provider for this invocation (e.g. "nous", "anthropic")

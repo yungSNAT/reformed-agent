@@ -138,6 +138,25 @@ pub fn read_chat_query_file(
     Ok(text)
 }
 
+/// Resolve the requested skill with the same filters and security checks as skill commands.
+pub(crate) fn preload_chat_skill(config: &mut GatewayConfig, name: &str) -> Result<(), AgentError> {
+    let mut skills = hermes_agent::SkillOrchestrator::new(hermes_config::skills_dir());
+    skills.set_enabled_disabled(&config.skills.enabled, &config.skills.disabled);
+    skills.scan_skill_commands();
+    let (prompt, loaded, _) = skills.build_preloaded_skills_prompt(&[name.to_owned()]);
+    if loaded.is_empty() {
+        return Err(AgentError::Config(format!(
+            "Cannot preload skill {name:?} (--preload-skill): missing, disabled or blocked."
+        )));
+    }
+    let system = config.system_prompt.get_or_insert_with(String::new);
+    if !system.is_empty() {
+        system.push_str("\n\n");
+    }
+    system.push_str(&prompt);
+    Ok(())
+}
+
 /// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
 /// installed [`crate::cli::RunLimitArgs`] stopped, or whose `--max-cost` could not be enforced,
 /// returns the exit code and the line to print on stderr.
@@ -188,18 +207,18 @@ pub async fn handle_cli_chat_with_output(
             eprintln!("{message}");
         }
     };
-    if let Some(skill) = &preload_skill {
-        notice(format_args!("[Preloading skill: {skill}]"));
-    }
-    if yolo {
-        notice(format_args!("[YOLO mode: tool confirmations disabled]"));
-    }
-
     let mut config =
         load_config(None).map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
 
+    if let Some(skill) = preload_skill {
+        preload_chat_skill(&mut config, &skill)?;
+    }
     if yolo {
-        config.approval.require_approval = false;
+        let state = hermes_tools::approval::approval_state_from_env();
+        notice(format_args!(
+            "[YOLO mode requested. {}]",
+            settings_commands::approval_state_text(state)
+        ));
     }
     let run_limits = crate::cli::RunLimitArgs::installed();
     run_limits.apply(&mut config);
@@ -305,23 +324,7 @@ pub async fn handle_cli_chat_with_output(
 
     match query {
         Some(q) => {
-            let mut active_model = current_model.clone();
-            let active_dynamic_selector = active_model.trim().eq_ignore_ascii_case("dynamic")
-                || active_model
-                    .trim()
-                    .to_ascii_lowercase()
-                    .ends_with(":dynamic");
-            if !active_dynamic_selector {
-                if let Some(remediation) = query_mode_remediation_target(&active_model).await {
-                    notice(format_args!(
-                        "[Model remediation: {} -> {}. Close matches: {}]",
-                        active_model,
-                        remediation.next_model,
-                        format_remediation_matches(&remediation.close_matches),
-                    ));
-                    active_model = remediation.next_model;
-                }
-            }
+            let active_model = current_model;
             let failure = Arc::new(std::sync::OnceLock::new());
             let callbacks = match format {
                 QueryOutput::Text => build_query_callbacks(),
@@ -383,14 +386,12 @@ pub async fn handle_cli_chat_with_output(
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
             written?;
-            return Ok(stop);
+            Ok(stop)
         }
-        None => {
-            println!("Starting interactive chat session...");
-            println!("(Use `hermes` for the default interactive TUI)");
-        }
+        None => Err(AgentError::Config(
+            "A non-interactive chat needs a query.".into(),
+        )),
     }
-    Ok(None)
 }
 
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
@@ -1228,6 +1229,18 @@ mod cli_chat_skills_extra_tests {
         let home = std::path::PathBuf::from(sandbox);
         std::env::set_current_dir(&home).unwrap();
 
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from([
+            "reformed",
+            "chat",
+            "--preload-skill",
+            "missing-interactive-skill",
+        ])
+        .unwrap();
+        assert!(matches!(crate::App::new(cli).await,
+            Err(AgentError::Config(message)) if message.contains("missing-interactive-skill")
+        ));
+
         assert!(query_mode_remediation_target("openai:openai:dynamic")
             .await
             .is_none());
@@ -1286,15 +1299,18 @@ mod cli_chat_skills_extra_tests {
         std::env::set_var("OPENAI_BASE_URL", format!("{}/v1", server.uri()));
         std::env::set_var("NO_PROXY", "127.0.0.1");
         std::fs::write(home.join("sessions"), "block-oneshot-save").unwrap();
-        let _ = handle_cli_chat(
+        assert!(handle_cli_chat(
             Some("hello".into()),
-            Some("demo".into()),
+            None,
             true,
             Some("openai:gpt-4o-typo-xyz".into()),
             None,
             false,
         )
-        .await;
+        .await
+        .unwrap()
+        .is_none());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
         assert!(handle_cli_chat(
             Some("hello".into()),
             None,
@@ -1305,17 +1321,10 @@ mod cli_chat_skills_extra_tests {
         )
         .await
         .is_err());
-        assert!(handle_cli_chat(
-            None,
-            None,
-            false,
-            Some("bad:model".into()),
-            Some("unknown-provider-xyz".into()),
-            false,
-        )
-        .await
-        .unwrap()
-        .is_none());
+        let error = handle_cli_chat(None, None, false, None, None, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("needs a query"), "{error}");
         assert!(handle_cli_chat(
             Some("hello".into()),
             None,

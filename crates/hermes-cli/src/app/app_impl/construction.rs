@@ -14,6 +14,11 @@ impl App {
 
         let mut config = config;
         apply_cli_runtime_overrides(&mut config, &cli);
+        if let Some(crate::cli::CliCommand::Chat(args)) = &cli.command {
+            if let Some(name) = &args.preload_skill {
+                crate::commands::preload_chat_skill(&mut config, name)?;
+            }
+        }
         Self::apply_explore_first_runtime_defaults(&config);
 
         if config.sessions.auto_prune {

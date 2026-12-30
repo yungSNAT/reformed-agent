@@ -41,10 +41,12 @@ Fetch a bounded live result with `web_extract` or `browser_exec` and record retr
 
 ```
 cronjob(action="create",
-        schedule="every 6h",
-        prompt="Load the product-price-monitor skill and run the tick for the watch contract at ~/.hermes/price-watches/<watch-slug>.json.",
-        deliver=<user's destination>)
+        name="price-watch-<watch-slug>",
+        schedule="0 */6 * * *",
+        task="Load the product-price-monitor skill and run the tick for the watch contract at ~/.hermes/price-watches/<watch-slug>.json.")
 ```
+
+Schedules are 5-field cron expressions in UTC, so convert a local time first. The tool saves each result with the job and does not send it. To have results sent, ask the user to run `reformed cron edit <job-id> --deliver <destination>`, where the destination is for example `telegram:<chat-id>`, or `inbox` to read them with `reformed cron inbox`.
 
 Pick a cadence that respects rate limits and site terms. Done when the baseline matches the exact item contract and the job exists.
 
