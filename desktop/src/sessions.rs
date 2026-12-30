@@ -15,6 +15,7 @@ use crate::markdown::MAX_INPUT_BYTES;
 use crate::markdown::MarkdownBlock;
 use crate::onboarding::OnboardingStatus;
 use crate::rpc::GatewayNotification;
+use crate::so_far;
 
 /// Tauri event name emitted for live streaming assistant tokens and disconnect notices.
 pub const CHAT_STREAM_EVENT: &str = "desktop://chat-stream";
@@ -245,19 +246,17 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
     for admission in pending {
         // The prompt write may still be in flight. Only its actual history row
         // replaces the pending bubble, even if the previous prompt was identical.
-        if admission["status"] == "started"
-            && let Some(id) = admission["prompt_message_id"].as_u64()
-            && raw_messages
-                .last()
-                .is_some_and(|row| row["role"] == "user" && row["id"] == id)
-        {
-            continue;
-        }
-        let Some(row) = parse_pending_row(admission) else {
-            continue;
-        };
-        if !messages.iter().any(|saved| saved.id == row.id) {
-            messages.push(row);
+        let saved = admission["status"] == "started"
+            && admission["prompt_message_id"].as_u64().is_some_and(|id| {
+                raw_messages
+                    .last()
+                    .is_some_and(|row| row["role"] == "user" && row["id"] == id)
+            });
+        let prompt = parse_pending_row(admission).filter(|_| !saved);
+        for row in prompt.into_iter().chain(so_far::running_reply(admission)) {
+            if !messages.iter().any(|known| known.id == row.id) {
+                messages.push(row);
+            }
         }
     }
 
@@ -377,15 +376,17 @@ pub fn parse_setup_status(value: &Value) -> Option<(bool, String, bool)> {
 #[derive(Debug, Default)]
 pub struct StreamAccumulator {
     replay_epoch: String,
-    in_flight: HashMap<String, String>,
+    in_flight: HashMap<String, so_far::Streamed>,
     active_turns: HashMap<String, String>,
+    so_far: so_far::RepliesSoFar,
 }
 
 impl StreamAccumulator {
     /// Use the same epoch as the connection outcome, even if a card arrives first.
-    pub(crate) fn for_connection(replay_epoch: String) -> Self {
+    pub(crate) fn for_connection(replay_epoch: String, so_far: so_far::RepliesSoFar) -> Self {
         Self {
             replay_epoch,
+            so_far,
             ..Self::default()
         }
     }
@@ -399,7 +400,7 @@ impl StreamAccumulator {
                 request_id: note.payload["request_id"].as_str()?.to_owned(),
             }),
             "message.start" => Some(self.on_start(note)),
-            "message.delta" => Some(self.on_delta(note)),
+            "message.delta" => self.on_delta(note),
             "message.complete" => Some(self.on_complete(note)),
             "tool.start" | "tool.complete" => self.on_tool(note),
             _ => None,
@@ -446,25 +447,23 @@ impl StreamAccumulator {
         }
     }
 
-    fn on_delta(&mut self, note: &GatewayNotification) -> StreamEvent {
+    /// Returns `None` for a piece that the page already has from opening the chat.
+    fn on_delta(&mut self, note: &GatewayNotification) -> Option<StreamEvent> {
         let session_id = note.session_id.clone().unwrap_or_default();
         let message_id = resolve_message_id(note);
         let raw_delta = note.payload["text"].as_str().unwrap_or_default();
+        let offset = note.payload["offset"].as_u64();
         self.ensure_capacity(&message_id);
-        let buf = self.in_flight.entry(message_id.clone()).or_default();
-        let remaining = MAX_INPUT_BYTES.saturating_sub(buf.len());
-        let bounded = bound_utf8(raw_delta, remaining);
-        buf.push_str(bounded);
-        let delta = bounded.to_owned();
-        let blocks = markdown::parse_blocks(buf);
         self.remember_active_turn(&session_id, &message_id);
-        StreamEvent::MessageDelta {
+        let streamed = self.in_flight.entry(message_id.clone()).or_default();
+        let delta = self.so_far.add(&message_id, offset, raw_delta, streamed)?;
+        Some(StreamEvent::MessageDelta {
             session_id,
             message_id,
-            delta,
-            blocks,
+            delta: delta.to_owned(),
+            blocks: markdown::parse_blocks(&streamed.text),
             seq: note.seq,
-        }
+        })
     }
 
     fn on_complete(&mut self, note: &GatewayNotification) -> StreamEvent {
@@ -473,7 +472,8 @@ impl StreamAccumulator {
         let message_id = explicit_message_id(note)
             .or(active_for_session)
             .unwrap_or_else(|| format!("assistant-{}", note.seq.unwrap_or(0)));
-        let accumulated = self.in_flight.remove(&message_id).unwrap_or_default();
+        let streamed = self.in_flight.remove(&message_id);
+        let accumulated = self.so_far.finish(&message_id, streamed);
         let wire_text = note.payload["text"]
             .as_str()
             .or_else(|| note.payload["content"].as_str())

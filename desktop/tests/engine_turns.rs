@@ -194,17 +194,28 @@ fn wait_for_reply(events: &Stream, admission_id: &str) -> (String, bool) {
     finished().expect("the end of the reply")
 }
 
-/// Asserts that the window shows the message and the reply so far, and waits for the rest.
+/// Asserts that the notice says only that a new message waits. The chat shows the reply so far.
 fn assert_waiting_for_the_reply(webview: &WebviewWindow<MockRuntime>) {
     let notice: RecoveryView = invoke(webview, "recovery_notice", json!({}));
-    let streamed = format!("Reply: {PREFIX}");
     assert_eq!(
-        notice.lines[1..],
+        notice.lines,
+        ["A message that you send now waits until the previous reply finishes."]
+    );
+}
+
+fn assert_shows_the_reply_so_far(chat: &SessionHistory) {
+    let shown: Vec<_> = chat
+        .messages
+        .iter()
+        .map(|row| (row.role, row.content.as_str(), row.status))
+        .collect();
+    assert_eq!(
+        shown,
         [
-            PROMPT_LINE,
-            &streamed,
-            "A message that you send now waits until the previous reply finishes."
-        ]
+            (MessageRole::User, PROMPT, MessageStatus::Complete),
+            (MessageRole::Assistant, PREFIX, MessageStatus::Streaming)
+        ],
+        "the message and what its reply says so far"
     );
 }
 
@@ -259,13 +270,7 @@ fn a_reopened_window_rejoins_the_turn_that_the_shared_gateway_still_runs() {
     let rejoined = second.active_session.expect("the chat that still runs");
     assert_eq!(rejoined.session_id, ack.session_id);
     assert!(rejoined.running, "{rejoined:?}");
-    let [message] = rejoined.messages.as_slice() else {
-        panic!("only the message that waits for its reply: {rejoined:?}");
-    };
-    assert_eq!(
-        (message.role, message.content.as_str()),
-        (MessageRole::User, PROMPT)
-    );
+    assert_shows_the_reply_so_far(&rejoined);
     assert_waiting_for_the_reply(&webview);
     let body = json!({ "sessionId": ack.session_id, "text": "Another message" });
     let another: SendMessageAck = invoke(&webview, "send_message", body);

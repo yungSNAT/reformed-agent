@@ -17,6 +17,7 @@ pub mod owned;
 pub mod recovery;
 pub mod rpc;
 pub mod sessions;
+mod so_far;
 pub mod state;
 mod unsent;
 

@@ -36,6 +36,7 @@ use crate::rpc::wire;
 use crate::rpc::wire::GatewayNotification;
 use crate::rpc::wire::LoopbackTarget;
 use crate::rpc::wire::RpcFrame;
+use crate::so_far::RepliesSoFar;
 
 type ReplySender = oneshot::Sender<Result<Value, RpcError>>;
 
@@ -71,6 +72,7 @@ pub struct RpcClient {
     session_authority: bool,
     replay_epoch: Arc<str>,
     recovered: Option<Arc<RecoveredSession>>,
+    so_far: RepliesSoFar,
 }
 
 impl RpcClient {
@@ -95,6 +97,7 @@ impl RpcClient {
             session_authority: ready.session_authority,
             replay_epoch: Arc::from(ready.replay_epoch.as_str()),
             recovered: None,
+            so_far: RepliesSoFar::default(),
         };
         Ok((client, evt_rx, ready.replay_epoch))
     }
@@ -109,6 +112,11 @@ impl RpcClient {
     pub(crate) fn initial_recovery(&self) -> Option<&str> {
         let recovered = self.recovered.as_ref()?;
         (!recovered.superseded.load(Ordering::Acquire)).then_some(&recovered.id)
+    }
+
+    /// The starts of running replies, which this connection's stream needs.
+    pub(crate) fn replies_so_far(&self) -> &RepliesSoFar {
+        &self.so_far
     }
 
     pub(crate) fn note_selection(&self) {

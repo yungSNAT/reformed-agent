@@ -14,6 +14,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::MockBehavior;
+use super::MockFaults;
 use super::MockSession;
 use super::ServerState;
 use super::SetupMode;
@@ -236,6 +237,37 @@ async fn reply_session_create(ws: &mut WebSocketStream<TcpStream>, state: &Serve
     let _ = ws.send(Message::text(reply.to_string())).await;
 }
 
+/// Another client's message, with the reply so far only for a client that names it.
+fn running_admission(faults: &MockFaults, params: &Value) -> Option<Value> {
+    let named = params["submission_id"] == "elsewhere";
+    let runs = faults.replying && !(named && faults.reply_ends);
+    runs.then(|| {
+        json!({
+            "admission_id": "adm-9", "input_id": "elsewhere", "status": "started", "text": "hello",
+            "streamed_text": named.then_some("**One** two")
+        })
+    })
+}
+
+/// This app's message, behind the reply to another client if one is running.
+fn add_submission(chat: &mut Value, submitted: &str, params: &Value) {
+    // A client that names the other message still has its own waiting.
+    let input = Some(&params["submission_id"]).filter(|id| *id != "elsewhere");
+    let running = matches!(submitted, "started" | "queued");
+    let admission = json!({
+        "admission_id": "adm-1", "input_id": input, "status": submitted, "text": "hello"
+    });
+    chat["replay_epoch"] = json!("epoch-mock-1");
+    let ahead = chat["pending"].as_array().into_iter().flatten().cloned();
+    chat["pending"] = ahead.chain(running.then_some(admission)).collect();
+    chat["submission"] = json!({
+        "input_id": input, "admission_id": "adm-1",
+        "ref": { "session_id": params["session_id"] },
+        "status": if running { submitted } else { "terminal" },
+        "outcome": submitted,
+    });
+}
+
 async fn reply_session_resume(
     ws: &mut WebSocketStream<TcpStream>,
     state: &ServerState,
@@ -247,6 +279,7 @@ async fn reply_session_resume(
         return true;
     }
     let target_id = params["session_id"].as_str().unwrap_or_default();
+    let replying = running_admission(&state.faults, params);
     let guard = state.sessions.lock().await;
     let mut reply = match guard.iter().find(|sess| sess.id == target_id) {
         Some(sess) => {
@@ -262,7 +295,8 @@ async fn reply_session_resume(
                     "session_id": sess.id,
                     "messages": (!state.faults.no_messages_on_resume).then_some(messages),
                     "message_count": sess.messages.len(),
-                    "running": false
+                    "running": replying.is_some(),
+                    "pending": Vec::from_iter(&replying)
                 }
             })
         }
@@ -273,20 +307,7 @@ async fn reply_session_resume(
         }),
     };
     if let Some(submitted) = state.faults.submitted {
-        let input = &params["submission_id"];
-        let running = matches!(submitted, "started" | "queued");
-        let admission = json!({
-            "admission_id": "adm-1", "input_id": input, "status": submitted, "text": "hello"
-        });
-        reply["result"]["replay_epoch"] = json!("epoch-mock-1");
-        reply["result"]["pending"] = json!(Vec::from_iter(running.then_some(admission)));
-        reply["result"]["submission"] = json!({
-            "input_id": input,
-            "admission_id": "adm-1",
-            "ref": { "session_id": target_id },
-            "status": if running { submitted } else { "terminal" },
-            "outcome": submitted,
-        });
+        add_submission(&mut reply["result"], submitted, params);
     }
     let _ = ws.send(Message::text(reply.to_string())).await;
     false
