@@ -112,8 +112,10 @@ test("a save that is under way cannot be cancelled or sent twice", async (t) => 
   await save("Twice");
   for (const leave of [() => get("chat-rename-cancel-btn").click(), () => key("Escape", {}, input)]) {
     get("sr-live").textContent = "";
+    get("chat-rename-hint").hidden = true;
     leave();
     assert.equal(form.hidden, false);
+    assert.equal(get("chat-rename-hint").hidden, false);
     assert.equal(get("sr-live").textContent, "Saving the name.");
   }
   saving.resolve("BAS notes");
@@ -150,9 +152,30 @@ test("a late save changes its own chat, not the form of the next one", async (t)
   await settle();
   saves[1].reject("no answer");
   await settle();
-  assert.equal(get("sr-live").textContent, "Could not rename the chat: no answer.");
-  assert.equal(form.hidden, true);
+  assert.equal(get("chat-error").textContent, "Could not rename 'Second words': no answer.");
+  assert.deepEqual([get("chat-error").hidden, form.hidden], [false, true]);
 });
+
+for (const [why, saved] of [
+  ["The gateway did not answer in time.", true],
+  ["The gateway did not answer in time.", false],
+  ["The connection to the gateway closed.", false],
+]) {
+  test(`a save with no answer is not called a failure (${why} ${saved})`, async (t) => {
+    const { button, error, form, get, input, save } = await open(t, {
+      chat_name({ title }) {
+        if (title) throw why;
+        if (!saved) throw why;
+        return "BAS notes";
+      },
+    });
+    button.click();
+    await save("BAS notes");
+    assert.equal(error.textContent, `${why} The new name of the chat may have been saved.`);
+    assert.deepEqual([form.hidden, input.readOnly, input.value], [false, false, "BAS notes"]);
+    assert.equal(get("workspace-heading").textContent, saved ? "BAS notes" : "First");
+  });
+}
 
 // An open chat that is older than the listed ones has a row that this window made.
 const older = {

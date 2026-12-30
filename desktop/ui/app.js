@@ -1191,12 +1191,16 @@ function setChatName(id, title) {
 // This window made the row of an older or a new chat itself, so only the gateway knows its name.
 async function loadChatName(id) {
   const unnamed = () => appState.sessions.some((chat) => chat.id === id && chat.title === undefined);
-  if (!unnamed()) return;
+  if (unnamed()) await readChatName(id, unnamed);
+}
+
+async function readChatName(id, wanted) {
   try {
     const title = await invokeCommand("chat_name", { sessionId: id });
-    if (unnamed()) setChatName(id, title);
+    if (wanted()) setChatName(id, title);
   } catch {
-    // The chat keeps its first words as its name, and it cannot be renamed over a name not seen.
+    // The chat keeps the name on screen. One with only its first words cannot be renamed over a
+    // name not seen.
   }
 }
 
@@ -1205,6 +1209,7 @@ function startRename() {
   const input = document.getElementById("chat-rename-input");
   appState.renaming = { id, saving: false };
   input.readOnly = false;
+  document.getElementById("chat-rename-hint").hidden = true;
   input.value = appState.sessions.find((chat) => chat.id === id).title;
   showRenameError("");
   syncRename();
@@ -1220,9 +1225,14 @@ function endRename() {
 }
 
 function cancelRename() {
+  if (!appState.renaming.saving) {
+    endRename();
+    return;
+  }
   // The gateway may have the new name by now.
-  if (appState.renaming.saving) announce("Saving the name.");
-  else endRename();
+  const hintEl = document.getElementById("chat-rename-hint");
+  hintEl.hidden = false;
+  announce(hintEl.textContent);
 }
 
 async function saveChatName(event) {
@@ -1237,6 +1247,7 @@ async function saveChatName(event) {
     return;
   }
   showRenameError("");
+  const was = sessionName(appState.sessions.find((chat) => chat.id === form.id));
   // The field cannot change during a save, so that the name on screen is the one that is saved.
   form.saving = true;
   input.readOnly = true;
@@ -1248,13 +1259,23 @@ async function saveChatName(event) {
     // A list that is on its way may hold the old name.
     if (appState.sessionsRefreshing || appState.sessionsLoadingMore) void refreshSessions();
   } catch (err) {
-    const error = `Could not rename the chat: ${sentence(String(err))}`;
-    if (appState.renaming !== form) {
-      announce(error);
+    const here = appState.renaming === form;
+    const chat = here ? "the chat" : `'${was}'`;
+    const why = sentence(String(err));
+    const unsure = [CONNECTION_CLOSED, NO_ANSWER].includes(why);
+    const error = unsure
+      ? `${why} The new name of ${chat} may have been saved.`
+      : `Could not rename ${chat}: ${why}`;
+    if (unsure) void readChatName(form.id, () => true);
+    if (!here) {
+      const errorEl = document.getElementById("chat-error");
+      errorEl.textContent = error;
+      errorEl.hidden = false;
       return;
     }
     form.saving = false;
     input.readOnly = false;
+    document.getElementById("chat-rename-hint").hidden = true;
     showRenameError(error);
   }
 }
@@ -2189,6 +2210,7 @@ async function restoreUnsent() {
 
 // What a command answers when the connection closes under it (`RpcError::Closed` in the app).
 const CONNECTION_CLOSED = "The connection to the gateway closed.";
+const NO_ANSWER = "The gateway did not answer in time.";
 const UNCONFIRMED = "The gateway did not confirm that it arrived.";
 
 // A message sent whilst the first one still makes its chat has no chat to wait in. Whilst a chat
