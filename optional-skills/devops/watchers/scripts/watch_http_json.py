@@ -8,9 +8,12 @@ Usage (via cron with --no-agent):
 
     reformed cron create --name api-events \\
       --schedule "*/1 * * * *" --no-agent --deliver telegram:CHAT_ID \\
-      --script "python3 $HERMES_HOME/skills/devops/watchers/scripts/watch_http_json.py \\
+      --script 'python3 "${HERMES_HOME:-$HOME/.reformed-agent}/skills/devops/watchers/scripts/watch_http_json.py" \\
                 --name api --url https://api.example.com/events \\
-                --id-field event_id --items-path data.events"
+                --id-field event_id --items-path data.events'
+
+Keep the single quotes, so that the job finds your home folder when it runs.
+On Windows, use ``python`` or ``py -3`` if there is no ``python3``.
 
 The response can be:
   - a top-level JSON list (default), or
