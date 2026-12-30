@@ -347,7 +347,8 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     hermes_cli::tui::run(app).await
 }
 
-/// `--personality` outranks the one the chat was saved with.
+/// `--personality` outranks the one the chat was saved with. If the chat cannot
+/// be opened, the empty one that the app saved at its start is removed.
 fn continue_resumed_chat(
     app: &mut App,
     payload: ResumeSessionPayload,
@@ -363,7 +364,10 @@ fn continue_resumed_chat(
             .personality
             .as_deref()
             .filter(|_| !personality_chosen),
-    )?;
+    )
+    .inspect_err(|_| {
+        app.discard_current_session_if_empty();
+    })?;
     app.input_history.clear();
     app.history_index = 0;
     app.session_objective = extract_session_objective(&app.messages);
@@ -982,6 +986,53 @@ mod interactive_resume_cov_tests {
                 "{name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_resume_leaves_no_empty_chat() {
+        if !crate::isolated_test_profile::enter(
+            "interactive_resume_cov_tests::a_failed_resume_leaves_no_empty_chat",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        std::fs::write(
+            home.join("config.yaml"),
+            "agent:\n  max_session_cost_usd: 1.0\n",
+        )
+        .unwrap();
+        let cli = cli_with_dir(&home);
+        let mut app = App::new(cli.clone()).await.unwrap();
+        let sessions = app.state_root.join("sessions");
+        let started = sessions.join(format!("{}.json", app.session_id));
+        assert!(started.exists());
+        let source = sessions.join("source.json");
+        let chat = serde_json::json!({
+            "session_info": {"session_id": "source"},
+            "messages": [{"role": "User", "content": "question"}],
+        })
+        .to_string();
+        std::fs::write(&source, &chat).unwrap();
+        let store = SessionPersistence::new(&app.state_root);
+        store.ensure_db().unwrap();
+        rusqlite::Connection::open(store.db_path())
+            .unwrap()
+            .execute(
+                "INSERT INTO sessions (id, created_at, updated_at, spent_usd)
+                 VALUES ('source', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', -1)",
+                [],
+            )
+            .unwrap();
+
+        let payload = load_resume_payload(&cli, Some("source")).unwrap();
+        let error = continue_resumed_chat(&mut app, payload, false).unwrap_err();
+
+        assert!(
+            error.to_string().contains("Invalid saved session spend"),
+            "{error}"
+        );
+        assert!(!started.exists());
+        assert_eq!(std::fs::read_to_string(source).unwrap(), chat);
     }
 
     #[test]

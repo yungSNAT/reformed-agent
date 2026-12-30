@@ -448,6 +448,34 @@ async fn a_loaded_chat_is_saved_at_once_and_replaces_an_empty_one() {
 }
 
 #[tokio::test]
+async fn loading_a_chat_clears_the_old_one_from_the_screen() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::session_mission_contract::loading_a_chat_clears_the_old_one_from_the_screen",
+    ) {
+        return;
+    }
+    let sessions = hermes_config::hermes_home().join("sessions");
+    let cli = crate::cli::Cli::try_parse_from(["hermes", "--ignore-user-config", "--ignore-rules"])
+        .expect("parse isolated arguments");
+    let mut app = App::new(cli).await.expect("build isolated app");
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::tui::Event>();
+    app.set_stream_handle(Some(tx.into()));
+    let chat = r#"{"messages":[{"role":"User","content":"saved question"}]}"#;
+    std::fs::write(sessions.join("checkpoint.json"), chat).unwrap();
+    app.push_ui_assistant("old answer");
+
+    // Not `command_output`, which clears the screen itself.
+    handle_slash_command(&mut app, "/load", &["checkpoint"])
+        .await
+        .unwrap();
+
+    let old = hermes_core::Message::assistant("old answer");
+    assert!(!app.ui_messages.iter().any(|row| row.message == old));
+    let shown = latest_ui_assistant_text(&app);
+    assert!(shown.contains("Loaded session 'checkpoint'"), "{shown}");
+}
+
+#[tokio::test]
 async fn repeated_branches_keep_the_earlier_checkpoints() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::session_mission_contract::repeated_branches_keep_the_earlier_checkpoints",
