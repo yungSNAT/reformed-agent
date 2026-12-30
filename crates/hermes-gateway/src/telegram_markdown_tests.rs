@@ -215,6 +215,9 @@ fn a_link_whose_host_telegram_drops_shows_its_address() {
         "http://[::1]:99999",
         "http://a.b:abc",
         "http://a.b:3000:80",
+        "http://a.b:/c",
+        "http://a.b:0",
+        "http://[::1]:",
         "http:///a.b",
         "http://?a.b",
         "http://:80",
@@ -254,12 +257,28 @@ fn a_link_with_valid_host_or_special_delimiter_formats_explicitly() {
         "https://[2001:db8::1]/a",
         "http://user@[::1]",
         "https://example.com.",
-        "http://example.com:/a",
+        "http://example.com:1/a",
         "tg://settings",
     ] {
         let link = format!("[open it]({target})");
         assert_eq!(to_telegram_markdown_v2(&link), link);
     }
+}
+
+#[test]
+fn a_link_labelled_with_its_address_shows_it_once() {
+    let link = "[http://nas:5000/a](http://nas:5000/a)";
+    assert_converts(&[
+        (link, link),
+        ("[ http://nas ](<http://nas>)", "[ http://nas ](http://nas)"),
+        ("[](http://nas:5000/a)", link),
+        ("![ ](http://nas:5000/a)", link),
+        (
+            "[http://nas:5000](http://nas:5000/a)",
+            "\\[http://nas:5000\\]\\(http://nas:5000/a\\)",
+        ),
+        ("[nas](nas)", "\\[nas\\]\\(nas\\)"),
+    ]);
 }
 
 #[test]

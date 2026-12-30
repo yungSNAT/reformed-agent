@@ -466,25 +466,27 @@ fn link<'a>(
         .strip_prefix('<')
         .and_then(|target| target.strip_suffix('>'))
         .unwrap_or(target);
-    let opens = LINK_SCHEMES.iter().any(|scheme| {
-        target.len() > scheme.len()
-            && target
-                .get(..scheme.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-            && (*scheme == "tg://" || telegram_keeps_host(&target[scheme.len()..]))
-    });
-    let titled = title.is_empty() || title.trim_start().starts_with(['"', '\'', '(']);
     let shown = if label.trim().is_empty() {
         target
     } else {
         label
     };
+    let opens = LINK_SCHEMES.iter().any(|scheme| {
+        target.len() > scheme.len()
+            && target
+                .get(..scheme.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+            && (*scheme == "tg://"
+                || shown.trim() == target
+                || telegram_keeps_host(&target[scheme.len()..]))
+    });
+    let titled = title.is_empty() || title.trim_start().starts_with(['"', '\'', '(']);
     (opens && titled).then_some((shown, target, dest_end + 1 - start))
 }
 
 /// Whether Telegram keeps a web link to `address` (scheme stripped). When Telegram drops a target,
 /// such as `localhost:3000` (no dot and not an IPv6 address), it shows the label alone, so we
-/// leave the link unparsed to keep the address visible.
+/// leave the link unparsed to keep the address visible, unless the label is the address.
 fn telegram_keeps_host(address: &str) -> bool {
     let authority = address
         .split(['/', '?', '#', '\\'])
@@ -493,7 +495,7 @@ fn telegram_keeps_host(address: &str) -> bool {
     let host_port = authority.rsplit('@').next().unwrap_or_default();
     let host = match host_port.rsplit_once(':') {
         Some((name, port)) if !port.contains(']') => {
-            if !port.is_empty() && port.parse::<u16>().is_err() {
+            if port.parse::<std::num::NonZeroU16>().is_err() {
                 return false;
             }
             name
