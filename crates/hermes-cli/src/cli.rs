@@ -932,6 +932,9 @@ pub struct SkillsArgs {
     pub action: Option<String>,
     /// Skill name or search query.
     pub name: Option<String>,
+    /// Source for `tap add` and `tap remove`, or file for `snapshot export` and `snapshot import`.
+    #[arg(conflicts_with = "extra")]
+    pub target: Option<String>,
     /// Additional argument (e.g. tap URL, snapshot path).
     #[arg(long)]
     pub extra: Option<String>,
@@ -953,26 +956,37 @@ pub struct SkillsArgs {
 }
 
 impl SkillsArgs {
-    /// The additional argument, with the `skills update` flags joined on.
+    /// The additional argument, typed last or after `--extra`, with the `skills update` flags
+    /// joined on.
     ///
     /// # Errors
     ///
-    /// Returns an error when `--apply` or `--force` is given to another action, so that neither
-    /// is ignored without a word.
+    /// Returns an error when a third value, `--apply` or `--force` is given to an action that
+    /// does not take it, so that none is ignored without a word.
     pub fn extra_with_update_flags(&self) -> Result<Option<String>, hermes_core::AgentError> {
+        let extra = match (&self.target, self.action.as_deref(), self.name.as_deref()) {
+            (None, ..) => self.extra.clone(),
+            (Some(target), Some("tap"), Some("add" | "remove"))
+            | (Some(target), Some("snapshot"), Some("export" | "import")) => Some(target.clone()),
+            (Some(target), ..) => {
+                return Err(hermes_core::AgentError::Config(format!(
+                    "Unexpected value `{target}`. Put quotes around a name or search with spaces. See `reformed skills --help`."
+                )));
+            }
+        };
         let mut parts: Vec<&str> = [(self.apply, "--apply"), (self.force, "--force")]
             .into_iter()
             .filter_map(|(set, flag)| set.then_some(flag))
             .collect();
         if parts.is_empty() {
-            return Ok(self.extra.clone());
+            return Ok(extra);
         }
         if self.action.as_deref() != Some("update") {
             return Err(hermes_core::AgentError::Config(
                 "`--apply` and `--force` only work with `skills update`. To install over a skill you have edited, move or delete its folder first.".into(),
             ));
         }
-        parts.extend(self.extra.as_deref());
+        parts.extend(extra.as_deref());
         Ok(Some(parts.join(" ")))
     }
 }
