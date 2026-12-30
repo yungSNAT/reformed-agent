@@ -563,7 +563,7 @@ impl AgentLoop {
         Self::builtin_degrade_model(primary_provider.as_str(), self.config.model.as_str())
     }
 
-    const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
+    const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-6-luna";
 
     /// The system message the turn limit adds before it asks for a summary; a caller finds it
     /// in [`AgentResult::messages`] to tell that stop from the others.

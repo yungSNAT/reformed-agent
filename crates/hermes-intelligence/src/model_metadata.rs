@@ -196,6 +196,18 @@ const BF16_KNOWN_MODELS: &[(&str, bool)] = &[
 pub fn known_models() -> Vec<ModelInfo> {
     let mut models = vec![
         ModelInfo {
+            name: hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL.into(),
+            provider: "openai".into(),
+            context_window: 1_050_000,
+            max_output_tokens: Some(128_000),
+            supports_vision: true,
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            input_cost_per_million: Some(0.10),
+            output_cost_per_million: Some(0.50),
+        },
+        ModelInfo {
             name: "gpt-4o".into(),
             provider: "openai".into(),
             context_window: 128_000,
@@ -1147,6 +1159,10 @@ mod tests {
     #[test]
     fn test_supports_vision() {
         assert!(supports_vision("gpt-4o"));
+        assert!(supports_vision("openai/gpt-6-luna"));
+        assert!(supports_tools("gpt-6-luna"));
+        assert_eq!(max_output_tokens("gpt-6-luna"), Some(128_000));
+        assert_eq!(get_model_context_length("gpt-6-luna"), 1_050_000);
         assert!(supports_vision("claude-opus-4-6"));
         assert!(supports_vision("xiaomi/mimo-v2.5-pro"));
         assert!(supports_vision("mimo-v2.5"));

@@ -1952,7 +1952,7 @@ mod tests {
         // Each provider's low-cost check model; a gateway's carries its vendor's name.
         for (provider, runtime, model) in [
             ("gemini", "gemini", "gemini-2.5-flash"),
-            ("trusted-router", "trustedrouter", "openai/gpt-4o-mini"),
+            ("trusted-router", "trustedrouter", "openai/gpt-6-luna"),
         ] {
             let res = verify_api_key(&ApiKeyVerificationRequest {
                 provider: provider.to_string(),

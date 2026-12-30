@@ -286,10 +286,10 @@ async fn llm_judge(
         })?;
     let base_url = std::env::var("HERMES_EVAL_JUDGE_BASE_URL")
         .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
-    let model =
-        std::env::var("HERMES_EVAL_JUDGE_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
+    let model = std::env::var("HERMES_EVAL_JUDGE_MODEL")
+        .unwrap_or_else(|_| hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL.to_string());
 
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "temperature": 0,
         "messages": [
@@ -310,6 +310,7 @@ async fn llm_judge(
     });
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    hermes_core::model_capabilities::apply_luna_chat_settings(&mut body);
     let usual = reqwest::Client::new();
     let client = client_for("The evaluation judge", &url, &[&model], &usual, None)
         .map_err(|err| EvalError::Verification(err.to_string()))?;

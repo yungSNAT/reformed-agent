@@ -11,6 +11,50 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// OpenAI's replacement for GPT-4o and GPT-4o mini.
+pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
+
+/// Luna defaults to medium reasoning, but Chat Completions tools require none.
+/// Keep other explicit settings and the caller's output limit, and send 1 effort setting.
+pub fn apply_luna_chat_settings(body: &mut Value) {
+    let Some(fields) = body.as_object_mut().filter(|fields| {
+        matches!(
+            fields.get("model").and_then(Value::as_str),
+            Some(DEFAULT_OPENAI_MODEL | "openai/gpt-6-luna")
+        )
+    }) else {
+        return;
+    };
+    let direct = fields["model"] == DEFAULT_OPENAI_MODEL;
+    if direct {
+        // OpenAI reads the effort at the top level only. A `reasoning` object wins, as elsewhere,
+        // but its Chat Completions takes function calls with no effort other than none.
+        let reasoning = fields.remove("reasoning").unwrap_or_default();
+        let tools = fields.get("tools").and_then(Value::as_array);
+        if tools.is_some_and(|tools| !tools.is_empty()) || reasoning["enabled"] == false {
+            fields.insert("reasoning_effort".into(), "none".into());
+        } else if let Some(effort) = reasoning.get("effort") {
+            fields.insert("reasoning_effort".into(), effort.clone());
+        }
+    }
+    if fields.contains_key("reasoning") {
+        fields.remove("reasoning_effort");
+    } else {
+        fields
+            .entry("reasoning_effort")
+            .or_insert_with(|| Value::from("none"));
+    }
+    if !direct || fields["reasoning_effort"] != "none" {
+        for field in ["temperature", "top_p", "logprobs", "top_logprobs"] {
+            fields.remove(field);
+        }
+    }
+    if let Some(limit) = fields.remove("max_tokens") {
+        fields.entry("max_completion_tokens").or_insert(limit);
+    }
+}
 
 /// Whether a catalog entry's limits and capabilities have been verified directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -249,6 +293,19 @@ const QWEN_PROVIDERS: &[ProviderCapability] = &[
 
 /// Shared capability registry across provider routing, config validation, CLI and desktop.
 pub const MODEL_CAPABILITIES: &[ModelCapabilityEntry] = &[
+    ModelCapabilityEntry {
+        canonical_id: DEFAULT_OPENAI_MODEL,
+        aliases: &[],
+        provider_capabilities: &[ProviderCapability {
+            provider: "openai",
+            reasoning_efforts: &["none", "low", "medium", "high", "xhigh", "max"],
+        }],
+        context_window_tokens: 1_050_000,
+        max_output_tokens: 128_000,
+        modalities: TEXT_IMAGE,
+        supports_tools: true,
+        metadata_status: MetadataStatus::Verified,
+    },
     ModelCapabilityEntry {
         canonical_id: "gpt-5.4",
         aliases: &["gpt-5.4-latest"],

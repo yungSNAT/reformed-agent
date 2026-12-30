@@ -56,6 +56,12 @@ fn part_paths_resolve_relative_absolute_and_prefixed_targets() {
     assert_eq!(part_path("ppt", "../media/x.xml"), "media/x.xml");
     assert_eq!(part_path("", "a/./b.xml"), "a/b.xml");
     assert_eq!(part_path("x", "../../a"), "a");
+    // Targets are literal member names here: an OOXML relationship target
+    // keeps its percent escapes, so nothing is decoded.
+    assert_eq!(
+        part_path("xl", "worksheets/Sheet%201.xml"),
+        "xl/worksheets/Sheet%201.xml"
+    );
 }
 
 #[test]

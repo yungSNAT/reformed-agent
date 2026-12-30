@@ -92,7 +92,11 @@ impl OpenAiProvider {
     /// Create a new OpenAI provider with the given API key.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            inner: GenericProvider::new("https://api.openai.com/v1", api_key, "gpt-4o"),
+            inner: GenericProvider::new(
+                "https://api.openai.com/v1",
+                api_key,
+                hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL,
+            ),
         }
     }
 

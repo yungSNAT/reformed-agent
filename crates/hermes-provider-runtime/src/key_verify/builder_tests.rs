@@ -20,6 +20,19 @@ use crate::{build_provider_with_policy, finish_local_provider};
 const MINIMAX_KEY: &str = "mm-fixture-key";
 
 #[test]
+fn luna_default_probe_keeps_explicit_models() {
+    assert_eq!(super::resolve_probe_model("openai", None), "gpt-6-luna");
+    assert_eq!(
+        super::resolve_probe_model("openrouter", None),
+        "openai/gpt-6-luna"
+    );
+    assert_eq!(
+        super::resolve_probe_model("openai", Some(" gpt-4o ")),
+        "gpt-4o"
+    );
+}
+
+#[test]
 fn build_explicit_api_key_provider_covers_all_supported_adapters() {
     let custom_url = Some("http://127.0.0.1:18080/v1".to_string());
     let custom_cloud_url = Some("https://api.example.test/v1".to_string());

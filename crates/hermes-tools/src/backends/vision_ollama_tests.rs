@@ -69,7 +69,7 @@ fn ollama_vision_env_never_switches_non_ollama_provider() {
     assert_eq!(cfg.provider, "openai");
     assert_eq!(cfg.api_key, "vision-fixture-value");
     assert_eq!(cfg.base_url, "https://api.openai.com/v1");
-    assert_eq!(cfg.model, "gpt-4o");
+    assert_eq!(cfg.model, "gpt-6-luna");
 }
 
 use crate::cloud_guard::tests::{assert_refused, stand_in, with_cloud_forbidden, ELSEWHERE};

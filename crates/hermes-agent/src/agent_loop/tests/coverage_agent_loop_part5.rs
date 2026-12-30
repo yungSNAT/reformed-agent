@@ -65,7 +65,7 @@ mod coverage_agent_loop_part5 {
                 }
             });
             let mut o_cfg = base_cfg(home.path());
-            o_cfg.model = "openai:gpt-4o-mini".into();
+            o_cfg.model = "openai:gpt-6-luna".into();
             o_cfg.retry.max_retries = 0;
             o_cfg.retry.fallback_model = None;
             o_cfg.retry.fallback_models.clear();

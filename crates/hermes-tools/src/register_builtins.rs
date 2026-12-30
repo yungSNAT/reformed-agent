@@ -483,7 +483,7 @@ pub fn register_builtin_tools_with_data_dir(
                 crate::backends::vision::OpenAiVisionBackend::new(
                     String::new(),
                     "https://api.openai.com/v1".into(),
-                    "gpt-4o".into(),
+                    hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL.into(),
                 )
             });
         let vision_backend: Arc<dyn crate::tools::vision::VisionBackend> = Arc::new(backend);

@@ -208,7 +208,7 @@ python batch_runner.py \
     --dataset_file=data/eval_suite.jsonl \
     --batch_size=10 \
     --run_name=eval_gpt4 \
-    --model=openai/gpt-4o \
+    --model=openai/gpt-6-luna \
     --num_workers=4 \
     --max_turns=10
 ```

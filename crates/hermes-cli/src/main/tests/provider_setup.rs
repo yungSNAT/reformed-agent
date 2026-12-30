@@ -995,6 +995,22 @@
     }
 
     #[test]
+    fn setup_and_suggestions_offer_the_replacement_of_retiring_openai_models() {
+        let suggested = hermes_cli::model_switch::provider_curated_models("openai");
+        let offered = |model: &str| {
+            let option = format!("openai:{model}");
+            [
+                SETUP_MODEL_OPTIONS.iter().any(|o| o.model == option),
+                suggested.contains(&model),
+            ]
+        };
+        assert_eq!(offered("gpt-6-luna"), [true, true]);
+        for retiring in ["gpt-4o", "gpt-4o-mini", "gpt-4.1"] {
+            assert_eq!(offered(retiring), [false, false], "{retiring}");
+        }
+    }
+
+    #[test]
     fn setup_default_model_pick_index_falls_back_to_zero_for_non_nous() {
         let suggested = vec![
             "gpt-4o".to_string(),

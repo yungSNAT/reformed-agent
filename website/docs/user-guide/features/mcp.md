@@ -417,7 +417,7 @@ mcp_servers:
     command: "my-mcp-server"
     sampling:
       enabled: true            # Enable sampling (default: true)
-      model: "openai/gpt-4o"  # Override model for sampling requests (optional)
+      model: "openai/gpt-6-luna"  # Override model for sampling requests (optional)
       max_tokens_cap: 4096     # Max tokens per sampling response (default: 4096)
       timeout: 30              # Timeout in seconds per request (default: 30)
       max_rpm: 10              # Rate limit: max requests per minute (default: 10)

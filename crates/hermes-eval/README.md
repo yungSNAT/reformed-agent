@@ -92,4 +92,4 @@ LLM judge settings:
 
 - `HERMES_EVAL_JUDGE_API_KEY` (or `OPENAI_API_KEY`)
 - `HERMES_EVAL_JUDGE_BASE_URL` (default `https://api.openai.com/v1`)
-- `HERMES_EVAL_JUDGE_MODEL` (default `gpt-4o-mini`)
+- `HERMES_EVAL_JUDGE_MODEL` (default `gpt-6-luna`)

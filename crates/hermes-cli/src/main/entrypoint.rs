@@ -334,14 +334,14 @@ async fn run_prepared_cli(
         // settings in `.env` take effect before either initializes.
         hermes_config::loader::load_dotenv();
 
-        // Initialize tracing
-        init_tracing(
-            cli.verbose,
-            matches!(
-                effective_command,
-                CliCommand::Hermes | CliCommand::Resume(_)
-            ),
-        );
+        let interactive_tui = match &effective_command {
+            CliCommand::Hermes | CliCommand::Resume(_) => true,
+            CliCommand::Chat(args) => {
+                cli.oneshot.is_none() && args.query.is_none() && args.query_file.is_none()
+            }
+            _ => false,
+        };
+        init_tracing(cli.verbose, interactive_tui);
         if let Err(err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
             tracing::warn!("Secret-vault hydration skipped: {}", err);
         }
@@ -387,8 +387,8 @@ async fn run_prepared_cli(
 
         tracing::debug!("Hermes Agent starting");
 
-        if let Some(prompt) = cli.oneshot.clone() {
-            match handle_local_slash_query(cli.clone(), &prompt).await {
+        if let Some(prompt) = cli.oneshot.as_deref() {
+            match handle_local_slash_query(cli.clone(), prompt).await {
                 Ok(true) => return ExitCode::SUCCESS,
                 Ok(false) => {}
                 Err(err) => {
@@ -396,7 +396,7 @@ async fn run_prepared_cli(
                     std::process::exit(1);
                 }
             }
-            if oneshot_should_use_app_runtime(&prompt) {
+            if oneshot_should_use_app_runtime(prompt) {
                 refuse_query_options(
                     &cli,
                     "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
@@ -408,7 +408,7 @@ async fn run_prepared_cli(
                         std::process::exit(1);
                     }
                 };
-                if let Err(err) = app.handle_input(&prompt).await {
+                if let Err(err) = app.handle_input(prompt).await {
                     eprintln!("Error: {}", err);
                     // `exit` skips destructors; dropping the app releases any
                     // cloud browser session its tools hold.
@@ -418,7 +418,12 @@ async fn run_prepared_cli(
                 print_app_oneshot_result(&app);
                 return ExitCode::SUCCESS;
             }
-            let mut result = chat(Some(prompt), None, false).await;
+            let (skill, yolo) = match effective_command {
+                CliCommand::Chat(args) => (args.preload_skill, args.yolo),
+                _ => (None, false),
+            };
+            let run_query = || chat(Some(prompt.to_owned()), skill.clone(), yolo);
+            let mut result = run_query().await;
             // Interactive auth repair can prompt and write human-readable output.
             if let (hermes_cli::cli::QueryOutput::Text, Err(err)) = (cli.output_format, &result) {
                 if let Some(provider) = oneshot_auto_verify_oauth_provider(
@@ -453,15 +458,7 @@ async fn run_prepared_cli(
                             provider, hydrate_err
                         );
                     }
-                    result = hermes_cli::commands::handle_cli_chat(
-                        Some(cli.oneshot.clone().unwrap_or_default()),
-                        None,
-                        false,
-                        global_model_override.clone(),
-                        global_provider_override.clone(),
-                        global_allow_tools_override,
-                    )
-                    .await;
+                    result = run_query().await;
                     if let Some((login_provider, force_fresh)) =
                         result.as_ref().err().and_then(|retry_err| {
                             oneshot_auto_verify_oauth_provider(
@@ -490,14 +487,7 @@ async fn run_prepared_cli(
                                 force_fresh,
                             )
                             .await;
-                            let retry_fut = hermes_cli::commands::handle_cli_chat(
-                                Some(cli.oneshot.clone().unwrap_or_default()),
-                                None,
-                                false,
-                                global_model_override.clone(),
-                                global_provider_override.clone(),
-                                global_allow_tools_override,
-                            );
+                            let retry_fut = run_query();
                             result = finish_oneshot_oauth_login_repair(
                                 &cli,
                                 &login_provider,
@@ -554,7 +544,15 @@ async fn run_prepared_cli(
     };
 
     let result = match effective_command {
-        CliCommand::Hermes => run_interactive(cli).await,
+        CliCommand::Hermes
+        | CliCommand::Chat(ChatArgs {
+            query: None,
+            yolo: false,
+            ..
+        }) => run_interactive(cli).await,
+        CliCommand::Chat(ChatArgs { query: None, .. }) => Err(AgentError::Config(
+            "Interactive chat does not support --yolo. Use /approvals to check the session.".into(),
+        )),
         CliCommand::Chat(ChatArgs {
             query,
             preload_skill,
@@ -567,7 +565,9 @@ async fn run_prepared_cli(
             };
             match slash {
                 Ok(true) => Ok(()),
-                Ok(false) => chat(query, preload_skill, yolo).await.map(exit_on_run_limit),
+                Ok(false) => chat(query, preload_skill, yolo)
+                    .await
+                    .map(exit_on_run_limit),
                 Err(err) => Err(err),
             }
         }

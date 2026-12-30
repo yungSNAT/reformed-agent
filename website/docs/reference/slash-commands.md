@@ -49,7 +49,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/stop` | Sets the interrupt flag. You cannot submit it whilst a turn is running. |
 | `/copy` | Copies the latest reply to the clipboard. Over SSH it goes to the clipboard of the computer you are sitting at, if your terminal allows programs to set it (OSC 52). |
 | `/paste [show]` | Saves the clipboard text to a file and prints a preview. It does not attach images. |
-| `/image [<path>\|clear]` | Adds an image path to your next prompt, or clears it. |
+| `/image [<path> [<question>]\|clear]` | Sends a picture with your question, or adds the picture to your next prompt. `clear` removes it. |
 | `/prompt [text]` (alias: `/compose`) | Opens your editor on the whole terminal, with any text you give, and sends the saved text as the next turn. In the full screen, a saved command waits in the input box for `Enter`. |
 | `/ask <question> \| <option> \| <option>` (alias: `/question`) | Opens a picker with the options you give. Write `label::detail` to add detail to an option. |
 

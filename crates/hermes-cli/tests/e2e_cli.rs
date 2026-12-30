@@ -1486,25 +1486,19 @@ async fn e2e_cli_max_turns_flag_alone_stops_the_run_with_exit_3() {
 }
 
 #[test]
-fn e2e_cli_chat_without_a_query_exits_0() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    fs::write(
-        dir.path().join("config.yaml"),
-        "model: local-test:deterministic\nllm_providers:\n  local-test:\n    base_url: http://127.0.0.1:9\n    api_key: test-key\n    discover_models: false\n    models:\n      deterministic: {}\n",
-    )
-    .expect("write config");
-    let assert = Command::cargo_bin("reformed")
-        .expect("hermes binary")
+fn e2e_cli_chat_without_a_query_requires_a_terminal() {
+    let dir = tempfile::tempdir().expect("sandbox");
+    let out = Command::cargo_bin("reformed")
+        .expect("binary")
         .current_dir(dir.path())
+        .env_clear()
         .env("HERMES_HOME", dir.path())
-        .args(["chat"])
+        .env("HOME", dir.path())
+        .env("HERMES_MANAGED_DIR", dir.path().join("managed"))
+        .arg("chat")
         .assert()
-        .success();
-    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
-    assert!(
-        stdout.contains("Starting interactive chat session..."),
-        "{stdout}"
-    );
+        .failure();
+    assert!(String::from_utf8_lossy(&out.get_output().stderr).contains("requires a terminal"));
 }
 
 #[test]

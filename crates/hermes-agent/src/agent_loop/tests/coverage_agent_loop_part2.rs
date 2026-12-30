@@ -294,7 +294,7 @@ mod coverage_agent_loop_part2 {
         let mut cfg = base_cfg(home.path());
         cfg.session_id = None;
         cfg.max_turns = 0;
-        cfg.retry.fallback_model = Some("openai:gpt-4o-mini".into());
+        cfg.retry.fallback_model = Some("openai:gpt-6-luna".into());
         cfg.background_review_enabled = true;
         cfg.background_review_metrics_enabled = true;
         cfg.skill_creation_nudge_interval = 1;
@@ -371,16 +371,16 @@ mod coverage_agent_loop_part2 {
 
         assert_eq!(
             agent.resolve_cost_degrade_model().as_deref(),
-            Some("openai:gpt-4o-mini")
+            Some("openai:gpt-6-luna")
         );
         assert_eq!(
             agent
                 .resolve_reliability_degrade_model("openai:gpt-4o", None)
                 .as_deref(),
-            Some("openai:gpt-4o-mini")
+            Some("openai:gpt-6-luna")
         );
         assert_eq!(
-            agent.resolve_reliability_degrade_model("openai:gpt-4o-mini", None),
+            agent.resolve_reliability_degrade_model("openai:gpt-6-luna", None),
             None
         );
         agent.config.retry.fallback_model = Some("   ".into());

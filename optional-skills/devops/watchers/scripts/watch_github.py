@@ -6,10 +6,16 @@
 
 Usage (via cron with --no-agent):
 
-    hermes cron create hermes-issues \\
-      --schedule "*/5 * * * *" --no-agent \\
-      --script "$HERMES_HOME/skills/devops/watchers/scripts/watch_github.py" \\
-      --script-args "--name hermes-issues --repo NousResearch/hermes-agent --scope issues"
+    reformed cron create --name hermes-issues \\
+      --schedule "*/5 * * * *" --no-agent --deliver telegram:CHAT_ID \\
+      --script 'python3 "${HERMES_HOME:-$HOME/.reformed-agent}/skills/devops/watchers/scripts/watch_github.py" \\
+                --name "hermes-issues" --repo "NousResearch/hermes-agent" --scope "issues"'
+
+Keep the single quotes, so that the job finds your home folder when it runs. A
+shell runs the job, so keep the double quotes around each value as well. In a
+value, write ``$`` as %24, a backtick as %60 and a double quote as %22.
+On Windows, install Git for Windows, whose shell runs the job, and use
+``python`` or ``py -3`` if there is no ``python3``.
 
 Set GITHUB_TOKEN (or GH_TOKEN) in the Hermes .env file
 (``${HERMES_HOME:-~/.hermes}/.env``) to avoid the 60 req/hr

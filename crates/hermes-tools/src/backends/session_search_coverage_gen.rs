@@ -351,6 +351,11 @@ async fn summarize_one_returns_summary_with_openrouter_headers() {
     Mock::given(method("POST"))
         .and(path("/openrouter.ai/chat/completions"))
         .and(header("X-OpenRouter-Title", "Hermes Agent"))
+        .and(wiremock::matchers::body_partial_json(json!({
+            "model": "openai/gpt-6-luna",
+            "max_completion_tokens": MAX_SUMMARY_TOKENS,
+            "reasoning_effort": "none",
+        })))
         .and(header("authorization", "Bearer secret"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices": [{"message": {"content": "  summary text  "}}]
@@ -362,7 +367,7 @@ async fn summarize_one_returns_summary_with_openrouter_headers() {
         client: reqwest::Client::new(),
         base_url: format!("{}/openrouter.ai", server.uri()),
         api_key: " secret ".to_string(),
-        model: "m".to_string(),
+        model: "openai/gpt-6-luna".to_string(),
     };
     let task = SummaryTask {
         session_id: "s".to_string(),
@@ -539,6 +544,28 @@ async fn query_mode_role_filter() {
         assert_eq!(v["search_degraded"], "fts5_unavailable");
         assert!(results.is_empty());
     }
+}
+
+#[test]
+fn luna_default_search_summary() {
+    crate::test_env::with_env(
+        &[
+            (
+                "HERMES_SESSION_SEARCH_SUMMARY_API_KEY",
+                Some(std::path::Path::new("fixture")),
+            ),
+            (
+                "HERMES_SESSION_SEARCH_SUMMARY_BASE_URL",
+                Some(std::path::Path::new("https://api.openai.com/v1")),
+            ),
+            ("HERMES_SESSION_SEARCH_SUMMARY_MODEL", None),
+            ("HERMES_MODEL", None),
+        ],
+        || {
+            let client = SqliteSessionSearchBackend::summary_client_from_env().unwrap();
+            assert_eq!(client.model, "gpt-6-luna");
+        },
+    );
 }
 
 #[test]

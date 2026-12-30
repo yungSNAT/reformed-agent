@@ -289,13 +289,8 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "openai",
-        model: "openai:gpt-4o",
-        label: "OpenAI gpt-4o",
-    },
-    SetupModelOption {
-        provider: "openai",
-        model: "openai:gpt-4o-mini",
-        label: "OpenAI gpt-4o-mini (fast & cheap)",
+        model: "openai:gpt-6-luna",
+        label: "OpenAI GPT-6 Luna (low cost)",
     },
     SetupModelOption {
         provider: "nous",

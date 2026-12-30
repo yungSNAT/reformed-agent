@@ -525,7 +525,7 @@ mod tests {
         let script = concat!(
             "'--model=[Override]:MODEL:_default' \\\n",
             "'--provider=[Override]:PROVIDER:_default' \\\n",
-            "'::provider_model -- Provider\\:model identifier (e.g. \"openai\\:gpt-4o\", \"anthropic\\:claude-3-opus\"):_default' \\\n",
+            "'::provider_model -- Provider\\:model identifier (e.g. \"openai\\:gpt-5.5\", \"anthropic\\:claude-3-opus\"):_default' \\\n",
         );
         let enhanced = enhance_zsh_provider_completion(script.to_string());
 

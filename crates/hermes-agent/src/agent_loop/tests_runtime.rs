@@ -1231,6 +1231,8 @@ fn test_estimate_usage_cost_uses_model_fallback_table() {
     };
     let cost = estimate_usage_cost_usd(&u, "openai:gpt-4o-mini", &cfg).unwrap();
     assert!((cost - 0.75).abs() < 1e-9);
+    let cost = estimate_usage_cost_usd(&u, "openai:gpt-6-luna", &cfg).unwrap();
+    assert!((cost - 0.60).abs() < 1e-9);
 }
 
 #[test]

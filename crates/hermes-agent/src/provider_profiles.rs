@@ -835,6 +835,24 @@ pub fn apply_profile_to_body(
     base_url: &str,
     extra_body: Option<&Value>,
 ) {
+    shape_body_for_profile(profile, body, effective_model, base_url, extra_body);
+    // No profile reads `reasoning_config` for OpenAI's own name for its default model.
+    if body["model"] == hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL {
+        if let Some(config) = reasoning_config(extra_body) {
+            body["reasoning"] = config.clone();
+        }
+    }
+    // Last, so that an effort the profile sends counts as chosen.
+    hermes_core::model_capabilities::apply_luna_chat_settings(body);
+}
+
+fn shape_body_for_profile(
+    profile: Option<&str>,
+    body: &mut Value,
+    effective_model: &str,
+    base_url: &str,
+    extra_body: Option<&Value>,
+) {
     let Some(profile) = profile.and_then(canonical_provider_profile_id) else {
         return;
     };

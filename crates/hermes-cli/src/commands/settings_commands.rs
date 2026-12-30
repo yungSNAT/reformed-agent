@@ -75,7 +75,7 @@ pub(super) fn approval_state_text(state: ApprovalState) -> String {
     let session = if state.bypass_active {
         "dangerous commands run without approval; hardline blocks still apply"
     } else if state.saved == "off" {
-        "the saved off is not active, so dangerous commands still need approval. It applies only to attended local CLI and TUI sessions; cron, webhook, gateway and unattended runs stay protected"
+        "the saved off is not active, so dangerous commands still need approval. It requires an attended local CLI or TUI session with HERMES_INTERACTIVE=1. Cron, webhook, gateway and unattended runs stay protected"
     } else {
         "dangerous commands need approval"
     };
