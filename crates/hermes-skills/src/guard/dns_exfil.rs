@@ -97,18 +97,27 @@ fn is_named_fd(word: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The words of the simple command a backslash-continued chain is building. Separators start a
-/// new command; a redirect and its target are not words. `broken` marks what this reader does not
-/// follow (a comment, a substitution inside double quotes), and every unsettled state answers
-/// 'may be a command'.
-struct Word {
-    text: String,
-    dynamic: bool,
+/// Whether `word`, the next word of a simple command, is a command that takes the words after it
+/// as arguments. `None` for an assignment or a keyword, after which the command is still to come.
+fn takes_arguments(word: &str, dynamic: bool) -> Option<bool> {
+    if dynamic {
+        return Some(false);
+    }
+    if ASSIGNMENT_WORD.is_match(word) || listed(SHELL_KEYWORDS, word) {
+        return None;
+    }
+    let name = word.rsplit('/').next().unwrap_or_default().to_lowercase();
+    Some(!listed(TRANSPARENT_PREFIXES, &name))
 }
 
+/// The simple command a backslash-continued chain is building. Separators start a new command; a
+/// redirect and its target are not words. `broken` marks what this reader does not follow (a
+/// comment, a substitution inside double quotes), and every unsettled state answers 'may be a
+/// command'.
 #[derive(Default)]
 struct ShellWords {
-    words: Vec<Word>,
+    /// [`takes_arguments`] of the command, once its word has ended.
+    command: Option<bool>,
     word: String,
     in_word: bool,
     word_quoted: bool,
@@ -123,7 +132,11 @@ impl ShellWords {
     fn feed(&mut self, text: &str) {
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
-        while i < chars.len() && !self.broken {
+        // Each turn reads at least 1 character.
+        for _ in 0..chars.len() {
+            if self.broken || i >= chars.len() {
+                break;
+            }
             i = match self.quote {
                 Some(quote) => self.quoted(&chars, i, quote),
                 None => self.bare(&chars, i),
@@ -136,27 +149,17 @@ impl ShellWords {
         if self.broken
             || self.quote.is_some()
             || self.redirect
-            || (self.in_word && !line.starts_with(char::is_whitespace))
+            || (self.in_word && !line.starts_with([' ', '\t']))
         {
             return false;
         }
-        let current = self
-            .in_word
-            .then_some((self.word.as_str(), self.word_dynamic));
-        self.words
-            .iter()
-            .map(|w| (w.text.as_str(), w.dynamic))
-            .chain(current)
-            .find(|&(w, dynamic)| {
-                dynamic || !(ASSIGNMENT_WORD.is_match(w) || listed(SHELL_KEYWORDS, w))
-            })
-            .is_some_and(|(w, dynamic)| {
-                !dynamic
-                    && !listed(
-                        TRANSPARENT_PREFIXES,
-                        &w.rsplit('/').next().unwrap_or_default().to_lowercase(),
-                    )
-            })
+        self.command.or_else(|| self.current_word()) == Some(true)
+    }
+
+    fn current_word(&self) -> Option<bool> {
+        self.in_word
+            .then(|| takes_arguments(&self.word, self.word_dynamic))
+            .flatten()
     }
 
     fn add(&mut self, c: Option<char>) {
@@ -166,10 +169,7 @@ impl ShellWords {
 
     fn end_word(&mut self) {
         if self.in_word && !self.redirect {
-            self.words.push(Word {
-                text: std::mem::take(&mut self.word),
-                dynamic: self.word_dynamic,
-            });
+            self.command = self.command.or_else(|| self.current_word());
         } else if self.in_word {
             self.redirect = false; // that word was the redirect's target
         }
@@ -236,7 +236,7 @@ impl ShellWords {
                         .count()
             }
             ';' | '&' | '|' | '(' | ')' | '`' => {
-                self.words.clear();
+                self.command = None;
                 self.word.clear();
                 self.in_word = false;
                 self.word_quoted = false;
@@ -314,12 +314,6 @@ impl ShellWords {
 
 fn char_after(s: &str, i: usize) -> usize {
     s[i..].chars().next().map_or(s.len(), |c| i + c.len_utf8())
-}
-
-fn is_argument_position(prefix: &str) -> bool {
-    let mut words = ShellWords::default();
-    words.feed(prefix);
-    words.next_word_is_argument("x")
 }
 
 fn decode_radix_escape(s: &str, max_digits: usize, radix: u32) -> (Option<char>, usize) {
@@ -406,6 +400,9 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     let mut at_word_start = true;
+    // Holds `line[..fed]`, so that a line with many quotes is still read only once.
+    let mut words = ShellWords::default();
+    let mut fed = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'#' if at_word_start => {
@@ -457,12 +454,11 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
                 let inner = &line[open + 1..close];
                 if !inner.contains(char::is_whitespace) && !inner.contains('$') {
                     out.push_str(inner);
-                } else if line[..open].ends_with(char::is_whitespace)
-                    && is_argument_position(&line[..open])
-                {
-                    out.push_str("''");
                 } else {
-                    out.push_str(&line[open..=close]);
+                    words.feed(&line[fed..open]);
+                    fed = open;
+                    let argument = words.next_word_is_argument("x");
+                    out.push_str(if argument { "''" } else { &line[open..=close] });
                 }
                 i = close + 1;
                 at_word_start = false;

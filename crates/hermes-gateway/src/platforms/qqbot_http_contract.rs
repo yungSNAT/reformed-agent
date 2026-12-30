@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::link_fallback_tests::check_link_fallback;
+use crate::platforms::helpers::file_image_check::check_file_images;
 use serde_json::json;
 use wiremock::matchers::{body_json, body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -38,6 +39,21 @@ async fn mock_token(server: &MockServer, response: ResponseTemplate) {
         .expect(1)
         .mount(server)
         .await;
+}
+
+#[tokio::test]
+async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+    check_file_images("/v2/users/u1/files", |url, proxy| {
+        let mut adapter = QqBotAdapter::new(QqBotConfig {
+            proxy,
+            ..fixture_config()
+        })
+        .unwrap();
+        adapter.token_url = format!("{url}/token");
+        adapter.api_base = url;
+        adapter
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -9,7 +9,8 @@
 // next turn. After Ctrl+C or a failed reply they wait until the user presses Enter on an empty
 // composer. `/steer <text>`, or plain text when `display.busy_input_mode` is `steer`, goes to the
 // running reply instead, and waits with the others if the reply ends before the agent reads it or
-// does not leave it in the conversation. Other slash commands are refused and stay in the composer.
+// does not leave it in the conversation. `/agents` opens a list to look at. Other slash commands are
+// refused and stay in the composer.
 // A message that starts with a file path is not a command, so it waits like any other.
 //
 // The unsent draft of the session holds the redirects of a running reply, the waiting messages and
@@ -64,8 +65,15 @@ impl QueuedMessages {
     }
 }
 
-/// Enter whilst a reply runs: queues the message or redirects the reply. Commands are refused.
+/// Enter whilst a reply runs: queues the message or redirects the reply. Commands are refused, but
+/// for the list of sub-agents.
 pub(super) fn submit_during_reply(app: &mut App, state: &mut TuiState) {
+    if sub_agent_list::is_list_command(&state.input) {
+        sub_agent_list::open(state, app);
+        state.take_message(app);
+        persist_tui_composer_draft(app, state);
+        return;
+    }
     let typed = state.input.trim();
     let (text, redirect) = match typed.split_once(char::is_whitespace) {
         Some((command, text))

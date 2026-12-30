@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -23,22 +24,114 @@ use std::time::Duration;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use crate::backends::delegation::read_bounded_response_bytes;
+use crate::backends::memory_scope::read_regular_string_nofollow_bounded;
 use crate::backends::vision::PROXY_ENV;
 use crate::backends::web::get_with_checked_redirects;
 use crate::credential_guard::{CredentialGuard, ProtectedPaths};
-use crate::tools::file::{content_looks_like_internal_read_status, file_edit_lock};
+use crate::tools::file::{
+    check_read_path_access_with, check_search_root, content_looks_like_internal_read_status,
+    file_edit_lock,
+};
 use crate::tools::url_safety::{
-    ensure_url_fetch_allowed, CheckedFetchPolicy, SafePublicDnsResolver,
+    ensure_url_fetch_allowed, global_allow_private_urls, is_always_blocked_ip,
+    is_metadata_hostname, qq_multimedia_benchmark_exception, CheckedFetchPolicy,
+    SafePublicDnsResolver, QQ_MULTIMEDIA_HOST,
 };
 
 const MAX_RESOURCE_CHARS: usize = 200_000;
 /// Largest web page fetched. It exceeds `MAX_RESOURCE_CHARS` because `offset`
 /// and `search_resource` reach past the first `MAX_RESOURCE_CHARS`.
 const MAX_WEB_RESOURCE_BYTES: usize = 4 << 20;
+const MAX_LOCAL_RESOURCE_BYTES: usize = 16 << 20;
+const MAX_GITHUB_RESOURCE_BYTES: usize = 4 << 20;
 const WEB_RESOURCE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SEARCH_RESULTS: usize = 200;
 const MAX_SCAN_FILES: usize = 600;
 const ULTRA_FEATURE_VERSION: &str = "2026-07-05";
+
+/// The read rules for this machine's files. Build it once per tool call, on a blocking thread:
+/// each build resolves every credential store.
+struct HostReadGuard {
+    credentials: CredentialGuard,
+    safety: hermes_config::file_safety::ReadSafetyGuard,
+    /// The files a scan found but could not read.
+    skipped: RefCell<BTreeSet<PathBuf>>,
+}
+
+impl HostReadGuard {
+    fn new() -> Self {
+        Self {
+            credentials: CredentialGuard::new(),
+            safety: hermes_config::file_safety::ReadSafetyGuard::new(),
+            skipped: RefCell::default(),
+        }
+    }
+
+    fn check(&self, path: &Path) -> Result<PathBuf, ToolError> {
+        let raw = path.to_string_lossy();
+        check_read_path_access_with(&raw, true, cfg!(windows), &self.credentials, &self.safety)
+            .map(PathBuf::from)
+    }
+
+    /// Checks the file or folder a tool is asked to scan.
+    fn check_root(&self, path: &Path) -> Result<PathBuf, ToolError> {
+        check_search_root(path, &self.credentials, &self.safety)
+    }
+
+    fn read_text(&self, path: &Path, context: &'static str) -> Result<String, ToolError> {
+        let checked = self.check(path)?;
+        // The check covers every link, so a linked file is read where it leads.
+        let target = fs::canonicalize(&checked).unwrap_or(checked);
+        self.check(&target)?;
+        if fs::metadata(&target).is_ok_and(|meta| meta.len() > MAX_LOCAL_RESOURCE_BYTES as u64) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "{context}: the file is over 16 MiB; page it with read_file, offset and limit"
+            )));
+        }
+        read_regular_string_nofollow_bounded(&target, MAX_LOCAL_RESOURCE_BYTES)
+            .map_err(|e| ToolError::ExecutionFailed(format!("{context}: {e}")))?
+            .ok_or_else(|| ToolError::ExecutionFailed(format!("{context}: file not found")))
+    }
+
+    /// Reads a file that a scan found, or notes that it was skipped.
+    fn read_found(&self, file: &Path) -> Option<String> {
+        let text = self.read_text(file, "read scanned file").ok();
+        if text.is_none() {
+            self.skip(file);
+        }
+        text
+    }
+
+    fn skip(&self, file: &Path) {
+        self.skipped.borrow_mut().insert(file.to_path_buf());
+    }
+
+    /// `result` with the number of files skipped, so that no match is not taken for a full scan.
+    fn with_skipped(&self, mut result: Value) -> String {
+        let skipped = self.skipped.borrow().len();
+        if skipped > 0 {
+            result["skipped_files"] = json!(skipped);
+        }
+        result.to_string()
+    }
+}
+
+async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+fn read_guarded_local_text(path: &Path, context: &'static str) -> Result<String, ToolError> {
+    HostReadGuard::new().read_text(path, context)
+}
+
+async fn read_guarded_local_text_async(
+    path: PathBuf,
+    context: &'static str,
+) -> Result<String, ToolError> {
+    run_blocking(move || read_guarded_local_text(&path, context)).await
+}
 
 #[derive(Debug, Clone)]
 pub struct UltraFeatureState {
@@ -454,12 +547,15 @@ fn benchmark_ledger() -> String {
 mod edits;
 #[cfg(test)]
 use edits::find_recovered_anchor;
-use edits::{find_conflicts, hash_edit, resolve_conflict, transaction_preview};
+use edits::{find_conflict, hash_edit, resolve_conflict, transaction_preview};
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 use edits::{replace_anchor, replace_line_range};
 
 async fn read_resource(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let uri = required_str(&params, "uri")?;
+    if uri.trim().is_empty() {
+        return Err(ToolError::InvalidParams("uri cannot be empty".into()));
+    }
     let max_chars = params
         .get("max_chars")
         .and_then(Value::as_u64)
@@ -483,6 +579,9 @@ async fn read_resource(params: Value, state: &UltraFeatureState) -> Result<Strin
 
 async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let uri = required_str(&params, "uri")?;
+    if uri.trim().is_empty() {
+        return Err(ToolError::InvalidParams("uri cannot be empty".into()));
+    }
     let pattern = required_str(&params, "pattern")?;
     let limit = params
         .get("limit")
@@ -492,22 +591,9 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
         .clamp(1, MAX_SEARCH_RESULTS);
     let re = Regex::new(pattern).map_err(|e| ToolError::InvalidParams(e.to_string()))?;
     if let Some(path) = uri_to_local_path(uri, state) {
-        if path.is_dir() {
-            let mut matches = Vec::new();
-            for file in collect_text_files(&path, MAX_SCAN_FILES) {
-                let Ok(content) = tokio::fs::read_to_string(&file).await else {
-                    continue;
-                };
-                for (idx, line) in content.lines().enumerate() {
-                    if re.is_match(line) {
-                        matches.push(json!({"path":file,"line":idx+1,"snippet":truncate_chars(line.trim(),240)}));
-                        if matches.len() >= limit {
-                            return Ok(json!({"matches":matches,"truncated":true}).to_string());
-                        }
-                    }
-                }
-            }
-            return Ok(json!({"matches":matches,"truncated":false}).to_string());
+        let re = re.clone();
+        if let Some(found) = run_blocking(move || search_folder(&path, &re, limit)).await? {
+            return Ok(found);
         }
     }
     let content = resolve_resource(uri, state).await?;
@@ -523,14 +609,43 @@ async fn search_resource(params: Value, state: &UltraFeatureState) -> Result<Str
     Ok(json!({"matches":matches,"truncated":false}).to_string())
 }
 
+/// Searches the text files below `path`, or returns None when it is not a folder.
+fn search_folder(path: &Path, re: &Regex, limit: usize) -> Result<Option<String>, ToolError> {
+    let guard = HostReadGuard::new();
+    let root = guard.check_root(path)?;
+    if !root.is_dir() {
+        return Ok(None);
+    }
+    let mut matches = Vec::new();
+    for file in collect_text_files(&root, MAX_SCAN_FILES) {
+        let Some(content) = guard.read_found(&file) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            if re.is_match(line) {
+                let snippet = truncate_chars(line.trim(), 240);
+                matches.push(json!({"path":file,"line":idx+1,"snippet":snippet}));
+                if matches.len() >= limit {
+                    let found = json!({"matches":matches,"truncated":true});
+                    return Ok(Some(guard.with_skipped(found)));
+                }
+            }
+        }
+    }
+    let found = json!({"matches":matches,"truncated":false});
+    Ok(Some(guard.with_skipped(found)))
+}
+
 async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String, ToolError> {
     if uri.starts_with("http://") || uri.starts_with("https://") {
         return fetch_web_resource(uri, WEB_RESOURCE_TIMEOUT).await;
     }
     if let Some(path) = uri.strip_prefix("file://") {
-        return tokio::fs::read_to_string(clean_path(PathBuf::from(path)))
-            .await
-            .map_err(io_err("read file resource"));
+        return read_guarded_local_text_async(
+            clean_path(PathBuf::from(path)),
+            "read file resource",
+        )
+        .await;
     }
     if let Some(spec) = uri.strip_prefix("pr://") {
         return github_resource("pulls", spec).await;
@@ -539,7 +654,8 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
         return github_resource("issues", spec).await;
     }
     if let Some(name) = uri.strip_prefix("skill://") {
-        return read_skill_resource(name);
+        let name = name.to_owned();
+        return run_blocking(move || read_skill_resource(&name)).await;
     }
     if let Some(id) = uri.strip_prefix("session://") {
         return read_session_resource(id);
@@ -548,29 +664,40 @@ async fn resolve_resource(uri: &str, state: &UltraFeatureState) -> Result<String
         return read_memory_resource(query);
     }
     if let Some(spec) = uri.strip_prefix("agent://") {
-        return read_agent_resource(spec, state);
+        let (spec, state) = (spec.to_owned(), state.clone());
+        return run_blocking(move || read_agent_resource(&spec, &state)).await;
     }
     if let Some(spec) = uri.strip_prefix("conflict://") {
-        return read_conflict_resource(spec);
+        let spec = spec.to_owned();
+        return run_blocking(move || read_conflict_resource(&spec)).await;
     }
-    tokio::fs::read_to_string(clean_path(PathBuf::from(uri)))
-        .await
-        .map_err(io_err("read path resource"))
+    read_guarded_local_text_async(clean_path(PathBuf::from(uri)), "read path resource").await
 }
 
 /// Checks each address as it is connected to, including that of a host
-/// `NO_PROXY` exempts. Only a configured proxy may be at a private address.
-struct CheckedUnlessProxy(SafePublicDnsResolver);
+/// `NO_PROXY` exempts. Only a configured proxy may be at a private address, and
+/// QQ's media host at the ones `ensure_url_fetch_allowed` lets it have.
+pub(crate) struct CheckedUnlessProxy(pub(crate) SafePublicDnsResolver);
 
 impl Resolve for CheckedUnlessProxy {
     fn resolve(&self, name: Name) -> Resolving {
-        if !is_proxy_host(name.as_str()) {
-            return self.0.resolve(name);
+        let host = name.as_str().to_ascii_lowercase();
+        let is_proxy = is_proxy_host(&host);
+        let checked = self.0.resolve(name);
+        if !is_proxy && host != QQ_MULTIMEDIA_HOST {
+            return checked;
         }
+        let lookup = self.0.lookup(host.clone());
         Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let found: Addrs = Box::new(found.collect::<Vec<_>>().into_iter());
-            Ok(found)
+            let found = lookup.await?;
+            let exempt = !found.is_empty()
+                && found
+                    .iter()
+                    .all(|addr| qq_multimedia_benchmark_exception(&host, "https", &addr.ip()));
+            if is_proxy || exempt {
+                return Ok(Box::new(found.into_iter()) as Addrs);
+            }
+            checked.await
         })
     }
 }
@@ -620,15 +747,37 @@ fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {
 }
 
 async fn github_resource(kind: &str, spec: &str) -> Result<String, ToolError> {
-    github_resource_at("https://api.github.com", kind, spec).await
+    let api = "https://api.github.com";
+    github_resource_at(api, kind, spec, WEB_RESOURCE_TIMEOUT).await
 }
 
-async fn github_resource_at(api: &str, kind: &str, spec: &str) -> Result<String, ToolError> {
+/// GitHub answers for a renamed or transferred repository with a redirect on its own host, so
+/// up to 3 of those are followed and any other is returned as it is.
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let hops = attempt.previous();
+        if hops.len() <= 3 && attempt.url().origin() == hops[0].origin() {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+async fn github_resource_at(
+    api: &str,
+    kind: &str,
+    spec: &str,
+    limit: Duration,
+) -> Result<String, ToolError> {
     let (owner, repo, number) = parse_github_spec(spec)?;
     let url = format!("{api}/repos/{owner}/{repo}/{kind}/{number}");
-    let mut req = reqwest::Client::new()
-        .get(url)
-        .header("User-Agent", "reformed-agent");
+    let client = reqwest::Client::builder()
+        .redirect(same_origin_redirects())
+        .timeout(limit)
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("GitHub client failed: {e}")))?;
+    let mut req = client.get(url).header("User-Agent", "reformed-agent");
     if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
         if !token.trim().is_empty() {
             req = req.bearer_auth(token);
@@ -639,10 +788,9 @@ async fn github_resource_at(api: &str, kind: &str, spec: &str) -> Result<String,
         .await
         .map_err(|e| ToolError::ExecutionFailed(format!("GitHub request failed: {e}")))?;
     let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("GitHub body failed: {e}")))?;
+    let body_bytes =
+        read_bounded_response_bytes(resp, MAX_GITHUB_RESOURCE_BYTES, "GitHub body failed").await?;
+    let body = String::from_utf8_lossy(&body_bytes).into_owned();
     if status.is_success() {
         Ok(body)
     } else {
@@ -653,21 +801,50 @@ async fn github_resource_at(api: &str, kind: &str, spec: &str) -> Result<String,
     }
 }
 
+fn is_valid_github_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn parse_github_spec(spec: &str) -> Result<(String, String, String), ToolError> {
+    if spec.contains(['?', '#', '\\', '%']) || spec.chars().any(char::is_whitespace) {
+        return Err(ToolError::InvalidParams(
+            "GitHub URI contains invalid characters".into(),
+        ));
+    }
     let parts = spec
         .split('/')
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>();
-    match parts.as_slice() {
+    let (owner, repo, number) = match parts.as_slice() {
         [number] => {
             let (owner, repo) = github_repo_from_remote(Path::new("."))?;
-            Ok((owner, repo, (*number).into()))
+            (owner, repo, (*number).to_string())
         }
-        [owner, repo, number] => Ok(((*owner).into(), (*repo).into(), (*number).into())),
-        _ => Err(ToolError::InvalidParams(
-            "GitHub URI must be pr://number or pr://owner/repo/number".into(),
-        )),
+        [owner, repo, number] => (
+            (*owner).to_string(),
+            (*repo).to_string(),
+            (*number).to_string(),
+        ),
+        _ => {
+            return Err(ToolError::InvalidParams(
+                "GitHub URI must be pr://number or pr://owner/repo/number".into(),
+            ));
+        }
+    };
+    if !is_valid_github_segment(&owner)
+        || !is_valid_github_segment(&repo)
+        || !number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(ToolError::InvalidParams(
+            "GitHub URI must have valid owner, repo, and numeric issue/PR number".into(),
+        ));
     }
+    Ok((owner, repo, number))
 }
 
 fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
@@ -708,35 +885,40 @@ fn read_skill_from(roots: Vec<PathBuf>, name: &str) -> Result<String, ToolError>
     let root_refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
     let revoked = hermes_skills::RevokedInstalls::read(&root_refs);
     for root in &roots {
-        let direct = root.join(name).join("SKILL.md");
+        // Only the name is held to the roots: a skill the user linked into one may lie elsewhere.
+        let folder = clean_join(root, name);
+        if !roots
+            .iter()
+            .any(|allowed| folder.starts_with(clean_join(allowed, "")))
+        {
+            return Err(ToolError::InvalidParams(format!(
+                "skill path escapes skill roots: {name}"
+            )));
+        }
+        let direct = folder.join("SKILL.md");
         let found = if direct.is_file() {
             Some(direct)
         } else {
             find_named_skill(root, name)
         };
         if let Some(skill_md) = found {
-            let resolved_parent = fs::canonicalize(&skill_md)
-                .ok()
-                .and_then(|path| path.parent().map(Path::to_path_buf));
-            let refusal = skill_md
-                .parent()
-                .and_then(|dir| revoked.refusal(dir))
-                .or_else(|| {
-                    resolved_parent
-                        .as_deref()
-                        .and_then(|dir| revoked.refusal(dir))
-                });
+            let resolved = fs::canonicalize(&skill_md).unwrap_or_else(|_| skill_md.clone());
+            let refusal = [&skill_md, &resolved]
+                .into_iter()
+                .filter_map(|path| path.parent())
+                .find_map(|dir| revoked.refusal(dir));
             if let Some(refusal) = refusal {
                 return Err(ToolError::ExecutionFailed(refusal.to_string()));
             }
-            return fs::read_to_string(skill_md).map_err(io_err("read skill"));
+            return read_guarded_local_text(&resolved, "read skill");
         }
     }
     Err(ToolError::NotFound(format!("skill not found: {name}")))
 }
 
 fn skill_roots() -> Vec<PathBuf> {
-    let mut roots = vec![PathBuf::from("skills")];
+    // Absolute, so that an absolute skill name below it is recognised.
+    let mut roots = vec![std::path::absolute("skills").unwrap_or_else(|_| "skills".into())];
     if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".codex/skills"));
         roots.push(home.join(".agents/skills"));
@@ -803,16 +985,13 @@ fn read_memory_resource(query: &str) -> Result<String, ToolError> {
 
 fn read_agent_resource(spec: &str, state: &UltraFeatureState) -> Result<String, ToolError> {
     let (id, rel) = split_once_or_all(spec, '/');
-    fs::read_to_string(subagent_file(state, id, rel)?).map_err(io_err("read agent resource"))
+    let path = subagent_file(state, id, rel)?;
+    read_guarded_local_text(&path, "read agent resource")
 }
 
 fn read_conflict_resource(spec: &str) -> Result<String, ToolError> {
     let idx = spec.parse::<usize>().unwrap_or(0);
-    let conflicts = find_conflicts(Path::new("."))?;
-    conflicts
-        .get(idx)
-        .map(|c| json!(c).to_string())
-        .ok_or_else(|| ToolError::NotFound(format!("conflict://{idx} not found")))
+    Ok(json!(find_conflict(Path::new("."), idx)?).to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -831,55 +1010,62 @@ struct ReferenceHit {
 
 async fn lsp_inspect(params: Value) -> Result<String, ToolError> {
     let action = required_str(&params, "action")?;
-    let path = clean_path(PathBuf::from(
-        params.get("path").and_then(Value::as_str).unwrap_or("."),
-    ));
+    if matches!(action, "rename_preview" | "rename_apply") {
+        return rename_symbol(&params, action == "rename_apply").await;
+    }
+    run_blocking(move || lsp_read(&params)).await
+}
+
+/// The actions that only read, each scanning its files in one pass.
+fn lsp_read(params: &Value) -> Result<String, ToolError> {
+    let action = required_str(params, "action")?;
+    let guard = HostReadGuard::new();
+    let path = guard.check_root(&path_param(params))?;
     let limit = params
         .get("limit")
         .and_then(Value::as_u64)
         .map(|v| v as usize)
         .unwrap_or(50)
         .max(1);
-    match action {
-        "diagnostics" => Ok(json!({"diagnostics": diagnostics_for_path(&path)}).to_string()),
+    let found = match action {
+        "diagnostics" => json!({"diagnostics": diagnostics_for_path(&guard, &path)}),
         "symbols" => {
-            let content = tokio::fs::read_to_string(&path)
-                .await
-                .map_err(io_err("read symbols file"))?;
-            Ok(json!({"symbols": extract_symbols(&path, &content).into_iter().take(limit).collect::<Vec<_>>()}).to_string())
+            let content = guard.read_text(&path, "read symbols file")?;
+            json!({"symbols": extract_symbols(&path, &content).into_iter().take(limit).collect::<Vec<_>>()})
         }
         "workspace_symbols" => {
             let mut symbols = Vec::new();
             for file in collect_source_files(&path, MAX_SCAN_FILES) {
-                let Ok(content) = tokio::fs::read_to_string(&file).await else {
+                let Some(content) = guard.read_found(&file) else {
                     continue;
                 };
                 for symbol in extract_symbols(&file, &content) {
                     symbols.push(json!({"path":file,"symbol":symbol}));
                     if symbols.len() >= limit {
-                        return Ok(json!({"symbols":symbols,"truncated":true}).to_string());
+                        let found = json!({"symbols":symbols,"truncated":true});
+                        return Ok(guard.with_skipped(found));
                     }
                 }
             }
-            Ok(json!({"symbols":symbols,"truncated":false}).to_string())
+            json!({"symbols":symbols,"truncated":false})
         }
-        "references" => Ok(
-            json!({"references": find_references(&path, required_str(&params, "symbol")?, limit)})
-                .to_string(),
-        ),
-        "rename_preview" | "rename_apply" => {
-            rename_symbol(&path, &params, action == "rename_apply")
+        "references" => {
+            let hits = find_references(&guard, &path, required_str(params, "symbol")?, limit);
+            json!({"references":hits})
         }
         "code_action_preview" => {
-            Ok(json!({"path":path,"actions":code_action_preview(&path)}).to_string())
+            json!({"path":path,"actions":code_action_preview(&guard, &path)})
         }
-        other => Err(ToolError::InvalidParams(format!(
-            "unknown lsp action: {other}"
-        ))),
-    }
+        other => {
+            return Err(ToolError::InvalidParams(format!(
+                "unknown lsp action: {other}"
+            )))
+        }
+    };
+    Ok(guard.with_skipped(found))
 }
 
-fn diagnostics_for_path(path: &Path) -> Vec<Value> {
+fn diagnostics_for_path(guard: &HostReadGuard, path: &Path) -> Vec<Value> {
     let files = if path.is_file() {
         vec![path.to_path_buf()]
     } else {
@@ -887,7 +1073,7 @@ fn diagnostics_for_path(path: &Path) -> Vec<Value> {
     };
     let mut out = Vec::new();
     for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
+        let Some(content) = guard.read_found(&file) else {
             continue;
         };
         let mut stack = Vec::new();
@@ -992,7 +1178,12 @@ fn extract_symbols(path: &Path, content: &str) -> Vec<UltraFeatureSymbol> {
     out
 }
 
-fn find_references(root_or_file: &Path, symbol: &str, limit: usize) -> Vec<ReferenceHit> {
+fn find_references(
+    guard: &HostReadGuard,
+    root_or_file: &Path,
+    symbol: &str,
+    limit: usize,
+) -> Vec<ReferenceHit> {
     if !looks_like_identifier(symbol) {
         return Vec::new();
     }
@@ -1005,7 +1196,7 @@ fn find_references(root_or_file: &Path, symbol: &str, limit: usize) -> Vec<Refer
     };
     let mut out = Vec::new();
     for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
+        let Some(content) = guard.read_found(&file) else {
             continue;
         };
         for (idx, line) in content.lines().enumerate() {
@@ -1024,7 +1215,7 @@ fn find_references(root_or_file: &Path, symbol: &str, limit: usize) -> Vec<Refer
     out
 }
 
-fn rename_symbol(path: &Path, params: &Value, apply: bool) -> Result<String, ToolError> {
+async fn rename_symbol(params: &Value, apply: bool) -> Result<String, ToolError> {
     let symbol = required_str(params, "symbol")?;
     let replacement = required_str(params, "replacement")?;
     if !looks_like_identifier(symbol) || !looks_like_identifier(replacement) {
@@ -1034,36 +1225,115 @@ fn rename_symbol(path: &Path, params: &Value, apply: bool) -> Result<String, Too
     }
     let re = Regex::new(&format!(r"\b{}\b", regex::escape(symbol)))
         .map_err(|e| ToolError::InvalidParams(e.to_string()))?;
-    let files = if path.is_file() {
-        vec![path.to_path_buf()]
-    } else {
-        collect_source_files(path, MAX_SCAN_FILES)
-    };
-    let mut touched = Vec::new();
-    for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
-            continue;
-        };
-        if !re.is_match(&content) {
-            continue;
-        }
-        let count = re.find_iter(&content).count();
-        let next = re.replace_all(&content, replacement).to_string();
-        if apply {
-            CredentialGuard::new().check_write_access(&file, &next)?;
-            fs::write(&file, &next).map_err(io_err("write rename"))?;
-        }
-        touched.push(json!({"path":file,"replacements":count,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}));
-    }
+    let (touched, skipped) =
+        replace_in_files(path_param(params), vec![re], replacement.to_owned(), apply).await?;
     Ok(
-        json!({"applied":apply,"symbol":symbol,"replacement":replacement,"files":touched})
+        json!({"applied":apply,"symbol":symbol,"replacement":replacement,"files":touched,"skipped":skipped})
             .to_string(),
     )
 }
 
-fn code_action_preview(path: &Path) -> Vec<Value> {
+/// Replaces `words` in the source files at `root`, one after another. Returns an entry for each
+/// file that holds a match, and the files that could not be read and may still hold one. Without
+/// `apply` the files are left as they are.
+async fn replace_in_files(
+    root: PathBuf,
+    words: Vec<Regex>,
+    replacement: String,
+    apply: bool,
+) -> Result<(Vec<Value>, Vec<String>), ToolError> {
+    let (scan_words, scan_replacement) = (words.clone(), replacement.clone());
+    let (found, skipped) =
+        run_blocking(move || find_replacements(&root, &scan_words, &scan_replacement)).await?;
+    let mut touched = Vec::new();
+    for (file, preview) in found {
+        if apply {
+            touched.extend(replace_in_file(file, words.clone(), replacement.clone()).await?);
+        } else {
+            touched.push(preview);
+        }
+    }
+    Ok((touched, skipped))
+}
+
+/// Files that hold a match, each with the entry that reports it.
+type Replacements = Vec<(PathBuf, Value)>;
+
+/// What replacing `words` would change in the source files at `root`, and the files that could
+/// not be read.
+fn find_replacements(
+    root: &Path,
+    words: &[Regex],
+    replacement: &str,
+) -> Result<(Replacements, Vec<String>), ToolError> {
+    let guard = HostReadGuard::new();
+    let mut root = guard.check_root(root)?;
+    // A write refuses a link, so a linked file is judged and changed where it leads.
+    if root.is_symlink() && root.is_file() {
+        root = fs::canonicalize(&root).unwrap_or(root);
+    }
+    let files = source_files(&root).into_iter();
+    let found = files
+        .filter_map(|file| {
+            let content = guard.read_found(&file)?;
+            let (_, entry) = replace_words(&file, &content, words, replacement)?;
+            Some((file, entry))
+        })
+        .collect();
+    let skipped = guard.skipped.take().into_iter();
+    let skipped = skipped.map(|file| file.display().to_string()).collect();
+    Ok((found, skipped))
+}
+
+/// Rewrites `file` under its edit lock. None when it no longer holds a match.
+async fn replace_in_file(
+    file: PathBuf,
+    words: Vec<Regex>,
+    replacement: String,
+) -> Result<Option<Value>, ToolError> {
+    let turn = file_edit_lock(&file).await.lock_owned().await;
+    hermes_config::tool_guard::check_write(&file)
+        .await
+        .map_err(ToolError::ExecutionFailed)?;
+    // Cancelling the caller does not stop blocking I/O, so the work keeps the turn.
+    run_blocking(move || -> Result<Option<Value>, ToolError> {
+        let _turn = turn;
+        let latest = read_guarded_local_text(&file, "read source file")?;
+        let Some((next, entry)) = replace_words(&file, &latest, &words, &replacement) else {
+            return Ok(None);
+        };
+        CredentialGuard::new().check_write_access(&file, &next)?;
+        hermes_config::atomic_write_bytes_no_follow(&file, next.as_bytes(), None)
+            .map_err(|e| ToolError::ExecutionFailed(format!("write source file: {e}")))?;
+        Ok(Some(entry))
+    })
+    .await
+}
+
+/// `content` with every match of `words` replaced and the entry that reports it, or None
+/// without a match.
+fn replace_words(
+    file: &Path,
+    content: &str,
+    words: &[Regex],
+    replacement: &str,
+) -> Option<(String, Value)> {
+    let mut next = content.to_owned();
+    let mut count = 0;
+    for word in words {
+        count += word.find_iter(&next).count();
+        next = word.replace_all(&next, replacement).into_owned();
+    }
+    if count == 0 {
+        return None;
+    }
+    let entry = json!({"path":file,"replacements":count,"old_hash":sha256_hex(content),"new_hash":sha256_hex(&next)});
+    Some((next, entry))
+}
+
+fn code_action_preview(guard: &HostReadGuard, path: &Path) -> Vec<Value> {
     let mut actions = Vec::new();
-    let diagnostics = diagnostics_for_path(path);
+    let diagnostics = diagnostics_for_path(guard, path);
     if !diagnostics.is_empty() {
         actions.push(json!({"kind":"quickfix.diagnostics","title":"Fix unmatched delimiters then run formatter/compiler","diagnostic_count":diagnostics.len()}));
     }
@@ -1073,7 +1343,7 @@ fn code_action_preview(path: &Path) -> Vec<Value> {
         collect_source_files(path, 60)
     };
     for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
+        let Some(content) = guard.read_found(&file) else {
             continue;
         };
         if content.contains("TODO") || content.contains("todo!") {
@@ -1139,20 +1409,62 @@ fn dap_initialize_packet() -> String {
     format!("Content-Length: {}\r\n\r\n{}", body.len(), body)
 }
 
+/// Every address of `host`, once all of them have passed the rules.
+async fn resolve_vetted_dap_addrs(
+    host: &str,
+    port: u16,
+) -> Result<Vec<std::net::SocketAddr>, ToolError> {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ToolError::InvalidParams("invalid DAP host".into()));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if is_metadata_hostname(&lowered) {
+        return Err(ToolError::ExecutionFailed(format!(
+            "DAP target '{host}' is a blocked metadata hostname"
+        )));
+    }
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((trimmed, port))
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("DAP host resolution failed: {e}")))?
+        .collect();
+    let allow_private = global_allow_private_urls();
+    for addr in &addrs {
+        let ip = addr.ip();
+        if is_always_blocked_ip(&ip) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "DAP target '{host}' resolved to blocked address {ip}"
+            )));
+        }
+        if !ip.is_loopback() && !allow_private {
+            return Err(ToolError::ExecutionFailed(format!(
+                "DAP target '{host}' ({ip}) is non-loopback; only loopback debug adapters are permitted unless security.allow_private_urls is enabled"
+            )));
+        }
+    }
+    Ok(addrs)
+}
+
 async fn connect_dap_initialize(params: &Value) -> Result<String, ToolError> {
     let host = params
         .get("host")
         .and_then(Value::as_str)
         .unwrap_or("127.0.0.1");
-    let port = params
+    let raw_port = params
         .get("port")
         .and_then(Value::as_u64)
         .ok_or_else(|| ToolError::InvalidParams("connect_initialize requires port".into()))?;
-    let addr = format!("{host}:{port}");
+    let port = u16::try_from(raw_port)
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| {
+            ToolError::InvalidParams("connect_initialize requires port 1..=65535".into())
+        })?;
     let packet = dap_initialize_packet();
     let fut = async {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut stream = tokio::net::TcpStream::connect(&addr)
+        let addrs = resolve_vetted_dap_addrs(host, port).await?;
+        let mut stream = tokio::net::TcpStream::connect(&addrs[..])
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("DAP connect failed: {e}")))?;
         stream
@@ -1172,15 +1484,11 @@ async fn connect_dap_initialize(params: &Value) -> Result<String, ToolError> {
     Ok(json!({"connected":true,"response":response}).to_string())
 }
 
-async fn ast_search(params: Value) -> Result<String, ToolError> {
-    let action = params
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("search");
-    let root = clean_path(PathBuf::from(
-        params.get("path").and_then(Value::as_str).unwrap_or("."),
-    ));
-    let pattern = required_str(&params, "pattern")?;
+/// The symbols matching the call's pattern, their names and the reply to a search for them.
+fn ast_matches(params: &Value) -> Result<(Vec<Value>, BTreeSet<String>, String), ToolError> {
+    let guard = HostReadGuard::new();
+    let root = guard.check_root(&path_param(params))?;
+    let pattern = required_str(params, "pattern")?;
     let kind_filter = params.get("symbol_kind").and_then(Value::as_str);
     let limit = params
         .get("limit")
@@ -1189,15 +1497,10 @@ async fn ast_search(params: Value) -> Result<String, ToolError> {
         .unwrap_or(50)
         .max(1);
     let re = Regex::new(pattern).map_err(|e| ToolError::InvalidParams(e.to_string()))?;
-    let files = if root.is_file() {
-        vec![root.clone()]
-    } else {
-        collect_source_files(&root, MAX_SCAN_FILES)
-    };
     let mut matches = Vec::new();
     let mut names = BTreeSet::new();
-    for file in &files {
-        let Ok(content) = tokio::fs::read_to_string(file).await else {
+    for file in &source_files(&root) {
+        let Some(content) = guard.read_found(file) else {
             continue;
         };
         for sym in extract_symbols(file, &content) {
@@ -1216,8 +1519,20 @@ async fn ast_search(params: Value) -> Result<String, ToolError> {
             break;
         }
     }
+    let truncated = matches.len() >= limit;
+    let reply = guard.with_skipped(json!({"matches":matches,"truncated":truncated}));
+    Ok((matches, names, reply))
+}
+
+async fn ast_search(params: Value) -> Result<String, ToolError> {
+    let scan_params = params.clone();
+    let (matches, names, reply) = run_blocking(move || ast_matches(&scan_params)).await?;
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("search");
     if action == "search" {
-        return Ok(json!({"matches":matches,"truncated":matches.len()>=limit}).to_string());
+        return Ok(reply);
     }
     if action != "replace" {
         return Err(ToolError::InvalidParams(format!(
@@ -1231,30 +1546,21 @@ async fn ast_search(params: Value) -> Result<String, ToolError> {
         ));
     }
     let dry_run = bool_param(&params, "dry_run", true);
-    let mut touched = Vec::new();
-    for file in files {
-        let Ok(content) = tokio::fs::read_to_string(&file).await else {
-            continue;
-        };
-        let mut next = content.clone();
-        let mut count = 0;
-        for name in names.iter().filter(|name| looks_like_identifier(name)) {
-            let word = Regex::new(&format!(r"\b{}\b", regex::escape(name)))
-                .map_err(|e| ToolError::InvalidParams(e.to_string()))?;
-            count += word.find_iter(&next).count();
-            next = word.replace_all(&next, replacement).to_string();
-        }
-        if count > 0 {
-            if !dry_run {
-                CredentialGuard::new().check_write_access(&file, &next)?;
-                tokio::fs::write(&file, &next)
-                    .await
-                    .map_err(io_err("ast replace"))?;
-            }
-            touched.push(json!({"path":file,"replacements":count,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}));
-        }
-    }
-    Ok(json!({"applied":!dry_run,"matches":matches,"touched":touched}).to_string())
+    let word_regexes: Vec<Regex> = names
+        .iter()
+        .filter(|name| looks_like_identifier(name))
+        .map(|name| {
+            Regex::new(&format!(r"\b{}\b", regex::escape(name)))
+                .map_err(|e| ToolError::InvalidParams(e.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    let root = path_param(&params);
+    let (touched, skipped) =
+        replace_in_files(root, word_regexes, replacement.to_owned(), !dry_run).await?;
+    Ok(
+        json!({"applied":!dry_run,"matches":matches,"touched":touched,"skipped":skipped})
+            .to_string(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1477,6 +1783,19 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
             let path = state.agents_dir().join(&id);
             if git_worktree {
                 let branch_name = branch.clone().unwrap_or_else(|| format!("subagent/{id}"));
+                if branch_name.is_empty()
+                    || branch_name.starts_with('-')
+                    || branch_name.contains("..")
+                    || branch_name.chars().any(|c| {
+                        c.is_whitespace()
+                            || c.is_control()
+                            || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+                    })
+                {
+                    return Err(ToolError::InvalidParams(format!(
+                        "invalid git branch name: {branch_name}"
+                    )));
+                }
                 let status = tokio::process::Command::new("git")
                     .args(["worktree", "add", "-b", &branch_name])
                     .arg(&path)
@@ -1537,9 +1856,8 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                 .get("path")
                 .and_then(Value::as_str)
                 .unwrap_or("manifest.json");
-            tokio::fs::read_to_string(subagent_file(state, &id, rel)?)
-                .await
-                .map_err(io_err("read subagent artifact"))
+            let path = subagent_file(state, &id, rel)?;
+            read_guarded_local_text_async(path, "read subagent artifact").await
         }
         "write" => {
             let id = safe_id(required_str(&params, "id")?);
@@ -1554,13 +1872,19 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                     path.display()
                 )));
             }
+            hermes_config::tool_guard::check_write(&path)
+                .await
+                .map_err(ToolError::ExecutionFailed)?;
             let parent = path.parent().expect("subagent artifact path has parent");
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(io_err("create subagent artifact dir"))?;
-            tokio::fs::write(&path, content)
-                .await
-                .map_err(io_err("write subagent artifact"))?;
+            let content = content.to_owned();
+            run_blocking(move || {
+                hermes_config::atomic_write_bytes_no_follow(&path, content.as_bytes(), None)
+            })
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(format!("write subagent artifact: {e}")))?;
             Ok(json!({"written":true,"uri":format!("agent://{id}/{rel}")}).to_string())
         }
         "remove" => {
@@ -1966,16 +2290,19 @@ async fn first_run_inherit(params: Value, state: &UltraFeatureState) -> Result<S
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("scan");
-    let root = clean_path(PathBuf::from(
-        params.get("path").and_then(Value::as_str).unwrap_or("."),
-    ));
+    let root = path_param(&params);
     let max_chars = params
         .get("max_chars_per_file")
         .and_then(Value::as_u64)
         .map(|v| v as usize)
         .unwrap_or(4_000)
         .max(100);
-    let findings = scan_agent_configs(&root, max_chars);
+    let findings = run_blocking(move || -> Result<Vec<InheritFinding>, ToolError> {
+        let guard = HostReadGuard::new();
+        let root = guard.check_root(&root)?;
+        Ok(scan_agent_configs(&guard, &root, max_chars))
+    })
+    .await?;
     if action == "scan" {
         return Ok(json!({"findings":findings}).to_string());
     }
@@ -1998,7 +2325,7 @@ async fn first_run_inherit(params: Value, state: &UltraFeatureState) -> Result<S
     Ok(json!({"findings":findings,"imported_path":state.import_path()}).to_string())
 }
 
-fn scan_agent_configs(root: &Path, max_chars: usize) -> Vec<InheritFinding> {
+fn scan_agent_configs(guard: &HostReadGuard, root: &Path, max_chars: usize) -> Vec<InheritFinding> {
     let candidates = [
         ("codex-agents", "AGENTS.md"),
         ("codex-local", ".codex/AGENTS.md"),
@@ -2015,23 +2342,25 @@ fn scan_agent_configs(root: &Path, max_chars: usize) -> Vec<InheritFinding> {
     for (surface, rel) in candidates {
         let path = root.join(rel);
         if path.is_file() {
+            let Ok(content) = guard.read_text(&path, "read inherit config") else {
+                continue;
+            };
             out.push(InheritFinding {
                 surface: surface.into(),
                 path: path.clone(),
                 bytes: fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-                excerpt: fs::read_to_string(&path)
-                    .map(|s| truncate_chars(&s, max_chars))
-                    .unwrap_or_default(),
+                excerpt: truncate_chars(&content, max_chars),
             });
         } else if path.is_dir() {
             for file in collect_text_files(&path, 30) {
+                let Ok(content) = guard.read_text(&file, "read inherit config") else {
+                    continue;
+                };
                 out.push(InheritFinding {
                     surface: surface.into(),
                     path: file.clone(),
                     bytes: fs::metadata(&file).map(|m| m.len()).unwrap_or(0),
-                    excerpt: fs::read_to_string(&file)
-                        .map(|s| truncate_chars(&s, max_chars))
-                        .unwrap_or_default(),
+                    excerpt: truncate_chars(&content, max_chars),
                 });
             }
         }
@@ -2162,6 +2491,12 @@ fn clean_path(path: PathBuf) -> PathBuf {
     crate::credential_guard::local_write_path(&path).unwrap_or(path)
 }
 
+/// The call's `path`, or the work folder.
+fn path_param(params: &Value) -> PathBuf {
+    let path = params.get("path").and_then(Value::as_str).unwrap_or(".");
+    clean_path(PathBuf::from(path))
+}
+
 /// `path` with `.` and `..` folded.
 fn fold_path(path: PathBuf) -> PathBuf {
     let mut cleaned = PathBuf::new();
@@ -2245,6 +2580,15 @@ fn collect_source_files(root: &Path, max: usize) -> Vec<PathBuf> {
         .into_iter()
         .filter(|p| language_for_path(p) != "text")
         .collect()
+}
+
+/// `root` when it is a file, else the source files below it.
+fn source_files(root: &Path) -> Vec<PathBuf> {
+    if root.is_file() {
+        vec![root.to_path_buf()]
+    } else {
+        collect_source_files(root, MAX_SCAN_FILES)
+    }
 }
 
 fn should_skip_dir(path: &Path) -> bool {

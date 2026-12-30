@@ -270,6 +270,7 @@ fn hardening_avoids_false_positives_on_heredocs_globs_data_and_backticks() {
         "cat <<EOF\nhello \\\nworld\nEOF",
         "cat <<-EOF\n\thello \\\n\tworld\n\tEOF",
         "bash run.sh *.log",
+        "fish -p out run.fish *.log",
         "bash -x run.sh *.log",
         "bash -c 'echo \"$@\"' _ *.log",
         "bash -s *.log",
@@ -280,6 +281,7 @@ fn hardening_avoids_false_positives_on_heredocs_globs_data_and_backticks() {
         "cat <<EOF\nEO\\\nF\nreboot",
         "cat <<EOF\nx\\\nEOF\nreboot\nEOF",
         "bash *.sh",
+        "fish -p out *.fish",
         "fish -c {reboot,}",
         "case x in (a) (reboot);; esac",
         "a=($(reboot))",
@@ -353,4 +355,101 @@ fn hardening_env_split_gnu_escapes_quotes_and_vars() {
     assert_eq!(lines("bash -c $'echo \\xc3\\xa9'")[1], "echo é");
     assert_eq!(lines("bash -c $'echo \\303\\251'")[1], "echo é");
     assert_eq!(lines("bash -c $'echo \\c?'")[1], "echo \x7f");
+}
+
+#[test]
+fn unread_text_behind_timeout_or_in_a_here_document_asks() {
+    const EXPANDED: &str = "a glob or brace may expand into another command";
+    const UNREADABLE: &str = "shell code too nested or ambiguous to check";
+    const BACKTICKS: &str = "escapes inside backticks too unclear to check";
+    assert_asks(
+        &[
+            "timeout 60 ./target/debug/deps/app-*",
+            "sudo nice ./x*.sh",
+            "stdbuf -oL ./x*.sh",
+            "ionice -c3 ./x*.sh",
+            "timeout {5,6} make",
+            "nice eval {a,b}",
+            "timeout 60 bash tests/*.sh",
+            "timeout 60 bash -c 'a[0]=x; echo ok'",
+            "bash -c 'timeout 60 ./x*.sh'",
+            "sh <<'B'\nre{boot,}\nB",
+            "bash <<'B'\nfiles[0]=a\necho \"${files[0]}\"\nB",
+            "bash <<'B'\nbash -c 'a[0]=x'\nB",
+        ],
+        EXPANDED,
+    );
+    assert_asks(&["sh <<'B'\necho \"${a:-it's}\"\nB"], UNREADABLE);
+    assert_asks(&["sh <<'B'\necho `l\\\\s`\nB"], BACKTICKS);
+    assert_asks(&["timeout 5 env -S 'echo \\q'"], "invalid escape in env -S");
+    assert_asks(
+        &["nice eval eval eval eval eval ls"],
+        "shell code nested too deep to check",
+    );
+    // The rest of such text is still read.
+    for (command, reason) in [
+        (
+            "timeout 60 bash -c 'a[0]=x; r\"m\" -rf /home'",
+            "unrecoverable recursive delete of a protected path",
+        ),
+        (
+            "bash <<'B'\na[0]=x\nr'eboot'\nB",
+            "host shutdown/reboot/halt",
+        ),
+        ("timeout 60 ./x*.sh; r'eboot'", "host shutdown/reboot/halt"),
+    ] {
+        assert_eq!(hardline_reason(command, false), Some(reason), "{command:?}");
+    }
+    // Text outside it is refused as before.
+    for command in [
+        "timeout 60 ls; ./x*.sh",
+        "timeout 60 echo $(./x*.sh)",
+        "sudo -u a* timeout 60 ls",
+        "bash <<'B'\nls\nB\n./x*.sh",
+    ] {
+        assert_eq!(
+            hardline_reason(command, false),
+            Some(EXPANDED),
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_value_of_nice_timeout_stdbuf_or_ionice_names_no_command() {
+    let values = [
+        "timeout \"$T\" make",
+        "timeout -k \"$K\" \"${T:-60}\" make",
+        "/usr/bin/nice -n \"$P\" cargo build",
+        "stdbuf -o \"$MODE\" ls",
+        "ionice -c \"$CLASS\" ls",
+        // These change running processes.
+        "ionice -c3 -p $$",
+        "ionice -p $$ $other",
+        "ionice -c3 -p$$",
+        "ionice -P $group",
+        "ionice -u $user",
+        "ionice --pid $$",
+        "ionice --pgid $group",
+        "ionice --uid=$user",
+    ];
+    assert_decision(&values, ApprovalDecision::Approved);
+    assert_finding(&values, None);
+    assert_asks(
+        &[
+            "timeout $T make",
+            "timeout \"$@\" make",
+            "timeout \"${a[@]}\" make",
+            "timeout \"${!x}\" make",
+            "timeout \"$a\"$b\"$c\" make",
+            "timeout \"$T\" \"$cmd\"",
+            "timeout \"$T\" env -u \"$x\" ls",
+            "nice \"$x\" ls",
+            "\"$d/nice\" ls",
+            "flock \"$lock\" ls",
+            "ionice -c $c -p 1",
+            "ionice -${c}p 1",
+        ],
+        COMPUTED,
+    );
 }

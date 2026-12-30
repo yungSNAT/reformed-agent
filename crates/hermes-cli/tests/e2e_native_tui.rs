@@ -3,8 +3,12 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "support/frame_text.rs"]
+mod frame_text;
 #[path = "support/picker_pty.rs"]
 mod picker_pty;
+#[path = "support/session_notes_pty.rs"]
+mod session_notes_pty;
 #[path = "support/isolated_hermes.rs"]
 mod support;
 
@@ -139,10 +143,7 @@ async fn read_for(terminal: &mut File, expected: &[u8], limit: Duration) -> (boo
                 Ok(0) => return false,
                 Ok(read) => {
                     output.extend_from_slice(&chunk[..read]);
-                    if output
-                        .windows(expected.len())
-                        .any(|window| window == expected)
-                    {
+                    if frame_text::draws(&output, expected) {
                         return true;
                     }
                     if output.len() > 128 * 1024 {
@@ -163,16 +164,25 @@ async fn read_for(terminal: &mut File, expected: &[u8], limit: Duration) -> (boo
     (matches!(result, Ok(true)), output)
 }
 
+#[test]
+fn a_frame_draws_a_text_whose_cells_it_partly_skips() {
+    let frame = b"\x1b[12;6H\x1b[1mAmbe\x1b[12;11HEcho\x1b[13;6HDone";
+    assert!(frame_text::draws(frame, b"\x1b[13;6H"));
+    assert!(frame_text::draws(frame, b"AmberEcho"));
+    // Too much of it is skipped, it is something else, or it goes on in another row.
+    for text in ["eXE", "AmberEchoes", "AmbleEcho", "EchoDone"] {
+        assert!(!frame_text::draws(frame, text.as_bytes()), "{text}");
+    }
+}
+
 /// Press Ctrl+C until the interface closes. A press that lands whilst a reply is ending
 /// stops the reply, and for 1 second after that another press does nothing.
-async fn close_with_ctrl_c(terminal: &mut File) {
+async fn close_with_ctrl_c(terminal: &mut File) -> Vec<u8> {
     for _ in 0..5 {
         terminal.write_all(b"\x03").unwrap();
-        if read_for(terminal, b"\x1b[?1049l", Duration::from_secs(2))
-            .await
-            .0
-        {
-            return;
+        let (closed, output) = read_for(terminal, b"\x1b[?1049l", Duration::from_secs(2)).await;
+        if closed {
+            return output;
         }
     }
     panic!("Ctrl+C did not close the interface");
@@ -203,20 +213,18 @@ async fn native_tui_sets_and_clears_an_opted_in_tab_without_transcript_text() {
     );
     command.env("HERMES_TUI_TAB_STATUS", "1");
     let (mut child, mut terminal, flags) = start_command_in_pty(command);
-    read_until(
-        &mut terminal,
-        b"\x1b]21337;indicator=#5b5b63;status=Idle;status-color=\x07",
-    )
-    .await;
+    // The title ends with the folder once its reader has answered.
+    let started = read_until(&mut terminal, b"~\x07").await;
+    let idle = b"\x1b]21337;indicator=#5b5b63;status=Idle;status-color=\x07";
+    assert!(started.windows(idle.len()).any(|bytes| bytes == idle));
+    // This terminal does not say that it shows 24-bit colour.
+    assert!(!started.windows(5).any(|bytes| bytes == b"38;2;"));
     terminal.write_all(b"\x03").unwrap();
     let exit = read_until(&mut terminal, b"\x1b[?1049l").await;
-    let clear = b"\x1b]21337;indicator=;status=;status-color=\x07";
+    let clear = b"\x1b]21337;indicator=;status=;status-color=\x07\x1b]0;\x07";
     assert!(exit.windows(clear.len()).any(|bytes| bytes == clear));
-    assert!(timeout(Duration::from_secs(10), child.wait())
-        .await
-        .unwrap()
-        .unwrap()
-        .success());
+    let closed = timeout(Duration::from_secs(10), child.wait()).await;
+    assert!(closed.unwrap().unwrap().success());
     assert_eq!(terminal_flags(&terminal), flags);
 }
 
@@ -484,16 +492,33 @@ async fn native_tui_refreshes_activity_counts_without_keyboard_input() {
     std::fs::create_dir_all(&jobs).unwrap();
     std::fs::write(jobs.join("finished.json"), r#"{"status":"completed"}"#).unwrap();
     std::fs::write(jobs.join("active.json"), r#"{"status":"running"}"#).unwrap();
-    let (child, mut terminal, initial_flags) = start_in_pty(
-        sandbox.path(),
-        &["--ignore-user-config", "--ignore-rules"],
-        false,
-    );
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let chat = json!({
+        "session_info": {"session_id": "fixture-parent"},
+        "messages": [{"role": "User", "content": "Check the fixtures"}]
+    });
+    let saved = sessions.join("fixture-parent.json");
+    std::fs::write(saved, chat.to_string()).unwrap();
+    let args = ["--ignore-user-config", "--ignore-rules", "resume"];
+    let args = [&args[..], &["fixture-parent"]].concat();
+    let (child, mut terminal, initial_flags) = start_in_pty(sandbox.path(), &args, false);
     read_until(&mut terminal, b"bg:1").await;
     let subagents = home.join("subagents");
     std::fs::create_dir_all(&subagents).unwrap();
-    std::fs::write(subagents.join("active.json"), r#"{"status":"started"}"#).unwrap();
+    let record = json!({
+        "sub_agent_id": "fixture", "parent_session_id": "fixture-parent", "status": "started",
+        "task": "Compare 2 ledgers", "started_at": jiff::Timestamp::now().to_string(),
+        "depth": 1, "max_depth": 2, "total_turns": 0, "delivered": false
+    });
+    std::fs::write(subagents.join("active.json"), record.to_string()).unwrap();
     read_until(&mut terminal, "⛓:1".as_bytes()).await;
+    let list = b"\x1b[200~/agents\x1b[201~\r";
+    terminal.write_all(list).unwrap();
+    read_until(&mut terminal, b"Compare 2 ledgers").await;
+    terminal.write_all(b"\x1b").unwrap();
+    // Esc and a key straight after it read as 1 key.
+    sleep(Duration::from_millis(300)).await;
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
@@ -1134,13 +1159,9 @@ async fn native_tui_restores_the_selected_sessions_unsent_draft() {
         .unwrap();
     let resumed = read_until(&mut terminal, b"PaperLanternDraft").await;
     let transcript = b"Where is the paper lantern?";
-    assert!(resumed
-        .windows(transcript.len())
-        .any(|bytes| bytes == transcript));
+    assert!(frame_text::draws(&resumed, transcript));
     let other_draft = b"OtherDraft";
-    assert!(!resumed
-        .windows(other_draft.len())
-        .any(|bytes| bytes == other_draft));
+    assert!(!frame_text::draws(&resumed, other_draft));
 
     interrupt_and_check_terminal(child, terminal, initial_flags).await;
     let saved: Value = serde_json::from_slice(&std::fs::read(draft_path).unwrap()).unwrap();

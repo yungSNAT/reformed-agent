@@ -33,9 +33,17 @@ fn sending_the_edit_archives_the_later_turns_in_storage_and_trims_the_conversati
     assert_eq!(backtrack_contents(&app), before);
     assert_eq!(backtrack_stored_rows(&app), stored_before);
 
+    stamp_new_messages(&mut state, &app.transcript_messages());
+    let times_before = state.message_times.clone();
+    state.transcript_cache.total_messages = times_before.len();
     state.input = "second prompt, edited".into();
     assert!(state.backtrack_settle_submit(&mut app));
     assert!(state.backtrack_edit.is_none());
+    // The edit gets no time from the prompt it replaces, even if the text is the same.
+    let kept = message_time_keys(&app.transcript_messages()).len();
+    assert!(kept < times_before.len());
+    assert_eq!(state.message_times, times_before[..kept]);
+    assert_eq!(state.transcript_cache.total_messages, 0);
     assert_eq!(
         backtrack_contents(&app),
         ["sys", "first prompt", "first reply"]

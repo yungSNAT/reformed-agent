@@ -420,7 +420,7 @@ fn save_webhook_subscriptions(
             .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
     }
     let raw = serde_json::to_string_pretty(subs).map_err(|e| AgentError::Config(e.to_string()))?;
-    std::fs::write(path, raw)
+    hermes_config::atomic_write_owner_only(path, raw.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -572,7 +572,12 @@ async fn run_webhook(
             }
             println!("Webhooks ({}):", path.display());
             for w in &store.webhooks {
-                println!("  {}  {}  {}", w.id, redact_url_origin(&w.url), w.created_at);
+                println!(
+                    "  {}  {}  {}",
+                    w.id,
+                    redact_url_origin(&w.url),
+                    w.created_at
+                );
             }
         }
         "subscribe" => {

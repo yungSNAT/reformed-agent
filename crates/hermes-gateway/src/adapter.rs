@@ -307,7 +307,10 @@ impl BasePlatformAdapter {
         }
         let client = build_client(
             self.proxied_client_builder()?
-                .redirect(crate::media::checked_redirects()),
+                .redirect(crate::media::checked_redirects())
+                .dns_resolver(std::sync::Arc::new(
+                    crate::media::MediaDnsResolver::with_proxy(&self.proxy),
+                )),
         )?;
         Ok(self.media_client.get_or_init(|| client))
     }

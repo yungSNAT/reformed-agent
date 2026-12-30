@@ -10,7 +10,13 @@ use crate::backends::memory_scope::{
 const MAX_EDIT_FILE_BYTES: usize = 16 << 20;
 const MAX_TRANSACTION_BYTES: usize = 2 << 20;
 
+/// Held from reading a transaction's status until the final one is saved, so that no
+/// transaction is settled twice. It covers all of them, as a transaction may name any file,
+/// another transaction's included, and a lock per file could then wait on itself.
+static TRANSACTION_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn read_edit_text(path: &Path, context: &'static str) -> Result<String, ToolError> {
+    HostReadGuard::new().check(path)?;
     read_regular_string_nofollow_bounded(path, MAX_EDIT_FILE_BYTES)
         .map_err(|e| ToolError::ExecutionFailed(format!("{context}: {e}")))?
         .ok_or_else(|| ToolError::ExecutionFailed(format!("{context}: file not found")))
@@ -33,24 +39,38 @@ pub(super) async fn hash_edit(params: Value) -> Result<String, ToolError> {
             "hash_edit denied: replacement appears to be internal status text".into(),
         ));
     }
-    run_file_edit(path, move |path| {
+    let dry_run = bool_param(&params, "dry_run", false);
+    run_file_edit_checked(path, !dry_run, move |path| {
         hash_edit_locked(path, &params, &new_string)
     })
     .await
 }
 
-async fn run_file_edit(
+async fn run_file_edit_checked(
     path: PathBuf,
+    check_write: bool,
     edit: impl FnOnce(&Path) -> Result<String, ToolError> + Send + 'static,
 ) -> Result<String, ToolError> {
     // Cancelling the caller does not cancel blocking I/O. Keep the turn until the write finishes.
     let turn = file_edit_lock(&path).await.lock_owned().await;
-    tokio::task::spawn_blocking(move || {
+    if check_write {
+        hermes_config::tool_guard::check_write(&path)
+            .await
+            .map_err(ToolError::ExecutionFailed)?;
+    }
+    run_blocking(move || {
         let _turn = turn;
         edit(&path)
     })
     .await
-    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
+#[cfg(test)]
+async fn run_file_edit(
+    path: PathBuf,
+    edit: impl FnOnce(&Path) -> Result<String, ToolError> + Send + 'static,
+) -> Result<String, ToolError> {
+    run_file_edit_checked(path, false, edit).await
 }
 
 fn hash_edit_locked(path: &Path, params: &Value, new_string: &str) -> Result<String, ToolError> {
@@ -228,23 +248,42 @@ pub(super) async fn resolve_conflict(params: Value) -> Result<String, ToolError>
         params.get("path").and_then(Value::as_str).unwrap_or("."),
     ));
     match action {
-        "list" => Ok(json!({"conflicts": find_conflicts(&path)?}).to_string()),
+        "list" => {
+            run_blocking(move || {
+                let guard = HostReadGuard::new();
+                let conflicts = find_conflicts(&guard, &path)?;
+                Ok(guard.with_skipped(json!({"conflicts":conflicts})))
+            })
+            .await
+        }
         "read" => {
             let idx = params.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let conflicts = find_conflicts(&path)?;
-            conflicts
-                .get(idx)
-                .map(|c| json!(c).to_string())
-                .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))
+            let conflict = run_blocking(move || find_conflict(&path, idx)).await?;
+            Ok(json!(conflict).to_string())
         }
-        "resolve" => resolve_conflict_hunk(&path, &params),
+        "resolve" => resolve_conflict_hunk(path, &params).await,
         other => Err(ToolError::InvalidParams(format!(
             "unknown conflict action: {other}"
         ))),
     }
 }
 
-pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
+/// The conflict numbered `idx`. The error for an unknown number tells of files that could not be
+/// read, as one of them may hold the conflict.
+pub(super) fn find_conflict(path: &Path, idx: usize) -> Result<ConflictHunk, ToolError> {
+    let guard = HostReadGuard::new();
+    let found = find_conflicts(&guard, path)?.into_iter().nth(idx);
+    found.ok_or_else(|| {
+        let unread = match guard.skipped.borrow().len() {
+            0 => String::new(),
+            skipped => format!("; files that could not be read: {skipped}"),
+        };
+        ToolError::NotFound(format!("conflict index {idx} not found{unread}"))
+    })
+}
+
+fn find_conflicts(guard: &HostReadGuard, path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
+    guard.check_root(path)?;
     let files = if path.is_file() {
         vec![path.to_path_buf()]
     } else {
@@ -252,8 +291,11 @@ pub(super) fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError
     };
     let mut out = Vec::new();
     for file in files {
-        let Ok(Some(content)) = read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES)
-        else {
+        let read = guard
+            .check(&file)
+            .and_then(|_| read_regular_string_nofollow_bounded(&file, MAX_EDIT_FILE_BYTES));
+        let Ok(Some(content)) = read else {
+            guard.skip(&file);
             continue;
         };
         out.extend(parse_conflicts(&file, &content, out.len()));
@@ -315,16 +357,29 @@ fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<Confli
     out
 }
 
-fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolError> {
-    let conflicts = find_conflicts(path)?;
+/// The bytes of `content` that hold `conflict`. The file is read again after the conflict is
+/// found, and another call may have settled it in between, so its lines must be the same.
+fn conflict_range(conflict: &ConflictHunk, content: &str) -> Result<(usize, usize), ToolError> {
+    let lines = (conflict.start_line, conflict.end_line);
+    let text = (&conflict.ours, &conflict.base, &conflict.theirs);
+    let same = |now: &ConflictHunk| {
+        (now.start_line, now.end_line) == lines && (&now.ours, &now.base, &now.theirs) == text
+    };
+    if parse_conflicts(&conflict.path, content, 0).iter().any(same) {
+        return Ok(byte_range_for_lines(content, lines.0, lines.1));
+    }
+    Err(ToolError::ExecutionFailed(
+        "the conflict changed while it was being resolved; read the conflicts again".into(),
+    ))
+}
+
+async fn resolve_conflict_hunk(path: PathBuf, params: &Value) -> Result<String, ToolError> {
     let idx = params
         .get("index")
         .and_then(Value::as_u64)
         .ok_or_else(|| ToolError::InvalidParams("resolve requires index".into()))?
         as usize;
-    let conflict = conflicts
-        .get(idx)
-        .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))?;
+    let conflict = run_blocking(move || find_conflict(&path, idx)).await?;
     let choice = required_str(params, "choice")?;
     let replacement = match choice {
         "ours" => conflict.ours.clone(),
@@ -340,8 +395,10 @@ fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolErro
         }
     };
     let dry_run = bool_param(params, "dry_run", false);
-    let content = read_edit_text(&conflict.path, "read conflict file")?;
-    let (a, b) = byte_range_for_lines(&content, conflict.start_line, conflict.end_line);
+    let read_path = conflict.path.clone();
+    let content = run_blocking(move || read_edit_text(&read_path, "read conflict file")).await?;
+    let expected_hash = sha256_hex(&content);
+    let (a, b) = conflict_range(&conflict, &content)?;
     let mut next = String::new();
     next.push_str(&content[..a]);
     next.push_str(&replacement);
@@ -349,13 +406,38 @@ fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolErro
         next.push('\n');
     }
     next.push_str(&content[b..]);
+    let new_hash = sha256_hex(&next);
     if !dry_run {
-        CredentialGuard::new().check_write_access(&conflict.path, &next)?;
-        let backup = conflict.path.with_extension("hermes-conflict-backup");
-        write_no_follow(&backup, content.as_bytes(), "write conflict backup")?;
-        write_no_follow(&conflict.path, next.as_bytes(), "write conflict resolution")?;
+        let target_path = conflict.path.clone();
+        let expected_hash_owned = expected_hash.clone();
+        let content_owned = content.clone();
+        let next_owned = next.clone();
+        let turn = file_edit_lock(&target_path).await.lock_owned().await;
+        hermes_config::tool_guard::check_write(&target_path)
+            .await
+            .map_err(ToolError::ExecutionFailed)?;
+        tokio::task::spawn_blocking(move || -> Result<(), ToolError> {
+            let _turn = turn;
+            let current = read_edit_text(&target_path, "re-read conflict file")?;
+            if sha256_hex(&current) != expected_hash_owned {
+                return Err(ToolError::ExecutionFailed(
+                    "conflict file changed while awaiting write guard; retry conflict resolution"
+                        .into(),
+                ));
+            }
+            CredentialGuard::new().check_write_access(&target_path, &next_owned)?;
+            let backup = target_path.with_extension("hermes-conflict-backup");
+            write_no_follow(&backup, content_owned.as_bytes(), "write conflict backup")?;
+            write_no_follow(
+                &target_path,
+                next_owned.as_bytes(),
+                "write conflict resolution",
+            )
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
     }
-    Ok(json!({"resolved":!dry_run,"dry_run":dry_run,"path":conflict.path,"index":idx,"choice":choice,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}).to_string())
+    Ok(json!({"resolved":!dry_run,"dry_run":dry_run,"path":conflict.path,"index":idx,"choice":choice,"old_hash":expected_hash,"new_hash":new_hash}).to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,7 +468,8 @@ pub(super) async fn transaction_preview(
                 updated_at: now,
                 payload: params.get("payload").cloned().unwrap_or_else(|| json!({})),
             };
-            commit_transaction(state, &txn)?;
+            let save = save_transaction(state, &txn)?;
+            save()?;
             Ok(json!(txn).to_string())
         }
         "list" => {
@@ -411,7 +494,9 @@ pub(super) async fn transaction_preview(
         }
         "read" => Ok(json!(read_transaction(state, required_str(&params, "id")?)?).to_string()),
         "accept" | "reject" => {
-            let mut txn = read_transaction(state, required_str(&params, "id")?)?;
+            let id = required_str(&params, "id")?;
+            let turn = TRANSACTION_TURN.lock().await;
+            let mut txn = read_transaction(state, id)?;
             if txn.status != "pending" {
                 return Err(ToolError::ExecutionFailed(format!(
                     "cannot {action} transaction {}: status is '{}' (expected 'pending')",
@@ -424,7 +509,17 @@ pub(super) async fn transaction_preview(
                 txn.status = "rejected".into();
             }
             txn.updated_at = hermes_core::time::now_rfc3339();
-            commit_transaction(state, &txn)?;
+            // Older previews may already be too large, which this refuses before any change.
+            let save = save_transaction(state, &txn)?;
+            let save = move || {
+                let _turn = turn;
+                save()
+            };
+            if txn.status == "accepted" {
+                apply_transaction(&txn, save).await?;
+            } else {
+                save()?;
+            }
             Ok(json!(txn).to_string())
         }
         other => Err(ToolError::InvalidParams(format!(
@@ -439,10 +534,11 @@ fn transaction_path(state: &UltraFeatureState, id: &str) -> PathBuf {
         .join(format!("{}.json", safe_id(id)))
 }
 
-fn commit_transaction(
+/// Checks that `txn` can be stored and returns the step that stores it.
+fn save_transaction(
     state: &UltraFeatureState,
     txn: &PreviewTransaction,
-) -> Result<(), ToolError> {
+) -> Result<impl FnOnce() -> Result<(), ToolError> + Send + 'static, ToolError> {
     let path = transaction_path(state, &txn.id);
     if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
         return Err(ToolError::ExecutionFailed(format!(
@@ -464,12 +560,10 @@ fn commit_transaction(
             "Transaction exceeds 2 MiB".into(),
         ));
     }
-    // Older previews may already be too large. Check before changing their target.
-    if txn.status == "accepted" {
-        apply_transaction(txn)?;
-    }
-    hermes_config::atomic_write_owner_only(&path, &bytes)
-        .map_err(|e| ToolError::ExecutionFailed(format!("write transaction: {e}")))
+    Ok(move || {
+        hermes_config::atomic_write_owner_only(&path, &bytes)
+            .map_err(|e| ToolError::ExecutionFailed(format!("write transaction: {e}")))
+    })
 }
 
 fn read_transaction(state: &UltraFeatureState, id: &str) -> Result<PreviewTransaction, ToolError> {
@@ -483,7 +577,12 @@ fn read_transaction_path(path: &Path) -> Result<PreviewTransaction, ToolError> {
     serde_json::from_slice(&bytes).map_err(to_tool_err)
 }
 
-fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
+/// Makes the edit `txn` describes, then runs `save` in the same blocking step, so that a
+/// cancelled caller leaves both done or neither.
+async fn apply_transaction(
+    txn: &PreviewTransaction,
+    save: impl FnOnce() -> Result<(), ToolError> + Send + 'static,
+) -> Result<(), ToolError> {
     match txn.kind.as_str() {
         "file_write" => {
             let path = clean_path(PathBuf::from(
@@ -500,9 +599,16 @@ fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     ToolError::InvalidParams("file_write requires payload.content".into())
-                })?;
-            CredentialGuard::new().check_write_access(&path, content)?;
-            write_no_follow(&path, content.as_bytes(), "transaction file_write")
+                })?
+                .to_owned();
+            run_file_edit_checked(path, true, move |path| {
+                CredentialGuard::new().check_write_access(path, &content)?;
+                write_no_follow(path, content.as_bytes(), "transaction file_write")?;
+                save()?;
+                Ok(String::new())
+            })
+            .await?;
+            Ok(())
         }
         "content_replace" => {
             let path = clean_path(PathBuf::from(
@@ -519,20 +625,24 @@ fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     ToolError::InvalidParams("content_replace requires payload.old_string".into())
-                })?;
+                })?
+                .to_owned();
             let new = txn
                 .payload
                 .get("new_string")
                 .and_then(Value::as_str)
-                .unwrap_or("");
-            let content = read_edit_text(&path, "transaction read")?;
-            let edit = replace_anchor(&content, old, new, false)?;
-            CredentialGuard::new().check_write_access(&path, &edit.content)?;
-            write_no_follow(
-                &path,
-                edit.content.as_bytes(),
-                "transaction content_replace",
-            )
+                .unwrap_or("")
+                .to_owned();
+            run_file_edit_checked(path, true, move |path| {
+                let content = read_edit_text(path, "transaction read")?;
+                let edit = replace_anchor(&content, &old, &new, false)?;
+                CredentialGuard::new().check_write_access(path, &edit.content)?;
+                write_no_follow(path, edit.content.as_bytes(), "transaction content_replace")?;
+                save()?;
+                Ok(String::new())
+            })
+            .await?;
+            Ok(())
         }
         other => Err(ToolError::ExecutionFailed(format!(
             "transaction kind {other} is preview-only; use the dedicated tool to apply it"

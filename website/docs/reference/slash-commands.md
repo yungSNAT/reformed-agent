@@ -118,7 +118,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | `/btw <question>` | Asks a side question in a background job. The job does not see this conversation. |
 | `/review [instructions]` | Starts a background review of the recent work in this conversation. |
 | `/plan <task>` | Starts a planning job in the background. `status` and `list` print job counts and settings. `clear` does the same as `/clear-queue`, so it affects every background job. `caps` and `depth` show or set planning options. |
-| `/agents [status\|pause\|resume\|doctor]` | Prints background jobs, or pauses and resumes the start of new subagents. |
+| `/agents [list\|status\|pause\|resume\|doctor]` | `/agents` or `/agents list` opens a list of this chat's subagents: the running ones, then those that ended last, up to 20. It also opens whilst a reply runs. You can only look at it, and `Esc` closes it. `status` prints background jobs. `pause` and `resume` stop and allow the start of new subagents. `doctor` checks the background job records. |
 | `/objective [text]` (alias: `/goal`) | Shows or sets the session's objective. Subcommands include `status`, `verify`, `plan`, `constraints`, `wait`, `unwait`, `lifecycle`, `ledger` and `clear`. |
 | `/subgoal [show\|<text>\|complete <n>\|impossible <n>\|undo <n>\|remove <n>\|clear]` | Manages a checklist for this session. |
 | `/kanban [subcommand]` (alias: `/tasks`) | Manages the task board. Subcommands include `status`, `boards`, `use`, `add`, `move`, `claim`, `block`, `done`, `dispatch` and `help`. |
@@ -290,7 +290,7 @@ The messaging gateway supports the following built-in commands in chats on the p
 ## Notes
 
 - In chats, commands ignore case. They also accept a bot name at the end, as in `/status@MyBot`.
-- Whilst a turn is running, the command line queues plain messages and accepts `/steer <text>`, but refuses other commands. Press Ctrl+C to stop the turn. The chat stays open. Ctrl+C also stops a reply that a slash command such as `/retry` or `/moa` started. Other keys are handled after that command ends.
+- Whilst a turn is running, the command line queues plain messages, accepts `/steer <text>` and opens the `/agents` list, but refuses other commands. Press Ctrl+C to stop the turn. The chat stays open. Ctrl+C also stops a reply that a slash command such as `/retry` or `/moa` started. Other keys are handled after that command ends.
 - In chats, most commands run straight away, even whilst the agent is working. `/compress` declines whilst a turn is running, so send it again after the turn ends.
 - Commands still work in a muted chat.
 - A platform can limit commands to the people on its allowlist with `slash_requires_allowlist`.

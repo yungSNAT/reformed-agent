@@ -5,6 +5,7 @@
 //! Windows dangerous-command approval floor (V1-1B).
 
 mod classify;
+mod flags;
 
 use hermes_core::authority::{
     ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome, DecisionReason,
@@ -15,7 +16,9 @@ use classify::{
     classify_pipeline_fetch_then_run, classify_ship_code_tokens, classify_windows_floor_tokens,
     strip_heredoc_bodies,
 };
+use flags::{before_script, is_powershell_command, is_powershell_file, is_powershell_flag};
 
+use super::pipe_shell::command_lines::{command_lines, shell_code};
 use super::CommandGuardResult;
 
 const MAX_WRAPPER_DEPTH: usize = 4;
@@ -40,6 +43,14 @@ pub(super) fn is_env_assignment(tok: &str) -> bool {
         return false;
     };
     !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Whether it is clear where the commands in `text` start and end, and whether 1 of them is a
+/// danger already.
+pub(super) fn reads_as_commands(text: &str) -> (bool, bool) {
+    let mut tree = ParsedCommandTree::default();
+    collect_command_tree(text, 0, &mut tree);
+    (!tree.uncertain, tree.windows_danger().is_some())
 }
 
 /// Splits a script into statements (`;`, `\n`, `&&`, `||`), each statement into pipeline
@@ -194,10 +205,31 @@ pub(super) fn strip_wrapper_prefix<'a>(
     }
 }
 
+#[derive(Default)]
 struct ParsedCommandTree {
     invocations: Vec<Vec<String>>,
     pipelines: Vec<Vec<Vec<String>>>,
+    /// Where a command starts or ends is unclear.
     uncertain: bool,
+    /// Every command was found, but not all the code that 1 of them runs.
+    unread_code: bool,
+}
+
+impl ParsedCommandTree {
+    /// Runs `read` on code whose own faults leave the commands around it clear.
+    fn read_code(&mut self, read: impl FnOnce(&mut Self)) {
+        let uncertain = std::mem::take(&mut self.uncertain);
+        read(self);
+        self.unread_code |= std::mem::replace(&mut self.uncertain, uncertain);
+    }
+
+    fn windows_danger(&self) -> Option<(TargetDescriptor, &'static str)> {
+        let mut pipelines = self.pipelines.iter();
+        let mut invocations = self.invocations.iter();
+        pipelines
+            .find_map(|pipeline| classify_pipeline_fetch_then_run(pipeline))
+            .or_else(|| invocations.find_map(|tokens| classify_windows_floor_tokens(tokens)))
+    }
 }
 
 fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree) {
@@ -234,6 +266,11 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
                 tree.uncertain = true;
             }
         }
+        // Options may stand between `-c` and its code (`bash -c -- 'cmd'`).
+        let args: Vec<&str> = slice[1..].iter().map(String::as_str).collect();
+        if let (Some(code), _, _) = shell_code(&args) {
+            tree.read_code(|tree| collect_command_tree(code, depth + 1, tree));
+        }
     } else if exe == "cmd" {
         if let Some(pos) = slice
             .iter()
@@ -250,22 +287,33 @@ fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree)
             tree.uncertain = true;
         }
     } else if matches!(exe.as_str(), "powershell" | "pwsh") {
-        if let Some(pos) = slice.iter().position(|t| {
-            let l = t.to_ascii_lowercase();
-            matches!(l.as_str(), "-c" | "-command" | "/c" | "/command")
-        }) {
-            if pos + 1 == slice.len() {
-                tree.uncertain = true;
-            } else if pos + 2 == slice.len() {
-                collect_command_tree(&slice[pos + 1], depth + 1, tree);
-            } else {
-                process_tokens(&slice[pos + 1..], depth + 1, tree);
-            }
-        } else if slice.iter().skip(1).any(|t| {
-            let l = t.to_ascii_lowercase();
-            matches!(l.as_str(), "-f" | "-file" | "/f" | "/file")
-        }) {
-            tree.uncertain = true;
+        // The words after `-File` belong to a script, which is not read.
+        let host = before_script(slice);
+        let first = host
+            .iter()
+            .find(|t| is_powershell_command(t) || is_powershell_flag(t, "file"))
+            .or_else(|| {
+                let mut words = slice.iter();
+                words.find(|t| is_powershell_command(t) || is_powershell_file(t))
+            });
+        let named = slice.iter().position(|t| is_powershell_command(t));
+        if first.is_some_and(|t| !is_powershell_command(t)) {
+            tree.unread_code = true;
+            tree.uncertain |= named.is_none() && slice[1..].iter().any(|t| is_powershell_file(t));
+        }
+        let read = |pos: usize, tree: &mut ParsedCommandTree| match &slice[pos + 1..] {
+            [] => tree.uncertain = true,
+            [code] => collect_command_tree(code, depth + 1, tree),
+            words => process_tokens(words, depth + 1, tree),
+        };
+        if let Some(pos) = named {
+            read(pos, tree);
+        }
+        // An abbreviation may also be another option's value (`-wd /co -c code`).
+        let abbreviated =
+            |t: &String| is_powershell_flag(t, "commandwithargs") || is_powershell_flag(t, "cwa");
+        if let Some(pos) = host.iter().position(abbreviated) {
+            tree.read_code(|tree| read(pos, tree));
         }
     }
 }
@@ -289,15 +337,44 @@ fn collect_command_tree(command: &str, depth: usize, tree: &mut ParsedCommandTre
     }
 }
 
+/// Also inspects the simple commands a POSIX shell runs (unquoted escapes, `$(...)`,
+/// backticks, subshells, brace groups, `bash -c -- ...`), which the reading that keeps
+/// Windows backslashes misses. Returns whether the text could be read that way.
+fn collect_posix_commands(command: &str, tree: &mut ParsedCommandTree) -> bool {
+    let Ok(read) = command_lines(command) else {
+        return false;
+    };
+    for args in read.commands {
+        // A word with an expansion keeps its quotes, which would hide the code it holds.
+        let tokens: Vec<String> = args
+            .iter()
+            .map(|arg| {
+                let inner = arg.text.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+                let inner = inner.filter(|_| arg.computed);
+                inner.unwrap_or(&arg.text).to_string()
+            })
+            .collect();
+        process_tokens(&tokens, 0, tree);
+    }
+    true
+}
+
 /// Detects ship-code commands across token-preserving wrappers and statements.
 /// Fails closed on unclosed quotes, unsupported wrapper flags, or exceeded depth.
 pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
-    let mut tree = ParsedCommandTree {
-        invocations: Vec::new(),
-        pipelines: Vec::new(),
-        uncertain: false,
-    };
+    detect_ship_code(command, true)
+}
+
+/// As [`detect_ship_code_command`], reading `command` as a POSIX shell does too only if `posix`.
+pub(super) fn detect_ship_code(
+    command: &str,
+    posix: bool,
+) -> Option<(TargetDescriptor, &'static str)> {
+    let mut tree = ParsedCommandTree::default();
     collect_command_tree(command, 0, &mut tree);
+    if posix && !collect_posix_commands(command, &mut tree) {
+        tree.uncertain = true;
+    }
     if let Some(hit) = tree
         .invocations
         .iter()
@@ -305,7 +382,7 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
     {
         return Some(hit);
     }
-    if tree.uncertain {
+    if tree.uncertain || tree.unread_code {
         return Some((
             TargetDescriptor::ShipCodeUnparsedWrapper,
             "unparsed or deeply nested shell wrapper refused fail-closed",
@@ -317,25 +394,24 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
 /// Detects Windows destructive approval-floor patterns recursively across parsed pipelines,
 /// token-preserving wrappers, aliases, and paths. Fails closed on uncertain syntax.
 pub fn detect_windows_dangerous_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
-    let mut tree = ParsedCommandTree {
-        invocations: Vec::new(),
-        pipelines: Vec::new(),
-        uncertain: false,
-    };
+    detect_windows_floor(command, true)
+}
+
+/// As [`detect_windows_dangerous_command`], reading `command` as a POSIX shell does too only if
+/// `posix`.
+pub(super) fn detect_windows_floor(
+    command: &str,
+    posix: bool,
+) -> Option<(TargetDescriptor, &'static str)> {
+    let mut tree = ParsedCommandTree::default();
     collect_command_tree(command, 0, &mut tree);
-    for pipeline in &tree.pipelines {
-        if let Some(hit) = classify_pipeline_fetch_then_run(pipeline) {
-            return Some(hit);
-        }
+    if posix {
+        collect_posix_commands(command, &mut tree);
     }
-    if let Some(hit) = tree
-        .invocations
-        .iter()
-        .find_map(|tokens| classify_windows_floor_tokens(tokens))
-    {
+    if let Some(hit) = tree.windows_danger() {
         return Some(hit);
     }
-    if tree.uncertain {
+    if tree.uncertain || tree.unread_code {
         return Some((
             TargetDescriptor::WinFloorUnparsedCommand,
             "unparsed or ambiguous shell wrapper requires confirmation",
@@ -347,6 +423,7 @@ pub fn detect_windows_dangerous_command(command: &str) -> Option<(TargetDescript
 /// Evaluates V1-1B unattended ship-code guard (runs even when host guards are bypassed).
 pub(super) fn evaluate_unattended_ship_code(
     command: &str,
+    posix: bool,
     authority: Option<&ExecutionAuthority>,
     cron_session: bool,
     sink: Option<&dyn AuthorityDecisionSink>,
@@ -355,7 +432,7 @@ pub(super) fn evaluate_unattended_ship_code(
     if !unattended {
         return None;
     }
-    let (target, desc) = detect_ship_code_command(command)?;
+    let (target, desc) = detect_ship_code(command, posix)?;
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,
@@ -379,6 +456,7 @@ pub(super) fn evaluate_unattended_ship_code(
 /// Evaluates V1-1B unattended Windows approval floor before bypasses.
 pub(super) fn evaluate_unattended_windows_floor(
     command: &str,
+    posix: bool,
     authority: Option<&ExecutionAuthority>,
     cron_session: bool,
     sink: Option<&dyn AuthorityDecisionSink>,
@@ -387,7 +465,7 @@ pub(super) fn evaluate_unattended_windows_floor(
     if !unattended {
         return None;
     }
-    let (target, desc) = detect_windows_dangerous_command(command)?;
+    let (target, desc) = detect_windows_floor(command, posix)?;
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,

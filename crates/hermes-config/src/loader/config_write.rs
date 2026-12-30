@@ -285,9 +285,10 @@ fn validate_user_config_value(root: &serde_yaml::Value) -> Result<GatewayConfig,
 
 fn save_env_key_value(path: &Path, key: &str, value: &str) -> Result<(), ConfigError> {
     let (out, _) = env_text_with(path, key, Some(value))?;
-    // `.env` holds provider keys: a link whose folder is missing is refused.
+    // `.env` holds provider keys: a link whose folder is missing is refused,
+    // and the file is written owner-only (0600 on Unix).
     resolve_credential_link_target(path).map_err(io_to_config_error)?;
-    atomic_write_bytes(path, out.as_bytes())
+    atomic_write_owner_only(path, out.as_bytes())
 }
 
 /// The `.env` text at `path` with `key` set once to `value` in place of its first line (a

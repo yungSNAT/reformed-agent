@@ -584,7 +584,8 @@ async fn lsp_workspace_symbols_diagnostics_actions_and_rename() {
         .iter()
         .any(|m| m == "unmatched closing delimiter ]"));
     assert!(messages.iter().any(|m| m == "unclosed delimiter ("));
-    assert!(!diagnostics_for_path(&root).is_empty());
+    let guard = HostReadGuard::new();
+    assert!(!diagnostics_for_path(&guard, &root).is_empty());
 
     let dir_actions = parse(
         &lsp_inspect(json!({"action":"code_action_preview","path":root}))
@@ -599,7 +600,7 @@ async fn lsp_workspace_symbols_diagnostics_actions_and_rename() {
         .collect();
     assert!(kinds.contains(&"quickfix.diagnostics"));
     assert!(kinds.contains(&"refactor.todo"));
-    let file_actions = code_action_preview(&root.join("a.rs"));
+    let file_actions = code_action_preview(&guard, &root.join("a.rs"));
     assert_eq!(file_actions.len(), 1);
     assert_eq!(file_actions[0]["kind"], "refactor.todo");
 
@@ -614,8 +615,9 @@ async fn lsp_workspace_symbols_diagnostics_actions_and_rename() {
             .unwrap(),
     );
     assert!(bad_ref["references"].as_array().unwrap().is_empty());
-    assert_eq!(find_references(&root.join("a.rs"), "Gamma", 10).len(), 1);
-    assert_eq!(find_references(&root, "alpha", 1).len(), 1);
+    let in_file = find_references(&guard, &root.join("a.rs"), "Gamma", 10);
+    assert_eq!(in_file.len(), 1);
+    assert_eq!(find_references(&guard, &root, "alpha", 1).len(), 1);
 
     let err = lsp_inspect(
         json!({"action":"rename_apply","path":root,"symbol":"beta","replacement":"1bad"}),

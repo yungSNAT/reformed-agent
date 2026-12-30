@@ -438,11 +438,19 @@ impl SimpleExtractBackend {
 
     fn http_client(&self) -> &Client {
         self.client.get_or_init(|| {
+            let resolver = crate::tools::ultra_features::CheckedUnlessProxy(
+                crate::tools::url_safety::SafePublicDnsResolver::new(
+                    crate::tools::url_safety::CheckedFetchPolicy::HonorPrivateUrlsConfig,
+                ),
+            );
             Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .user_agent("hermes-agent/1.0")
                 // Redirects are followed by `get_with_checked_redirects`, which
-                // checks every hop before connecting to it.
+                // checks every hop before connecting to it, and the resolver pins
+                // DNS validation at connect time against DNS-rebinding SSRF while
+                // honoring configured proxy hosts.
+                .dns_resolver(std::sync::Arc::new(resolver))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("default reqwest client")
@@ -549,20 +557,34 @@ async fn read_extract_response(
         .unwrap_or("")
         .to_string();
 
-    let bytes = tokio::time::timeout_at(deadline, resp.bytes())
+    let declared_len = resp.content_length();
+    let mut resp = resp;
+    let mut bytes = Vec::new();
+    let mut truncated = false;
+    while let Some(chunk) = tokio::time::timeout_at(deadline, resp.chunk())
         .await
         .map_err(|_| ToolError::Timeout(format!("Fetching '{url}' took too long")))?
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read response body: {}", e)))?;
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read response body: {}", e)))?
+    {
+        if bytes.len() + chunk.len() > MAX_EXTRACT_BYTES {
+            let remaining = MAX_EXTRACT_BYTES.saturating_sub(bytes.len());
+            bytes.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
-    if bytes.len() > MAX_EXTRACT_BYTES {
-        let text = String::from_utf8_lossy(&bytes[..MAX_EXTRACT_BYTES]);
+    if truncated {
+        let text = String::from_utf8_lossy(&bytes);
         let quality = source_quality_for_url(url);
         let result = json!({
             "url": url,
             "content_type": content_type,
             "content": redact_web_content(&text),
             "truncated": true,
-            "original_size": bytes.len(),
+            // Null when the server did not declare a length.
+            "original_size": declared_len,
             "source_quality": quality.label,
             "source_quality_score": quality.score,
             "source_quality_reason": quality.reason,
@@ -1665,6 +1687,27 @@ mod redirect_tests {
         assert!(backend.client.get().is_some());
     }
 
+    #[test]
+    fn simple_extract_client_checks_each_address_it_connects_to() {
+        let test = "simple_extract_client_checks_each_address_it_connects_to";
+        if crate::test_env::run_isolated_test(module_path!(), test) {
+            return;
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "false");
+        for key in crate::backends::vision::PROXY_ENV {
+            std::env::remove_var(key);
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let server = MockServer::start().await;
+            let uri = format!("http://localhost:{}/", server.address().port());
+            let backend = SimpleExtractBackend::new();
+            let refused = backend.http_client().get(uri).send().await.unwrap_err();
+            let refused = format!("{refused:?}");
+            assert!(refused.contains("BlockedDnsError"), "{refused}");
+            assert!(server.received_requests().await.unwrap().is_empty());
+        });
+    }
+
     #[tokio::test]
     async fn simple_extract_refuses_a_metadata_start_url() {
         let err = SimpleExtractBackend::new()
@@ -1829,6 +1872,51 @@ mod redirect_tests {
         .await
         .expect_err("the hops together outlast the deadline");
         assert!(matches!(err, ToolError::Timeout(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn read_extract_response_caps_the_body_and_reports_only_a_declared_size() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for (declared, size) in [
+            (true, MAX_EXTRACT_BYTES),
+            (true, MAX_EXTRACT_BYTES + 1),
+            (false, MAX_EXTRACT_BYTES),
+            (false, MAX_EXTRACT_BYTES + 1),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/big", listener.local_addr().unwrap());
+            let length = if declared {
+                format!("Content-Length: {size}\r\n")
+            } else {
+                String::new()
+            };
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                let head = format!("HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n");
+                let _ = stream.write_all(head.as_bytes()).await;
+                // The client hangs up part way through an oversized body.
+                let _ = stream.write_all(&vec![b'a'; size]).await;
+                let _ = stream.shutdown().await;
+            });
+
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let resp = client.get(&url).send().await.unwrap();
+            let raw = read_extract_response(resp, &url, later()).await.unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let case = format!("declared {declared}, {size} bytes");
+            let content = parsed["content"].as_str().unwrap();
+            assert_eq!(content.len(), MAX_EXTRACT_BYTES, "{case}");
+            if size == MAX_EXTRACT_BYTES {
+                assert_eq!(parsed["truncated"], false, "{case}");
+                assert_eq!(parsed["size"], size, "{case}");
+            } else {
+                assert_eq!(parsed["truncated"], true, "{case}");
+                let reported = declared.then_some(size);
+                assert_eq!(parsed["original_size"], json!(reported), "{case}");
+            }
+        }
     }
 }
 

@@ -23,6 +23,7 @@ mod live;
 mod render;
 mod snapshot;
 mod source;
+pub(crate) use source::sanitize_text;
 mod sqlite;
 #[cfg(test)]
 mod tests;

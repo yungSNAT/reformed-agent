@@ -10,6 +10,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use hermes_config::dotenv_assignment;
+use hermes_config::loader::MANAGED_DIR_ENV;
 use hermes_config::safety::CLOUD_ESCALATION_ENV;
 
 /// Set only in a supervised child gateway, to a value random for each supervisor start. It marks
@@ -33,7 +34,7 @@ pub const CHILD_ENV_ALLOW: &[&str] = &[
     "LC_CTYPE",
     "TZ",
     "RUST_LOG",
-    "HERMES_MANAGED_DIR",
+    MANAGED_DIR_ENV,
     CLOUD_ESCALATION_ENV,
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -53,8 +54,9 @@ pub const CHILD_ENV_ALLOW: &[&str] = &[
 ///
 /// Only [`CHILD_ENV_ALLOW`] passes, and of that nothing the default profile's `.env`
 /// (`root_env_keys`) sets: the supervisor's own configuration loaded that file into its
-/// environment, and it belongs to the default profile alone. [`CLOUD_ESCALATION_ENV`] passes even
-/// so: nothing here tells whether the launch environment forbade the cloud as well, and the
+/// environment, and it belongs to the default profile alone. [`MANAGED_DIR_ENV`] passes even so:
+/// no `.env` file can set it, so its value is the launch environment's. [`CLOUD_ESCALATION_ENV`]
+/// does too: nothing here tells whether the launch environment forbade the cloud as well, and the
 /// variable can only forbid what a profile's own settings allow. A proxy URL holding credentials
 /// (`user:password@`) is dropped; set it in the profile's own `.env`. The child gets `HERMES_HOME`
 /// and [`SUPERVISOR_TOKEN_VAR`].
@@ -72,6 +74,7 @@ pub fn child_env(
                 .iter()
                 .any(|allowed| key.eq_ignore_ascii_case(allowed))
                 && (key.eq_ignore_ascii_case(CLOUD_ESCALATION_ENV)
+                    || key.eq_ignore_ascii_case(MANAGED_DIR_ENV)
                     || !root_env_keys
                         .iter()
                         .any(|root| key.eq_ignore_ascii_case(root)))
@@ -111,7 +114,7 @@ pub(super) fn profile_command(
     let home = std::path::absolute(home)?;
     let mut env = child_env((config.env)(), &config.root_env_keys, &home, token);
     for (key, value) in &mut env {
-        if key.eq_ignore_ascii_case("HERMES_MANAGED_DIR") && !value.is_empty() {
+        if key.eq_ignore_ascii_case(MANAGED_DIR_ENV) && !value.is_empty() {
             *value = std::path::absolute(&*value)?.into_os_string();
         }
     }
