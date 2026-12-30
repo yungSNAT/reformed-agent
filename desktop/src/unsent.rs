@@ -38,6 +38,15 @@ struct Unsent {
     /// Whether the person typed `text` in a new chat, so that it does not come back in another one.
     new_chat: bool,
     messages: Vec<Message>,
+    /// How many images were in the message box. The file holds no image, only that there were some.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    images: u32,
+}
+
+// Serde hands over a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl Unsent {
@@ -54,6 +63,9 @@ struct Message {
     /// The chat it was written for, or `None` for a new one.
     session_id: Option<String>,
     text: String,
+    /// How many images it had, which are not in the file.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    images: u32,
 }
 
 /// What the page wants to keep. Commands can run in another order than the page asked for them, so
@@ -93,6 +105,7 @@ impl Progress {
             .and_then(|mut unsent| {
                 if typed(&unsent) {
                     unsent.text.clear();
+                    unsent.images = 0;
                 }
                 self.write(home, unsent)
             })
@@ -201,7 +214,7 @@ fn read(home: &Path) -> io::Result<Unsent> {
 
 fn write(home: &Path, unsent: &Unsent) -> io::Result<()> {
     let path = home.join(FILE);
-    if unsent.text.is_empty() && unsent.messages.is_empty() {
+    if unsent.text.is_empty() && unsent.messages.is_empty() && unsent.images == 0 {
         return match fs::remove_file(path) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             removed => removed,

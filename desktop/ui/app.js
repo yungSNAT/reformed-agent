@@ -302,6 +302,14 @@ function announce(message, area = "sr-live") {
   }
 }
 
+const imageBox = createImageBox({
+  chat: () => appState.activeSessionId,
+  // Until its first message has made a new chat, or another one is open, an image has no chat.
+  busy: () => openingChat() || appState.pendingSend?.targetSessionId === null,
+  announce,
+  changed: () => saveUnsentSoon(),
+});
+
 const unsentNews = new Set();
 
 // Messages of several chats can come back at once, so what is new in the same moment is read as one.
@@ -1337,6 +1345,7 @@ function takeBackMessage(message) {
   appState.messages = appState.messages.filter((msg) => msg !== message);
   const input = document.getElementById("chat-input");
   input.value = [message.content, input.value].filter(Boolean).join("\n\n");
+  imageBox.put(appState.activeSessionId, message);
   renderTranscript();
   input.focus();
   announce("The message is back in the message box.");
@@ -1348,6 +1357,7 @@ function renderTranscript(toEnd = false) {
   if (!transcriptEl) return;
 
   renderHeading();
+  imageBox.show(appState.activeSessionId);
   saveUnsentSoon();
 
   if (toEnd) appState.transcriptTop = Infinity;
@@ -1404,6 +1414,8 @@ function renderTranscript(toEnd = false) {
         p.textContent = msg.content || "";
         body.appendChild(p);
       }
+      if (msg.images?.length > 0) body.append(imageBox.pictures(msg.images));
+      if (msg.imagesLost > 0) body.append(imagesNote(msg));
       // A screen reader reads the reply once it has ended, not again with each piece, and a
       // person's own message once, not again when it stops waiting.
       const reread = article.isConnected && msg.role === "user" && msg.status !== "failed";
@@ -2014,7 +2026,8 @@ function typedInNewChat() {
 function keepsNewChat() {
   const { activeSessionId, messages, newChat } = appState;
   const unused = messages.every(({ status }) => status === "unsent");
-  return typedInNewChat() || (activeSessionId === null && newChat && unused);
+  const images = activeSessionId === null && imageBox.holds(null);
+  return typedInNewChat() || images || (activeSessionId === null && newChat && unused);
 }
 
 // `returning` loads the chat that is on screen again, after the connection was lost. Without an
@@ -2086,7 +2099,8 @@ function keepUnsentMessages({ messages }) {
   const copies = new Map();
   const count = (content, by) => copies.set(content, (copies.get(content) ?? 0) + by);
   for (const { role, content } of messages) {
-    if (role === "user") count(content, 1);
+    // The gateway adds where it keeps each image to the text.
+    if (role === "user") count(content.replace(/\n(\n\[Image attached at: .*\])+$/, ""), 1);
   }
   const mine = appState.messages.filter(({ role, status }) => role === "user" && status !== "held");
   for (const { content, status } of mine) {
@@ -2128,6 +2142,7 @@ async function replaceEmptyChat() {
   const own = chatSettings?.session?.override;
   const unsent = { messages: [] };
   keepUnsentMessages(unsent);
+  imageBox.move(appState.activeSessionId, null);
   startNewChat();
   // Others for a new chat can have come back from the list below.
   appState.messages.unshift(...unsent.messages);
@@ -2136,6 +2151,14 @@ async function replaceEmptyChat() {
   for (const setting of ["model", "reasoning_effort"]) {
     if (own?.[setting] && (await changeChatSetting(setting, own[setting])) !== "") return;
   }
+}
+
+// Says what became of the images of a message that is out of its chat, or came back without them.
+function imagesNote({ images, imagesLost }) {
+  const el = document.createElement("div");
+  if (imagesLost > 0) el.textContent = imageBox.lostNote(imagesLost);
+  else el.textContent = images.length === 1 ? "It has 1 image." : `It has ${images.length} images.`;
+  return el;
 }
 
 // Keeps a message that failed after the person left its chat. It stays through later chats and
@@ -2174,6 +2197,7 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   row.className = "action-row";
   row.append(copyButton("Copy message", text), dismissBtn);
   box.append(reasonEl, textEl, row);
+  if (message.images.length + message.imagesLost > 0) row.before(imagesNote(message));
   document.getElementById("unsent-messages").append(box);
   announceUnsent(reasonEl.textContent);
   if (stayed) appState.unsentBelow.push({ sessionId, message, box, describe });
@@ -2193,12 +2217,12 @@ function returnUnsentMessages() {
 }
 
 // The app sends each ID once, also when this page loads again.
-function userMessage(content, id = crypto.randomUUID()) {
-  return { id, role: "user", content, blocks: [] };
+function userMessage(content, id = crypto.randomUUID(), imagesLost = 0) {
+  return { id, role: "user", content, blocks: [], images: [], imagesLost };
 }
 
 // What never left this window, and what is on its way. The app takes a message that leaves out of
-// the file, so one that may have arrived is not in it.
+// the file, so one that may have arrived is not in it. Of images, the file has only their number.
 function unsentText() {
   const { activeSessionId, messages, onTheWay, unsentBelow, waiting } = appState;
   const stopped = messages.filter(({ status }) => status === "unsent");
@@ -2207,12 +2231,17 @@ function unsentText() {
     ...onTheWay,
     ...stopped.map((message) => ({ sessionId: activeSessionId, message })),
     ...waiting,
-  ].map(({ sessionId, message: { id, content } }) => [id, { id, sessionId, text: content }]);
+  ].map(({ sessionId, message: { id, content, images, imagesLost } }) => {
+    const count = images.length + imagesLost;
+    return [id, { id, sessionId, text: content, ...(count > 0 && { images: count }) }];
+  });
+  const inBox = imageBox.count();
   return {
     text: document.getElementById("chat-input").value,
     newChat: typedInNewChat(),
     // A message can be on its way and already back in its place.
     messages: [...new Map(kept).values()],
+    ...(inBox > 0 && { images: inBox }),
   };
 }
 
@@ -2256,20 +2285,21 @@ async function restoreUnsent() {
   const { revision, ...unsent } = kept;
   unsentRevision = revision;
   appState.savedUnsent = JSON.stringify(unsent);
-  const { text, newChat, messages } = unsent;
+  const { text, newChat, messages, images: imagesLost = 0 } = unsent;
   const input = document.getElementById("chat-input");
   if (newChat && appState.activeSessionId !== null) {
     // A saved chat opened first, and the text is not for that one.
-    showUnsentMessage(null, userMessage(text), "", true);
+    showUnsentMessage(null, userMessage(text, undefined, imagesLost), "", true);
   } else {
     // What the person wrote first is for the chat on screen, so then the whole text is.
     const last = !newChat && !appState.chatChosen && [text, ""].includes(input.value);
     if (last) appState.restoredText = text;
     // A page that loads again can still have its text.
     input.value = [...new Set([text, input.value])].filter(Boolean).join("\n\n");
+    imageBox.put(appState.activeSessionId, { images: [], imagesLost });
   }
-  for (const { id, sessionId, text: content } of messages) {
-    showUnsentMessage(sessionId, userMessage(content, id), "", true);
+  for (const { id, sessionId, text: content, images } of messages) {
+    showUnsentMessage(sessionId, userMessage(content, id, images), "", true);
   }
   // A screen reader reads only this, not each message above.
   if (text || messages.length > 0) announce("What you had not sent is back. The app has not sent it.", UNSENT_NEWS);
@@ -2309,9 +2339,14 @@ async function handleSendMessage(event) {
     errorEl.hidden = true;
     errorEl.textContent = "";
   }
-  if (!text) {
+  const { activeSessionId } = appState;
+  const loading = imageBox.loading(activeSessionId);
+  if (!text || loading) {
     if (errorEl) {
-      errorEl.textContent = "Enter a message before sending.";
+      const missing = imageBox.holds(activeSessionId)
+        ? "Write a message to go with the images."
+        : "Enter a message before sending.";
+      errorEl.textContent = loading ? "The images are still loading. Send again in a moment." : missing;
       errorEl.hidden = false;
     }
     return;
@@ -2322,7 +2357,8 @@ async function handleSendMessage(event) {
     // In a new chat, Send turns off until the gateway answers, which would drop its focus.
     inputEl.focus();
   }
-  await deliverMessage(userMessage(text), appState.activeSessionId, true);
+  const images = imageBox.take(activeSessionId);
+  await deliverMessage({ ...userMessage(text), images }, activeSessionId, true);
 }
 
 // Keeps a message until the reply that it waits for ends. One that `waited` before stays where it is.
@@ -2446,6 +2482,7 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
       text,
+      ...(going.message.images.length > 0 && { images: imageBox.base64(going.message.images) }),
       messageId: going.message.id,
       // The save above is the first that lists this message, so an older one must not follow it.
       unsentRevision,
@@ -2581,11 +2618,14 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
     if (targetSessionId) stopWaiting(targetSessionId);
     if (stillHere) {
-      if (!alreadySent && (waited || inputEl.value)) {
+      if (!alreadySent && (waited || inputEl.value || imageBox.holds(targetSessionId))) {
         optimisticMsg.status = "unsent";
       } else {
         appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
-        if (!alreadySent) inputEl.value = text;
+        if (!alreadySent) {
+          inputEl.value = text;
+          imageBox.put(targetSessionId, optimisticMsg);
+        }
       }
       renderTranscript();
       if (errorEl) {
@@ -3321,7 +3361,10 @@ function wireEvents() {
   if (chatInput) {
     chatInput.addEventListener("input", () => {
       // Text that came back is for the last chat, also once it is corrected. What follows it is new.
-      if (!chatInput.value) appState.restoredText = "";
+      if (!chatInput.value) {
+        appState.restoredText = "";
+        imageBox.forget();
+      }
       saveUnsentSoon();
     });
     chatInput.addEventListener("keydown", (event) => {
@@ -3333,6 +3376,7 @@ function wireEvents() {
       if (!event.repeat) void handleSendMessage(event);
     });
   }
+  imageBox.wire();
   const stopBtn = document.getElementById("chat-stop-btn");
   if (stopBtn) {
     stopBtn.addEventListener("click", () => {
