@@ -60,7 +60,7 @@ Type `/` to open the completion menu. Type command names in lower case. You can 
 | Command | Description |
 |---------|-------------|
 | `/config [get <key>\|set <key> <value>]` | Prints the configuration or one value. Keys and header values show as `***`. `set` accepts `model`, `personality` and `max_turns`, and lasts until you quit or use `/reload`. |
-| `/model [name\|provider:model]` | Opens the model picker, or switches model and saves it as the default. A name without a provider keeps the current one. See [Which provider a model name uses](../user-guide/configuring-models.md#which-provider-a-model-name-uses). Other forms are `failover`, `backend`, `harness`, `refresh`, `explain` and `why-not`. |
+| `/model [name\|provider:model]` | Opens the model picker, or switches model and saves it as the default. A name without a provider keeps the current one. See [Which provider a model name uses](https://github.com/yungSNAT/reformed-agent/blob/main/website/docs/user-guide/configuring-models.md#which-provider-a-model-name-uses). Other forms are `failover`, `backend`, `harness`, `refresh`, `explain` and `why-not`. |
 | `/provider` | Prints the current model and the providers that have models. |
 | `/auth [status\|verify\|refresh]` | Prints, checks or refreshes the sign-in for the current provider. |
 | `/codex-runtime [auto\|codex_app_server]` (alias: `/codex_runtime`) | Shows or saves the runtime for OpenAI and Codex models. A change applies from the next session. |

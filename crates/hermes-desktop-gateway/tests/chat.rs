@@ -1348,7 +1348,7 @@ async fn session_status_reports_the_requested_sessions_model_title_and_running_t
     let other = client.call(6, "session.status", read(&idle)).await;
     assert_eq!(
         other["result"],
-        json!({"output":format!("Session ID: {idle}\nTitle: Trip plans\nConfigured model: other-model\nAgent Running: No")}),
+        json!({"output":format!("Session ID: {idle}\nTitle: Trip plans\nConfigured model: mock:other-model\nAgent Running: No")}),
         "{other}"
     );
     drop(held);
