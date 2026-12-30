@@ -229,6 +229,8 @@ struct Held {
     submission_id: Option<String>,
     /// The turn may still finish on a connection; its completion retires the record.
     live: bool,
+    /// The turn waited behind another client's when the gateway accepted it.
+    queued: bool,
     admission_id: Option<String>,
     /// The first admissions that completed in this session before `admission_id` was known.
     completed: Vec<String>,
@@ -346,10 +348,35 @@ impl TurnLedger {
             session_id: Some(record.session_id),
             submission_id: Some(record.submission_id),
             live: true,
+            queued: false,
             admission_id: None,
             completed: Vec::new(),
         });
         Ok(())
+    }
+
+    /// The message whose reply a Stop in `session_id` is for, so that a late Stop cannot end the
+    /// turn after it. There is none until the gateway says that this window's message is the one
+    /// being answered, as another client's turn may be running: Stop then ends whatever runs.
+    pub(crate) fn stop_target(&self, session_id: &str) -> Option<String> {
+        let held = self.lock();
+        let turn = held.as_ref()?;
+        let ours = turn.live
+            && !turn.queued
+            && turn.admission_id.is_some()
+            && turn.session_id.as_deref() == Some(session_id);
+        ours.then(|| turn.submission_id.clone())?
+    }
+
+    /// Notes from `message.start` that a message which waited is now being answered.
+    pub(crate) fn started(&self, note: &GatewayNotification) {
+        let id = sessions::explicit_message_id(note);
+        if let Some(turn) = self.lock().as_mut()
+            && id.is_some()
+            && turn.admission_id == id
+        {
+            turn.queued = false;
+        }
     }
 
     /// Applies the `prompt.submit` reply. A refusal or a finished turn retires the record, as does
@@ -362,6 +389,7 @@ impl TurnLedger {
         };
         let settled = match reply {
             Ok(ack) if ack["status"] != "terminal" => {
+                turn.queued = ack["status"] == "queued";
                 turn.admission_id = ack["admission_id"].as_str().map(str::to_owned);
                 let ours = turn.admission_id.as_ref();
                 ours.is_some_and(|id| turn.completed.contains(id))
@@ -403,8 +431,11 @@ impl TurnLedger {
     /// says when its reply failed or was not saved. For any other turn, the notice says that the
     /// outcome is unknown, and Dismiss clears it.
     fn settle_unanswered(&self, sent: &TurnRecord, outcome: Outcome) -> Option<Value> {
-        let ack = match outcome.running_admission() {
-            Some(id) => json!({ "status": "started", "admission_id": id }),
+        let ack = match outcome.running() {
+            Some(run) => {
+                let status = if run.queued { "queued" } else { "started" };
+                json!({ "status": status, "admission_id": run.admission_id })
+            }
             None if outcome.is_settled() => {
                 if let Some(notice) = notice_for(outcome) {
                     *self.shown() = Some(notice);
@@ -546,13 +577,14 @@ impl TurnLedger {
         } else {
             (outcome, history, session_id)
         };
-        let admission_id = outcome.running_admission();
+        let admission_id = outcome.running().map(|run| run.admission_id.clone());
         let turn = Held {
             target,
             bytes: bytes.filter(|_| !outcome.is_unverified()),
             session_id,
             submission_id: None,
             live: admission_id.is_some(),
+            queued: false,
             admission_id,
             completed: Vec::new(),
         };

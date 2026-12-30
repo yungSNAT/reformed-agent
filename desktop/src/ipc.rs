@@ -358,7 +358,8 @@ async fn answer_approval<R: Runtime>(
     }
 }
 
-/// Requests interruption (`session.interrupt`) of the active turn for `session_id`.
+/// Requests interruption (`session.interrupt`) of the active turn for `session_id`, naming the
+/// message when the turn is this window's own.
 pub async fn cancel_turn<R: Runtime>(
     app: AppHandle<R>,
     session_id: String,
@@ -367,9 +368,15 @@ pub async fn cancel_turn<R: Runtime>(
     if trimmed.is_empty() {
         return Err("session_id must not be empty".to_owned());
     }
+    // Before the wait, in which this reply may end and the next one start.
+    let target = app.state::<TurnLedger>().stop_target(trimmed);
     let client = app.state::<AppState>().active_client().await?;
+    let mut params = json!({ "session_id": trimmed });
+    if let Some(submission_id) = target {
+        params["submission_id"] = json!(submission_id);
+    }
     let _: Value = client
-        .request("session.interrupt", json!({ "session_id": trimmed }))
+        .request("session.interrupt", params)
         .await
         .map_err(|err| err.to_string())?;
     Ok(CancelTurnAck {
@@ -453,8 +460,14 @@ async fn forward_rpc_event<R: Runtime>(
             if let Some(stream_event) = accumulator.translate(&note) {
                 state
                     .with_current_connection(generation, || {
-                        if matches!(stream_event, StreamEvent::MessageComplete { .. }) {
-                            app.state::<TurnLedger>().complete(&note);
+                        match stream_event {
+                            StreamEvent::MessageStart { .. } => {
+                                app.state::<TurnLedger>().started(&note);
+                            }
+                            StreamEvent::MessageComplete { .. } => {
+                                app.state::<TurnLedger>().complete(&note);
+                            }
+                            _ => {}
                         }
                         let _ = app.emit(CHAT_STREAM_EVENT, &stream_event);
                     })

@@ -455,6 +455,12 @@ async fn reply_interrupt(
     id: u64,
     params: &Value,
 ) {
+    let stop = ("session.interrupt".to_owned(), params.clone());
+    state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .push(stop);
     let sid = params["session_id"].as_str().unwrap_or_default().to_owned();
     if sid == "fail-cancel" {
         let err = json!({

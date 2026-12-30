@@ -199,24 +199,16 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
     let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, false);
     let webview = attached_app(home.path(), &server);
     invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let send = |chat: Option<&str>, text: &str| -> SendMessageAck {
+        let args = json!({ "sessionId": chat, "text": text });
+        invoke_ok(&webview, "send_message", args)
+    };
 
-    let held: SendMessageAck = invoke_ok(
-        &webview,
-        "send_message",
-        json!({ "sessionId": null, "text": "__hold__" }),
-    );
+    let held = send(None, "__hold__");
     assert!(path.exists(), "the turn is still running");
-    let waits: SendMessageAck = invoke_ok(
-        &webview,
-        "send_message",
-        json!({ "sessionId": held.session_id, "text": "next" }),
-    );
+    let waits = send(Some(&held.session_id), "next");
     assert_eq!(waits.status, "held", "the page keeps it for later");
-    let fresh: SendMessageAck = invoke_ok(
-        &webview,
-        "send_message",
-        json!({ "sessionId": null, "text": "in a new chat" }),
-    );
+    let fresh = send(None, "in a new chat");
     assert_eq!(
         fresh.status, "held_elsewhere",
         "it waits for the other chat"
@@ -228,17 +220,19 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
         json!({ "sessionId": held.session_id }),
     );
     assert!(stopped.cancelled);
+    let named = json!({ "session_id": held.session_id, "submission_id": held.submission_id });
+    assert_eq!(
+        server.key_calls(),
+        [("session.interrupt".to_owned(), named)],
+        "a late Stop must not end the next turn"
+    );
     wait_until_absent(&path);
     assert_eq!(
         notice(&webview),
         RecoveryView::default(),
         "a turn the user stopped needs no recovery notice"
     );
-    let next: SendMessageAck = invoke_ok(
-        &webview,
-        "send_message",
-        json!({ "sessionId": held.session_id, "text": "next" }),
-    );
+    let next = send(Some(&held.session_id), "next");
     assert_eq!(next.status, "started");
     wait_until_absent(&path);
 }
