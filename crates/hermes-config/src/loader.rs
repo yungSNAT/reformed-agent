@@ -1743,9 +1743,11 @@ pub fn project_env_values(home: &Path) -> Option<std::collections::HashMap<Strin
 /// Names the project `.env` may not set, though the home's may: they choose what runs unasked,
 /// which approvals, tool policy, plugins and skills apply, and which credentials commands receive.
 const PROJECT_ENV_DENYLIST: &[&str] = &[
-    // The shell sources `.bashrc` and its like from these homes.
+    // These can redirect the user or agent home.
     "HOME",
+    "USERPROFILE",
     "HERMES_REAL_HOME",
+    // The shell sources files such as `.bashrc`.
     "TERMINAL_SHELL_INIT_FILES",
     // Git reads a config there, which can name programs to run.
     "XDG_CONFIG_HOME",
