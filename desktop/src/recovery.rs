@@ -13,6 +13,7 @@
 //! on the next connect.
 
 mod assess;
+mod notice;
 mod platform;
 mod record;
 mod selection;
@@ -35,6 +36,7 @@ use crate::so_far;
 use crate::state::AppState;
 
 use assess::Outcome;
+use notice::RecoveryNotice;
 use record::Saved;
 use record::Target;
 use record::TurnRecord;
@@ -77,31 +79,6 @@ pub struct RecoveryView {
     pub lines: Vec<String>,
     pub dismissible: bool,
     pub movable: bool,
-}
-
-/// What the gateway reported about a recorded turn, kept until the user dismisses it.
-#[derive(Debug, PartialEq, Eq)]
-struct RecoveryNotice {
-    message: String,
-    /// The interrupted prompt as the gateway holds it, for display only.
-    prompt: Option<String>,
-    /// A finished reply the gateway could not save.
-    reply: Option<String>,
-}
-
-impl RecoveryNotice {
-    fn lines(&self) -> Vec<String> {
-        let labelled = |label: &str, text: Option<&str>| {
-            text.filter(|text| !text.is_empty())
-                .map(|text| format!("{label}{text}"))
-        };
-        let prompt = labelled("Your message: ", self.prompt.as_deref());
-        let reply = labelled("Reply: ", self.reply.as_deref());
-        [Some(self.message.clone()), prompt, reply]
-            .into_iter()
-            .flatten()
-            .collect()
-    }
 }
 
 /// The turn this window answers for.
@@ -187,10 +164,7 @@ impl TurnLedger {
     /// The notice's lines, and why sending waits whilst a record is held.
     pub(crate) fn view(&self, connected: bool) -> RecoveryView {
         let held = self.lock();
-        let mut lines = Vec::new();
-        for notice in self.shown().iter() {
-            lines.extend(notice.lines());
-        }
+        let mut lines = notice::lines(&self.shown());
         let dismissible = match held.as_ref() {
             Some(turn) if turn.live => {
                 lines.push(if connected { WAITING } else { PAUSED }.to_owned());
