@@ -66,23 +66,25 @@ fn read_contains_requested_value(user: &str, answer: &str, result: &str) -> bool
     })
 }
 
-// Match the complete requested path before applying the same normalisation
-// used by explicit_task_anchors. A matching file name alone is insufficient.
-fn requested_read_anchor(user: &str, path: &str) -> Option<String> {
-    let actual = Path::new(path);
-    let root = std::env::var_os("TERMINAL_CWD")
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    user.split_whitespace()
-        .filter_map(normalize_evidence_path_token)
-        .find(|token| {
-            let requested = Path::new(token);
-            requested == actual
-                || root
-                    .as_ref()
-                    .is_some_and(|dir| dir.join(requested) == dir.join(actual))
+// A task anchor can omit a bare file name, fold case or drop a leading dot.
+// Check the paths themselves, preserving spaces inside quotes.
+fn requested_read_paths(user: &str, root: &Path, reads: &HashMap<PathBuf, bool>) -> Vec<String> {
+    static TOKENS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s,;]+"#)
+            .expect("valid read path tokens")
+    });
+    let (paths, mut words): (Vec<_>, Vec<_>) = TOKENS
+        .find_iter(user)
+        .filter_map(|m| {
+            normalize_evidence_path_token(m.as_str().trim_matches(['(', '[', '*', '?', '!']))
         })
-        .map(|s| s.trim_start_matches('.').to_ascii_lowercase())
+        .partition(|s| s.contains(['/', '\\']) || (s.contains('.') && s.parse::<f64>().is_err()));
+    if !paths.is_empty() {
+        return paths;
+    }
+    // A request for an extensionless file can still name the exact read.
+    words.retain(|s| reads.contains_key(&root.join(s)));
+    words
 }
 
 fn names_read_file(text: &str, path: &str) -> bool {
@@ -109,7 +111,7 @@ fn completed_read<'a>(
     let reply: Value = serde_json::from_str(msg.content.as_deref()?).ok()?;
     let text = reply["result"]
         .as_str()
-        .filter(|_| reply.get("error").is_none())?;
+        .filter(|text| reply.get("error").is_none() && !budget::is_shortened(text))?;
     Some((
         id,
         value.is_some_and(|answer| read_contains_requested_value(user, answer, text)),
@@ -117,9 +119,14 @@ fn completed_read<'a>(
 }
 
 // Only pair tool results with earlier calls from this turn.
-fn current_reads(messages: &[Message], user: &str, value: Option<&str>) -> Vec<(String, bool)> {
+fn current_reads(
+    messages: &[Message],
+    user: &str,
+    value: Option<&str>,
+    root: &Path,
+) -> HashMap<PathBuf, bool> {
     let mut completed = HashMap::new();
-    let mut reads = Vec::new();
+    let mut reads = HashMap::new();
     for msg in messages
         .iter()
         .rev()
@@ -144,7 +151,7 @@ fn current_reads(messages: &[Message], user: &str, value: Option<&str>) -> Vec<(
             let Some(path) = args["path"].as_str().filter(|s| !s.trim().is_empty()) else {
                 continue;
             };
-            reads.push((path.to_owned(), matches_value));
+            *reads.entry(root.join(path)).or_default() |= matches_value;
         }
     }
     reads
@@ -158,7 +165,7 @@ fn requested_read_value<'a>(user: &str, answer: &'a str) -> Option<&'a str> {
         .expect("valid concise reply pattern")
     });
     let value = answer.trim();
-    (value.chars().all(char::is_alphanumeric) && CONCISE.is_match(user)).then_some(value)
+    (value.chars().any(char::is_alphanumeric) && CONCISE.is_match(user)).then_some(value)
 }
 
 // Match a read to its result in this turn. A reply can cite the requested
@@ -170,16 +177,19 @@ fn answer_matches_requested_read(messages: &[Message], answer: &str, anchors: &[
     if !cite_file && value.is_none() {
         return false;
     }
+    let root = std::env::var_os("TERMINAL_CWD")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let reads = current_reads(messages, &user, value, &root);
     let mut read_paths = HashSet::new();
     let mut supported = false;
-    for (path, matches_value) in current_reads(messages, &user, value) {
-        if cite_file && names_read_file(&user, &path) && names_read_file(answer, &path) {
-            return true;
-        }
-        if let Some(anchor) = requested_read_anchor(&user, &path) {
-            read_paths.insert(anchor);
-            supported |= matches_value;
-        }
+    for token in requested_read_paths(&user, &root, &reads) {
+        let Some(&matches_value) = reads.get(&root.join(&token)) else {
+            return false;
+        };
+        supported |= matches_value || (cite_file && names_read_file(answer, &token));
+        read_paths.insert(token.trim_start_matches('.').to_ascii_lowercase());
     }
     supported
         && anchors
@@ -328,6 +338,56 @@ mod requested_read_tests {
 
     fn retry(messages: &[Message], reply: &str) -> bool {
         finalizer_task_focus_requires_retry(messages, reply, 0)
+    }
+
+    #[test]
+    fn an_unrelated_read_cannot_supply_the_requested_value() {
+        let prompt = "Use read_file on colour.txt. Return only the value.";
+        let mut messages = lookup(prompt, "colour.txt", "west=BLUE");
+        messages.extend(read("other", "value", "west=GREEN"));
+        assert!(retry(&messages, "GREEN"));
+        assert!(!retry(&messages, "BLUE"));
+        let bare = lookup(
+            "Use read_file on VERSION. Reply with just the version.",
+            "VERSION",
+            "1.2",
+        );
+        assert!(!retry(&bare, "1.2"));
+    }
+
+    #[test]
+    fn bare_filenames_still_require_a_completed_read() {
+        for name in ["labels.ini", "`label list.ini`"] {
+            let prompt = format!(
+                "Use read_file on ./selection.txt and {name}. Return only the selected value."
+            );
+            let mut messages = lookup(&prompt, "./selection.txt", "west=BLUE");
+            assert!(retry(&messages, "BLUE"));
+            messages.extend(read("other", "Labels.ini", "chosen=west"));
+            assert!(retry(&messages, "BLUE"));
+            messages.extend(read("labels", name.trim_matches('`'), "chosen=west"));
+            assert!(!retry(&messages, "BLUE"));
+        }
+        let mut messages = lookup("Use read_file on one.ini and two.txt.", "one.ini", "a");
+        assert!(retry(&messages, "From one.ini."));
+        messages.extend(read("two", "two.txt", "b"));
+        assert!(!retry(&messages, "From one.ini."));
+    }
+
+    #[test]
+    fn punctuation_is_part_of_a_complete_field() {
+        let prompt = "Use read_file on ./stock.tsv. Return only the code for 71.";
+        for value in ["AB-123", "42.75", "E_17"] {
+            let data = format!("17,ABC-012\n71,{value}\n");
+            let messages = lookup(prompt, "./stock.tsv", &data);
+            assert!(!retry(&messages, value));
+            assert!(retry(&messages, "ABC-012"));
+            assert!(retry(&messages, &value[..2]));
+            assert!(retry(&messages, &format!("{value}.")));
+        }
+        let cut = "71,AB-123\n\n[... truncated 95 characters ...]\n\n23";
+        assert!(retry(&lookup(prompt, "./stock.tsv", cut), "AB-123"));
+        assert!(retry(&lookup(prompt, "./stock.tsv", "71,---"), "---"));
     }
 
     #[test]
