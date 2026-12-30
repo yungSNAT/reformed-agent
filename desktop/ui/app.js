@@ -1864,7 +1864,7 @@ function searchOlderSessions() {
 function typedInNewChat() {
   const { activeSessionId, restoredText } = appState;
   const typed = document.getElementById("chat-input").value;
-  return activeSessionId === null && typed !== "" && !(restoredText && typed.includes(restoredText));
+  return activeSessionId === null && typed !== "" && !restoredText;
 }
 
 // Says whether the person pressed New chat, chose a setting for it or typed a message in it.
@@ -3016,6 +3016,10 @@ function aboutMottoForBuffer(buffer) {
 }
 
 function handleGlobalKeydown(event) {
+  // The answer to a message on its way would never reach a page that loads again.
+  if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) {
+    event.preventDefault();
+  }
   // The page also receives the Escape that closes a window.
   if (document.querySelector("dialog[open]")) return;
   if (event.key === "Escape") {
@@ -3128,7 +3132,11 @@ function wireEvents() {
   }
   const chatInput = document.getElementById("chat-input");
   if (chatInput) {
-    chatInput.addEventListener("input", saveUnsentSoon);
+    chatInput.addEventListener("input", () => {
+      // Text that came back is for the last chat, also once it is corrected. What follows it is new.
+      if (!chatInput.value) appState.restoredText = "";
+      saveUnsentSoon();
+    });
     chatInput.addEventListener("keydown", (event) => {
       // Enter also picks a word in an input method. WebKit then reports only the old key code, 229.
       const composing = event.isComposing || event.keyCode === 229;
@@ -3231,9 +3239,11 @@ function wireEvents() {
     event.preventDefault();
     showLinkDialog(link.href);
   });
-  // The web view's own link menu can download an address before the person has seen it.
+  // The web view's own menu can load the page again, and on a link it can download an address before
+  // the person has seen it. For text, it copies and pastes.
   document.addEventListener("contextmenu", (event) => {
-    if (event.target.closest('a[target="_blank"]')) event.preventDefault();
+    const forText = event.target.closest("input, textarea") || !document.getSelection().isCollapsed;
+    if (!forText || event.target.closest('a[target="_blank"]')) event.preventDefault();
   });
 
   // A waiting command stays at the top of the window. The page scrolls a control clear of it when

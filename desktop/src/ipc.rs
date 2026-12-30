@@ -287,7 +287,7 @@ pub async fn send_message<R: Runtime>(
         return Ok(sessions::held_ack(sid, submission_id, &replying));
     }
     // After the ledger, so that a message that has to wait never leaves the file.
-    if let Err(already_sent) = unsent::before_send(&app, message_id.clone()).await {
+    if let Err(already_sent) = unsent::before_send(&app, message_id.clone(), &text).await {
         ledger.settle_submit(&submission_id, &Ok(json!({ "status": "terminal" })));
         return Err(already_sent);
     }
