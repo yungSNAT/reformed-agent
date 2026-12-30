@@ -118,7 +118,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   admissions: Map<string, string | null>;
  *   stopping: Set<string>;
  *   waiting: Array<{ sessionId: string; message: ChatMessage }>;
- *   sendingTo: Set<string>;
+ *   sendingTo: Map<string, PendingSendContext>;
  *   typedCount: number;
  *   staleChat: string | null;
  *   replayEpoch: string;
@@ -173,7 +173,7 @@ const appState = {
   stopping: new Set(),
   // Messages that go when the reply in their chat ends, oldest first.
   waiting: [],
-  sendingTo: new Set(),
+  sendingTo: new Map(),
   // Numbers the messages in the order that the person sent them.
   typedCount: 0,
   // A chat that got a message whilst a history loaded, so that history may be older.
@@ -2084,7 +2084,7 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     completed: false,
     refreshQueued: false,
   };
-  if (targetSessionId) sendingTo.add(targetSessionId);
+  if (targetSessionId) sendingTo.set(targetSessionId, sendContext);
   if (shown) {
     appState.pendingSend = sendContext;
     if (appState.streaming) placeMessage(optimisticMsg);
@@ -2239,7 +2239,8 @@ async function handleCancelTurn() {
   if (!sessionId) return;
   // The reply can end by itself just before it stops, and nothing may go after Stop.
   stopWaiting(sessionId);
-  if (appState.pendingSend) appState.pendingSend.stopped = true;
+  const sending = appState.sendingTo.get(sessionId);
+  if (sending) sending.stopped = true;
   appState.stopping.add(sessionId);
   const errorEl = document.getElementById("chat-error");
   try {
