@@ -89,7 +89,7 @@ fn a_link_moves_aside_and_what_it_names_stays() {
 fn a_file_that_went_or_can_be_read_by_now_is_not_moved() {
     let home = TempDir::new().expect("tempdir");
     let ledger = blocked(home.path());
-    ledger.set_aside().expect("nothing blocks it");
+    assert_eq!(ledger.set_aside(), Ok(false));
     assert!(ledger.view(true).lines[0].contains("the file is gone"));
     assert!(!is_held(&ledger));
 
@@ -97,14 +97,9 @@ fn a_file_that_went_or_can_be_read_by_now_is_not_moved() {
     for text in [record_json(home.path(), "s-1").to_string(), "{".to_owned()] {
         let ledger = blocked(home.path());
         fs::write(&path, &text).expect("write");
-        ledger.set_aside().expect("reads it instead");
+        assert_eq!(ledger.set_aside(), Ok(true), "the gateway is asked first");
         assert_eq!(fs::read(&path).expect("stays"), text.as_bytes());
-        assert!(is_held(&ledger), "the person decides");
-        let view = ledger.view(true);
-        assert!(view.dismissible && !view.movable);
-        assert!(view.lines[0].contains("could not tell"), "{view:?}");
-        ledger.dismiss().expect("dismisses");
-        assert!(!path.exists() && !is_held(&ledger));
+        assert!(is_held(&ledger) && !ledger.view(true).dismissible);
     }
 }
 

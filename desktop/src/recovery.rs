@@ -50,7 +50,7 @@ const EARLY_COMPLETIONS: usize = 8;
 
 const READ_ERROR: &str = "Could not check the previous reply. A tool may already have run. \
                           Open the chat and check what happened before you connect again.";
-const RESUME_ERROR: &str = "Could not check the previous chat. A tool may already have \
+pub(crate) const RESUME_ERROR: &str = "Could not check the previous chat. A tool may already have \
                             run. Reconnect to check again.";
 const UNKNOWN: &str = "The app could not tell whether your last message arrived. A tool may already have run. \
                        Check the chat before you send the message again.";
@@ -247,6 +247,8 @@ struct Held {
     session_id: Option<String>,
     /// Only the submission that created this record can settle it from a reply.
     submission_id: Option<String>,
+    /// What the record says, whatever happens to its file.
+    record: Option<TurnRecord>,
     /// The turn may still finish on a connection; its completion retires the record.
     live: bool,
     admission_id: Option<String>,
@@ -261,6 +263,7 @@ impl Held {
 }
 
 /// Clears the held record. A record that changed on disk stays held, so nothing is sent over it.
+/// When its turn has just ended, what is on disk now is no longer about that turn.
 fn retire(held: &mut Option<Held>) {
     let cleared = held.as_ref().is_none_or(|turn| {
         let path = &turn.target.path;
@@ -273,6 +276,10 @@ fn retire(held: &mut Option<Held>) {
     if cleared {
         *held = None;
     } else if let Some(turn) = held {
+        if turn.live {
+            turn.bytes = None;
+            turn.unreadable = true;
+        }
         turn.live = false;
     }
 }
@@ -368,8 +375,9 @@ impl TurnLedger {
             target,
             bytes: Some(bytes),
             unreadable: false,
-            session_id: Some(record.session_id),
-            submission_id: Some(record.submission_id),
+            session_id: Some(record.session_id.clone()),
+            submission_id: Some(record.submission_id.clone()),
+            record: Some(record),
             live: true,
             admission_id: None,
             completed: Vec::new(),
@@ -496,16 +504,16 @@ impl TurnLedger {
         Ok(())
     }
 
-    /// Moves a record that cannot be read out of the way, so that messages can be sent again. A
-    /// record that can be read by now stays, and its notice can be dismissed like any other.
-    pub(crate) fn set_aside(&self) -> Result<(), String> {
+    /// Moves a record that cannot be read out of the way, so that messages can be sent again.
+    /// Returns whether it can be read by now: it then stays, and only [`Self::recover`] settles it.
+    pub(crate) fn set_aside(&self) -> Result<bool, String> {
         let mut held = self.lock();
         let Some(target) = held
             .as_ref()
             .filter(|turn| turn.unreadable)
             .map(|turn| turn.target.clone())
         else {
-            return Ok(());
+            return Ok(false);
         };
         let message = match read_saved(&target) {
             Saved::Absent => GONE.to_owned(),
@@ -513,11 +521,7 @@ impl TurnLedger {
                 let kept = move_aside(&target.path).ok_or(MOVE_ERROR)?;
                 format!("{MOVED}{}", kept.display())
             }
-            Saved::Valid { bytes, .. } | Saved::Invalid { bytes } => {
-                let unknown = (Outcome::Unknown, None);
-                self.settle(&mut held, target, Some(bytes), None, unknown);
-                return Ok(());
-            }
+            Saved::Valid { .. } | Saved::Invalid { .. } => return Ok(true),
         };
         *held = None;
         *self.shown() = Some(RecoveryNotice {
@@ -525,7 +529,7 @@ impl TurnLedger {
             prompt: None,
             reply: None,
         });
-        Ok(())
+        Ok(false)
     }
 
     /// Asks the gateway about a recorded turn after connecting, without sending it again, and
@@ -535,42 +539,57 @@ impl TurnLedger {
         state: &AppState,
         client: &RpcClient,
     ) -> Option<SessionHistory> {
-        let (target, record, bytes) = {
+        let (target, saved, waited_for) = {
             let mut held = self.lock();
             let (target, saved) = saved_for(state)?;
-            match saved {
-                Saved::Absent => {
-                    *held = None;
-                    return None;
-                }
-                Saved::Valid { record, bytes } => (target, record, bytes),
-                Saved::Invalid { bytes } => {
-                    return self.settle(
-                        &mut held,
-                        target,
-                        Some(bytes),
-                        None,
-                        (Outcome::Unknown, None),
-                    );
-                }
-                Saved::Unreadable => {
-                    return self.settle(&mut held, target, None, None, (Outcome::Unreadable, None));
-                }
+            if matches!(saved, Saved::Absent) {
+                *held = None;
             }
+            let live = held.as_ref().filter(|turn| turn.live);
+            (target, saved, live.and_then(|turn| turn.record.clone()))
         };
-        let params = json!({
-            "session_id": record.session_id,
-            "submission_id": record.submission_id,
-        });
-        let reply = client.request::<Value>("session.resume", params).await;
-        let assessed = assess::classify(&record, reply, client.replay_epoch());
-        self.settle(
-            &mut self.lock(),
-            target,
-            Some(bytes),
-            Some(record.session_id),
-            assessed,
-        )
+        let (bytes, lost) = match saved {
+            Saved::Absent => return None,
+            Saved::Valid { record, bytes } => {
+                return self.check(client, target, record, bytes).await;
+            }
+            Saved::Invalid { bytes } => (Some(bytes), Outcome::Unknown),
+            Saved::Unreadable => (None, Outcome::Unreadable),
+        };
+        let Some(known) = waited_for else {
+            return self.settle(&mut self.lock(), target, bytes, None, (lost, None));
+        };
+        let (outcome, history) = resume(client, &known).await;
+        let mut held = self.lock();
+        let turn = held
+            .as_mut()
+            .filter(|turn| turn.live && turn.record.as_ref() == Some(&known))?;
+        if let Some(run) = outcome.running() {
+            turn.admission_id = Some(run.admission_id.clone());
+        } else if !matches!(outcome, Outcome::Unconfirmed) {
+            return self.settle(&mut held, target, bytes, None, (lost, None));
+        }
+        // The reply may still run, so what is in the file waits until it ends.
+        *self.shown() = notice_for(outcome);
+        history
+    }
+
+    /// Asks about the turn that a readable record names.
+    async fn check(
+        &self,
+        client: &RpcClient,
+        target: Target,
+        record: TurnRecord,
+        bytes: Vec<u8>,
+    ) -> Option<SessionHistory> {
+        let assessed = resume(client, &record).await;
+        let mut held = self.lock();
+        let session_id = Some(record.session_id.clone());
+        let history = self.settle(&mut held, target, Some(bytes), session_id, assessed);
+        if let Some(turn) = held.as_mut().filter(|turn| turn.live) {
+            turn.record.get_or_insert(record);
+        }
+        history
     }
 
     fn settle(
@@ -612,6 +631,7 @@ impl TurnLedger {
             unreadable: matches!(outcome, Outcome::Unreadable),
             session_id,
             submission_id: None,
+            record: None,
             live: admission_id.is_some(),
             admission_id,
             completed: Vec::new(),
@@ -625,6 +645,17 @@ impl TurnLedger {
         }
         history
     }
+}
+
+/// What the gateway says of a recorded turn, with its transcript while it runs or if it was cut
+/// short.
+async fn resume(client: &RpcClient, record: &TurnRecord) -> (Outcome, Option<SessionHistory>) {
+    let params = json!({
+        "session_id": record.session_id,
+        "submission_id": record.submission_id,
+    });
+    let reply = client.request::<Value>("session.resume", params).await;
+    assess::classify(record, reply, client.replay_epoch())
 }
 
 /// The fixed message for an outcome; `None` shows nothing.
