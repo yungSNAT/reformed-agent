@@ -285,6 +285,36 @@ fn settled_outcomes_retire_the_record_and_report_once() {
 }
 
 #[test]
+fn a_reply_that_was_not_saved_stays_until_the_person_dismisses_it() {
+    let home = TempDir::new().expect("tempdir");
+    let unsaved = || Outcome::Unsaved(Some("kept".to_owned()));
+    let running = Outcome::Interrupted {
+        prompt: "next".to_owned(),
+        running: Some(Running {
+            admission_id: "adm-2".to_owned(),
+            queued: false,
+        }),
+    };
+    let (ledger, first) = settle(home.path(), unsaved());
+    // The next message runs when the connection comes back, or nobody can say what became of it.
+    for (outcome, more) in [(running, 1), (Outcome::Unknown, 2), (unsaved(), 0)] {
+        let target = Target::new(home.path(), false);
+        let bytes = b"next".to_vec();
+        fs::write(&target.path, &bytes).expect("write");
+        *ledger.lock() = None;
+        let session = Some("s-1".to_owned());
+        let mut held = ledger.lock();
+        ledger.settle(&mut held, target, Some(bytes), session, (outcome, None));
+        drop(held);
+        let lines = ledger.view(true).lines;
+        assert_eq!(lines[..2], first.lines, "{lines:?}");
+        assert_eq!(lines.len(), 2 + more, "{lines:?}");
+    }
+    ledger.dismiss().expect("dismissal hides it");
+    assert_eq!(ledger.view(true), RecoveryView::default());
+}
+
+#[test]
 fn sending_is_never_blocked_without_a_visible_reason() {
     let home = TempDir::new().expect("tempdir");
     let path = home.path().join(OWNED_RECORD);

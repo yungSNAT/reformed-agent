@@ -80,7 +80,7 @@ pub struct RecoveryView {
 }
 
 /// What the gateway reported about a recorded turn, kept until the user dismisses it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct RecoveryNotice {
     message: String,
     /// The interrupted prompt as the gateway holds it, for display only.
@@ -161,7 +161,7 @@ pub struct TurnLedger {
     selection: Mutex<u64>,
     /// Kept until dismissed, so a page that loads after the connect still shows it. Always
     /// locked after `held`.
-    notice: Mutex<Option<RecoveryNotice>>,
+    notice: Mutex<Vec<RecoveryNotice>>,
 }
 
 impl TurnLedger {
@@ -171,19 +171,26 @@ impl TurnLedger {
             .expect("turn ledger lock should not be poisoned")
     }
 
-    fn shown(&self) -> MutexGuard<'_, Option<RecoveryNotice>> {
+    fn shown(&self) -> MutexGuard<'_, Vec<RecoveryNotice>> {
         self.notice
             .lock()
             .expect("recovery notice lock should not be poisoned")
     }
 
+    /// Replaces what the notice says, but not a reply that was not saved: its text is only here.
+    fn show(&self, notice: Option<RecoveryNotice>) {
+        let mut shown = self.shown();
+        shown.retain(|old| old.reply.is_some() && Some(old) != notice.as_ref());
+        shown.extend(notice);
+    }
+
     /// The notice's lines, and why sending waits whilst a record is held.
     pub(crate) fn view(&self, connected: bool) -> RecoveryView {
         let held = self.lock();
-        let mut lines = self
-            .shown()
-            .as_ref()
-            .map_or_else(Vec::new, RecoveryNotice::lines);
+        let mut lines = Vec::new();
+        for notice in self.shown().iter() {
+            lines.extend(notice.lines());
+        }
         let dismissible = match held.as_ref() {
             Some(turn) if turn.live => {
                 lines.push(if connected { WAITING } else { PAUSED }.to_owned());
@@ -337,7 +344,7 @@ impl TurnLedger {
             }
             None if outcome.is_settled() => {
                 if let Some(notice) = notice_for(outcome) {
-                    *self.shown() = Some(notice);
+                    self.show(Some(notice));
                 }
                 json!({ "status": "terminal" })
             }
@@ -348,7 +355,7 @@ impl TurnLedger {
                     .filter(|turn| turn.is_live(&sent.submission_id))
                 {
                     turn.live = false;
-                    *self.shown() = notice_for(Outcome::Unknown);
+                    self.show(notice_for(Outcome::Unknown));
                 }
                 return None;
             }
@@ -397,7 +404,7 @@ impl TurnLedger {
         if held.is_some() {
             return Err(READ_ERROR.to_owned());
         }
-        *self.shown() = None;
+        self.shown().clear();
         Ok(())
     }
 
@@ -421,11 +428,11 @@ impl TurnLedger {
             Saved::Valid { .. } | Saved::Invalid { .. } => return Ok(true),
         };
         *held = None;
-        *self.shown() = Some(RecoveryNotice {
+        self.show(Some(RecoveryNotice {
             message,
             prompt: None,
             reply: None,
-        });
+        }));
         Ok(false)
     }
 
@@ -468,7 +475,7 @@ impl TurnLedger {
             return self.settle(&mut held, target, bytes, None, (lost, None));
         }
         // The reply may still run, so what is in the file waits until it ends.
-        *self.shown() = notice_for(outcome);
+        self.show(notice_for(outcome));
         history
     }
 
@@ -543,7 +550,7 @@ impl TurnLedger {
         }
         let notice = notice_for(outcome);
         if live || notice.is_some() {
-            *self.shown() = notice;
+            self.show(notice);
         }
         history
     }
