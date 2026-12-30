@@ -347,8 +347,10 @@ fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
     dismiss(&webview);
     assert!(path.is_dir(), "an unreadable record is never removed");
 
-    fs::remove_dir(&path).expect("the user removes it");
-    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let moved: RecoveryView = invoke_ok(&webview, "move_recovery_file", json!({}));
+    assert!(!path.exists() && moved.dismissible, "{moved:?}");
+    assert!(moved.lines[0].contains("You can send messages again"));
+    assert_eq!(dismiss(&webview), RecoveryView::default());
     let sent: SendMessageAck = invoke_ok(
         &webview,
         "send_message",

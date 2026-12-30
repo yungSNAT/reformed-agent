@@ -28,6 +28,8 @@ use super::TurnRecord;
 use super::assess::Running;
 use super::read_saved;
 
+#[path = "recovery_aside_tests.rs"]
+mod aside;
 #[path = "recovery_race_tests.rs"]
 mod races;
 

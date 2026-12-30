@@ -150,20 +150,22 @@ test("a request rests from when it can be seen, not from when it came", async (t
   rest();
   assert.equal(card().allow.disabled, false);
 
-  // The window about a link covers the page, and a screen reader hears nothing from behind it.
-  card().refuse.click();
-  await settle();
-  const link = get("link-dialog");
-  link.showModal();
-  ask({ request_id: "2" });
-  rest();
-  get("sr-live").textContent = "";
-  link.close();
-  assert.equal(get("sr-live").textContent, "A command is waiting for your answer.");
-  assert.equal(card().allow.disabled, true);
-  rest();
-  assert.equal(card().allow.disabled, false);
-  assert.equal(calls("answer_approval").length, 1);
+  // Each window covers the page, and a screen reader hears nothing from behind it.
+  for (const [index, name] of ["link-dialog", "recovery-dialog"].entries()) {
+    card().refuse.click();
+    await settle();
+    const dialog = get(name);
+    dialog.showModal();
+    ask({ request_id: `behind ${name}` });
+    rest();
+    get("sr-live").textContent = "";
+    dialog.close();
+    assert.equal(get("sr-live").textContent, "A command is waiting for your answer.");
+    assert.equal(card().allow.disabled, true);
+    rest();
+    assert.equal(card().allow.disabled, false);
+    assert.equal(calls("answer_approval").length, index + 1);
+  }
 });
 
 for (const kind of ["pointerdown", "keydown", null]) {

@@ -7,7 +7,8 @@
 //! gateway_epoch}` in this profile's home. On the next connect it asks `session.resume` about
 //! that submission and never sends the prompt again: the gateway is authoritative for the
 //! outcome. A turn whose outcome is unknown stays recorded until the user dismisses its notice,
-//! and no new turn is recorded or sent over it.
+//! and no new turn is recorded or sent over it. A record that cannot be read blocks sending until
+//! the user moves its file aside.
 //! Private and shared gateways each have their own record. If both exist, the second is reported
 //! on the next connect.
 
@@ -57,23 +58,32 @@ const INTERRUPTED: &str = "The previous reply was interrupted. A tool may alread
 const FAILED: &str = "The previous reply failed. A tool may already have run.";
 const UNSAVED: &str = "The previous reply finished but was not saved.";
 const SAVE_ERROR: &str = "The message was not sent because the app could not write to the profile folder. Check the folder, then try again.";
-const HELD_ERROR: &str = "Wait for the previous reply to finish, or dismiss its notice, before you send another message.";
+const HELD_ERROR: &str =
+    "Follow the notice about the previous reply before you send another message.";
 const WAITING: &str = "A message that you send now waits until the previous reply finishes.";
 const PAUSED: &str = "The app will check the previous reply when it connects again.";
 const DISMISS: &str = "Choose Dismiss before you send another message.";
 const KEPT: &str = "You cannot send a message whilst this file exists: ";
+const MOVED: &str = "You can send messages again. Check the chat before you send your last message again, as a tool may already have run. The old file is now: ";
+const GONE: &str = "You can send messages again, as the file is gone. Check the chat before you send your last message again, as a tool may already have run.";
+const MOVE_ERROR: &str =
+    "The app could not move the file. Close any program that uses it, then try again.";
+/// How many files that could not be read one profile keeps.
+const MAX_SET_ASIDE: usize = 99;
 
-/// The recovery notice as the window shows it, and whether Dismiss can clear it.
+/// The recovery notice as the window shows it, whether Dismiss can clear it, and whether the file
+/// that blocks sending can be moved aside.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryView {
     pub lines: Vec<String>,
     pub dismissible: bool,
+    pub movable: bool,
 }
 
 /// What the gateway reported about a recorded turn, kept until the user dismisses it.
 #[derive(Debug)]
 struct RecoveryNotice {
-    message: &'static str,
+    message: String,
     /// The interrupted prompt as the gateway holds it, for display only.
     prompt: Option<String>,
     /// The reply streamed so far, or a finished reply the gateway could not save.
@@ -88,7 +98,7 @@ impl RecoveryNotice {
         };
         let prompt = labelled("Your message: ", self.prompt.as_deref());
         let reply = labelled("Reply: ", self.reply.as_deref());
-        [Some(self.message.to_owned()), prompt, reply]
+        [Some(self.message.clone()), prompt, reply]
             .into_iter()
             .flatten()
             .collect()
@@ -214,6 +224,14 @@ fn remove_if_same(path: &Path, expected: &[u8]) -> bool {
     record_matches(path, expected) && fs::remove_file(path).is_ok()
 }
 
+/// Renames the file, folder or link at `path`, without following it or replacing another.
+fn move_aside(path: &Path) -> Option<PathBuf> {
+    let kept = (1..=MAX_SET_ASIDE)
+        .map(|n| path.with_extension(format!("unread-{n}.json")))
+        .find(|kept| is_absent(kept))?;
+    fs::rename(path, &kept).ok().map(|()| kept)
+}
+
 fn is_absent(path: &Path) -> bool {
     matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound)
 }
@@ -224,6 +242,8 @@ struct Held {
     target: Target,
     /// The record's exact bytes, or `None` when this window must not remove it.
     bytes: Option<Vec<u8>>,
+    /// No later connect can settle the record, as it cannot be read.
+    unreadable: bool,
     session_id: Option<String>,
     /// Only the submission that created this record can settle it from a reply.
     submission_id: Option<String>,
@@ -302,7 +322,11 @@ impl TurnLedger {
             }
             None => !lines.is_empty(),
         };
-        RecoveryView { lines, dismissible }
+        RecoveryView {
+            lines,
+            dismissible,
+            movable: held.as_ref().is_some_and(|turn| turn.unreadable),
+        }
     }
 
     /// The chat where this window's recorded turn runs. Its completion, or the end of the
@@ -343,6 +367,7 @@ impl TurnLedger {
         *held = Some(Held {
             target,
             bytes: Some(bytes),
+            unreadable: false,
             session_id: Some(record.session_id),
             submission_id: Some(record.submission_id),
             live: true,
@@ -471,6 +496,38 @@ impl TurnLedger {
         Ok(())
     }
 
+    /// Moves a record that cannot be read out of the way, so that messages can be sent again. A
+    /// record that can be read by now stays, and its notice can be dismissed like any other.
+    pub(crate) fn set_aside(&self) -> Result<(), String> {
+        let mut held = self.lock();
+        let Some(target) = held
+            .as_ref()
+            .filter(|turn| turn.unreadable)
+            .map(|turn| turn.target.clone())
+        else {
+            return Ok(());
+        };
+        let message = match read_saved(&target) {
+            Saved::Absent => GONE.to_owned(),
+            Saved::Unreadable => {
+                let kept = move_aside(&target.path).ok_or(MOVE_ERROR)?;
+                format!("{MOVED}{}", kept.display())
+            }
+            Saved::Valid { bytes, .. } | Saved::Invalid { bytes } => {
+                let unknown = (Outcome::Unknown, None);
+                self.settle(&mut held, target, Some(bytes), None, unknown);
+                return Ok(());
+            }
+        };
+        *held = None;
+        *self.shown() = Some(RecoveryNotice {
+            message,
+            prompt: None,
+            reply: None,
+        });
+        Ok(())
+    }
+
     /// Asks the gateway about a recorded turn after connecting, without sending it again, and
     /// returns the verified transcript of a running or interrupted turn.
     pub(crate) async fn recover(
@@ -525,10 +582,12 @@ impl TurnLedger {
         (outcome, history): (Outcome, Option<SessionHistory>),
     ) -> Option<SessionHistory> {
         // The previous connection may have finished this turn and started
-        // another whilst session.resume was in flight.
-        if held
-            .as_ref()
-            .is_some_and(|current| current.live && current.bytes != bytes)
+        // another whilst session.resume was in flight. A record that cannot be
+        // used names no session, and nothing else ran since it was read.
+        if session_id.is_some()
+            && held
+                .as_ref()
+                .is_some_and(|current| current.live && current.bytes != bytes)
         {
             return None;
         }
@@ -550,6 +609,7 @@ impl TurnLedger {
         let turn = Held {
             target,
             bytes: bytes.filter(|_| !outcome.is_unverified()),
+            unreadable: matches!(outcome, Outcome::Unreadable),
             session_id,
             submission_id: None,
             live: admission_id.is_some(),
@@ -590,7 +650,7 @@ fn notice_for(outcome: Outcome) -> Option<RecoveryNotice> {
         _ => (None, None),
     };
     Some(RecoveryNotice {
-        message,
+        message: message.to_owned(),
         prompt,
         reply,
     })

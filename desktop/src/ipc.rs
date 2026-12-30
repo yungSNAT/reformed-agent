@@ -337,6 +337,19 @@ pub fn dismiss_recovery(state: State<'_, AppState>, ledger: State<'_, TurnLedger
     view
 }
 
+/// Moves aside a turn record that cannot be read, and returns what still shows, with the reason
+/// when the record stays.
+#[tauri::command]
+pub fn move_recovery_file(
+    state: State<'_, AppState>,
+    ledger: State<'_, TurnLedger>,
+) -> RecoveryView {
+    let failed = ledger.set_aside().err();
+    let mut view = ledger.view(state.is_connected());
+    view.lines.extend(failed);
+    view
+}
+
 async fn answer_approval<R: Runtime>(
     app: AppHandle<R>,
     args: ApprovalArgs,
@@ -492,6 +505,7 @@ fn dispatch_sync_command<R: Runtime>(invoke: Invoke<R>) -> bool {
         dismiss_onboarding,
         recovery_notice,
         dismiss_recovery,
+        move_recovery_file,
     ];
     handler(invoke)
 }

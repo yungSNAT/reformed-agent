@@ -599,7 +599,7 @@ function renderOnboardingBanner(status) {
   hideNotice(banner, !status.visible);
 }
 
-// Rust builds the notice's lines and says whether Dismiss can clear it; both commands return it.
+// Rust builds the notice's lines and says which of its buttons can help; each command returns it.
 async function refreshRecoveryNotice(command = "recovery_notice") {
   const generation = ++appState.recoveryNoticeGen;
   const view = await invokeCommand(command, {}).catch(() => null);
@@ -611,10 +611,14 @@ async function refreshRecoveryNotice(command = "recovery_notice") {
     if (line.textContent !== text) line.textContent = text;
     line.hidden = !text;
   });
+  const recoveryDialog = document.getElementById("recovery-dialog");
+  // The file can be used by now, or it is gone. Closing first gives the focus back to the notice.
+  if (!view.movable && recoveryDialog.open) recoveryDialog.close();
   // Whilst the open chat is replying, its badge already says to wait.
   const ownReply = appState.streaming && !view.dismissible && view.lines.length === 1;
   hideNotice(section, view.lines.length === 0 || ownReply);
   hideNotice(dismissBtn, !view.dismissible);
+  hideNotice(document.getElementById("recovery-move-btn"), !view.movable);
 }
 
 async function dismissOnboardingBanner() {
@@ -1576,7 +1580,7 @@ function showApproval(event) {
   let read = false;
   approval.update = () => {
     // It has no height until the requests before it are gone.
-    const covered = details.clientHeight === 0 || document.getElementById("link-dialog").open;
+    const covered = details.clientHeight === 0 || document.querySelector("dialog[open]");
     if (approval.answered || covered) return;
     if (drawnAt === null) {
       drawnAt = performance.now();
@@ -3007,6 +3011,21 @@ function wireEvents() {
   document.getElementById("recovery-dismiss-btn")?.addEventListener("click", () => {
     void refreshRecoveryNotice("dismiss_recovery");
   });
+  const recoveryDialog = document.getElementById("recovery-dialog");
+  document.getElementById("recovery-move-btn").addEventListener("click", () => {
+    recoveryDialog.showModal();
+    // Not on a button, so a held Enter key cannot choose Move file.
+    document.getElementById("recovery-dialog-text").focus();
+  });
+  document.getElementById("recovery-move-cancel-btn").addEventListener("click", () => {
+    recoveryDialog.close();
+  });
+  document.getElementById("recovery-move-confirm-btn").addEventListener("click", (event) => {
+    // The second click of a double-click can land here, before the warning is read.
+    if (event.detail > 1) return;
+    recoveryDialog.close();
+    void refreshRecoveryNotice("move_recovery_file");
+  });
   const obDismissBtn = document.getElementById("onboarding-dismiss-btn");
   if (obDismissBtn) {
     obDismissBtn.addEventListener("click", () => {
@@ -3115,14 +3134,16 @@ function wireEvents() {
     backBtn.addEventListener("click", () => switchView("workspace"));
   }
 
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialog.addEventListener("close", () => {
+      const [waiting] = appState.approvals;
+      if (!waiting || waiting.answered) return;
+      // A screen reader hears nothing from the page behind this window.
+      announce("A command is waiting for your answer.");
+      waiting.update();
+    });
+  }
   const linkDialog = document.getElementById("link-dialog");
-  linkDialog.addEventListener("close", () => {
-    const [waiting] = appState.approvals;
-    if (!waiting || waiting.answered) return;
-    // A screen reader hears nothing from the page behind this window.
-    announce("A command is waiting for your answer.");
-    waiting.update();
-  });
   document.getElementById("link-open-btn").addEventListener("click", (event) => {
     // The second click of a double-click on a link can land here, before the address is read.
     if (event.detail > 1) return;

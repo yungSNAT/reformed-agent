@@ -106,7 +106,7 @@ fn assert_sending_is_refused(webview: &WebviewWindow<MockRuntime>, session_id: &
     let refused = invoke_raw(webview, "send_message", body).expect_err("the turn is not settled");
     assert_eq!(
         refused,
-        "Wait for the previous reply to finish, or dismiss its notice, before you send another message."
+        "Follow the notice about the previous reply before you send another message."
     );
 }
 
