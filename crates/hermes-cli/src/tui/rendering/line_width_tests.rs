@@ -340,7 +340,11 @@ fn a_new_width_keeps_the_place_in_a_message_that_wraps() {
     }
     let mut app = build_test_app(&hermes_config::hermes_home());
     let words: Vec<String> = (1..=60).map(|n| format!("word{n:02}")).collect();
-    app.messages = vec![Message::user(words.join(" "))];
+    // The rows of the first message stay as they are at both widths.
+    app.messages = vec![
+        Message::user("short\n".repeat(100)),
+        Message::user(words.join(" ")),
+    ];
     let mut state = TuiState {
         auto_follow_transcript: false,
         scroll_offset: 4,

@@ -1069,25 +1069,6 @@ mod tests {
     }
 
     #[test]
-    fn test_find_anchor_line_index_prefers_near_expected_window() {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        lines.push(Line::from("dup anchor"));
-        for idx in 1..2500 {
-            lines.push(Line::from(format!("line-{idx}")));
-        }
-        lines.push(Line::from("dup anchor"));
-        let idx = find_anchor_line_index(&lines, "dup anchor", 2499).expect("anchor index");
-        assert_eq!(idx, 2500);
-    }
-
-    #[test]
-    fn test_find_anchor_line_index_falls_back_to_global_search() {
-        let lines = vec![Line::from("alpha"), Line::from("beta"), Line::from("gamma")];
-        let idx = find_anchor_line_index(&lines, "gamma", 0).expect("anchor index");
-        assert_eq!(idx, 2);
-    }
-
-    #[test]
     fn test_stream_handle() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let handle: StreamHandle = tx.into();
@@ -1485,20 +1466,6 @@ mod tests {
         assert!(rendered_text.contains("REFORMED"));
         assert!(rendered_text.contains("reply with 1"));
         assert!(rendered_text.contains("1"));
-    }
-
-    #[test]
-    fn the_place_is_found_at_the_nearest_of_equal_lines() {
-        let lines = ["a", "b", "a", "b", "a"].map(Line::raw);
-        for (text, near, found) in [
-            ("a", 0, Some(0)),
-            ("a", 2, Some(2)),
-            ("a", 9, Some(4)),
-            ("b", 4, Some(3)),
-            ("c", 2, None),
-        ] {
-            assert_eq!(find_anchor_line_index(&lines, text, near), found);
-        }
     }
 
     #[test]

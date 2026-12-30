@@ -25,7 +25,7 @@ pub const REQUIRED_TUI_TESTS: &[&str] = &[
     "test_completion_popup_hidden_when_modal_or_processing_active",
     "test_transcript_hides_system_messages",
     "test_transcript_wrap_width_caps_at_80",
-    "test_find_anchor_line_index_prefers_near_expected_window",
+    "transcript_keeps_its_anchor_when_resized_with_new_messages",
     "test_submit_shortcuts_are_detected",
     "test_stream_handle",
     "test_is_ctrl_c_detection",

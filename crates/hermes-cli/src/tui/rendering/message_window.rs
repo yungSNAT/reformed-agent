@@ -100,7 +100,7 @@ pub(in crate::tui) fn render_messages(
         } else {
             let prev_width = state.transcript_cache.width;
             let prev_len = state.transcript_cache.lines.len();
-            let prev_anchor_line = if prev_width != 0
+            let prev_text_above = if prev_width != 0
                 && prev_width != wrap_width
                 && state.scroll_offset > 0
                 && prev_len > 0
@@ -110,26 +110,24 @@ pub(in crate::tui) fn render_messages(
                 let hidden = state.scroll_offset.min(max_hidden);
                 let old_end = prev_len.saturating_sub(hidden);
                 let old_start = old_end.saturating_sub(old_view_rows);
-                state
-                    .transcript_cache
-                    .lines
-                    .get(old_start)
-                    .map(Line::to_string)
-                    .map(|text| (text, old_start, prev_len))
+                let above = &state.transcript_cache.lines[..old_start];
+                Some(above.iter().map(text_len).sum::<usize>())
             } else {
                 None
             };
 
             let new_lines = build_transcript_lines(&transcript, state, styles, colors, wrap_width);
-            if let Some((anchor_text, old_start, old_len)) = prev_anchor_line {
+            if let Some(text_above) = prev_text_above {
                 let new_len = new_lines.len();
-                let expected_idx = old_start
-                    .saturating_mul(new_len)
-                    .checked_div(old_len)
-                    .unwrap_or(0);
-                // A line that wraps in another place at the new width is not found.
-                let new_idx = find_anchor_line_index(&new_lines, &anchor_text, expected_idx)
-                    .unwrap_or(expected_idx);
+                // The row with the first letter that was in the window.
+                let mut text = 0;
+                let new_idx = new_lines
+                    .iter()
+                    .position(|line| {
+                        text += text_len(line);
+                        text > text_above
+                    })
+                    .unwrap_or(new_len);
                 let visible = viewport_rows.min(new_len.max(1));
                 state.scroll_offset = new_len.saturating_sub((new_idx + visible).min(new_len));
             }
@@ -198,4 +196,10 @@ pub(in crate::tui) fn render_messages(
             );
         frame.render_stateful_widget(scrollbar, scrollbar_area, &mut scrollbar_state);
     }
+}
+
+/// The number of letters and digits in `line`. All the rows together have as many at every width.
+fn text_len(line: &Line<'_>) -> usize {
+    let text = line.spans.iter().flat_map(|span| span.content.chars());
+    text.filter(|c| c.is_alphanumeric()).count()
 }

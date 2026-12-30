@@ -108,17 +108,6 @@ pub(in crate::tui) fn stream_lane_budget_from(
     (cap, Duration::from_millis(budget_ms))
 }
 
-/// The nearest line to `expected_index` that shows `anchor_text`.
-pub(in crate::tui) fn find_anchor_line_index(
-    lines: &[Line<'static>],
-    anchor_text: &str,
-    expected_index: usize,
-) -> Option<usize> {
-    (0..lines.len())
-        .filter(|index| lines[*index].to_string() == anchor_text)
-        .min_by_key(|index| index.abs_diff(expected_index))
-}
-
 /// Takes the new size of the window. The rows for the old one stay, as the next frame needs them to
 /// find the reader's place.
 pub(in crate::tui) fn take_new_size<B: ratatui::backend::Backend>(
