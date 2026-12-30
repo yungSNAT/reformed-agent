@@ -1092,18 +1092,19 @@ pub fn resolve_personality(name: &str, hermes_home_override: Option<&str>) -> Op
 /// Load a SOUL.md or personality file from a specific path with size and
 /// prompt-injection checks matching workspace context loading.
 pub fn load_soul_md_from(path: &Path) -> Option<String> {
-    let content = read_bounded_utf8_file(path, MAX_SOUL_FILE_READ_BYTES)?;
-    if content.trim().is_empty() || is_legacy_template_soul(&content) {
+    let raw = read_bounded_utf8_file(path, MAX_SOUL_FILE_READ_BYTES)?;
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    if content.trim().is_empty() || is_legacy_template_soul(content) {
         return None;
     }
     let label = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("SOUL.md");
-    if crate::context_files::scan_context_content(&content, label) != content {
+    if crate::context_files::scan_context_content(content, label) != content {
         return None;
     }
-    Some(truncate_soul_content(&content, MAX_SOUL_FILE_CHARS, label))
+    Some(truncate_soul_content(content, MAX_SOUL_FILE_CHARS, label))
 }
 
 /// Load a named personality from `~/.hermes/personalities/<name>.md`.
