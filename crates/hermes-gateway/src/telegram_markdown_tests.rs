@@ -201,18 +201,60 @@ fn a_link_whose_host_telegram_drops_shows_its_address() {
         "http://[::1]a",
         "http://[nas]:80",
         "http://::1",
+        "http://[not.an.ip]",
+        "http://[::1.2]",
+        "http://[::1.2",
+        "http://[::1]a.b",
+        "http://a.b]",
+        "http://.",
+        "http://..",
+        "http://a..b",
+        "http://localhost.",
+        "http://.localhost",
+        "http://[::1]:abc",
+        "http://[::1]:99999",
+        "http://a.b:abc",
+        "http://a.b:3000:80",
+        "http:///a.b",
+        "http://?a.b",
+        "http://:80",
+        "http://user.name@",
     ] {
         let shown = to_telegram_markdown_v2(&format!("[open it]({target})"));
         assert_eq!(shown.replace('\\', ""), format!("[open it]({target})"));
         assert!(shown.starts_with("\\[open it\\]\\("), "{shown}");
     }
+}
+
+#[test]
+fn a_link_with_valid_host_or_special_delimiter_formats_explicitly() {
+    let signed_in = "user:a.b@";
+    assert_eq!(
+        to_telegram_markdown_v2("[open it](http://nas:5000/a.b)"),
+        "\\[open it\\]\\(http://nas:5000/a\\.b\\)"
+    );
+    assert_eq!(
+        to_telegram_markdown_v2("[open it](http://localhost\\a.b)"),
+        "\\[open it\\]\\(http://localhost\\\\a\\.b\\)"
+    );
+    assert_eq!(
+        to_telegram_markdown_v2("[open it](http://nas\\@example.com)"),
+        "\\[open it\\]\\(http://nas\\\\@example\\.com\\)"
+    );
+    assert_eq!(
+        to_telegram_markdown_v2("[open it](<http://localhost:3000>)"),
+        "\\[open it\\]\\(<http://localhost:3000\\>\\)"
+    );
     for target in [
         "http://127.0.0.1:3000",
         "http://nas.local:5000/a",
         &format!("http://{signed_in}nas.local"),
         "http://[::1]:3000",
+        "http://[::1]",
         "https://[2001:db8::1]/a",
         "http://user@[::1]",
+        "https://example.com.",
+        "http://example.com:/a",
         "tg://settings",
     ] {
         let link = format!("[open it]({target})");

@@ -1,5 +1,5 @@
 # A fault in the Telegram formatter can make it loop for ever. Its tests take well under a second,
 # so stop one that hangs and count it as failed.
 [[profile.default.overrides]]
-filter = 'package(hermes-gateway) & test(telegram)'
+filter = 'package(hermes-gateway) & test(telegram_markdown)'
 slow-timeout = { period = "5s", terminate-after = 2 }
