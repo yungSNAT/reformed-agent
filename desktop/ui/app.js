@@ -120,7 +120,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   admissions: Map<string, string | null>;
  *   stopping: Set<string>;
  *   waiting: Array<{ sessionId: string; message: ChatMessage }>;
- *   sendingTo: Set<string>;
+ *   sendingTo: Map<string, PendingSendContext>;
  *   typedCount: number;
  *   unsentBelow: Array<{ sessionId: string | null; text: string; box: HTMLElement; describe: () => void }>;
  *   restoredText: string;
@@ -179,7 +179,7 @@ const appState = {
   stopping: new Set(),
   // Messages that go when the reply in their chat ends, oldest first.
   waiting: [],
-  sendingTo: new Set(),
+  sendingTo: new Map(),
   // Numbers the messages in the order that the person sent them.
   typedCount: 0,
   // The messages in the list below the chat that never left the window.
@@ -2191,7 +2191,7 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     completed: false,
     refreshQueued: false,
   };
-  if (targetSessionId) sendingTo.add(targetSessionId);
+  if (targetSessionId) sendingTo.set(targetSessionId, sendContext);
   // The app takes the message out of the file just before it goes, so that it never comes back as
   // one to send.
   const unsent = nextUnsent();
@@ -2347,7 +2347,8 @@ async function handleCancelTurn() {
   if (!sessionId) return;
   // The reply can end by itself just before it stops, and nothing may go after Stop.
   stopWaiting(sessionId);
-  if (appState.pendingSend) appState.pendingSend.stopped = true;
+  const sending = appState.sendingTo.get(sessionId);
+  if (sending) sending.stopped = true;
   appState.stopping.add(sessionId);
   const errorEl = document.getElementById("chat-error");
   try {
