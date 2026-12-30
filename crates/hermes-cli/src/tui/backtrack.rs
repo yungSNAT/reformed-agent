@@ -284,6 +284,10 @@ impl TuiState {
         }
         app.messages.truncate(edit.index);
         app.prune_ui_after_current_messages();
+        self.todos.conversation_changed(app);
+        // The edit may have the same text, but it arrives now.
+        stamp_new_messages(self, &app.transcript_messages());
+        self.transcript_cache = TranscriptCache::default();
         self.push_activity(format!("↺ Rewound to prompt {number}; sending the edit."));
         true
     }

@@ -108,6 +108,10 @@ impl ApprovalPrompts {
         });
     }
 
+    pub(super) fn waiting(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     /// A frame has reached the screen, with the oldest prompt if one waits.
     pub(super) fn shown(&mut self, now: Instant) {
         let was_on_screen = std::mem::replace(&mut self.on_screen, !self.queue.is_empty());

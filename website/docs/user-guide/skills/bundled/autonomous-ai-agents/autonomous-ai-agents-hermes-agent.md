@@ -269,7 +269,7 @@ and the messaging commands in `crates/hermes-gateway/src/commands.rs`.
 /background <prompt> Run prompt in background
 /queue <prompt>      Run as a background job (CLI) or hold until the running turn ends (messaging)
 /steer <prompt>      Redirect the running turn, or add an instruction to later turns (CLI)
-/agents              Show background jobs and delegation state (CLI)
+/agents [status]     List this chat's subagents. With status, show background jobs and delegation state (CLI)
 /resume [name]       Resume the latest or a named session (CLI)
 /sessions [id]       List saved sessions, or load one
 /goal [text|sub]     Set a standing goal Hermes works on across turns until achieved (CLI)

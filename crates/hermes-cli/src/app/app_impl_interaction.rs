@@ -25,6 +25,7 @@ impl App {
         self.handle_input_with_charge_key(input, None).await
     }
 
+    /// `handle_input` for a command line that the chat already shows.
     pub(crate) async fn handle_input_with_charge_key(
         &mut self,
         input: &str,
@@ -38,9 +39,6 @@ impl App {
         self.remember_input(trimmed);
 
         if crate::commands::is_slash_command(trimmed, Some(&self.config)) {
-            if self.stream_handle.is_some() {
-                self.push_ui_user(trimmed);
-            }
             // Parse the slash command and its arguments
             let parts: Vec<&str> = trimmed.splitn(2, char::is_whitespace).collect();
             let cmd = parts[0];
@@ -113,6 +111,7 @@ impl App {
         );
         self.session_id = Uuid::new_v4().to_string();
         self.notify_memory_session_switch(&self.session_id, &old_session_id, false);
+        self.history_redone_from = Some(0);
         self.messages.clear();
         self.ui_messages.clear();
         self.last_usage = None;
@@ -141,6 +140,7 @@ impl App {
         let continuation_notice = format_reset_continuation_notice(&self.state_root, &session_id);
         self.invoke_session_lifecycle_hook(HookType::OnSessionFinalize, &session_id);
         self.notify_memory_session_switch(&session_id, "", true);
+        self.history_redone_from = Some(0);
         self.messages.clear();
         // An empty conversation lifts any automatic-compaction pause.
         self.agent.refill_watch().reset();
@@ -308,7 +308,7 @@ impl App {
             let last_user_msg = self.messages[idx].clone();
             // Truncate messages to just before the last user message
             self.messages.truncate(idx);
-            // Re-add the user message
+            self.history_redone_from = Some(self.transcript_messages().len());
             self.messages.push(last_user_msg);
             // Re-run the agent
             self.run_agent().await?;
@@ -861,7 +861,7 @@ impl App {
                             .await
                         {
                             let compressed = result.compressed_transcripts;
-                            self.messages = result.messages;
+                            self.take_run_messages(result.messages);
                             // Save the turns this run compressed before the
                             // continuation replaces its result.
                             self.autosave_compressed_continuation_snapshot(&compressed);

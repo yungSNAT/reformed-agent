@@ -47,28 +47,25 @@ fn a_child_keeps_only_allowed_variables_and_gets_its_home_and_token() {
     assert_eq!(kept, expected);
 }
 
+/// No `.env` file sets the managed folder, so its value comes from the launch environment. The
+/// cloud rule may come from there too, and it can only make a profile stricter.
 #[test]
-fn a_child_keeps_the_managed_directory_unless_the_default_profile_set_it() {
-    let current = || env(&[("HERMES_MANAGED_DIR", "managed")]);
-    let home = Path::new("work");
-    let kept = strings(child_env(current(), &BTreeSet::new(), home, "t"));
-    let directory = ("HERMES_MANAGED_DIR".to_string(), "managed".to_string());
-    assert!(kept.contains(&directory));
-    let root_keys = BTreeSet::from(["hermes_managed_dir".into()]);
-    assert!(!strings(child_env(current(), &root_keys, home, "t")).contains(&directory));
-}
-
-/// The launch environment may have set it too, and it can only make a profile stricter.
-#[test]
-fn a_child_keeps_the_cloud_rule_even_if_the_default_profile_set_it() {
-    let current = || env(&[("HERMES_CLOUD_ESCALATION", "never")]);
-    let rule = ("HERMES_CLOUD_ESCALATION".to_string(), "never".to_string());
-    for root_keys in [
-        BTreeSet::new(),
-        BTreeSet::from(["HERMES_CLOUD_ESCALATION".to_string()]),
+fn a_child_keeps_the_managed_folder_and_cloud_rule_the_default_profile_names() {
+    for (name, value) in [
+        ("HERMES_MANAGED_DIR", "managed"),
+        ("hermes_managed_dir", "managed"),
+        ("HERMES_CLOUD_ESCALATION", "never"),
     ] {
-        let kept = strings(child_env(current(), &root_keys, Path::new("work"), "t"));
-        assert!(kept.contains(&rule), "{root_keys:?}: {kept:?}");
+        for root_keys in [
+            BTreeSet::new(),
+            BTreeSet::from([name.to_string()]),
+            BTreeSet::from([name.to_ascii_lowercase()]),
+        ] {
+            let current = env(&[(name, value)]);
+            let kept = strings(child_env(current, &root_keys, Path::new("work"), "t"));
+            let variable = (name.to_string(), value.to_string());
+            assert!(kept.contains(&variable), "{root_keys:?}: {kept:?}");
+        }
     }
 }
 

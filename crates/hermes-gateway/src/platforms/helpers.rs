@@ -14,7 +14,12 @@ mod media_markers;
 
 /// Write downloaded remote image bytes to a unique temporary file under `dir`,
 /// preserving the extension from `file_name` (defaulting to `png`).
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 pub(crate) async fn write_temp_image_file_in(
     dir: &std::path::Path,
     prefix: &str,
@@ -30,7 +35,12 @@ pub(crate) async fn write_temp_image_file_in(
     Ok(temp_path)
 }
 
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 async fn write_temp_image_file_at(
     temp_path: &std::path::Path,
     bytes: &[u8],
@@ -53,7 +63,12 @@ async fn write_temp_image_file_at(
     finish_temp_image_write(temp_path, write_res).await
 }
 
-#[cfg(any(feature = "wecom", feature = "wecom-callback", feature = "weixin"))]
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin"
+))]
 async fn finish_temp_image_write(
     temp_path: &std::path::Path,
     write_res: std::io::Result<()>,
@@ -76,6 +91,53 @@ pub(crate) async fn write_temp_image_file(
     bytes: &[u8],
 ) -> Result<std::path::PathBuf, hermes_core::errors::GatewayError> {
     write_temp_image_file_in(&std::env::temp_dir(), prefix, file_name, bytes).await
+}
+
+/// Constant-time byte slice equality check for shared tokens and MAC hex digests.
+#[cfg(any(feature = "wecom-callback", feature = "feishu", test))]
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Decode a `file://` image path and enforce gateway media-delivery safety rules
+/// (rejecting missing files, symlinks to protected paths, credentials, and denied prefixes).
+#[cfg(any(
+    feature = "bluebubbles",
+    feature = "qqbot",
+    feature = "signal",
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    test
+))]
+pub(crate) fn validate_file_image_url(
+    path_after_scheme: &str,
+) -> Result<String, hermes_core::errors::GatewayError> {
+    let decoded_path = urlencoding::decode(path_after_scheme)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| path_after_scheme.to_string());
+    if let Some(validated) = crate::media::validate_media_delivery_path(&decoded_path) {
+        return Ok(validated.to_string_lossy().into_owned());
+    }
+    let candidate = std::path::Path::new(&decoded_path);
+    if !hermes_tools::credential_guard::is_protected_file(candidate)
+        && std::fs::symlink_metadata(candidate)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to read file '{decoded_path}': file not found"
+        )));
+    }
+    Err(hermes_core::errors::GatewayError::SendFailed(format!(
+        "Blocked local media file delivery: {decoded_path} (HERMES_MEDIA_ALLOW_DIRS can allow a folder, but not a credential file)"
+    )))
 }
 
 /// Image reference extracted from generated markdown / HTML.
@@ -464,8 +526,122 @@ pub(crate) async fn wecom_access_token_reply(
 }
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "adapters that use it sit behind platform features"
+)]
+pub(crate) mod file_image_check {
+    use hermes_core::traits::PlatformAdapter;
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use crate::adapter::AdapterProxyConfig;
+
+    /// Check that a local image is uploaded to `upload_path` and a credential file is not.
+    ///
+    /// `adapter` builds an adapter for the address of a mock server and for the proxy settings
+    /// that lead to it.
+    pub(crate) async fn check_file_images<A: PlatformAdapter>(
+        upload_path: &str,
+        adapter: impl FnOnce(String, AdapterProxyConfig) -> A,
+    ) {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-encrypted-param", "fixture")
+                    .set_body_json(serde_json::json!({
+                        "access_token": "fixture",
+                        "media_id": "fixture",
+                        "file_info": "fixture",
+                        "upload_param": "fixture",
+                    })),
+            )
+            .mount(&server)
+            .await;
+        let proxy = AdapterProxyConfig {
+            http_proxy: Some(server.uri()),
+            socks_proxy: None,
+        };
+        let adapter = adapter(server.uri(), proxy);
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, sent) in [("chart one.png", true), ("server.key", false)] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, b"fixture").unwrap();
+            let url = format!("file://{}", file.display()).replace(' ', "%20");
+            let result = adapter.send_image_url("u1", &url, None).await;
+            if sent {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("Blocked local media file delivery"),
+                    "{error}"
+                );
+            }
+            let requests = server.received_requests().await.unwrap();
+            let uploads = requests
+                .iter()
+                .filter(|request| request.url.path() == upload_path)
+                .count();
+            assert_eq!(uploads, 1, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_time_eq_compares_every_byte() {
+        for (a, b, equal) in [
+            ("", "", true),
+            ("token", "token", true),
+            ("token", "toke", false),
+            ("token", "tokem", false),
+            ("token", "uoken", false),
+            // The 2 differences are the same, so they must not cancel out.
+            ("aa", "bb", false),
+        ] {
+            let found = constant_time_eq(a.as_bytes(), b.as_bytes());
+            assert_eq!(found, equal, "{a:?} {b:?}");
+        }
+    }
+
+    #[test]
+    fn file_image_url_is_delivered_missing_or_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["chart one.png", "server.key"] {
+            std::fs::write(dir.path().join(name), b"fixture").unwrap();
+        }
+        let base = dir.path().to_str().unwrap();
+        let image = std::fs::canonicalize(dir.path().join("chart one.png")).unwrap();
+        assert_eq!(
+            validate_file_image_url(&format!("{base}/chart%20one.png")).unwrap(),
+            image.to_str().unwrap()
+        );
+
+        for (path, blocked) in [
+            (format!("{base}/gone.png"), false),
+            (format!("{base}/bad%FF.png"), false),
+            (format!("{base}/gone.key"), true),
+            (format!("{base}/server.key"), true),
+            (base.to_string(), true),
+        ] {
+            let expected = if blocked {
+                format!("Blocked local media file delivery: {path} (HERMES_MEDIA_ALLOW_DIRS can allow a folder, but not a credential file)")
+            } else {
+                format!("Failed to read file '{path}': file not found")
+            };
+            let error = validate_file_image_url(&path).unwrap_err();
+            assert!(
+                matches!(&error, hermes_core::errors::GatewayError::SendFailed(m) if *m == expected),
+                "{error}"
+            );
+        }
+    }
 
     #[cfg(any(feature = "wecom", feature = "wecom-callback"))]
     #[tokio::test]

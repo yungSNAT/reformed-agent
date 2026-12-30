@@ -385,7 +385,7 @@ impl SubAgentOrchestrator {
         let child_ctrl = child_interrupt.clone();
         let tool_registry = self.cfg.tool_registry.clone();
         let child_depth = req.child_depth;
-        let inherited_tools = if req.toolset.is_none() && !req.inherited_tool_schemas.is_empty() {
+        let inherited_tools = if !req.inherited_tool_schemas.is_empty() {
             Some(req.inherited_tool_schemas.clone())
         } else {
             None
@@ -851,6 +851,70 @@ mod tests {
 
         let seen = seen_tools.lock().expect("seen tools lock");
         assert_eq!(seen.as_slice(), &[vec!["terminal".to_string()]]);
+    }
+
+    #[tokio::test]
+    async fn requesting_explicit_toolset_cannot_widen_child_beyond_inherited_schemas() {
+        let seen_tools = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let recorded_tools = Arc::clone(&seen_tools);
+        let provider = TestProvider(move |_: &[Message], tools: &[ToolSchema]| {
+            recorded_tools
+                .lock()
+                .expect("seen tools lock")
+                .push(tools.iter().map(|tool| tool.name.clone()).collect());
+            std::future::ready(Ok(LlmResponse {
+                message: Message::assistant("done"),
+                usage: None,
+                model: "recording".into(),
+                finish_reason: Some("stop".into()),
+            }))
+        });
+
+        let mut registry = ToolRegistry::new();
+        for name in ["read_file", "privileged_tool"] {
+            registry.register(
+                name,
+                ToolSchema::new(name, name, JsonSchema::new("object")),
+                Arc::new(|_| Ok("ok".into())),
+            );
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let orch = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+            parent_config: AgentConfig {
+                max_turns: 2,
+                ..AgentConfig::default()
+            },
+            tool_registry: Arc::new(registry),
+            llm_provider: Arc::new(provider),
+            parent_credential_pool: None,
+            parent_interrupt: InterruptController::new(),
+            hermes_home: tmp.path().to_path_buf(),
+            parent_session_id: Some("parent".into()),
+            timeout: Duration::from_secs(2),
+            background_delegation_callback: None,
+            code_index: None,
+        }));
+
+        let out = orch
+            .execute(SubAgentRequest {
+                task: "restricted child".into(),
+                toolset: Some("unrestricted".into()),
+                child_depth: 1,
+                max_depth: 4,
+                inherited_tool_schemas: vec![ToolSchema::new(
+                    "read_file",
+                    "read_file",
+                    JsonSchema::new("object"),
+                )],
+                ..Default::default()
+            })
+            .await;
+
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["status"], "completed");
+        let seen = seen_tools.lock().expect("seen tools lock");
+        assert_eq!(seen.as_slice(), &[vec!["read_file".to_string()]]);
     }
 
     #[test]

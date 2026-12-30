@@ -166,6 +166,8 @@ These utility tools are now capability-aware:
 
 So a server that exposes callable tools but no resources/prompts will not get those extra wrappers.
 
+If the server's entry has an `allowed_tools` list, name the utility tools you want in it too: Hermes registers no tool that the list leaves out.
+
 ## Per-server filtering
 
 You can control which tools each MCP server contributes to Hermes, allowing fine-grained management of your tool namespace.

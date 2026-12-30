@@ -164,7 +164,7 @@ pub fn render(frame: &mut Frame, app: &App, state: &mut TuiState, theme: &Theme)
         .split(size);
 
     let header_area = vertical[0];
-    let body_area = vertical[1];
+    let body_area = todo_panel::render(frame, app, state, vertical[1], &colors);
     let input_area = vertical[2];
     let status_area = vertical[3];
 
@@ -241,11 +241,11 @@ pub(in crate::tui) fn draw_frame_now(
     }
     tui.terminal
         .draw(|f| {
-            render(f, app, state, &active_theme);
-            approval_prompt::render(f, state, &active_theme);
+            colour_depth::draw_screen(f, app, state, &active_theme, |key| std::env::var(key).ok());
         })
         .map_err(|e| AgentError::Config(e.to_string()))?;
     state.approvals.shown(Instant::now());
+    tab.set_title(workspace::tab_title(app, state));
     Ok(())
 }
 
@@ -305,6 +305,7 @@ pub(in crate::tui) fn finish_slash_command(
     draft_saved: bool,
     now: Instant,
 ) {
+    state.todos.conversation_changed(app);
     let same_session = app.session_id == earlier.session_id;
     if !same_session && draft_saved {
         // Unsent text is the draft of the session it was typed in, and of no other.

@@ -123,7 +123,7 @@ impl QqBotAdapter {
 
     async fn send_text(&self, chat_id: &str, text: &str) -> Result<(), GatewayError> {
         let token = self.get_access_token().await?;
-        let endpoint = self.chat_endpoint(chat_id, "messages");
+        let endpoint = self.chat_endpoint(chat_id, "messages")?;
         let body = if self.config.markdown_support {
             serde_json::json!({
                 "msg_type": 2,
@@ -153,13 +153,23 @@ impl QqBotAdapter {
         Ok(())
     }
 
-    fn chat_endpoint(&self, chat_id: &str, resource: &str) -> String {
+    fn chat_endpoint(&self, chat_id: &str, resource: &str) -> Result<String, GatewayError> {
+        if chat_id.is_empty()
+            || chat_id == "."
+            || chat_id == ".."
+            || chat_id.contains(['/', '\\', '?', '#', '%'])
+            || chat_id.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(GatewayError::SendFailed(format!(
+                "Invalid QQBot chat_id: {chat_id}"
+            )));
+        }
         let scope = if Self::looks_like_group_chat(chat_id) {
             "groups"
         } else {
             "users"
         };
-        format!("{}/v2/{scope}/{chat_id}/{resource}", self.api_base)
+        Ok(format!("{}/v2/{scope}/{chat_id}/{resource}", self.api_base))
     }
 
     fn json_file_info_value(upload: &serde_json::Value) -> Result<serde_json::Value, GatewayError> {
@@ -175,7 +185,7 @@ impl QqBotAdapter {
         image_url: &str,
     ) -> Result<serde_json::Value, GatewayError> {
         let token = self.get_access_token().await?;
-        let endpoint = self.chat_endpoint(chat_id, "files");
+        let endpoint = self.chat_endpoint(chat_id, "files")?;
         let body = serde_json::json!({
             "file_type": QQ_FILE_TYPE_IMAGE,
             "srv_send_msg": false,
@@ -209,7 +219,7 @@ impl QqBotAdapter {
         file_path: &str,
     ) -> Result<serde_json::Value, GatewayError> {
         let token = self.get_access_token().await?;
-        let endpoint = self.chat_endpoint(chat_id, "files");
+        let endpoint = self.chat_endpoint(chat_id, "files")?;
         let data = tokio::fs::read(file_path).await.map_err(|e| {
             GatewayError::SendFailed(format!("QQBot local image read failed ({file_path}): {e}"))
         })?;
@@ -253,7 +263,7 @@ impl QqBotAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         let token = self.get_access_token().await?;
-        let endpoint = self.chat_endpoint(chat_id, "messages");
+        let endpoint = self.chat_endpoint(chat_id, "messages")?;
         let mut body = serde_json::json!({
             "msg_type": QQ_MSG_TYPE_MEDIA,
             "media": { "file_info": file_info },
@@ -346,10 +356,8 @@ impl PlatformAdapter for QqBotAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         let send_result = if let Some(path) = image_url.strip_prefix("file://") {
-            let decoded_path = urlencoding::decode(path)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| path.to_string());
-            let file_info = self.upload_local_image(chat_id, &decoded_path).await?;
+            let validated_path = super::helpers::validate_file_image_url(path)?;
+            let file_info = self.upload_local_image(chat_id, &validated_path).await?;
             self.send_image_message(chat_id, file_info, caption).await
         } else if image_url.starts_with("http://") || image_url.starts_with("https://") {
             let file_info = self.upload_remote_image(chat_id, image_url).await?;
@@ -502,5 +510,30 @@ mod tests {
             .upload_local_image("u1", img_path)
             .await
             .is_err());
+    }
+
+    #[test]
+    fn chat_endpoint_rejects_path_traversal_and_query_injection() {
+        let mut adapter = QqBotAdapter::new(QqBotConfig {
+            app_id: "app1".into(),
+            client_secret: "sec1".into(),
+            markdown_support: false,
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        adapter.api_base = "http://127.0.0.1:1".into();
+        for bad_id in [
+            "", ".", "..", "../admin", "u1?a=b", "u1#frag", "u1/x", "u1%2f..", "u1\\x", "u 1",
+            "u1\u{7}",
+        ] {
+            assert!(
+                adapter.chat_endpoint(bad_id, "messages").is_err(),
+                "chat_id {bad_id:?} should be rejected"
+            );
+        }
+        assert_eq!(
+            adapter.chat_endpoint("group_123", "messages").unwrap(),
+            "http://127.0.0.1:1/v2/groups/group_123/messages"
+        );
     }
 }

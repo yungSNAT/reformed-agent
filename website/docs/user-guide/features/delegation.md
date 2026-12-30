@@ -142,14 +142,13 @@ Each subagent has **600** seconds (10 minutes) of wall-clock time from its start
 
 ## Monitoring Running Subagents (`/agents`)
 
-The TUI ships a `/agents` overlay (alias `/tasks`) that turns recursive `delegate_task` fan-out into a first-class audit surface:
+In the chat that the `hermes` command starts, `/agents` opens a list of this chat's subagents. It also opens whilst a reply runs. The running ones come first, then those that ended last, up to 20. Each row shows the status, the time, the task and the model.
 
-- Live tree view of running and recently-finished subagents, grouped by parent
-- Per-branch cost, token, and file-touched rollups
-- Kill and pause controls — cancel a specific subagent mid-flight without interrupting its siblings
-- Post-hoc review: step through each subagent's turn-by-turn history even after they've returned to the parent
+You can only look at the list. Type to filter it and press `Esc` to close it. It has no keys to stop or pause a subagent, and it does not show cost, tokens, files or a turn history.
 
-The classic CLI just prints `/agents` as a text summary; the TUI is where the overlay shines. See [TUI — Slash commands](/user-guide/tui#slash-commands).
+`/agents pause` stops the agent from starting new subagents, and `/agents resume` allows it again. Subagents that already run in the background carry on. `/agents status` prints the background jobs and whether delegation is paused. These 3 do not work whilst a reply runs, so wait for it to end. `Ctrl+C` stops the reply sooner, but it also cancels every running subagent.
+
+The [TUI](/user-guide/tui#slash-commands) has its own `/agents` overlay, which stays empty with the built-in gateway.
 
 ## Depth Limit and Nested Orchestration
 

@@ -97,7 +97,7 @@ pub use bench_command::{
     format_bench_report, format_governance_diagnostics, format_governance_doctor_line,
     run_offline_bench, OfflineBenchReport, DEFAULT_BENCH_ITERATIONS, MAX_BENCH_ITERATIONS,
 };
-mod diff_command;
+pub(crate) mod diff_command;
 mod hermes_history;
 pub use hermes_history::{import_hermes_sessions, HermesHistorySummary};
 mod hermes_migrate;

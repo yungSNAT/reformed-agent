@@ -87,15 +87,13 @@ async fn write_temp_image(
     suffix: &str,
     bytes: &[u8],
 ) -> Result<std::path::PathBuf, GatewayError> {
-    let temp_path = dir.join(format!(
-        "hermes_bluebubbles_img_{}{}",
-        uuid::Uuid::new_v4(),
-        suffix
-    ));
-    tokio::fs::write(&temp_path, bytes)
-        .await
-        .map_err(|e| GatewayError::SendFailed(format!("Failed to write temp image file: {e}")))?;
-    Ok(temp_path)
+    super::helpers::write_temp_image_file_in(
+        dir,
+        "hermes_bluebubbles_img",
+        &format!("image{suffix}"),
+        bytes,
+    )
+    .await
 }
 
 #[async_trait]
@@ -197,10 +195,8 @@ impl PlatformAdapter for BlueBubblesAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         if let Some(path) = image_url.strip_prefix("file://") {
-            let decoded_path = urlencoding::decode(path)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| path.to_string());
-            return self.send_file(chat_id, &decoded_path, caption).await;
+            let validated_path = super::helpers::validate_file_image_url(path)?;
+            return self.send_file(chat_id, &validated_path, caption).await;
         }
 
         let downloaded = download_media_url(&self.base, image_url).await;
@@ -265,6 +261,7 @@ impl PlatformAdapter for BlueBubblesAdapter {
 mod tests {
     use super::*;
     use crate::link_fallback_tests::check_link_fallback;
+    use crate::platforms::helpers::file_image_check::check_file_images;
 
     #[tokio::test]
     async fn local_bridge_sends_attachments_and_reports_rejected_messages() {
@@ -347,6 +344,19 @@ mod tests {
         );
         adapter.stop().await.unwrap();
         assert!(!adapter.is_running());
+    }
+
+    #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        check_file_images("/api/v1/message/attachment", |url, proxy| {
+            BlueBubblesAdapter::new(BlueBubblesConfig {
+                server_url: url,
+                password: concat!("fixture", "-only").into(),
+                proxy,
+            })
+            .unwrap()
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -454,6 +464,12 @@ mod tests {
                 .is_err()
         );
         let written = write_temp_image(temp.path(), ".png", b"png").await.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&written).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "temp image must be owner-only");
+        }
         assert!(written.exists());
         let _ = tokio::fs::remove_file(&written).await;
 
