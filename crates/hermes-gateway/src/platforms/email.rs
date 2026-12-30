@@ -347,15 +347,52 @@ fn domains_aligned(a: &str, b: &str) -> bool {
     a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
 }
 
-fn authentication_results_pairs(header: &str) -> Vec<(String, String)> {
-    let normalized = header.replace(['\r', '\n', '\t'], " ");
-    let mut pairs = Vec::new();
-    for token in normalized.split(|c: char| c == ';' || c == ',' || c.is_whitespace()) {
-        let token = token.trim();
-        if token.is_empty() {
+/// Splits an `Authentication-Results` value at each `;` into lists of words. Comments are
+/// dropped, because they can repeat claims that the receiving server did not check, and quoted
+/// text stays in one word.
+fn authentication_results_parts(header: &str) -> Vec<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut comment_depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for c in header.chars() {
+        if escaped {
+            escaped = false;
+            if quoted {
+                word.push(c);
+            }
             continue;
         }
-        let Some((key, value)) = token.split_once('=') else {
+        let in_comment = comment_depth > 0;
+        match c {
+            '\\' if quoted || in_comment => escaped = true,
+            '"' if !in_comment => quoted = !quoted,
+            _ if quoted => word.push(c),
+            '(' => {
+                comment_depth += 1;
+                words.push(std::mem::take(&mut word));
+            }
+            ')' if in_comment => comment_depth -= 1,
+            _ if in_comment => {}
+            ';' => {
+                words.push(std::mem::take(&mut word));
+                parts.push(std::mem::take(&mut words));
+            }
+            _ if c == ',' || c.is_whitespace() => words.push(std::mem::take(&mut word)),
+            _ => word.push(c),
+        }
+    }
+    words.push(word);
+    parts.push(words);
+    parts
+}
+
+fn authentication_results_pairs(words: &[String]) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for word in words {
+        let Some((key, value)) = word.split_once('=') else {
             continue;
         };
         let key = key.trim().to_ascii_lowercase();
@@ -380,6 +417,17 @@ fn auth_pair_value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a s
         .find_map(|(candidate, value)| (candidate == key).then_some(value.as_str()))
 }
 
+/// Accepts the configured host and the hosts below it, as some providers stamp the name of the
+/// machine that took the mail. A parent of the configured host is never accepted.
+fn is_trusted_authserv(server: &str, authserv_id: &str) -> bool {
+    let server = server.trim_end_matches('.').to_ascii_lowercase();
+    let authserv_id = authserv_id.trim_end_matches('.').to_ascii_lowercase();
+    !authserv_id.is_empty()
+        && server
+            .strip_suffix(authserv_id.as_str())
+            .is_some_and(|host| host.is_empty() || host.ends_with('.'))
+}
+
 fn verify_sender_authentication(
     auth_headers: &[String],
     from_addr: &str,
@@ -401,40 +449,43 @@ fn verify_sender_authentication(
             else {
                 return true;
             };
-            let server = header
-                .split_once(';')
-                .map(|(server, _)| server.trim())
-                .unwrap_or(header.as_str());
-            domains_aligned(server, authserv_id)
+            authentication_results_parts(header)[0]
+                .iter()
+                .find(|word| !word.is_empty())
+                .is_some_and(|server| is_trusted_authserv(server, authserv_id))
         });
 
     let Some(trusted) = trusted else {
         return SenderAuthentication::fail("no Authentication-Results from trusted authserv-id");
     };
-    let pairs = authentication_results_pairs(&trusted);
 
-    if auth_pair_value(&pairs, "dmarc") == Some("pass") {
-        return SenderAuthentication::pass("dmarc=pass");
-    }
-
-    if auth_pair_value(&pairs, "spf") == Some("pass") {
-        let spf_domain = auth_pair_value(&pairs, "smtp.mailfrom")
-            .or_else(|| auth_pair_value(&pairs, "smtp.from"))
-            .or_else(|| auth_pair_value(&pairs, "envelope-from"))
-            .map(domain_of)
-            .unwrap_or_default();
-        if domains_aligned(&spf_domain, &from_domain) {
-            return SenderAuthentication::pass("spf=pass aligned");
+    // A property counts only for the result it was stamped with, as Gmail adds results such as
+    // `dara` with a `header.i` of their own.
+    for part in authentication_results_parts(&trusted) {
+        let pairs = authentication_results_pairs(&part);
+        let Some((method, result)) = pairs.first() else {
+            continue;
+        };
+        if result != "pass" {
+            continue;
         }
-    }
-
-    if auth_pair_value(&pairs, "dkim") == Some("pass") {
-        let dkim_domain = auth_pair_value(&pairs, "header.d")
-            .map(domain_of)
-            .or_else(|| auth_pair_value(&pairs, "header.from").map(domain_of))
-            .unwrap_or_default();
-        if domains_aligned(&dkim_domain, &from_domain) {
-            return SenderAuthentication::pass("dkim=pass aligned");
+        let value = |key| auth_pair_value(&pairs, key);
+        let (domain, reason) = match method.as_str() {
+            "dmarc" => (value("header.from"), "dmarc=pass"),
+            "spf" => (
+                value("smtp.mailfrom")
+                    .or_else(|| value("smtp.from"))
+                    .or_else(|| value("envelope-from")),
+                "spf=pass aligned",
+            ),
+            "dkim" => (
+                value("header.d").or_else(|| value("header.i")),
+                "dkim=pass aligned",
+            ),
+            _ => continue,
+        };
+        if domain.is_some_and(|domain| domains_aligned(domain, &from_domain)) {
+            return SenderAuthentication::pass(reason);
         }
     }
 
@@ -442,60 +493,99 @@ fn verify_sender_authentication(
     SenderAuthentication::fail(format!("authentication failed ({reason})"))
 }
 
-fn incoming_message_from_imap_fetch(
+const MAX_IMAP_LITERAL_BYTES: usize = 16 << 20;
+const MAX_IMAP_DRAIN_BYTES: usize = 256 << 20;
+/// SEARCH lists every unseen message on one line; this holds about 2 million of them.
+const MAX_IMAP_LINE_BYTES: usize = 16 << 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImapResponsePart {
+    Line(String),
+    Literal(Vec<u8>),
+    OversizedLiteral,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImapFetchSection {
+    Headers,
+    Body,
+}
+
+/// Extract trailing IMAP literal byte count `{N}` from a response line.
+fn imap_literal_byte_len(line: &str) -> Option<usize> {
+    let trimmed = line.trim_end_matches(['\r', '\n', ' ', '\t']);
+    let inner = trimmed.strip_suffix('}')?;
+    let (_, digits) = inner.rsplit_once('{')?;
+    // `parse` alone would accept a leading `+`.
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok()
+}
+
+/// Names the section that a literal after this line belongs to: the last one on the line, so
+/// `BODY[TEXT] "" BODY[HEADER.FIELDS (...)] {M}` introduces headers.
+fn fetch_line_section(line: &str) -> Option<ImapFetchSection> {
+    let line = line.to_ascii_uppercase();
+    let body = line.rfind("BODY[TEXT]");
+    let headers = line.rfind("BODY[HEADER.FIELDS");
+    if headers > body {
+        Some(ImapFetchSection::Headers)
+    } else {
+        body.map(|_| ImapFetchSection::Body)
+    }
+}
+
+/// Build an `IncomingMessage` from the literal-framed parts that `read_imap_response` returns.
+/// Headers are read only from literals that a `BODY[HEADER.FIELDS ...]` line introduces, so
+/// nothing inside `BODY[TEXT]` can affect framing or authentication.
+fn incoming_message_from_imap_parts(
     mid: &str,
-    fetch_resp: &[String],
+    parts: &[ImapResponsePart],
     auth_policy: &EmailInboundAuthPolicy,
-    done_tag: &str,
 ) -> Option<IncomingMessage> {
     let mut from_addr = String::new();
+    let mut multiple_conflicting_from = false;
     let mut subject = String::new();
     let mut auth_headers: Vec<String> = Vec::new();
     let mut body = String::new();
-    let mut in_body = false;
-    let mut current_header: Option<&'static str> = None;
+    let mut body_too_large = false;
+    let mut section: Option<ImapFetchSection> = None;
 
-    for line in fetch_resp {
-        let lower = line.to_lowercase();
-        if lower.starts_with("from:") {
-            from_addr = extract_email_address(&line[5..]);
-            current_header = Some("from");
-        } else if lower.starts_with("subject:") {
-            subject = line[8..].trim().to_string();
-            current_header = Some("subject");
-        } else if lower.starts_with("authentication-results:") {
-            auth_headers.push(line["authentication-results:".len()..].trim().to_string());
-            current_header = Some("authentication-results");
-        } else if line.starts_with(' ') || line.starts_with('\t') {
-            match current_header {
-                Some("subject") => {
-                    if !subject.is_empty() {
-                        subject.push(' ');
+    for part in parts {
+        match part {
+            ImapResponsePart::Line(line) => section = fetch_line_section(line),
+            ImapResponsePart::Literal(raw) => {
+                let text = String::from_utf8_lossy(raw);
+                match section {
+                    Some(ImapFetchSection::Headers) => {
+                        for header in unfold_imap_headers(&text) {
+                            parse_imap_header(
+                                &header,
+                                &mut from_addr,
+                                &mut multiple_conflicting_from,
+                                &mut subject,
+                                &mut auth_headers,
+                            );
+                        }
                     }
-                    subject.push_str(line.trim());
+                    Some(ImapFetchSection::Body) => body.push_str(&text),
+                    None => {}
                 }
-                Some("authentication-results") => {
-                    let last = auth_headers
-                        .last_mut()
-                        .expect("authentication-results header pushed before continuation");
-                    if !last.is_empty() {
-                        last.push(' ');
-                    }
-                    last.push_str(line.trim());
-                }
-                _ => {}
             }
-        } else if in_body && !line.starts_with(done_tag) && !line.starts_with(')') {
-            body.push_str(line);
-            current_header = None;
-        }
-        if line.contains("BODY[TEXT]") {
-            in_body = true;
-            current_header = None;
+            ImapResponsePart::OversizedLiteral => {
+                if section == Some(ImapFetchSection::Body) {
+                    body_too_large = true;
+                }
+            }
         }
     }
 
-    if from_addr.is_empty() {
+    if from_addr.is_empty() || multiple_conflicting_from {
+        warn!(
+            message_id = mid,
+            "Email skipped: From header missing or conflicting"
+        );
         return None;
     }
 
@@ -513,6 +603,10 @@ fn incoming_message_from_imap_fetch(
         return None;
     }
 
+    if body_too_large {
+        body = format!("{subject}\n\n[The message body was left out because it is too large.]");
+    }
+
     Some(IncomingMessage {
         platform: "email".to_string(),
         chat_id: from_addr.clone(),
@@ -526,6 +620,43 @@ fn incoming_message_from_imap_fetch(
         thread_id: None,
         is_dm: true,
     })
+}
+
+/// Joins folded lines, so that each item is one whole header.
+fn unfold_imap_headers(text: &str) -> Vec<String> {
+    let mut headers: Vec<String> = Vec::new();
+    for line in text.lines() {
+        match headers.last_mut() {
+            Some(header) if line.starts_with([' ', '\t']) => {
+                header.push(' ');
+                header.push_str(line.trim());
+            }
+            _ => headers.push(line.trim_end().to_string()),
+        }
+    }
+    headers
+}
+
+fn parse_imap_header(
+    header: &str,
+    from_addr: &mut String,
+    multiple_conflicting_from: &mut bool,
+    subject: &mut String,
+    auth_headers: &mut Vec<String>,
+) {
+    let lower = header.to_ascii_lowercase();
+    if lower.starts_with("from:") {
+        let parsed = extract_email_address(&header["from:".len()..]);
+        if from_addr.is_empty() {
+            *from_addr = parsed;
+        } else if !parsed.is_empty() && *from_addr != parsed {
+            *multiple_conflicting_from = true;
+        }
+    } else if lower.starts_with("subject:") {
+        *subject = header["subject:".len()..].trim().to_string();
+    } else if lower.starts_with("authentication-results:") {
+        auth_headers.push(header["authentication-results:".len()..].trim().to_string());
+    }
 }
 
 #[async_trait]
@@ -709,38 +840,85 @@ fn read_unseen_imap_messages(
     password: &str,
     auth_policy: &EmailInboundAuthPolicy,
 ) -> Result<Vec<IncomingMessage>, GatewayError> {
+    read_unseen_imap_messages_with_cap(
+        stream,
+        username,
+        password,
+        auth_policy,
+        MAX_IMAP_LITERAL_BYTES,
+    )
+}
+
+fn read_unseen_imap_messages_with_cap(
+    stream: &mut (impl std::io::Read + std::io::Write),
+    username: &str,
+    password: &str,
+    auth_policy: &EmailInboundAuthPolicy,
+    max_literal_bytes: usize,
+) -> Result<Vec<IncomingMessage>, GatewayError> {
     let mut tag = 0u32;
     let mut next_tag = || -> String {
         tag += 1;
         format!("A{:04}", tag)
     };
 
-    fn read_response(
+    /// Literal-aware raw-byte IMAP response reader. Returns the untagged parts and the tagged
+    /// line that ends the response.
+    ///
+    /// When a protocol line ends with an IMAP literal length `{N}\r\n`, reads
+    /// exactly `N` raw bytes as an `ImapResponsePart::Literal` without checking
+    /// for the command tag inside literal data, preventing body-tag desync and
+    /// UTF-8 lossy byte-length drift. Literals above `max_literal_bytes` (up to
+    /// `MAX_IMAP_DRAIN_BYTES`) are discarded as they arrive and reported as
+    /// `OversizedLiteral`.
+    ///
+    /// A response that stops before its tagged line is an error, as its late remainder would
+    /// otherwise be read as part of the next response.
+    fn read_imap_response(
         stream: &mut impl std::io::Read,
         tag: &str,
-    ) -> Result<Vec<String>, GatewayError> {
-        let mut lines = Vec::new();
+        max_literal_bytes: usize,
+    ) -> Result<(Vec<ImapResponsePart>, String), GatewayError> {
+        let read_err = |e: std::io::Error| GatewayError::Platform(format!("IMAP read: {e}"));
+        let mut parts = Vec::new();
         let mut buf = Vec::new();
         let mut byte = [0u8; 1];
         loop {
-            match stream.read(&mut byte) {
-                Ok(0) => break,
-                Ok(_) => {
-                    buf.push(byte[0]);
-                    if byte[0] == b'\n' {
-                        let line = String::from_utf8_lossy(&buf).to_string();
-                        let done = line.starts_with(tag);
-                        lines.push(line);
-                        buf.clear();
-                        if done {
-                            break;
-                        }
-                    }
-                }
-                Err(_) => break,
+            stream.read_exact(&mut byte).map_err(read_err)?;
+            if buf.len() >= MAX_IMAP_LINE_BYTES {
+                return Err(GatewayError::Platform(
+                    "IMAP response line exceeds maximum allowed length".into(),
+                ));
+            }
+            buf.push(byte[0]);
+            if byte[0] != b'\n' {
+                continue;
+            }
+            let line = String::from_utf8_lossy(&buf).into_owned();
+            buf.clear();
+            let literal_len = imap_literal_byte_len(&line);
+            if literal_len.is_none() && line.starts_with(tag) {
+                return Ok((parts, line));
+            }
+            parts.push(ImapResponsePart::Line(line));
+            let Some(len) = literal_len else {
+                continue;
+            };
+            if len > MAX_IMAP_DRAIN_BYTES {
+                return Err(GatewayError::Platform(format!(
+                    "IMAP literal size {len} exceeds drain cap {MAX_IMAP_DRAIN_BYTES}"
+                )));
+            }
+            if len > max_literal_bytes {
+                let mut literal = std::io::Read::take(&mut *stream, len as u64);
+                std::io::copy(&mut literal, &mut std::io::sink()).map_err(read_err)?;
+                parts.push(ImapResponsePart::OversizedLiteral);
+            } else {
+                let mut literal = vec![0u8; len];
+                stream.read_exact(&mut literal).map_err(read_err)?;
+                parts.push(ImapResponsePart::Literal(literal));
             }
         }
-        Ok(lines)
     }
 
     // Read greeting
@@ -755,10 +933,11 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let login_resp = read_response(stream, &t)?;
-    let last = login_resp.last().map(|s| s.as_str()).unwrap_or("");
-    if !last.contains("OK") {
-        return Err(GatewayError::Platform(format!("IMAP LOGIN failed: {last}")));
+    let (_, status) = read_imap_response(stream, &t, max_literal_bytes)?;
+    if !status.contains("OK") {
+        return Err(GatewayError::Platform(format!(
+            "IMAP LOGIN failed: {status}"
+        )));
     }
 
     // SELECT INBOX
@@ -767,7 +946,7 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let _ = read_response(stream, &t)?;
+    read_imap_response(stream, &t, max_literal_bytes)?;
 
     // SEARCH UNSEEN
     let t = next_tag();
@@ -775,33 +954,38 @@ fn read_unseen_imap_messages(
     stream
         .write_all(cmd.as_bytes())
         .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-    let search_resp = read_response(stream, &t)?;
+    let (search_resp, _) = read_imap_response(stream, &t, max_literal_bytes)?;
 
     let mut msg_ids: Vec<String> = Vec::new();
-    for line in &search_resp {
-        if line.starts_with("* SEARCH") {
-            let ids: Vec<String> = line
-                .trim_start_matches("* SEARCH")
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect();
-            msg_ids.extend(ids);
+    for part in &search_resp {
+        if let ImapResponsePart::Line(line) = part {
+            let found = line.strip_prefix("* SEARCH").unwrap_or_default();
+            msg_ids.extend(found.split_whitespace().map(str::to_owned));
         }
     }
 
+    // One byte over the cap is enough to tell that a body is too large, so a huge message is
+    // never downloaded in full.
+    let body_bytes = max_literal_bytes + 1;
     let mut messages = Vec::new();
     for mid in msg_ids.iter().take(10) {
         let t = next_tag();
         let cmd = format!(
-            "{t} FETCH {mid} (BODY[TEXT] BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n"
+            "{t} FETCH {mid} (BODY[TEXT]<0.{body_bytes}> BODY[HEADER.FIELDS (FROM SUBJECT AUTHENTICATION-RESULTS)])\r\n"
         );
-        stream
+        let response = stream
             .write_all(cmd.as_bytes())
-            .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))?;
-        let fetch_resp = read_response(stream, &t)?;
-
-        if let Some(message) = incoming_message_from_imap_fetch(mid, &fetch_resp, auth_policy, &t) {
-            messages.push(message);
+            .map_err(|e| GatewayError::Platform(format!("IMAP write: {e}")))
+            .and_then(|()| read_imap_response(stream, &t, max_literal_bytes));
+        match response {
+            Ok((parts, _)) => {
+                messages.extend(incoming_message_from_imap_parts(mid, &parts, auth_policy));
+            }
+            Err(err) if messages.is_empty() => return Err(err),
+            Err(err) => {
+                warn!(message_id = mid, error = %err, "IMAP FETCH failed; keeping earlier messages");
+                break;
+            }
         }
     }
 
@@ -828,9 +1012,13 @@ fn append_base64_lines(body: &mut String, data: &[u8]) {
 #[path = "email/tests/smtp_contract.rs"]
 mod smtp_contract;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "email/tests/imap_contract.rs"]
 mod imap_contract;
+
+#[cfg(test)]
+#[path = "email/tests/sender_auth.rs"]
+mod sender_auth;
 
 #[cfg(test)]
 mod tests {
@@ -1054,49 +1242,6 @@ mod tests {
     }
 
     #[test]
-    fn email_imap_parser_drops_spoofed_allowlisted_from() {
-        let policy = EmailInboundAuthPolicy::from_config(&EmailConfig {
-            allowed_users: vec!["admin@example.com".into()],
-            ..config()
-        });
-        let response = vec![
-            "From: Admin <admin@example.com>\r\n".to_string(),
-            "Subject: spoof\r\n".to_string(),
-            "Authentication-Results: mx.example.net; spf=fail smtp.mailfrom=evil.test;\r\n"
-                .to_string(),
-            " dkim=fail header.d=evil.test; dmarc=fail header.from=example.com\r\n".to_string(),
-            "* 1 FETCH (BODY[TEXT] {6}\r\n".to_string(),
-            "attack\r\n".to_string(),
-            "A0001 OK FETCH completed\r\n".to_string(),
-        ];
-
-        assert!(incoming_message_from_imap_fetch("1", &response, &policy, "A0001").is_none());
-    }
-
-    #[test]
-    fn email_imap_parser_emits_normalized_sender_when_auth_aligned() {
-        let policy = EmailInboundAuthPolicy::from_config(&EmailConfig {
-            allowed_users: vec!["admin@example.com".into()],
-            ..config()
-        });
-        let response = vec![
-            "From: Admin <ADMIN@example.com>\r\n".to_string(),
-            "Subject: hello\r\n".to_string(),
-            "Authentication-Results: mx.example.net; spf=pass\r\n".to_string(),
-            " smtp.mailfrom=bounces@mail.example.com\r\n".to_string(),
-            "* 2 FETCH (BODY[TEXT] {7}\r\n".to_string(),
-            "hello\r\n".to_string(),
-            "A0002 OK FETCH completed\r\n".to_string(),
-        ];
-
-        let message =
-            incoming_message_from_imap_fetch("2", &response, &policy, "A0002").expect("message");
-        assert_eq!(message.user_id, "admin@example.com");
-        assert_eq!(message.chat_id, "admin@example.com");
-        assert_eq!(message.text, "hello");
-    }
-
-    #[test]
     fn email_dmarc_pass_authenticates_from_domain() {
         let auth = verify_sender_authentication(
             &[String::from(
@@ -1107,6 +1252,15 @@ mod tests {
         );
 
         assert_eq!(auth, SenderAuthentication::pass("dmarc=pass"));
+
+        let misaligned = verify_sender_authentication(
+            &[String::from(
+                "mx.example.net; dmarc=pass header.from=attacker.evil",
+            )],
+            "Admin <admin@example.com>",
+            None,
+        );
+        assert!(!misaligned.authenticated);
     }
 
     #[test]
@@ -1139,14 +1293,42 @@ mod tests {
             "admin@example.com",
             None,
         );
+        let aligned_header_i = verify_sender_authentication(
+            &[String::from(
+                "mx.google.com; dkim=pass header.i=@mail.example.com header.s=s1",
+            )],
+            "admin@example.com",
+            None,
+        );
         let unaligned = verify_sender_authentication(
             &[String::from("mx.example.net; dkim=pass header.d=evil.test")],
             "admin@example.com",
             None,
         );
+        // Gmail-style header: attacker signs with evil.example while forging From: victim.example.
+        // DKIM must NOT fall back to DMARC's `header.from`.
+        let gmail_spoof = verify_sender_authentication(
+            &[String::from(
+                "mx.google.com; dkim=pass header.i=@evil.example header.s=s1; spf=pass smtp.mailfrom=bounce@evil.example; dmarc=fail (p=NONE) header.from=victim.example",
+            )],
+            "admin@victim.example",
+            Some("mx.google.com"),
+        );
+        // Parent/TLD authserv-id (`com`) must not match configured `mx.google.com`.
+        let authserv_tld_spoof = verify_sender_authentication(
+            &[String::from("com; dmarc=pass header.from=victim.example")],
+            "admin@victim.example",
+            Some("mx.google.com"),
+        );
 
         assert_eq!(aligned, SenderAuthentication::pass("dkim=pass aligned"));
+        assert_eq!(
+            aligned_header_i,
+            SenderAuthentication::pass("dkim=pass aligned")
+        );
         assert!(!unaligned.authenticated);
+        assert!(!gmail_spoof.authenticated);
+        assert!(!authserv_tld_spoof.authenticated);
     }
 
     #[test]
@@ -1189,7 +1371,7 @@ mod tests {
     }
 
     #[test]
-    fn email_env_auth_imap_fetch_and_base64_edge_cases() {
+    fn email_env_auth_and_imap_stream_edge_cases() {
         // EnvGuard + normalize_email_config env paths (including Drop restoring Some)
         {
             let outer = EnvGuard::new(&["EMAIL_ALLOW_ALL_USERS", "EMAIL_AUTHSERV_ID"]);
@@ -1237,28 +1419,7 @@ mod tests {
             .authenticated
         );
 
-        // incoming_message_from_imap_fetch: folded subject, folded auth-results, folded from, empty body, missing from
         let policy = EmailInboundAuthPolicy::from_config(&config());
-        let lines = vec![
-            "From: Alice <alice@example.com>".to_string(),
-            " folded-from".to_string(),
-            "Subject: Hello".to_string(),
-            " world".to_string(),
-            "Authentication-Results: ".to_string(),
-            " mx.example.com; dmarc=pass".to_string(),
-            "BODY[TEXT]".to_string(),
-            "   ".to_string(),
-            "A0004 OK".to_string(),
-        ];
-        let msg = incoming_message_from_imap_fetch("1", &lines, &policy, "A0004").unwrap();
-        assert_eq!(msg.text, "Hello world");
-        assert!(incoming_message_from_imap_fetch(
-            "2",
-            &["Subject: NoFrom".to_string()],
-            &policy,
-            "A0004"
-        )
-        .is_none());
 
         // read_unseen_imap_messages EOF (Ok(0)) & read Err
         let fixture_pw = std::env::var("HERMES_TEST_IMAP_FIXTURE")

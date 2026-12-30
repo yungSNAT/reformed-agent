@@ -83,6 +83,18 @@ mod weixin_send_file_tests {
     }
 
     #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        crate::platforms::helpers::file_image_check::check_file_images("/upload", |url, proxy| {
+            WeChatAdapter::new(WeixinConfig {
+                proxy,
+                ..sample_cfg(&url)
+            })
+            .unwrap()
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn only_a_successful_upload_can_supply_a_media_reference() {
         let mut file = tempfile::Builder::new()
             .suffix(".txt")
@@ -377,5 +389,139 @@ mod weixin_image_url_tests {
             elapsed >= std::time::Duration::from_secs(600),
             "expected >= 600s session-expired retry delay, got {elapsed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn media_response_is_read_up_to_the_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let declared = |size: usize| {
+            let body = "a".repeat(size);
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n{body}")
+        };
+        // 2 chunks, so that the cap has to count what came before.
+        let chunked = |size: usize| {
+            let (first, second) = ("a".repeat(40), "a".repeat(size - 40));
+            format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n28\r\n{first}\r\n{:x}\r\n{second}\r\n0\r\n\r\n",
+                second.len()
+            )
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (reply, expected) in [
+            (declared(64), Ok(64)),
+            (
+                declared(65),
+                Err("weixin media Content-Length 65 exceeds cap 64"),
+            ),
+            (chunked(64), Ok(64)),
+            (chunked(65), Err("weixin media body exceeds cap 64")),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/media", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 1024]).await;
+                let _ = stream.write_all(reply.as_bytes()).await;
+                stream
+            });
+            let response = client.get(&url).send().await.unwrap();
+            let read = WeChatAdapter::read_bounded_media_response(response, 64).await;
+            match (read, expected) {
+                (Ok(bytes), Ok(size)) => assert_eq!(bytes, "a".repeat(size).into_bytes()),
+                (Err(GatewayError::ConnectionFailed(message)), Err(expected)) => {
+                    assert_eq!(message, expected);
+                }
+                (read, expected) => panic!("{read:?} instead of {expected:?}"),
+            }
+            drop(server.await.unwrap());
+        }
+    }
+
+    /// The proxy has a name that resolves to loopback, which only the configured proxy may.
+    #[tokio::test]
+    async fn a_download_through_the_configured_proxy_stops_at_the_shared_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let cap = crate::media::DEFAULT_INBOUND_MEDIA_MAX_BYTES;
+        for (size, expected) in [
+            (cap, "weixin read body: ".to_string()),
+            (
+                cap + 1,
+                format!("weixin media Content-Length {} exceeds cap {cap}", cap + 1),
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n");
+                stream.write_all(head.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+                stream
+            });
+            let adapter = WeChatAdapter::new(WeixinConfig {
+                account_id: "media-cap-acct".into(),
+                token: "tok".into(),
+                base_url: "http://127.0.0.1:1".into(),
+                cdn_base_url: "http://127.0.0.1:1".into(),
+                dm_policy: "open".into(),
+                group_policy: "disabled".into(),
+                allow_from: vec![],
+                group_allow_from: vec![],
+                proxy: AdapterProxyConfig {
+                    http_proxy: Some(format!("http://localhost:{port}")),
+                    socks_proxy: None,
+                },
+            })
+            .expect("adapter");
+            // A public address, so that the URL check passes. The proxy answers for it.
+            let url = "http://93.184.216.34/media";
+            let timeout = std::time::Duration::from_secs(30);
+            let error = WeChatAdapter::download_bytes_http(&adapter.inner, url, timeout)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, GatewayError::ConnectionFailed(m) if m.starts_with(&expected)),
+                "{size}: {error}"
+            );
+            drop(server.await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn media_client_refuses_a_name_that_resolves_to_loopback() {
+        if crate::test_child::run_isolated_in_module(
+            module_path!(),
+            "media_client_refuses_a_name_that_resolves_to_loopback",
+        ) {
+            return;
+        }
+        for key in crate::media::MEDIA_PROXY_ENV_KEYS {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "false");
+
+        let server = wiremock::MockServer::start().await;
+        let adapter = WeChatAdapter::new(WeixinConfig {
+            account_id: "media-client-acct".into(),
+            token: "tok".into(),
+            base_url: server.uri(),
+            cdn_base_url: server.uri(),
+            dm_policy: "open".into(),
+            group_policy: "disabled".into(),
+            allow_from: vec![],
+            group_allow_from: vec![],
+            proxy: AdapterProxyConfig::default(),
+        })
+        .expect("adapter");
+        let url = format!("http://localhost:{}/media", server.address().port());
+        let error = adapter.inner.media.get(url).send().await.unwrap_err();
+        assert!(
+            format!("{error:?}").contains("BlockedDnsError"),
+            "{error:?}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 }

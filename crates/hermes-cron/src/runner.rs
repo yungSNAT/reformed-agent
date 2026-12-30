@@ -2060,6 +2060,14 @@ tools_config:
             let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
             let err = build_cron_skill_prompt(&["hidden-skill".to_string()]).expect_err("blocked");
             assert!(err.to_string().contains("invisible_unicode"), "{err}");
+            // The skill guard passes a word joiner, so the cron check refuses it.
+            std::fs::write(skills.join("SKILL.md"), "normal\u{2060}looking").unwrap();
+            let err = build_cron_skill_prompt(&["hidden-skill".to_string()]).expect_err("blocked");
+            assert!(
+                err.to_string()
+                    .contains("by security scanner (invisible_unicode)"),
+                "{err}"
+            );
 
             let _outer = EnvGuard::set("HERMES_CRON_RUNNER_ENV_RESTORE", "initial");
             {

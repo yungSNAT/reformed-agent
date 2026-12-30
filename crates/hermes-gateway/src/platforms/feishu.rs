@@ -355,12 +355,17 @@ impl FeishuAdapter {
     /// For v2 schema events the token lives in `header.token`; for v1 / URL
     /// verification callbacks it may be a top-level `token` field.
     pub fn verify_event(event: &FeishuEvent, verification_token: &str) -> bool {
+        if verification_token.is_empty() {
+            return false;
+        }
         let token_from_header = event.header.as_ref().and_then(|h| h.token.as_deref());
         let token_from_top = event.token.as_deref();
 
         let actual = token_from_header.or(token_from_top);
         match actual {
-            Some(t) => t == verification_token,
+            Some(t) => {
+                super::helpers::constant_time_eq(t.as_bytes(), verification_token.as_bytes())
+            }
             None => false,
         }
     }

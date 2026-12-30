@@ -3,6 +3,7 @@
 
 use hermes_core::authority::TargetDescriptor;
 
+use super::flags::{has_encoded_command, package_publish_subcommand};
 use super::{is_env_assignment, normalize_exe, strip_wrapper_prefix};
 
 fn git_subcommand(tokens: &[String]) -> Option<String> {
@@ -104,7 +105,7 @@ pub(super) fn classify_ship_code_tokens(
         exe.as_str(),
         "cargo" | "npm" | "pnpm" | "yarn" | "twine" | "gem"
     ) && matches!(
-        lower.get(1).map(String::as_str),
+        package_publish_subcommand(exe.as_str(), &lower),
         Some("publish" | "upload" | "push")
     ) {
         return Some((
@@ -242,11 +243,14 @@ pub(super) fn classify_windows_floor_tokens(
         exe.as_str(),
         "rd" | "rmdir" | "del" | "erase" | "remove-item" | "ri" | "rm"
     ) {
+        // PowerShell and GNU rm accept abbreviations of their flags.
         let has_recursive = lower.iter().skip(1).any(|t| {
-            matches!(
-                t.as_str(),
-                "/s" | "-s" | "-r" | "-rf" | "-fr" | "-recurse" | "/f"
-            ) || (t.starts_with('-') && t.contains('r') && t.len() <= 4)
+            matches!(t.as_str(), "/s" | "-s" | "/f")
+                || (t.starts_with('-')
+                    && t.contains('r')
+                    && (t.len() <= 4
+                        || "-recurse".starts_with(t.as_str())
+                        || "--recursive".starts_with(t.as_str())))
         });
         let has_root = lower.iter().skip(1).any(|t| is_windows_root_target(t));
         if has_recursive && has_root {
@@ -258,24 +262,19 @@ pub(super) fn classify_windows_floor_tokens(
     }
     if matches!(exe.as_str(), "stop-computer" | "restart-computer")
         || (exe == "shutdown"
-            && lower
-                .iter()
-                .skip(1)
-                .any(|t| matches!(t.as_str(), "/s" | "/r" | "-s" | "-r")))
+            && lower.iter().skip(1).any(|t| {
+                matches!(
+                    t.as_str(),
+                    "/s" | "/r" | "/p" | "/g" | "-s" | "-r" | "-p" | "-g"
+                )
+            }))
     {
         return Some((
             TargetDescriptor::WinFloorSystemShutdown,
             "Windows system shutdown or reboot command",
         ));
     }
-    if matches!(exe.as_str(), "powershell" | "pwsh")
-        && lower.iter().skip(1).any(|t| {
-            matches!(
-                t.as_str(),
-                "-e" | "-ec" | "-enc" | "-encodedcommand" | "/e" | "/ec" | "/enc"
-            )
-        })
-    {
+    if matches!(exe.as_str(), "powershell" | "pwsh") && has_encoded_command(&lower) {
         return Some((
             TargetDescriptor::WinFloorEncodedPowershell,
             "encoded PowerShell command execution",

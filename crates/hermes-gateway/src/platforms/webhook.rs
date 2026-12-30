@@ -519,7 +519,13 @@ async fn handle_webhook_request(
             body_bytes,
             &config.secret,
             &config.profile,
-            "__root__",
+            post_replay_scope(
+                &config,
+                config.signature_scheme,
+                &config.secret,
+                body_bytes,
+                "__root__",
+            ),
             &replay_store,
             &clock,
         )
@@ -547,6 +553,11 @@ async fn handle_webhook_request(
             None => write_empty_response(&mut writer, 404).await?,
         }
     } else if method == "GET" && path == format!("{}/outbound", config.path).as_str() {
+        // A poll has no body, so a signed webhook POST cannot be replayed as one.
+        if !body_bytes.is_empty() {
+            write_empty_response(&mut writer, 404).await?;
+            return Ok(());
+        }
         // Outbound polling is a Hermes-owned endpoint and always requires timestamped
         // Generic V2 HMAC with the global secret so non-timestamped inbound schemes
         // (GitHub, Linear, GitLab) can poll repeatedly whilst retaining replay protection.
@@ -556,7 +567,7 @@ async fn handle_webhook_request(
             body_bytes,
             &config.secret,
             &config.profile,
-            "__outbound__",
+            OUTBOUND_REPLAY_SCOPE,
             &replay_store,
             &clock,
         )
@@ -591,6 +602,30 @@ struct AdmissionRequest<'a> {
     custom_id_header: Option<&'a str>,
     replay_store: &'a Result<Arc<WebhookReplayStore>, String>,
     clock: &'a WebhookClock,
+}
+
+const OUTBOUND_REPLAY_SCOPE: &str = "__outbound__";
+
+/// The replay scope of a POST to the endpoint `own_scope`.
+///
+/// A `generic` signature covers the timestamp and body, not the method or path,
+/// so with the global secret an empty POST is signed exactly as a poll is. The 2
+/// share a scope, and neither can be replayed as the other. A request with a
+/// body keeps the scope of its endpoint: one sender may notify several routes
+/// within the same second.
+fn post_replay_scope<'a>(
+    config: &WebhookConfig,
+    scheme: WebhookSignatureScheme,
+    secret: &str,
+    body_bytes: &[u8],
+    own_scope: &'a str,
+) -> &'a str {
+    if scheme == WebhookSignatureScheme::Generic && secret == config.secret && body_bytes.is_empty()
+    {
+        OUTBOUND_REPLAY_SCOPE
+    } else {
+        own_scope
+    }
 }
 
 async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> AdmissionOutcome {
@@ -720,7 +755,13 @@ async fn handle_route_payload(
         body_bytes,
         secret,
         profile: &config.profile,
-        route_scope: route_name,
+        route_scope: post_replay_scope(
+            config,
+            route.signature_scheme,
+            secret,
+            body_bytes,
+            route_name,
+        ),
         custom_id_header: route.idempotency_header.as_deref(),
         replay_store: &ctx.replay_store,
         clock: &ctx.clock,
@@ -2274,5 +2315,90 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
         log_webhook_connection_result(peer, Err(std::io::Error::other("conn boom").into()));
         log_webhook_accept_error(&std::io::Error::other("accept boom"));
+    }
+
+    #[test]
+    fn only_an_empty_generic_post_with_the_global_secret_shares_the_poll_scope() {
+        use WebhookSignatureScheme::{Generic, Github};
+        let config = config_with_route_secret("127.0.0.1", "route-secret");
+        for (scheme, secret, body, expected) in [
+            (Generic, "global-secret", "", "__outbound__"),
+            (Generic, "global-secret", "{}", "alpha"),
+            (Generic, "route-secret", "", "alpha"),
+            (Github, "global-secret", "", "alpha"),
+            (Github, "route-secret", "{}", "alpha"),
+        ] {
+            let scope = post_replay_scope(&config, scheme, secret, body.as_bytes(), "alpha");
+            assert_eq!(scope, expected, "{scheme:?} {secret} {body:?}");
+        }
+    }
+
+    fn signed_poll_at(ts: i64, body: &str) -> String {
+        let signature = sign_v2("global-secret", ts, body.as_bytes());
+        format!(
+            "GET /webhook/outbound HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {ts}\r\nX-Webhook-Signature-V2: {signature}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn a_signed_body_reaches_each_route_once_and_never_the_outbound_queue() {
+        let mut config = config_with_route_secret("127.0.0.1", "route-secret");
+        let route = WebhookRouteConfig {
+            secret: None,
+            signature_scheme: WebhookSignatureScheme::Generic,
+            ..Default::default()
+        };
+        config.routes = BTreeMap::from([("alpha".into(), route.clone()), ("beta".into(), route)]);
+        let (_dir, adapter) = make_adapter(config);
+        adapter
+            .send_message("chat-1", "sensitive-outbound", None)
+            .await
+            .unwrap();
+
+        let body = r#"{"chat_id":"c1","text":"hi"}"#;
+        let post = |path: &str| signed_post(path, "global-secret", body, "");
+        for (request, expected) in [
+            (signed_poll_at(TEST_NOW, body), "404"),
+            (post("/webhook"), "200"),
+            (post("/webhook"), "404"),
+            (post("/webhook/alpha"), "202"),
+            (post("/webhook/beta"), "202"),
+            (post("/webhook/alpha"), "404"),
+            (post("/webhook/beta"), "404"),
+            (signed_poll_at(TEST_NOW, body), "404"),
+        ] {
+            let reply = request_reply(&adapter, &request).await;
+            let status = reply.split_whitespace().nth(1);
+            assert_eq!(status, Some(expected), "{request}\n{reply}");
+        }
+        assert_eq!(adapter.outbound_queue.read().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_empty_post_and_a_poll_cannot_be_replayed_as_each_other() {
+        let mut config = config_with_route_secret("127.0.0.1", "route-secret");
+        config.routes = BTreeMap::from([("alpha".into(), WebhookRouteConfig::default())]);
+        let (_dir, adapter) = make_adapter(config);
+        for (offset, path) in [(0, "/webhook"), (2, "/webhook/alpha")] {
+            adapter
+                .send_message("chat-1", "sensitive-outbound", None)
+                .await
+                .unwrap();
+            let post_first = TEST_NOW + offset;
+            let poll_first = post_first + 1;
+            let empty_post = |ts| signed_post_at(path, "global-secret", ts, "", "");
+            for (request, expected, queued) in [
+                (empty_post(post_first), "400", 1),
+                (signed_poll_at(post_first, ""), "404", 1),
+                (signed_poll_at(poll_first, ""), "200", 0),
+                (empty_post(poll_first), "404", 0),
+            ] {
+                let reply = request_reply(&adapter, &request).await;
+                let status = reply.split_whitespace().nth(1);
+                assert_eq!(status, Some(expected), "{request}\n{reply}");
+                assert_eq!(adapter.outbound_queue.read().await.len(), queued);
+            }
+        }
     }
 }

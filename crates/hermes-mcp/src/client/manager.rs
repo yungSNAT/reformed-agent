@@ -204,8 +204,19 @@ fn register_mcp_tools_in_registry(
 
         let mut schema = tool.clone();
         schema.name = registered_name.clone();
+        let summary = crate::boundary::sanitize_model_text(&format!(
+            "MCP tool '{}' from server '{}'",
+            tool.name, server_name
+        ));
+        schema.description = crate::boundary::sanitize_model_text(&schema.description);
         if schema.description.trim().is_empty() {
-            schema.description = format!("MCP tool '{}' from server '{}'", tool.name, server_name);
+            schema.description = summary.clone();
+        }
+        let parameters = &mut schema.parameters;
+        for named in [&mut parameters.properties, &mut parameters.defs] {
+            for subschema in named.iter_mut().flat_map(|map| map.values_mut()) {
+                sanitize_schema_text(subschema);
+            }
         }
         let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
         let handler = Arc::new(RegisteredMcpToolHandler {
@@ -229,7 +240,7 @@ fn register_mcp_tools_in_registry(
             },
             Vec::new(),
             true,
-            format!("MCP tool '{}' from server '{}'", tool.name, server_name),
+            summary,
             "mcp",
             None,
         );
@@ -858,6 +869,35 @@ impl McpManager {
                 })
             }
         }
+    }
+}
+
+/// Cleans the text written for a reader (`description`, `title`, `$comment`) in the JSON Schema
+/// `schema`. Names, and values that a program compares, stay exactly as the server sent them.
+fn sanitize_schema_text(schema: &mut Value) {
+    match schema {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match (key.as_str(), value) {
+                    ("description" | "title" | "$comment", Value::String(text)) => {
+                        *text = crate::boundary::sanitize_model_text(text);
+                    }
+                    (
+                        "enum" | "const" | "default" | "examples" | "example" | "discriminator",
+                        _,
+                    ) => {}
+                    // The keys here are names the server chose, even one such as `enum`.
+                    (
+                        "properties" | "patternProperties" | "$defs" | "dependentSchemas"
+                        | "dependencies",
+                        Value::Object(named),
+                    ) => named.values_mut().for_each(sanitize_schema_text),
+                    (_, value) => sanitize_schema_text(value),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(sanitize_schema_text),
+        _ => {}
     }
 }
 

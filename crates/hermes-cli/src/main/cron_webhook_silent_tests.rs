@@ -6,11 +6,8 @@ use super::*;
 fn ok_event(output: Option<&str>, snippet: Option<&str>) -> CronCompletionEvent {
     let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
     job.name = Some("inventory".into());
-    let mut ev = CronCompletionEvent::new(
-        &job,
-        "schedule",
-        Ok(&hermes_core::AgentResult::default()),
-    );
+    let mut ev =
+        CronCompletionEvent::new(&job, "schedule", Ok(&hermes_core::AgentResult::default()));
     ev.assistant_output = output.map(str::to_string);
     ev.assistant_snippet = snippet.map(str::to_string);
     ev
@@ -64,7 +61,8 @@ fn cron_platform_delivery_text_preserves_snippet_fallback_and_failure_delivery()
 
     let mut job = hermes_cron::CronJob::new("0 * * * *", "check inventory");
     job.name = Some("inventory".into());
-    let mut failed = CronCompletionEvent::new(&job, "schedule", Err(" [SILENT] runner crashed ".into()));
+    let mut failed =
+        CronCompletionEvent::new(&job, "schedule", Err(" [SILENT] runner crashed ".into()));
     failed.assistant_output = Some("[SILENT]".into());
     assert_eq!(
         cron_platform_delivery_text(&failed),
@@ -271,4 +269,28 @@ async fn run_webhook_redacts_display_urls_and_preserves_exact_remove_match() {
         output.status
     );
     assert_webhook_stdout_redacted(&stdout);
+}
+
+/// The file holds the secret of each route.
+#[test]
+fn webhook_subscriptions_are_written_for_the_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("webhook_subscriptions.json");
+    let subs = std::collections::BTreeMap::new();
+    std::fs::write(&path, "{}").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_webhook_subscriptions(&path, &subs).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "got {mode:o}");
+    }
+    // Of the writers, only the owner-only one refuses a file with a second name.
+    #[cfg(windows)]
+    {
+        save_webhook_subscriptions(&path, &subs).unwrap();
+        std::fs::hard_link(&path, dir.path().join("other")).unwrap();
+        assert!(save_webhook_subscriptions(&path, &subs).is_err());
+    }
 }

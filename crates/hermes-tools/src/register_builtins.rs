@@ -35,8 +35,24 @@ enum HostParam {
     /// Read as a path on this machine unless it is an `http://` or
     /// `https://` URL.
     PathOrUrl(&'static str),
+    /// Non-empty remote resource URI (`http://`, `https://`, or explicit
+    /// 3-segment `pr://owner/repo/N` / `issue://owner/repo/N`); empty strings,
+    /// `file://`, `skill://`, `agent://`, `session://`, `memory://`,
+    /// `conflict://`, single-number `pr://N`, and bare paths all reach the host.
+    RemoteResourceUri(&'static str),
     /// Always a path on this machine, whatever it looks like.
     Path(&'static str),
+}
+
+fn is_remote_github_uri(uri: &str) -> bool {
+    let Some(spec) = uri
+        .strip_prefix("pr://")
+        .or_else(|| uri.strip_prefix("issue://"))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = spec.split('/').filter(|p| !p.is_empty()).collect();
+    parts.len() == 3
 }
 
 impl HostParam {
@@ -44,15 +60,22 @@ impl HostParam {
     /// machine: any value but null, unless it is a URL the parameter allows.
     /// The URL test is case-sensitive, like the handlers'.
     fn reaching_host(&self, params: &Value) -> Option<&'static str> {
-        let (key, url_allowed) = match *self {
-            Self::PathOrUrl(key) => (key, true),
-            Self::Path(key) => (key, false),
+        let key = match *self {
+            Self::PathOrUrl(k) | Self::RemoteResourceUri(k) | Self::Path(k) => k,
         };
         let value = params.get(key).filter(|value| !value.is_null())?;
-        let allowed = url_allowed
-            && value.as_str().is_some_and(|value| {
+        let allowed = match *self {
+            Self::PathOrUrl(_) => value.as_str().is_some_and(|value| {
                 value.is_empty() || value.starts_with("https://") || value.starts_with("http://")
-            });
+            }),
+            Self::RemoteResourceUri(_) => value.as_str().is_some_and(|value| {
+                !value.trim().is_empty()
+                    && (value.starts_with("https://")
+                        || value.starts_with("http://")
+                        || is_remote_github_uri(value))
+            }),
+            Self::Path(_) => false,
+        };
         (!allowed).then_some(key)
     }
 }
@@ -404,7 +427,8 @@ pub fn register_builtin_tools_with_data_dir(
     for (handler, toolset, emoji) in
         crate::tools::ultra_features::builtin_ultra_feature_handlers(data_dir.clone())
     {
-        if WITHHELD_TOOLS.contains(&handler.schema().name.as_str()) {
+        let name = handler.schema().name;
+        if WITHHELD_TOOLS.contains(&name.as_str()) {
             let handler = Arc::new(Withheld(handler));
             reg_with_check(
                 registry,
@@ -413,6 +437,39 @@ pub fn register_builtin_tools_with_data_dir(
                 emoji,
                 vec![],
                 Arc::new(|| false),
+            );
+        } else if matches!(name.as_str(), "ultra-feature-3" | "ultra-feature-4") {
+            // Read/search resource allows non-empty http(s):// and explicit
+            // owner/repo/number pr:// or issue:// URIs on non-local backends,
+            // while refusing empty strings, file://, agent://, skill://,
+            // session://, memory://, conflict://, single-number pr://N, and
+            // bare host paths.
+            reg(
+                registry,
+                toolset,
+                Arc::new(HostOnly(handler, &[HostParam::RemoteResourceUri("uri")])),
+                emoji,
+                vec![],
+            );
+        } else if matches!(
+            name.as_str(),
+            "ultra-feature-2"
+                | "ultra-feature-5"
+                | "ultra-feature-6"
+                | "ultra-feature-7"
+                | "ultra-feature-8"
+                | "ultra-feature-9"
+                | "ultra-feature-12"
+                | "ultra-feature-15"
+                | "ultra-feature-16"
+        ) {
+            reg_with_check(
+                registry,
+                toolset,
+                Arc::new(HostOnly(handler, &[])),
+                emoji,
+                vec![],
+                host_only_check.clone(),
             );
         } else {
             reg(registry, toolset, handler, emoji, vec![]);
@@ -851,6 +908,7 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Computer Use --------------------------------------------------------
+    let cua_host_only_check = host_only_check.clone();
     reg_with_check(
         registry,
         "computer_use",
@@ -863,18 +921,22 @@ pub fn register_builtin_tools_with_data_dir(
         "🖱️",
         vec!["HERMES_CUA_DRIVER_CMD".into()],
         Arc::new(move || {
-            host_only_check()
+            cua_host_only_check()
                 && crate::backends::computer_use::CuaDriverBackend::command_available_from_env()
         }),
     );
 
     // -- Credential files ----------------------------------------------------
-    reg(
+    reg_with_check(
         registry,
         "system",
-        Arc::new(crate::tools::credential_files::CredentialFilesHandler),
+        Arc::new(HostOnly(
+            Arc::new(crate::tools::credential_files::CredentialFilesHandler),
+            &[],
+        )),
         "🔑",
         vec![],
+        host_only_check.clone(),
     );
 
     // -- Auth/provider snapshot ---------------------------------------------
@@ -1380,6 +1442,16 @@ pub(crate) mod tests {
             "transcription",
             "video_analyze",
             "computer_use",
+            "credential_files",
+            "ultra-feature-2",
+            "ultra-feature-5",
+            "ultra-feature-6",
+            "ultra-feature-7",
+            "ultra-feature-8",
+            "ultra-feature-9",
+            "ultra-feature-12",
+            "ultra-feature-15",
+            "ultra-feature-16",
         ] {
             assert!(!registry.is_available(tool), "{backend}: {tool} offered");
         }
@@ -1429,13 +1501,64 @@ pub(crate) mod tests {
                 "text_to_speech",
                 serde_json::json!({ "text": "hi", "output_path": "https://example.com/speech.mp3" }),
             ),
+            ("credential_files", serde_json::json!({})),
+            (
+                "ultra-feature-2",
+                serde_json::json!({ "path": path, "old_string": "host", "new_string": "changed" }),
+            ),
+            ("ultra-feature-3", serde_json::json!({ "uri": path })),
+            ("ultra-feature-3", serde_json::json!({ "uri": "" })),
+            (
+                "ultra-feature-3",
+                serde_json::json!({ "uri": format!("file://{path}") }),
+            ),
+            ("ultra-feature-3", serde_json::json!({ "uri": "pr://42" })),
+            (
+                "ultra-feature-4",
+                serde_json::json!({ "uri": home.to_string_lossy(), "pattern": "host" }),
+            ),
+            (
+                "ultra-feature-4",
+                serde_json::json!({ "uri": "", "pattern": "." }),
+            ),
+            (
+                "ultra-feature-5",
+                serde_json::json!({ "action": "list", "path": path }),
+            ),
+            (
+                "ultra-feature-6",
+                serde_json::json!({ "action": "symbols", "path": path }),
+            ),
+            (
+                "ultra-feature-7",
+                serde_json::json!({ "action": "probe_adapters" }),
+            ),
+            ("ultra-feature-8", serde_json::json!({ "action": "list" })),
+            (
+                "ultra-feature-9",
+                serde_json::json!({ "path": home.to_string_lossy(), "pattern": "host" }),
+            ),
+            ("ultra-feature-12", serde_json::json!({ "action": "list" })),
+            (
+                "ultra-feature-15",
+                serde_json::json!({ "action": "scan", "path": home.to_string_lossy() }),
+            ),
+            ("ultra-feature-16", serde_json::json!({})),
         ];
-        for (tool, params) in calls {
-            let out = runtime.block_on(registry.dispatch_async(tool, params));
-            assert!(
-                out.contains("terminal backend") && !out.contains("host text"),
-                "{backend}: {tool} ran on the host: {out}"
+        for chunk in calls.chunks(8) {
+            let chunk_registry = ToolRegistry::new();
+            register_builtin_tools(
+                &chunk_registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
             );
+            for (tool, params) in chunk {
+                let out = runtime.block_on(chunk_registry.dispatch_async(tool, params.clone()));
+                assert!(
+                    out.contains("terminal backend") && !out.contains("host text"),
+                    "{backend}: {tool} ran on the host: {out}"
+                );
+            }
         }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "host text");
         assert!(
@@ -1540,6 +1663,41 @@ pub(crate) mod tests {
                 err.to_string().contains("terminal backend"),
                 "{path}: {err}"
             );
+        }
+    }
+
+    /// A tool guarded on a resource URI runs only for one that is read from another host.
+    #[test]
+    fn a_resource_tool_runs_only_for_remote_uris_under_a_non_local_backend() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let _alias = EnvGuard::remove("TERMINAL_BACKEND");
+        let _terminal_env = EnvGuard::set("TERMINAL_ENV", "docker");
+        let tool = HostOnly(Arc::new(Ran), &[HostParam::RemoteResourceUri("uri")]);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let run = |uri: Value| runtime.block_on(tool.execute(serde_json::json!({ "uri": uri })));
+        for uri in [
+            "https://example.com/a",
+            "http://example.com/a",
+            "pr://owner/repo/7",
+            "issue://owner/repo/7",
+        ] {
+            assert_eq!(run(uri.into()).unwrap(), "ran", "{uri}");
+        }
+        assert_eq!(run(Value::Null).unwrap(), "ran");
+        for uri in [
+            serde_json::json!(""),
+            serde_json::json!("  "),
+            serde_json::json!("notes/a/b"),
+            serde_json::json!("file:///etc/hostname"),
+            serde_json::json!("pr://7"),
+            serde_json::json!("pr://owner/repo"),
+            serde_json::json!("issue://owner//repo/"),
+            serde_json::json!("pr://owner/repo/7/8"),
+            serde_json::json!(7),
+        ] {
+            let err = run(uri.clone()).unwrap_err().to_string();
+            assert!(err.contains("terminal backend"), "{uri}: {err}");
         }
     }
 

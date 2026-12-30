@@ -147,6 +147,11 @@ impl SafePublicDnsResolver {
         }
     }
 
+    /// The addresses of `host`, unchecked.
+    pub(crate) fn lookup(&self, host: String) -> LookupFuture {
+        (self.lookup)(host)
+    }
+
     pub(crate) async fn resolve_host(
         &self,
         host: &str,
@@ -155,7 +160,7 @@ impl SafePublicDnsResolver {
         if is_metadata_hostname(&host) {
             return Err(blocked_dns_err());
         }
-        let addrs = (self.lookup)(host).await.map_err(|_| blocked_dns_err())?;
+        let addrs = self.lookup(host).await.map_err(|_| blocked_dns_err())?;
         if addrs.is_empty()
             || !addrs
                 .iter()
