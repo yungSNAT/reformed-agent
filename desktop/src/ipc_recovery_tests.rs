@@ -83,8 +83,20 @@ fn dismiss(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> Recovery
     invoke_ok(webview, "dismiss_recovery", json!({}))
 }
 
+/// An event about the turn that the gateway calls `current`.
+fn note(kind: &str) -> RpcEvent {
+    RpcEvent::Notification(GatewayNotification {
+        kind: kind.to_owned(),
+        session_id: Some(SEEDED_SESSION.to_owned()),
+        seq: None,
+        replay_epoch: None,
+        admission_id: Some("current".to_owned()),
+        payload: json!({ "text": "reply" }),
+    })
+}
+
 #[test]
-fn only_the_current_connection_can_finish_a_recorded_turn() {
+fn only_the_current_connection_can_start_or_finish_a_recorded_turn() {
     let home = TempDir::new().expect("tempdir");
     let path = home.path().join(SHARED_RECORD);
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
@@ -103,25 +115,20 @@ fn only_the_current_connection_can_finish_a_recorded_turn() {
         .expect("record the new turn");
     app.state::<TurnLedger>().settle_submit(
         "desktop-sub-live-00000002",
-        &Ok(json!({ "status": "started", "admission_id": "current" })),
+        &Ok(json!({ "status": "queued", "admission_id": "current" })),
     );
-    let note = |kind: &str| {
-        RpcEvent::Notification(GatewayNotification {
-            kind: kind.to_owned(),
-            session_id: Some(SEEDED_SESSION.to_owned()),
-            seq: None,
-            replay_epoch: None,
-            admission_id: Some("current".to_owned()),
-            payload: json!({ "text": "reply" }),
-        })
-    };
+    let stop_names = || app.state::<TurnLedger>().stop_target(SEEDED_SESSION);
     tauri::async_runtime::block_on(async {
         let mut stream = StreamAccumulator::default();
+        forward_rpc_event(app, 1, &mut stream, note("message.start")).await;
+        assert_eq!(stop_names(), None, "the previous connection started it");
         forward_rpc_event(app, 1, &mut stream, note("message.complete")).await;
         assert!(
             path.exists(),
             "the previous connection retired the new turn"
         );
+        forward_rpc_event(app, 2, &mut stream, note("message.start")).await;
+        assert_eq!(stop_names().as_deref(), Some("desktop-sub-live-00000002"));
         forward_rpc_event(app, 2, &mut stream, note("message.delta")).await;
         assert!(path.exists(), "a partial reply retired the turn");
         forward_rpc_event(app, 2, &mut stream, note("message.complete")).await;
