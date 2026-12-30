@@ -101,6 +101,9 @@ pub struct SessionHistory {
     pub messages: Vec<ChatMessageView>,
     pub message_count: usize,
     pub running: bool,
+    /// This window's recovered reply, even when it is waiting behind another client's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_admission_id: Option<String>,
 }
 
 /// The status of a message whose arrival the gateway did not confirm.
@@ -266,6 +269,7 @@ pub fn parse_session_history(fallback_id: &str, value: Value) -> Result<SessionH
         messages,
         message_count,
         running,
+        recovered_admission_id: None,
     })
 }
 
