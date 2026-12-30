@@ -212,16 +212,13 @@ fn a_stopped_turn_retires_its_record_so_the_next_message_is_sent() {
         json!({ "sessionId": held.session_id, "text": "next" }),
     );
     assert_eq!(waits.status, "held", "the page keeps it for later");
-    let fresh: SendMessageAck = invoke_ok(
-        &webview,
-        "send_message",
-        json!({ "sessionId": null, "text": "in a new chat" }),
-    );
-    assert_eq!(
-        fresh.status, "held_elsewhere",
-        "it waits for the other chat"
-    );
-    assert_ne!(fresh.session_id, held.session_id);
+    for chat in [None, Some(SEEDED_SESSION)] {
+        let body = json!({ "sessionId": chat, "text": "in another chat" });
+        let other: SendMessageAck = invoke_ok(&webview, "send_message", body);
+        assert_eq!(other.status, "held_elsewhere", "{chat:?} waits");
+        assert_ne!(other.session_id, held.session_id);
+        assert!(chat.is_none_or(|id| id == other.session_id));
+    }
     let stopped: CancelTurnAck = invoke_ok(
         &webview,
         "cancel_turn",

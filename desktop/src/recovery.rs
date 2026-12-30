@@ -305,30 +305,25 @@ impl TurnLedger {
         RecoveryView { lines, dismissible }
     }
 
-    /// The chat where this window's recorded turn runs. Its completion, or the end of the
-    /// connection, always follows.
-    pub(crate) fn replying_chat(&self) -> Option<String> {
-        let held = self.lock();
-        held.as_ref()
-            .filter(|turn| turn.live)
-            .and_then(|turn| turn.session_id.clone())
-    }
-
     /// Every connection waits for a held turn. Only a gateway with session authority
     /// accepts a submission ID and can recover a new record.
+    ///
+    /// Whilst this window's own turn still runs, nothing begins, and this returns that turn's chat.
+    /// Its completion, or the end of the connection, always follows.
     pub(crate) fn begin(
         &self,
         state: &AppState,
         session_id: &str,
         submission_id: &str,
         epoch: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let mut held = self.lock();
-        if held.is_some() {
-            return Err(HELD_ERROR.to_owned());
+        if let Some(turn) = held.as_ref() {
+            let replying = turn.session_id.clone().filter(|_| turn.live);
+            return replying.map(Some).ok_or_else(|| HELD_ERROR.to_owned());
         }
         let (Some(epoch), Some(target)) = (epoch, Target::for_state(state)) else {
-            return Ok(());
+            return Ok(None);
         };
         let record = TurnRecord {
             profile: target.profile.clone(),
@@ -349,7 +344,7 @@ impl TurnLedger {
             admission_id: None,
             completed: Vec::new(),
         });
-        Ok(())
+        Ok(None)
     }
 
     /// Applies the `prompt.submit` reply. A refusal or a finished turn retires the record, as does
