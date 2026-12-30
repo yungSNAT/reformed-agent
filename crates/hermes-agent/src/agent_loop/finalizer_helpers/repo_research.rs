@@ -66,6 +66,41 @@ fn read_contains_requested_value(user: &str, answer: &str, result: &str) -> bool
     })
 }
 
+fn is_read_version(token: &str) -> bool {
+    static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[vV]?[0-9]+(?:\.[0-9]+)+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+            .expect("valid version pattern")
+    });
+    VERSION.is_match(token)
+}
+
+// A list can name an extensionless file. A following instruction such as
+// "and reply with just the colour" starts a new clause.
+fn is_read_list_entry(user: &str, token: regex::Match<'_>, previous: Option<usize>) -> bool {
+    static START: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:read_file(?:\s+(?:on|from))?|read|consult)(?:\s+both)?(?:\s+(?:the\s+)?files?)?\s+$",
+        )
+        .expect("valid read list start")
+    });
+    static END: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^(?:\s*$|[.,;?!]|\s+(?:and|for|(?:with|using)\s+(?:the\s+)?read_file)\b)",
+        )
+        .expect("valid read name boundary")
+    });
+    let joined = previous.is_some_and(|end| {
+        let gap = user[end..token.start()].trim();
+        gap == ","
+            || gap
+                .trim_start_matches(',')
+                .trim_start()
+                .eq_ignore_ascii_case("and")
+    });
+    (token.as_str().ends_with(['.', '?', '!']) || END.is_match(&user[token.end()..]))
+        && (joined || START.is_match(&user[..token.start()]))
+}
+
 // A task anchor can omit a bare file name, fold case or drop a leading dot.
 // Check the paths themselves, preserving spaces inside quotes.
 fn requested_read_paths(user: &str, root: &Path, reads: &HashMap<PathBuf, bool>) -> Vec<String> {
@@ -73,18 +108,29 @@ fn requested_read_paths(user: &str, root: &Path, reads: &HashMap<PathBuf, bool>)
         regex::Regex::new(r#"`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s,;]+"#)
             .expect("valid read path tokens")
     });
-    let (paths, mut words): (Vec<_>, Vec<_>) = TOKENS
-        .find_iter(user)
-        .filter_map(|m| {
-            normalize_evidence_path_token(m.as_str().trim_matches(['(', '[', '*', '?', '!']))
-        })
-        .partition(|s| s.contains(['/', '\\']) || (s.contains('.') && s.parse::<f64>().is_err()));
-    if !paths.is_empty() {
-        return paths;
+    let mut paths = Vec::new();
+    let mut words = Vec::new();
+    let mut previous = None;
+    for token in TOKENS.find_iter(user) {
+        let raw = token.as_str().trim_matches(['(', '[', '*', '?', '!']);
+        let Some(name) = normalize_evidence_path_token(raw) else {
+            continue;
+        };
+        if is_read_list_entry(user, token, previous)
+            || name.contains(['/', '\\'])
+            || (name.contains('.') && name.parse::<f64>().is_err() && !is_read_version(&name))
+        {
+            previous = Some(token.end());
+            paths.push(name);
+        } else if reads.contains_key(&root.join(&name)) {
+            words.push(name);
+        }
     }
-    // A request for an extensionless file can still name the exact read.
-    words.retain(|s| reads.contains_key(&root.join(s)));
-    words
+    if paths.is_empty() {
+        words
+    } else {
+        paths
+    }
 }
 
 fn names_read_file(text: &str, path: &str) -> bool {
@@ -194,7 +240,7 @@ fn answer_matches_requested_read(messages: &[Message], answer: &str, anchors: &[
     supported
         && anchors
             .iter()
-            .all(|a| a == "read_file" || read_paths.contains(a))
+            .all(|a| a == "read_file" || is_read_version(a) || read_paths.contains(a))
 }
 
 fn finalizer_task_focus_requires_retry(
@@ -353,6 +399,52 @@ mod requested_read_tests {
             "1.2",
         );
         assert!(!retry(&bare, "1.2"));
+        let prompt = "Use read_file to check VERSION. Reply with just the version.";
+        assert!(!retry(&lookup(prompt, "VERSION", "1.2"), "1.2"));
+    }
+
+    #[test]
+    fn a_version_in_the_question_is_not_a_second_file() {
+        for version in ["v1.2", "1.2.3", "v1.2.3-rc.1", "v1.2.3-rc.1+build.5"] {
+            let prompt =
+                format!("Use read_file on ./stock.tsv for {version}. Return only the code.");
+            let messages = lookup(&prompt, "stock.tsv", &format!("{version},AB-123"));
+            assert!(!retry(&messages, "AB-123"), "{version}");
+            assert!(retry(&messages, "AB"));
+        }
+        for file in ["./v1.2", "v1.2.3.tsv", "v1.2"] {
+            let prompt = format!("Use read_file on stock.tsv and {file}. Return only the code.");
+            let mut messages = lookup(&prompt, "stock.tsv", "AB-123");
+            assert!(retry(&messages, "AB-123"), "{file}");
+            messages.extend(read("second", file, "stock"));
+            assert!(!retry(&messages, "AB-123"), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_list_can_include_files_without_extensions() {
+        for (list, first, second) in [
+            ("colours.txt and SELECTION", "colours.txt", "SELECTION"),
+            ("selection and colours.txt", "colours.txt", "selection"),
+            ("colours.txt, 'my selection'", "colours.txt", "my selection"),
+            ("colours and selection", "colours", "selection"),
+        ] {
+            let prompt = format!("Use read_file on {list}. Return only the selected colour.");
+            let mut messages = lookup(&prompt, first, "west=BLUE");
+            assert!(retry(&messages, "BLUE"), "{list}");
+            messages.extend(read("second", second, "chosen=west"));
+            assert!(!retry(&messages, "BLUE"), "{list}");
+        }
+        for instruction in ["return only", "reply with just", "respond with only"] {
+            let prompt =
+                format!("Use read_file on colours.txt and {instruction} the selected colour.");
+            assert!(
+                !retry(&lookup(&prompt, "colours.txt", "west=BLUE"), "BLUE"),
+                "{instruction}"
+            );
+        }
+        let prompt = "Read colours.txt and SELECTION with read_file. Return only the colour.";
+        assert!(retry(&lookup(prompt, "colours.txt", "west=BLUE"), "BLUE"));
     }
 
     #[test]
