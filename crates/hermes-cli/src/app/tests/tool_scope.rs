@@ -274,7 +274,20 @@
             let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
             if tui {
                 app.set_stream_handle(Some(StreamHandle::from(tx)));
-                app.handle_input_with_charge_key(COMMAND, None).await.unwrap();
+                let mut state = crate::tui::TuiState::default();
+                let shown = crate::tui::draw_slash_command_frame(
+                    &mut app,
+                    &mut state,
+                    COMMAND,
+                    |app, _| {
+                        assert_eq!(app.transcript_messages().len(), 1);
+                        Ok(())
+                    },
+                );
+                assert_eq!(shown.unwrap(), None);
+                app.handle_input_with_charge_key(COMMAND, None)
+                    .await
+                    .unwrap();
             } else {
                 app.handle_input("  /init note the fixtures  ")
                     .await

@@ -977,7 +977,7 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     }
 
     if matches!(sub.as_deref(), Some(other) if other != "status" && other != "list") {
-        emit_command_output(app, "Usage: /agents [status|pause|resume|doctor]");
+        emit_command_output(app, "Usage: /agents [list|status|pause|resume|doctor]");
         return Ok(CommandResult::Handled);
     }
 

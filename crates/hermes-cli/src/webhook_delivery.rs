@@ -41,7 +41,7 @@ pub fn save_webhook_store(path: &Path, store: &WebhookStore) -> Result<(), Agent
     }
     let raw = serde_json::to_string_pretty(store)
         .map_err(|e| AgentError::Io(format!("serialize webhooks: {}", e)))?;
-    std::fs::write(path, raw)
+    hermes_config::atomic_write_owner_only(path, raw.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -231,6 +231,32 @@ mod tests {
             save_webhook_store(&blocker.join("webhooks.json"), &WebhookStore::default()).is_err()
         );
         assert!(save_webhook_store(Path::new("/"), &WebhookStore::default()).is_err());
+    }
+
+    #[test]
+    fn save_webhook_store_writes_owner_only_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webhooks.json");
+        let store = WebhookStore {
+            webhooks: vec![WebhookRecord {
+                id: "hook-1".into(),
+                url: "https://hooks.example.com/secret-token".into(),
+                created_at: String::new(),
+            }],
+        };
+        save_webhook_store(&path, &store).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "webhooks.json must be 0600, got {mode:o}");
+        }
+        // Of the writers, only the owner-only one refuses a file with a second name.
+        #[cfg(windows)]
+        {
+            std::fs::hard_link(&path, dir.path().join("other")).unwrap();
+            assert!(save_webhook_store(&path, &store).is_err());
+        }
     }
 
     #[tokio::test]

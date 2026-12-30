@@ -28,12 +28,12 @@ pub(in crate::tui) fn append_transcript_message_lines(
     *rendered_messages += 1;
     let (glyph, label, label_style, body_style) = role_visuals(msg.role, styles, colors);
     let stamp = if state.show_timestamps {
-        let fp = message_fingerprint(msg);
         state
-            .message_time_labels
-            .entry(fp)
-            .or_insert_with(|| jiff::Zoned::now().strftime("%H:%M:%S").to_string())
-            .clone()
+            .message_times
+            .get(*rendered_messages - 1)
+            .and_then(|(_, time)| *time)
+            .map(|time| time_label(time, state.labels_day))
+            .unwrap_or_default()
     } else {
         String::new()
     };

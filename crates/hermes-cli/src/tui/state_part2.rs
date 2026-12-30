@@ -14,6 +14,7 @@ impl TuiState {
         self.modal = None;
         self.provider_models = None;
         self.models_usable_from = None;
+        self.sub_agent_rows = None;
     }
 
     pub(super) fn modal_active(&self) -> bool {

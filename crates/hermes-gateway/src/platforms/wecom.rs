@@ -336,10 +336,8 @@ impl PlatformAdapter for WeComAdapter {
         caption: Option<&str>,
     ) -> Result<(), GatewayError> {
         if let Some(path) = image_url.strip_prefix("file://") {
-            let decoded_path = urlencoding::decode(path)
-                .map(|s| s.into_owned())
-                .unwrap_or_else(|_| path.to_string());
-            return self.send_file(chat_id, &decoded_path, caption).await;
+            let validated_path = super::helpers::validate_file_image_url(path)?;
+            return self.send_file(chat_id, &validated_path, caption).await;
         }
 
         let downloaded = download_media_url(&self.base, image_url).await;
@@ -401,6 +399,7 @@ impl PlatformAdapter for WeComAdapter {
 mod tests {
     use super::*;
     use crate::link_fallback_tests::check_link_fallback;
+    use crate::platforms::helpers::file_image_check::check_file_images;
     use serde_json::json;
     use wiremock::matchers::{body_json, body_string_contains, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -582,6 +581,22 @@ mod tests {
             ));
         }
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn a_local_image_is_sent_and_a_credential_file_is_not() {
+        check_file_images("/media/upload", |url, proxy| {
+            let mut adapter = WeComAdapter::new(WeComConfig {
+                corp_id: "fixture-company".into(),
+                agent_id: "42".into(),
+                secret: "fixture".into(),
+                proxy,
+            })
+            .unwrap();
+            adapter.api_base = url;
+            adapter
+        })
+        .await;
     }
 
     #[tokio::test]

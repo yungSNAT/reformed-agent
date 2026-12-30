@@ -9,9 +9,9 @@ use hermes_core::ToolError;
 use serde_json::{json, Value};
 
 use crate::approval::{
-    is_readable_shell, is_session_yolo_enabled, is_whole_input, local_yolo_requested,
-    may_be_interactive, reads_password, replays_history, stdin_use, ApprovalDecision,
-    ApprovalManager, StdinUse,
+    is_session_yolo_enabled, is_whole_input, local_yolo_requested, may_be_interactive,
+    reads_password, replays_history, shell_readings, stdin_use, ApprovalDecision, ApprovalManager,
+    StdinUse,
 };
 use crate::gateway_approval::GatewayApprovalBinding;
 
@@ -144,6 +144,8 @@ fn with_stdin(command: &str, stdin: &str) -> String {
 enum Judged {
     /// Shell code; what cannot be read as that is refused.
     Shell(String),
+    /// As `Shell`, but perhaps PowerShell, `cmd` or prose.
+    MaybeShell(String),
     /// Lines that `cmd` or PowerShell may run as commands.
     Commands(String),
     /// The source of a program, or input to one that may run commands from it.
@@ -158,15 +160,22 @@ fn stdin_as_judged(input_use: StdinUse, stdin: &str) -> Vec<Judged> {
     match input_use {
         StdinUse::Data => Vec::new(),
         StdinUse::Script => vec![Judged::Source(stdin), as_program],
-        // Text that no shell syntax explains is data, or PowerShell where that is named.
-        StdinUse::MaybeShell if !is_readable_shell(&stdin) => {
-            vec![Judged::Source(stdin), as_program]
-        }
-        StdinUse::WindowsShell if !is_readable_shell(&stdin) => {
-            vec![Judged::Commands(stdin), as_program]
-        }
-        StdinUse::WindowsShell | StdinUse::MaybeShell | StdinUse::Shell => {
-            vec![Judged::Shell(stdin), as_program]
+        StdinUse::Shell => vec![Judged::Shell(stdin), as_program],
+        StdinUse::WindowsShell | StdinUse::MaybeShell => {
+            let (whole, lines) = shell_readings(&stdin);
+            // Text that no shell syntax explains is data, or PowerShell where that is named.
+            let by_line = if input_use == StdinUse::WindowsShell {
+                Judged::Commands
+            } else {
+                Judged::Source
+            };
+            let shell = whole.then(|| Judged::MaybeShell(stdin.clone()));
+            let by_line = lines.then(|| by_line(stdin));
+            shell
+                .into_iter()
+                .chain(by_line)
+                .chain([as_program])
+                .collect()
         }
     }
 }
@@ -263,13 +272,12 @@ impl CommandGate {
         for judged in &text.judged {
             let approval = &self.approval;
             let decision = match judged {
-                Judged::Shell(command) => approval.check_approval_with_authority(
-                    command,
-                    "local",
-                    yolo,
-                    sudo_password,
-                    authority,
-                ),
+                Judged::Shell(command) => {
+                    approval.check_text(command, "local", yolo, sudo_password, authority, true)
+                }
+                Judged::MaybeShell(text) => {
+                    approval.check_text(text, "local", yolo, sudo_password, authority, false)
+                }
                 Judged::Commands(text) => {
                     approval.check_lines_with_authority(text, true, sudo_password, authority)
                 }

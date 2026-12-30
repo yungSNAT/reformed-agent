@@ -183,6 +183,7 @@ fn set_session_steer(app: &mut App, steer: Option<String>) {
             "{SESSION_STEER_PREFIX}{steer_text}"
         )));
     }
+    app.move_ui_to_current_messages();
 }
 
 fn current_session_steer(app: &App) -> Option<String> {
@@ -828,6 +829,7 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
             let merged_total = merged_messages.len();
             let appended = merged_total.saturating_sub(before);
             app.messages = merged_messages;
+            app.history_redone_from = Some(0);
             app.ui_messages
                 .retain(|msg| msg.insert_at <= app.messages.len());
             let stem = unused_checkpoint_name(

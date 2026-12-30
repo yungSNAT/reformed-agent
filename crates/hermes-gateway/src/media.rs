@@ -7,9 +7,12 @@
 //! and to enable sending files through platform APIs that require local paths.
 
 use std::fs::Metadata;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
@@ -21,7 +24,7 @@ use hermes_config::paths::{
     SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
 };
 use hermes_core::errors::GatewayError;
-use hermes_tools::tools::url_safety::is_safe_url;
+use hermes_tools::tools::url_safety::{is_safe_url, CheckedFetchPolicy, SafePublicDnsResolver};
 
 pub const SUPPORTED_DOCUMENT_TYPES: &[(&str, &str)] = &[
     (".pdf", "application/pdf"),
@@ -441,13 +444,113 @@ pub(crate) fn check_media_url(url: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) const MEDIA_PROXY_ENV_KEYS: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+];
+
+fn extract_proxy_host(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let address = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    url::Url::parse(&format!("http://{address}"))
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+}
+
+/// `is_safe_url` lets this host resolve to a fake IP over https.
+const QQ_MEDIA_HOST: &str = "multimedia.nt.qq.com.cn";
+
+/// Proxy tools in fake-IP mode answer every name from `198.18.0.0/15`.
+fn is_fake_ip(addr: &SocketAddr) -> bool {
+    matches!(addr.ip().to_canonical(), IpAddr::V4(ip) if matches!(ip.octets(), [198, 18 | 19, ..]))
+}
+
+/// All of `found` for a proxy, else its fake IPs, else what `checked` allows.
+async fn allow_or_check(
+    is_proxy: bool,
+    mut found: Vec<SocketAddr>,
+    checked: Resolving,
+) -> Result<Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    if !is_proxy {
+        found.retain(is_fake_ip);
+        if found.is_empty() {
+            return checked.await;
+        }
+    }
+    Ok(Box::new(found.into_iter()))
+}
+
+/// Connect-time DNS-pinning resolver for gateway media downloads.
+///
+/// Validates every resolved IP via [`SafePublicDnsResolver`] right before the
+/// socket connects (eliminating DNS-rebinding TOCTOU between URL validation
+/// and connection), while still allowing explicitly configured HTTP/SOCKS
+/// proxies to resolve to private addresses.
+pub(crate) struct MediaDnsResolver {
+    inner: SafePublicDnsResolver,
+    proxy_hosts: Vec<String>,
+}
+
+impl MediaDnsResolver {
+    pub(crate) fn from_env() -> Self {
+        Self::with_proxy(&crate::adapter::AdapterProxyConfig::default())
+    }
+
+    pub(crate) fn with_proxy(proxy: &crate::adapter::AdapterProxyConfig) -> Self {
+        let configured = [&proxy.http_proxy, &proxy.socks_proxy];
+        let ambient = MEDIA_PROXY_ENV_KEYS
+            .iter()
+            .filter_map(|key| std::env::var(key).ok());
+        Self {
+            inner: SafePublicDnsResolver::new(CheckedFetchPolicy::HonorPrivateUrlsConfig),
+            proxy_hosts: configured
+                .into_iter()
+                .flatten()
+                .cloned()
+                .chain(ambient)
+                .filter_map(|raw| extract_proxy_host(&raw))
+                .collect(),
+        }
+    }
+
+    fn is_configured_proxy_host(&self, name: &str) -> bool {
+        self.proxy_hosts.contains(&name.to_ascii_lowercase())
+    }
+
+    /// What a client may connect to for `name`. Only a host with an exception runs `lookup`.
+    fn resolve_with(
+        &self,
+        name: Name,
+        lookup: impl std::future::Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'static,
+    ) -> Resolving {
+        let is_proxy = self.is_configured_proxy_host(name.as_str());
+        let has_exception = is_proxy || name.as_str().eq_ignore_ascii_case(QQ_MEDIA_HOST);
+        let checked = self.inner.resolve(name);
+        if !has_exception {
+            return checked;
+        }
+        Box::pin(async move { allow_or_check(is_proxy, lookup.await?, checked).await })
+    }
+}
+
+impl Resolve for MediaDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        self.resolve_with(name, async move {
+            let found = tokio::net::lookup_host((host, 0)).await;
+            found.map(|addrs| addrs.collect())
+        })
+    }
+}
+
 /// Follows a redirect only to a URL that passes the same check as the first
 /// URL, so a public host cannot bounce a download onto an internal one, and
-/// within reqwest's default limit.
-///
-/// shortcut: the check resolves the host on the runtime thread, as the check
-/// of the first URL does, and the client resolves it again when it connects,
-/// so a DNS answer that changes in between (rebinding) is not caught.
+/// within reqwest's default limit. Paired with [`MediaDnsResolver`] on the
+/// client so connect-time DNS rebinding is also blocked.
 pub(crate) fn checked_redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if is_safe_url(attempt.url().as_str()) {
@@ -507,6 +610,7 @@ impl MediaCache {
 
         let client = reqwest::Client::builder()
             .redirect(checked_redirects())
+            .dns_resolver(Arc::new(MediaDnsResolver::from_env()))
             .build()
             .map_err(cache_err("Failed to build HTTP client"))?;
 
@@ -1784,6 +1888,150 @@ mod tests {
             .unwrap();
         assert_eq!(removed_err, 0);
         assert_eq!(std::fs::read(unstat).unwrap(), b"x");
+    }
+
+    #[test]
+    fn proxy_host_is_read_from_each_form_of_proxy_address() {
+        for (raw, expected) in [
+            ("", None),
+            ("   ", None),
+            ("http://[::1", None),
+            ("proxy.corp:3128", Some("proxy.corp")),
+            (" http://user@Proxy.Corp:3128 ", Some("proxy.corp")),
+            ("socks5://proxy.corp:1080", Some("proxy.corp")),
+        ] {
+            assert_eq!(extract_proxy_host(raw).as_deref(), expected, "{raw:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_proxy_or_a_fake_ip_skips_the_address_check() {
+        for (is_proxy, found, allowed) in [
+            (true, vec!["127.0.0.1", "198.18.0.23"], Some(2)),
+            (false, vec![], None),
+            (false, vec!["127.0.0.1"], None),
+            (false, vec!["198.18.0.23", "198.19.255.1"], Some(2)),
+            (false, vec!["::ffff:198.18.0.23"], Some(1)),
+            // The other addresses are left out, so a private one is never dialled.
+            (false, vec!["198.18.0.23", "10.0.0.1"], Some(1)),
+            (false, vec!["198.18.0.23", "2402:4e00::1"], Some(1)),
+            (false, vec!["198.17.255.255"], None),
+            (false, vec!["198.20.0.0"], None),
+            (false, vec!["2001:db8::1"], None),
+        ] {
+            let refused: Resolving = Box::pin(async {
+                Err::<Addrs, Box<dyn std::error::Error + Send + Sync>>("refused".into())
+            });
+            let answer = allow_or_check(is_proxy, socket_addrs(&found), refused).await;
+            let kept = answer.ok().map(Iterator::collect::<Vec<_>>);
+            let expected = allowed.map(|count| socket_addrs(&found[..count]));
+            assert_eq!(kept, expected, "{is_proxy} {found:?}");
+        }
+    }
+
+    fn socket_addrs(ips: &[&str]) -> Vec<SocketAddr> {
+        ips.iter()
+            .map(|ip| SocketAddr::new(ip.parse().unwrap(), 0))
+            .collect()
+    }
+
+    /// Runs `test` in a process of its own and returns true, or clears the proxy variables of
+    /// that process and returns false.
+    fn isolated_without_proxies(test: &str) -> bool {
+        if crate::test_child::run_isolated_in_module(module_path!(), test) {
+            return true;
+        }
+        for key in MEDIA_PROXY_ENV_KEYS {
+            std::env::remove_var(key);
+        }
+        std::env::set_var("HERMES_ALLOW_PRIVATE_URLS", "false");
+        false
+    }
+
+    #[tokio::test]
+    async fn media_resolver_exempts_only_the_configured_proxy_hosts() {
+        use crate::adapter::AdapterProxyConfig;
+
+        if isolated_without_proxies("media_resolver_exempts_only_the_configured_proxy_hosts") {
+            return;
+        }
+        let direct = MediaDnsResolver::from_env();
+        for host in ["localhost", "metadata.google.internal"] {
+            assert!(direct.resolve(host.parse().unwrap()).await.is_err());
+        }
+
+        let address = || Some("http://LocalHost:3128".to_string());
+        let mut resolvers = vec![
+            MediaDnsResolver::with_proxy(&AdapterProxyConfig {
+                http_proxy: address(),
+                socks_proxy: None,
+            }),
+            MediaDnsResolver::with_proxy(&AdapterProxyConfig {
+                http_proxy: None,
+                socks_proxy: address(),
+            }),
+        ];
+        for key in MEDIA_PROXY_ENV_KEYS {
+            std::env::set_var(key, "http://LocalHost:3128");
+            resolvers.push(MediaDnsResolver::from_env());
+            std::env::remove_var(key);
+        }
+        let found = ["198.18.0.23", "10.0.0.1"];
+        for (idx, resolver) in resolvers.iter().enumerate() {
+            let mut answer = resolver
+                .resolve("localhost".parse().unwrap())
+                .await
+                .unwrap();
+            assert!(answer.next().unwrap().ip().is_loopback(), "{idx}");
+
+            // The proxy gets each address and the QQ host the fake one. The last host, whose
+            // name is always refused, gets none.
+            for (host, allowed) in [
+                ("LOCALHOST", Some(2)),
+                ("Multimedia.nt.qq.com.cn", Some(1)),
+                ("metadata.google.internal", None),
+            ] {
+                let lookup = std::future::ready(Ok(socket_addrs(&found)));
+                let answer = resolver.resolve_with(host.parse().unwrap(), lookup).await;
+                let kept = answer.ok().map(Iterator::collect::<Vec<_>>);
+                let expected = allowed.map(|count| socket_addrs(&found[..count]));
+                assert_eq!(kept, expected, "{idx} {host}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn media_clients_refuse_a_name_that_resolves_to_loopback() {
+        use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+
+        if isolated_without_proxies("media_clients_refuse_a_name_that_resolves_to_loopback") {
+            return;
+        }
+        let server = wiremock::MockServer::start().await;
+        let address = format!("http://localhost:{}", server.address().port());
+        let dir = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(&MediaCacheConfig {
+            cache_dir: dir.path().to_string_lossy().to_string(),
+            ..MediaCacheConfig::default()
+        })
+        .unwrap();
+        let adapter = BasePlatformAdapter::new("fixture");
+        for client in [&cache.client, adapter.media_client().unwrap()] {
+            let error = client.get(&address).send().await.unwrap_err();
+            assert!(
+                format!("{error:?}").contains("BlockedDnsError"),
+                "{error:?}"
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        // The same name works as the proxy. The server answers 404, as it has no mocks.
+        let proxied = BasePlatformAdapter::new("fixture").with_proxy(AdapterProxyConfig {
+            http_proxy: Some(address),
+            socks_proxy: None,
+        });
+        let request = proxied.media_client().unwrap().get("http://media.example/");
+        assert_eq!(request.send().await.unwrap().status(), 404);
     }
 }
 

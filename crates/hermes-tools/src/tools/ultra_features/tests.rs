@@ -206,7 +206,7 @@ async fn github_resources_are_requested_under_the_agents_name() {
         .mount(&api)
         .await;
     let base = api.uri();
-    let read = |spec: &'static str| github_resource_at(&base, "pulls", spec);
+    let read = |spec: &'static str| github_resource_at(&base, "pulls", spec, WEB_RESOURCE_TIMEOUT);
     assert_eq!(read("owner/repo/7").await.unwrap(), "pull request seven");
     let missing = read("owner/repo/8").await.unwrap_err().to_string();
     assert!(missing.contains("GitHub returned 404"), "{missing}");
@@ -353,6 +353,37 @@ fn only_a_configured_proxy_may_be_at_a_private_address() {
             std::env::set_var("HTTPS_PROXY", proxy);
             let found = resolver.resolve("localhost".parse().unwrap()).await;
             assert_eq!(found.is_ok(), allowed, "{proxy}");
+        }
+    });
+}
+
+#[test]
+fn only_the_qq_media_host_may_be_at_a_benchmark_address() {
+    let test = "only_the_qq_media_host_may_be_at_a_benchmark_address";
+    if run_isolated_test(module_path!(), test) {
+        return;
+    }
+    with_private_urls("false", |_| async move {
+        for (host, found, allowed) in [
+            (QQ_MULTIMEDIA_HOST, vec!["198.18.0.23", "198.19.0.1"], true),
+            ("Multimedia.NT.qq.com.cn", vec!["198.18.0.23"], true),
+            (QQ_MULTIMEDIA_HOST, vec!["93.184.216.34"], true),
+            (QQ_MULTIMEDIA_HOST, vec!["198.18.0.23", "10.0.0.1"], false),
+            (QQ_MULTIMEDIA_HOST, vec![], false),
+            ("a.multimedia.nt.qq.com.cn", vec!["198.18.0.23"], false),
+        ] {
+            let found: Vec<std::net::SocketAddr> = found
+                .into_iter()
+                .map(|ip| std::net::SocketAddr::new(ip.parse().unwrap(), 0))
+                .collect();
+            let expected = allowed.then(|| found.clone());
+            let checked = SafePublicDnsResolver::with_lookup(
+                CheckedFetchPolicy::HonorPrivateUrlsConfig,
+                move |_| std::future::ready(Ok(found.clone())),
+            );
+            let resolved = CheckedUnlessProxy(checked).resolve(host.parse().unwrap());
+            let resolved = resolved.await.ok().map(Iterator::collect::<Vec<_>>);
+            assert_eq!(resolved, expected, "{host}");
         }
     });
 }
@@ -608,7 +639,7 @@ fn output_minimizer_keeps_errors_warnings_and_tail() {
 fn first_run_scan_finds_agent_files() {
     let tmp = tempfile::tempdir().unwrap();
     fs::write(tmp.path().join("AGENTS.md"), "rules").unwrap();
-    let findings = scan_agent_configs(tmp.path(), 100);
+    let findings = scan_agent_configs(&HostReadGuard::new(), tmp.path(), 100);
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].surface, "codex-agents");
 }
@@ -659,4 +690,45 @@ fn a_skill_resource_from_a_revoked_repository_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn branch_names_and_protected_reads_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = UltraFeatureState::new(tmp.path().join("state"));
+
+    // ultra-feature-12 refuses a branch name that git could read as an option or a revision.
+    for branch in [
+        "", "--orphan", "a..b", "a b", "a\u{7}b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b",
+    ] {
+        let refused = subagent_workspace(
+            json!({"action": "create", "id": "x", "git_worktree": true, "branch": branch}),
+            &state,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            refused.contains("invalid git branch name"),
+            "{branch}: {refused}"
+        );
+    }
+
+    // ultra-feature-3/4 refuse reading protected credential paths.
+    let ssh_dir = tmp.path().join(".ssh");
+    fs::create_dir_all(&ssh_dir).unwrap();
+    let key = ssh_dir.join("id_rsa");
+    fs::write(&key, "PRIVATE_KEY").unwrap();
+    assert!(
+        resolve_resource(&format!("file://{}", key.display()), &state)
+            .await
+            .is_err()
+    );
+    assert!(search_resource(
+        json!({"uri": ssh_dir.to_string_lossy(), "pattern": "PRIVATE"}),
+        &state
+    )
+    .await
+    .is_err());
+}
+
 include!("tests/repository_and_edge_cases.rs");
+include!("tests/access_rules.rs");

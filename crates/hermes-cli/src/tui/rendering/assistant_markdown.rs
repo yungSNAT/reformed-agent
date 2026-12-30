@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use super::reply_table::{is_header_rule, table_lines, take_table};
 use super::*;
 
 use hermes_tools::ansi_strip::strip_ansi;
@@ -45,23 +46,24 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
 
     let strict_gate = strict_default_language_output_enabled();
     let content = strip_ansi(content);
-    for raw in content.lines() {
+    let shown_lines = content.lines().filter_map(|raw| {
         let trimmed = raw.trim();
         let bare_fence = (trimmed.starts_with("```") && trimmed.trim_matches('`').is_empty())
             || (trimmed.starts_with("~~~") && trimmed.trim_matches('~').is_empty());
         let normalized = if strict_gate && !bare_fence {
             sanitize_line_to_default_language_ascii(raw, false).unwrap_or_default()
         } else if looks_like_internal_scaffold_line(raw) {
-            sanitize_line_to_default_language_ascii(raw, true).unwrap_or_default()
+            sanitize_line_to_default_language_ascii(raw, true)?
         } else {
             raw.replace(char::is_control, " ")
         };
-        if normalized.is_empty() {
-            continue;
-        }
-        let raw = normalized.as_str();
-        if looks_like_internal_scaffold_line(raw) {
-            hidden_scaffold_lines = hidden_scaffold_lines.saturating_add(1);
+        let hidden = looks_like_internal_scaffold_line(&normalized);
+        hidden_scaffold_lines += usize::from(hidden);
+        (!hidden).then_some(normalized)
+    });
+    let mut lines = shown_lines.peekable();
+    while let Some(raw) = lines.next() {
+        if raw.is_empty() {
             continue;
         }
         let trimmed = raw.trim_start();
@@ -93,7 +95,7 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
 
         if in_code_block {
             rendered.push(render_highlighted_code_line(
-                &mark_hidden(raw),
+                &mark_hidden(&raw),
                 &code_lang,
                 colors,
             ));
@@ -156,55 +158,25 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
             continue;
         }
 
-        if let Some(cells) = parse_table_cells(trimmed) {
-            let separator = cells
-                .iter()
-                .all(|cell| cell.chars().all(|ch| ch == '-' || ch == ':'));
-            if separator {
-                rendered.push(Line::from(vec![Span::styled(
-                    format!(
-                        "    ├{}┤",
-                        "─".repeat(content_width_for_table_row(cells.len(), 16))
-                    ),
-                    Style::default()
-                        .fg(colors.status_bar_dim)
-                        .bg(colors.background),
-                )]));
-                continue;
-            }
-            let mut row_spans: Vec<Span<'static>> = vec![Span::styled(
-                "    │ ",
-                Style::default()
-                    .fg(colors.status_bar_dim)
-                    .bg(colors.background),
-            )];
-            for (idx, cell) in cells.iter().enumerate() {
-                if idx > 0 {
-                    row_spans.push(Span::styled(
-                        " │ ",
-                        Style::default()
-                            .fg(colors.status_bar_dim)
-                            .bg(colors.background),
-                    ));
-                }
-                let cell_style = Style::default()
-                    .fg(colors.status_bar_text)
-                    .bg(colors.background);
-                let mut shown = inline_markdown_chars(cell, cell_style, inline_code_style);
-                // A shortened link would show a wrong address.
-                if shown.len() > 24 && !cell.contains("](") && !names_address(cell) {
-                    shown.truncate(23);
-                    shown.push(('…', cell_style));
-                }
-                push_inline_spans(&mut row_spans, shown);
-            }
-            row_spans.push(Span::styled(
-                " │",
-                Style::default()
-                    .fg(colors.status_bar_dim)
-                    .bg(colors.background),
+        // The marker of a list item that starts with a table is not a cell of its header.
+        let item = parse_markdown_numbered_marker(trimmed).filter(|(_, body)| {
+            body.starts_with('|') && lines.peek().is_some_and(|line| is_header_rule(line))
+        });
+        if let Some((marker, _)) = item {
+            let marker = Span::styled(format!("    {marker}"), bullet_style);
+            rendered.push(Line::from(marker));
+        }
+        let first = item.map_or(trimmed, |(_, body)| body);
+        if let Some(rows) = take_table(first, &mut lines) {
+            let cell_style = Style::default()
+                .fg(colors.status_bar_text)
+                .bg(colors.background);
+            rendered.extend(table_lines(
+                &rows,
+                cell_style,
+                inline_code_style,
+                code_frame_style,
             ));
-            rendered.push(Line::from(row_spans));
             continue;
         }
 

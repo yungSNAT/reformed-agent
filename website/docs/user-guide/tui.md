@@ -69,7 +69,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 | `/skin` | Shows the `display.skin` value. It does not change the colours |
 | `/details` | Toggle verbose tool-call details (global or per-section) |
 | `/usage` | Rich token / cost / context panel |
-| `/agents` (alias `/tasks`) | Observability overlay — live subagent tree with kill/pause controls, per-branch cost / token / file rollups, turn-by-turn history |
+| `/agents` (alias `/tasks`) | Opens an overlay for subagents, which stays empty with the built-in gateway. That gateway does not report subagents or their cost, and it cannot kill or pause them. The list that `/agents` opens in the `hermes` command is described in [Subagent Delegation](features/delegation.md#monitoring-running-subagents-agents) |
 | `/reload` | Re-reads `~/.reformed-agent/.env` into the running TUI process so newly added API keys take effect without a restart. `/reload skills` rescans installed skills. The built-in gateway cannot refresh MCP tools, so `/reload mcp` says that nothing was reloaded |
 | `/mouse` | Toggle mouse tracking on/off at runtime (also persists to `display.mouse_tracking` in `config.yaml`) |
 
@@ -103,7 +103,7 @@ Set `HERMES_TUI_TAB_STATUS=1` before launching the native Rust TUI to show an ac
 
 The tab shows `Waiting` when a question needs an answer. Opening a menu leaves the current activity label in place.
 
-Set `HERMES_TUI_TAB_STATUS=0` to opt out. If the variable is unset, only sessions with `USER_TYPE=ant` opt in. A non-empty `NO_COLOR` value suppresses the indicator even when enabled.
+If the variable is unset, only sessions with `USER_TYPE=ant` show the indicator. A non-empty `NO_COLOR` value suppresses the indicator even when enabled. Set `HERMES_TUI_TAB_STATUS=0` to opt out. This also turns off the [tab title](cli.md#tab-title) of the native Rust TUI, which otherwise shows by default, even with `NO_COLOR`.
 
 ## Busy indicator styles
 
