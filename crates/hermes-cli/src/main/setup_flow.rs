@@ -914,10 +914,19 @@ fn setup_provider_requires_api_key(provider: &str) -> bool {
     )
 }
 
+fn read_setup_env_for_update(path: &Path) -> Result<String, AgentError> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => hermes_config::read_regular_file_no_follow(path)
+            .map(|file| file.content)
+            .map_err(|e| AgentError::Io(format!("read {}: {e}", path.display()))),
+    }
+}
+
 fn merge_missing_env_keys(src: &Path, dst: &Path, label: &str) -> Result<usize, AgentError> {
     let src_content =
         read_env_text(src).map_err(|e| AgentError::Io(format!("read {}: {}", src.display(), e)))?;
-    let existing = read_env_text(dst).unwrap_or_default();
+    let existing = read_setup_env_for_update(dst)?;
 
     let existing_keys: std::collections::HashSet<String> = existing
         .lines()
@@ -951,13 +960,13 @@ fn merge_missing_env_keys(src: &Path, dst: &Path, label: &str) -> Result<usize, 
         out.push_str(line);
         out.push('\n');
     }
-    std::fs::write(dst, out)
+    hermes_config::atomic_write_owner_only(dst, out.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", dst.display(), e)))?;
     Ok(to_import.len())
 }
 
 fn upsert_env_key(path: &Path, key: &str, value: &str) -> Result<(), AgentError> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = read_setup_env_for_update(path)?;
     let mut updated_lines = Vec::new();
     let mut replaced = false;
     for line in existing.lines() {
@@ -977,7 +986,7 @@ fn upsert_env_key(path: &Path, key: &str, value: &str) -> Result<(), AgentError>
     if !updated.ends_with('\n') {
         updated.push('\n');
     }
-    std::fs::write(path, updated)
+    hermes_config::atomic_write_owner_only(path, updated.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -1562,11 +1571,11 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         disk.model = Some(model.clone());
         disk.personality = Some(personality.to_string());
 
-        let _ = upsert_env_key(
+        upsert_env_key(
             &env_path,
             "HERMES_AUTH_DEFAULT_PROVIDER",
             selected_provider.as_str(),
-        );
+        )?;
 
         if !api_key.is_empty() && !stored_provider_secret_in_vault {
             let provider = disk
@@ -1753,6 +1762,53 @@ mod setup_flow_cov_tests {
                 .any(|source| source.ends_with("clone/hermes-agent/.env")),
             "{sources:?}"
         );
+    }
+
+    #[test]
+    fn setup_env_writes_replace_the_file_and_keep_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("settings");
+        std::fs::write(&src, "THEME=light\n").unwrap();
+        std::fs::write(&dst, "OTHER=1\n").unwrap();
+
+        for theme in ["light", "dark"] {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let before = std::fs::read_to_string(&dst).unwrap();
+            let open = std::fs::File::open(&dst).unwrap();
+            if theme == "light" {
+                assert_eq!(merge_missing_env_keys(&src, &dst, "source").unwrap(), 1);
+            } else {
+                upsert_env_key(&dst, "THEME", theme).unwrap();
+            }
+            assert_eq!(std::io::read_to_string(open).unwrap(), before);
+            assert_eq!(read_env_key(&dst, "OTHER").as_deref(), Some("1"));
+            assert_eq!(read_env_key(&dst, "THEME").as_deref(), Some(theme));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(dst.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+    }
+
+    #[test]
+    fn setup_env_writes_preserve_a_file_that_cannot_be_decoded() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("settings");
+        std::fs::write(&src, "THEME=light\n").unwrap();
+        let original = b"OTHER=\xff\n";
+        std::fs::write(&dst, original).unwrap();
+
+        assert!(merge_missing_env_keys(&src, &dst, "source").is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), original);
+        assert!(upsert_env_key(&dst, "THEME", "dark").is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), original);
     }
 
     #[test]
