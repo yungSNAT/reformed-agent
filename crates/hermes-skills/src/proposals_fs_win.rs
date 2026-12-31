@@ -555,7 +555,7 @@ pub(super) fn create_dir_private(path: &Path) -> Result<(), std::io::Error> {
 /// it, leaving the ordinary volume walk in place for unrelated paths.
 pub(super) fn sync_profile_ancestors(dir: &Path) -> std::io::Result<bool> {
     let profile =
-        directories::BaseDirs::new().and_then(|dirs| std::fs::canonicalize(dirs.home_dir()).ok());
+        directories::UserDirs::new().and_then(|dirs| std::fs::canonicalize(dirs.home_dir()).ok());
     sync_from_profile(dir, profile, sync_dir_exact)
 }
 
