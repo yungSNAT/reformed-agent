@@ -191,6 +191,8 @@ fn embedded_search_shows_the_query_and_only_rows_that_can_be_confirmed() {
     for ch in "bet".chars() {
         assert!(list.step(KeyCode::Char(ch)).is_none());
     }
+    assert!(list.step(KeyCode::Char('\x7f')).is_none());
+    assert_eq!(list.query.as_deref(), Some("bet"));
     let frame = draw(&mut list, 40);
     assert!(frame.contains("Search: bet"));
     assert!(frame.contains("❯ beta"));
