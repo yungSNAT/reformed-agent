@@ -179,11 +179,16 @@ fn mock_builder_handles_first_frame_ready_and_remote_origin_acl() {
         .expect("remote test url should parse");
     // This address would be refused too, so the test never opens a browser.
     let link = json!({ "address": "file:///etc/passwd" });
-    for (cmd, args) in [("app_info", json!({})), ("open_link", link)] {
+    for (cmd, args) in [
+        ("app_info", json!({})),
+        ("open_link", link),
+        ("finish_close", json!({})),
+    ] {
         let err = invoke_with_url(&normal, cmd, args, remote_url.clone())
             .expect_err("remote origin must be rejected by Tauri ACL");
         assert!(err.to_string().contains("not allowed"));
     }
+    invoke_ok::<()>(&normal, "finish_close", json!({}));
 }
 
 #[test]

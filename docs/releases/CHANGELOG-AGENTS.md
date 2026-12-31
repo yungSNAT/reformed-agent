@@ -7,7 +7,7 @@
 - Verification: file assets (`.tar.gz`, `.zip`, `.deb`, `.rpm`, `.msi`, `.dmg`, `.AppImage` and `.mcpb`) carry `SHA256SUMS`, cosign 3 `.sigstore.json` bundles and `gh attestation verify` SLSA provenance, with CycloneDX SBOM attestations on CLI archives, `.deb`/`.rpm` packages and desktop installers. Container images (from `v0.24.0`) are signed by OCI digest with cosign and attested with SLSA build provenance and CycloneDX SBOM attestations (no `SHA256SUMS` or `.sigstore.json` blob bundles).
 - Supported versions for security fixes: latest release and `main` (`SECURITY.md`).
 
-> **Critical upgrade action:** Upgrade to the [latest release](https://github.com/yungSNAT/reformed-agent/releases/latest). `v0.25.3`, `v0.25.4` and `v0.25.5` contain security fixes, and `v0.25.3` and `v0.25.4` change some defaults, so read the upgrade actions of each release after yours first. On any version before `v0.25.2`, upgrade before running `sessions prune`: every listed release from `v0.22.0` to `v0.25.1` ignores the day count in `sessions prune 365` and uses 90 days, so it can delete snapshots that you meant to keep.
+> **Critical upgrade action:** Upgrade to the [latest release](https://github.com/yungSNAT/reformed-agent/releases/latest). Because `v1.0.0` is a new major version, `reformed update --apply` on `v0.25.x` refuses the jump by design; upgrade once with `install.sh`, `install.ps1`, Homebrew, Scoop, `.deb`/`.rpm`, the desktop installer or GHCR container, then restart any running gateway. Every release from `v0.25.3` through `v0.25.11` carries security or data-loss fixes, and `v0.25.3`, `v0.25.4`, `v0.25.7`, `v0.25.10` and `v0.25.11` change defaults, so read the upgrade actions for each release after yours first. On any version before `v0.25.2`, upgrade before running `sessions prune`.
 
 ## Release Index
 
@@ -15,6 +15,13 @@ Dates are the UTC dates on which the releases were published on GitHub.
 
 | Tag | Date | Commit | Key change | Upgrade action | Release notes |
 | --- | --- | --- | --- | --- | --- |
+| `v1.0.0` | `<RELEASE_DATE>` | `<COMMIT_SHORT>` | First major release (Isaiah 53): Tauri v2 desktop app (MSI with progress and install-folder selection, Apple silicon and Intel DMG, AppImage) with Stop/unsent-text/rejoin/rename and installed-package qualification, TUI to-do/sub-agent/table/`/stop` upgrades, OpenAI retirement replacements, unified model selection across CLI/one-off/scheduled jobs, scheduled script redaction and JSON-safe masking, API catalogue and input validation alignment, ElevenLabs/Firecrawl v2 updates | Upgrade once via `install.sh`, `install.ps1`, Homebrew, Scoop, `.deb`/`.rpm`, desktop installer or GHCR (`reformed update --apply` on `v0.25.x` refuses major jumps); install WebKitGTK 4.1 on Linux desktop or WebView2 on Windows 10; restart any running gateway | [`v1.0.0.md`](./v1.0.0.md) |
+| `v0.25.11` | 2026-12-30 | `481a72a1` | Atomic chat saves, pipe-command limits, queued-event approval, new desktop icon | Switch off retiring direct OpenAI TTS endpoint; run mutating slash commands interactively; back up profile before importing or renaming chats | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.11) |
+| `v0.25.10` | 2026-12-28 | `ab656363` | Security, data-loss and messaging fixes: skill bootstrap prompts, cron/attachment/URL hardening, live SQLite backups, Telegram Markdown | Review skill bootstrap prompts, cron management in chat/editor sessions, attachment blocks, `HERMES_REPO`/`HERMES_VERSION` installer vars and retake pre-`v0.25.10` backups | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.10) |
+| `v0.25.9` | 2026-12-25 | `820ffcc7` | Hardened shell-input approval/policy checks and background-output truncation redaction | Upgrade from `v0.25.8` or earlier and restart any running gateway | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.9) |
+| `v0.25.8` | 2026-12-24 | `ed0d0c8d` | Approval checks on shell/interpreter stdin input, multi-danger approval prompts, background output redaction, IPv6 SMTP fix | Upgrade all installs; expect approval prompts for background shells and each distinct danger in a command; rotate any secrets previously shared from background output | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.8) |
+| `v0.25.7` | 2026-12-24 | `f1831a31` | Settings-file layering fix, `safety.cloud_escalation: never` on all routes, loopback `NO_PROXY`, encrypted SMTP, offline `debug`, masked `config show` | Audit every existing settings file before upgrading (older files now layer without silent resets); rotate mailbox password if SMTP ran unencrypted and delete any old `paste.rs` debug links | [`v0.25.7.md`](./v0.25.7.md) |
+| `v0.25.6` | 2026-12-23 | `a8905d26` | Telegram forwarded-command and WhatsApp `qr` setup security fixes | Upgrade if you use Telegram or WhatsApp; remove any third-party package installed from earlier `whatsapp qr` hints | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.6) |
 | `v0.25.5` | 2026-12-23 | `9482f334` | Security fixes for the messaging gateway; current DeepSeek model name | Upgrade if you run the gateway or use a DeepSeek API key; check DeepSeek reasoning and cost settings | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.5) |
 | `v0.25.4` | 2026-12-23 | `7284d384` | Security and data loss fixes: project `.env` files, group chats, credentials in commands, stored chats | Move project `.env` keys, set group allowlists and list the credentials that commands need | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.4) |
 | `v0.25.3` | 2026-12-22 | `42d2474f` | Security and data loss fixes: local API, imports, profile exports, snapshot restore | Set an API token for other users and containers; check the import and image limits; take a new snapshot | [`v0.25.3.md`](./v0.25.3.md) |
@@ -26,9 +33,133 @@ Dates are the UTC dates on which the releases were published on GitHub.
 | `v0.23.0` | 2026-12-13 | `eadd9f10` | First desktop installers (MSI, DMG, AppImage); prevents duplicate scheduled runs | Stop all schedulers that share a job store and upgrade them together; remove a separate Compose dashboard service; from `v0.22.0`, read the upgrade guide | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.23.0) |
 | `v0.22.0` | 2026-11-24 | `3e3e09d4` | Earlier baseline release with checksummed, cosign-signed archives (`hermes-ultra` naming) | Stop legacy gateway and set `HERMES_HOME` before moving to `v0.23.0+` | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) |
 
-## v0.25.5 (2026-12-23)
+## v1.0.0: Isaiah 53 (<RELEASE_DATE>)
 
 - status: `stable`
+- commit: `<COMMIT_SHORT>` (tag object `<TAG_OBJ_SHORT>`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.11...v1.0.0`
+- notes: `docs/releases/v1.0.0.md`
+- parity_waiver: `55/502` (`0.1096`); 447 deferred upstream parity tests waived for `v1.0.0`, zero critical gaps, zero overdue intentional divergences.
+- merged_prs_base: 1,668 merged pull requests at `f721063da983` (503 since `v0.25.0`, 36 since `v0.25.11`, including `#1934`, `#1941`, `#1942`, `#1954` and `#1957`; 643 commits in `v0.25.11..f721063da983` as `v0.25.11` branched from a release line), plus this release-bump PR.
+- upgrade_action:
+  - `reformed update --apply` on `v0.25.x` refuses the major-version jump by design. Upgrade once via `install.sh`, `install.ps1`, Homebrew, Scoop, `.deb`/`.rpm`, the `v1.0.0` desktop installer or GHCR container, restart any running gateway and verify `reformed --version` prints `Reformed Agent 1.0.0`.
+  - On Linux desktop, install WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian or Ubuntu); the earlier `libxkbcommon-x11-0` requirement no longer applies. On Windows 10 desktop, install the Microsoft Edge WebView2 Runtime if absent.
+  - Review earlier upgrade notes (`v0.25.4`, `v0.25.7`, `v0.25.10`) if jumping from an earlier `v0.25.x` build.
+- added:
+  - Tauri v2 desktop app (`desktop/`) across Windows MSI (showing setup progress and letting you choose the install folder for the desktop and its engine whilst keeping chats and settings in your profile), macOS Apple silicon and Intel DMG and Linux AppImage, with shared-gateway vs private-engine choice, saved session paging, chat renaming, Stop control, unsent-text preservation, cross-chat queueing, first-word streaming on reopen, unsaved-reply notices, Markdown rendering, theme persistence, model and effort selectors, provider key checks, tool call inspector, confirmed external links and native installed-package qualification across Windows x64 MSI, Apple silicon DMG and Intel Mac DMG.
+  - Terminal UI to-do panel, folder and Git branch border, terminal tab status marks (`HERMES_TUI_TAB_STATUS=0`), 256-colour fallback (`HERMES_TUI_TRUECOLOR`), active-chat `/agents` list, reliable live `/timestamps`, `reformed resume` exit hint, provider setup notice, aligned Markdown tables and `/stop`.
+  - Built-in blocklist of 350 malicious skill repositories from the December 2026 campaign.
+- changed:
+  - Replaced OpenAI models retiring on 14 January 2027, unified model-name provider resolution across CLI commands and aligned model selection across scheduled jobs and one-off queries.
+  - Updated ElevenLabs to send the configured speech model (defaulting to multilingual v2) and moved direct Firecrawl search and scrape requests to the Firecrawl v2 API.
+  - Removed `skills.sh` and ClawHub as skill sources and removed legacy `crates/reformed-desktop` (banning its 3 unmaintained D-Bus crates in `deny.toml`).
+  - Updated `glob`, `js-yaml` and `ws` dependencies across `ui-tui`, `hermes-ink`, `website` and bundled scripts to patched releases.
+  - Extended daily advisory and licence audits to `desktop/Cargo.lock`, documented chat-platform receive support and aligned user guides and native Windows CI documentation with the code.
+- fixed:
+  - Redacted scheduled-job script output before delivery whilst keeping masked script reports valid JSON, reading wake flags alongside numeric job IDs and preserving linked job records during cleanup.
+  - Applied saved quorum settings to voter selection, followed configured Weixin group settings, accepted both DingTalk HTTPS reply hosts, respected the selected terminal for image inputs, kept typed image paths in requests, excluded staged image paths from reply checks, preserved Unicode beside staged image markers, recognised files already named in chat and refreshed saved instructions when a chat changes.
+  - Aligned API server catalogue listings (`/v1/toolsets`, `/v1/skills`, `/v1/capabilities`) with alias canonicalisation, wildcard root expansion, `tools_config.disabled` and core-tool retention on disabled platform bundles, tightened group session inference boundaries, validated nested `computer_use` step lists and `SOUL.md` or personality inputs (stripping a single leading UTF-8 BOM whilst rejecting hidden invisible characters), blocked project `.env` `USERPROFILE` overrides and validated Kanban video setup script inputs before writing files.
+  - Accepted supported short answers from requested files without repeating retries or saving internal retries as user messages, distinguishing version numbers from filenames.
+  - Preserved pinned system prompts, named and inline desktop personalities and existing SQLite message row IDs when resuming pre-upgrade desktop chats with unchanged model and personality settings, whilst refreshing the system prompt when those settings are changed or cleared (messages remain; row IDs and timestamps can update).
+  - Preserved completed tool results across Stop and failed-turn recovery with cooperative per-call cancellation, an in-flight tool fence, internal call-ID pairing and verified Windows profile ancestor sync.
+  - Booked scheduled jobs with commands the program accepts, accepted direct addresses or files passed to `skills tap` and `skills snapshot`, kept narrow TUI layouts readable, stayed in the current chat when another cannot open, refreshed the in-tree Homebrew formula, stopped opening a stray console window beside the Windows desktop app and saved pending desktop draft or queue edits before closing the window (keeping the window open on a save error until you choose).
+
+## v0.25.11 (2026-12-30)
+
+- status: `superseded`
+- commit: `481a72a1` (tag object `4df6ed94`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.10...v0.25.11`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.11`
+- upgrade_action:
+  - Switch away from direct OpenAI TTS (`tts.use_gateway: false` with `tts.provider` set to `elevenlabs`, `minimax` or `piper`); Reformed Agent stops before calling the retiring endpoint.
+  - Run slash commands that change settings or files interactively in the terminal app; piped or file queries remain read-only.
+  - Back up your profile before importing data or renaming chats; restart any running gateway after upgrading.
+- fixed:
+  - Saving a chat replaces the file atomically so a full disk leaves other chats intact; loading preserves the original and repeated branches keep earlier checkpoints.
+  - Queued events require approval before starting an agent job, stopping a background job targets its spawned process and `/config` masks saved keys.
+  - Cron tool reminders state that schedules run in UTC.
+- changed:
+  - Desktop installers ship the new hammer-and-anvil icon.
+
+## v0.25.10 (2026-12-28)
+
+- status: `superseded`
+- commit: `ab656363` (tag object `daadae35`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.9...v0.25.10`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.10`
+- upgrade_action:
+  - Skill setup commands now prompt for confirmation (`HERMES_SKILL_BOOTSTRAP_ASSUME_YES=1` for unattended runs); run `reformed skills install` in a terminal for interactive confirmation.
+  - Manage scheduled jobs from `reformed cron` or a terminal session rather than chat apps or editors; move any Windows cron job folder off network shares or mapped drives to a local disk.
+  - Restart the agent after changing `security.tool_guard` (now loaded once at first guarded call).
+  - Use `HERMES_REPO` and `HERMES_VERSION` instead of `REPO` and `VERSION` in install scripts.
+  - Make a fresh backup if you relied on a backup taken with `v0.25.9` or earlier whilst the agent was running.
+- fixed:
+  - File tools cannot edit scheduled jobs, webhook subscriptions or `security.tool_guard`; chat platforms refuse to send credential files (including `.ssh`, `.gnupg`, `.aws`, `.kube` and key extensions); URL resource reads enforce loopback/private-network checks, 4 MiB and 30 s limits; provider errors hide keys and MCP child servers receive minimal default environment variables.
+  - Safe live SQLite backups, symlink exclusion and self-inclusion guard in `reformed backup`, open-database/running-gateway guard in backup restore, full session-history deletion on `sessions delete`, safe `claw cleanup` backups and UTF-16/UTF-8 BOM `.env` preservation.
+  - Telegram Markdown formatting and safe long-reply splitting (`#1661`), WhatsApp token storage alignment, Weixin upload/poll error checks and numeric chat/user ID support.
+  - Updated Linux desktop `zbus` to `5.19.1` (RUSTSEC-2026-0724), fixed Windows AltGr/CR paste handling, `reformed config check` / `set` / `env-path`, `gateway install` exit status on Linux/Windows and OpenAI Responses empty-reply retries.
+
+## v0.25.9 (2026-12-25)
+
+- status: `superseded`
+- commit: `820ffcc7` (tag object `386fc25d`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.8...v0.25.9`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.9`
+- upgrade_action:
+  - Upgrade from `v0.25.8` or earlier and restart any running gateway.
+- fixed:
+  - Tightened shell-input approval classification across code-loading env vars (`+=`), wrapper flags (`env`, `git`, `npm`, `sort`), launcher/file-writer targets, `php://` stdin, Python module writes, Windows `conin$` variants, history-replay hidden `eval`/`$'` forms and password-reader flags.
+  - Included `stdin_data` in sandbox command inspection, bound one-shot approvals to exact tool call parameters (`authorise_tool_exact`), propagated `poll_process` errors and rejected control characters/history replay on interactive PTY sessions requiring approval.
+  - Background output truncation drops cut trailing words and treats tabs as word boundaries so clipped secrets cannot bypass redaction.
+
+## v0.25.8 (2026-12-24)
+
+- status: `superseded`
+- commit: `ed0d0c8d` (tag object `78136a27`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.7...v0.25.8`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.8`
+- upgrade_action:
+  - Upgrade all installs and restart any running gateway; expect approval prompts when starting background shells, sending commands to running interpreters or combining multiple distinct dangers in one command.
+  - Rotate any secrets previously shared from background command output.
+- fixed:
+  - Extended command approval checks to text sent to running shells and interpreters, required approval for starting background shells, refused password-like stdin and refused unapproved input in unattended modes (cron, API server, one-shot).
+  - Checked every distinct danger in a command instead of stopping at the first approved category.
+  - Redacted secrets from background process output.
+  - Restored bracketed IPv6 SMTP host support broken in `v0.25.7`.
+
+## v0.25.7 (2026-12-24)
+
+- status: `superseded`
+- commit: `f1831a31` (tag object `f933a094`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.6...v0.25.7`
+- notes: `docs/releases/v0.25.7.md`
+- upgrade_action:
+  - Inspect every settings file (`gateway.json`, `config.yaml`, `cli-config.yaml`) before upgrading and remove unwanted old keys, as higher files no longer silently reset unset lower keys.
+  - If you relied on Docker/SSH `terminal.backend` or `safety.cloud_escalation: never` in a settings file on `v0.25.6` or earlier, verify `hostname` after upgrading and treat prior runs accordingly.
+  - If email connected to a remote mail server before upgrading, change that mailbox's password and ensure TLS (port 465 or STARTTLS) is available.
+  - Delete any old `paste.rs` links recorded in `debug-reports/pending-pastes.json` and rotate any keys previously shared from `reformed config show`.
+- fixed:
+  - Preserved lower-file settings across layered config files whilst replacing grouped allowlists and auxiliary endpoint/key pairs together.
+  - Enforced `safety.cloud_escalation: never` across CLI, desktop, HTTP, chat platforms, scheduled jobs, Ollama `-cloud` models and model-calling tools, failing closed on unreadable settings files.
+  - Added loopback addresses to `NO_PROXY` automatically (including child processes) and honoured `NO_PROXY=*` for numeric addresses.
+  - Required encrypted SMTP with certificate validation for non-loopback mail servers.
+  - Made `reformed debug` local-only, required explicit confirmation (`--yes` in scripts) for `reformed debug share`, masked secrets in `reformed config` / `config show` by default and excluded chat-platform/API sessions from the desktop/web chat list.
+
+## v0.25.6 (2026-12-23)
+
+- status: `superseded`
+- commit: `a8905d26` (tag object `4aa2812f`)
+- compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.5...v0.25.6`
+- notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.6`
+- upgrade_action:
+  - Upgrade if you use Telegram or WhatsApp; if you installed any package or container suggested by earlier `reformed whatsapp qr` output, remove it.
+- fixed:
+  - Prevented forwarded Telegram messages (and inline-bot messages) starting with `/` from running as slash commands.
+  - Removed unverified npm/container package suggestions from `reformed whatsapp qr`, clarified self-hosted bridge setup and aligned WhatsApp docs with the Cloud API gateway adapter.
+
+## v0.25.5 (2026-12-23)
+
+- status: `superseded`
 - commit: `9482f334` (tag object `58a70e9b`)
 - compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.4...v0.25.5`
 - notes: `https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.5`

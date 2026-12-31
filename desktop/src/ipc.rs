@@ -495,6 +495,11 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "answer_approval" => dispatch_async(invoke, answer_approval),
                 "move_recovery_file" => dispatch_async(invoke, turns::move_recovery_file),
                 "load_unsent" | "save_unsent" => unsent::dispatch(invoke),
+                "finish_close" => {
+                    // Calling close here would trigger the page's close listener again.
+                    let result = invoke.message.webview().window().destroy();
+                    invoke.resolver.respond(result.map_err(Into::into));
+                }
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {

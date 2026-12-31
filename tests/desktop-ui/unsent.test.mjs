@@ -355,6 +355,147 @@ for (const [name, typed, expected] of [
   });
 }
 
+const closeRequest = "tauri://close-requested";
+
+for (const last of ["Draft with the final edit", ""]) {
+  test(`closing before the next save keeps ${last ? "the last edit" : "a deletion"} and the queue`, async (t) => {
+    const profile = newProfile();
+    const writing = Promise.withResolvers();
+    const app = await openApp(t, profile, {
+      async save_unsent(unsent) {
+        if (unsent.text === last && unsent.messages.length) await writing.promise;
+        save(profile)(unsent);
+      },
+      finish_close() {},
+    });
+    await app.send("One");
+    await app.send("Two");
+    await app.pause();
+    app.type("Draft");
+    app.type(last);
+    assert.equal(profile.file.text, "Draft");
+    app.emit(closeRequest, null);
+    app.emit(closeRequest, null);
+    await settle();
+    assert.equal(app.saves().at(-1).text, last, "the close does not wait for the timer");
+    assert.deepEqual(app.calls("finish_close"), [], "the window waits for the write");
+    writing.resolve();
+    await settle();
+    assert.deepEqual(app.calls("finish_close"), [{}]);
+    const next = await openApp(t, profile);
+    assert.equal(next.get("chat-input").value, last);
+    assert.deepEqual(saved(profile), [{ sessionId: "current", text: "Two" }]);
+    assert.deepEqual(profile.sent, ["One"]);
+  });
+}
+
+test("a close waits for a save already in progress and includes edits made during it", async (t) => {
+  const writing = Promise.withResolvers();
+  const profile = newProfile();
+  const app = await openApp(t, profile, {
+    async save_unsent(unsent) {
+      await writing.promise;
+      save(profile)(unsent);
+    },
+    finish_close() {},
+  });
+  app.type("One");
+  app.emit(closeRequest, null);
+  await settle();
+  assert.deepEqual(app.calls("finish_close"), []);
+  app.type("Two");
+  writing.resolve();
+  await settle();
+  assert.equal(profile.file.text, "Two");
+  assert.deepEqual(app.saves().map(({ text }) => text), ["One", "Two"]);
+  assert.deepEqual(app.calls("finish_close"), [{}]);
+});
+
+test("a close with no changes does not write the file", async (t) => {
+  const app = await openApp(t, newProfile(), { finish_close() {} });
+  app.emit(closeRequest, null);
+  await settle();
+  assert.deepEqual(app.saves(), []);
+  assert.deepEqual(app.calls("finish_close"), [{}]);
+});
+
+test("a failed save keeps the window open and the person can try again", async (t) => {
+  const profile = newProfile();
+  let full = true;
+  const app = await openApp(t, profile, {
+    save_unsent(unsent) {
+      if (full) throw "The disk is full";
+      save(profile)(unsent);
+    },
+    finish_close() {},
+  });
+  app.type("Mine");
+  await settle();
+  app.emit(closeRequest, null);
+  await settle();
+  assert.deepEqual(app.calls("finish_close"), []);
+  assert.equal(app.get("close-dialog").open, true);
+  assert.equal(app.document.activeElement, app.get("close-cancel-btn"));
+  app.emit(closeRequest, null);
+  await settle();
+  assert.deepEqual(app.calls("finish_close"), []);
+  app.get("close-cancel-btn").click();
+  assert.equal(app.get("close-dialog").open, false);
+  assert.equal(app.get("chat-input").value, "Mine");
+  full = false;
+  app.emit(closeRequest, null);
+  await settle();
+  assert.equal(profile.file.text, "Mine");
+  assert.deepEqual(app.calls("finish_close"), [{}]);
+});
+
+test("closing waits for the file and never overwrites one the app cannot read", async (t) => {
+  const loading = Promise.withResolvers();
+  const profile = newProfile({ text: "Earlier", messages: [] });
+  const app = await openApp(t, profile, {
+    load_unsent: () => loading.promise, finish_close() {},
+  });
+  app.type("New");
+  app.emit(closeRequest, null);
+  await settle();
+  assert.deepEqual(app.calls("finish_close"), []);
+  loading.reject("Not available");
+  await settle();
+  assert.equal(app.get("close-dialog").open, true);
+  assert.deepEqual(app.calls("finish_close"), []);
+  app.get("close-discard-btn").click();
+  await settle();
+  assert.deepEqual(app.calls("finish_close"), [{}]);
+  assert.deepEqual(app.saves(), []);
+  assert.equal(profile.file.text, "Earlier");
+});
+
+test("the app can close after a failed read if there is nothing to save", async (t) => {
+  const app = await openApp(t, newProfile(), {
+    load_unsent() { throw "Not available"; },
+    finish_close() {},
+  });
+  app.emit(closeRequest, null);
+  await settle();
+  assert.deepEqual(app.calls("finish_close"), [{}]);
+  assert.deepEqual(app.saves(), []);
+});
+
+test("a native close error is visible and another close can succeed", async (t) => {
+  let fail = true;
+  const app = await openApp(t, newProfile(), {
+    finish_close() { if (fail) throw "Not available"; },
+  });
+  app.emit(closeRequest, null);
+  await settle();
+  assert.equal(app.get("runtime-banner").hidden, false);
+  assert.match(app.get("runtime-banner").textContent, /close/i);
+  fail = false;
+  app.emit(closeRequest, null);
+  await settle();
+  assert.equal(app.calls("finish_close").length, 2);
+});
+
 test("a message that waits, and the text when the window closes, are saved at once", async (t) => {
   const profile = newProfile();
   const { send, type, window } = await openApp(t, profile);
