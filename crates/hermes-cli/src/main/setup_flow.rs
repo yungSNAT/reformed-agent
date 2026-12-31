@@ -1119,8 +1119,16 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         })
         .collect();
     println!("\nSetup order: provider -> auth -> model.");
-    let selected =
-        hermes_cli::curses_select("Select provider", &provider_labels, default_provider_index);
+    let names: Vec<_> = provider_defaults
+        .iter()
+        .map(|option| setup_provider_display(option.provider))
+        .collect();
+    let selected = hermes_cli::checklist::searchable_select(
+        "Select provider",
+        &provider_labels,
+        Some(&names),
+        default_provider_index,
+    );
     if !selected.confirmed {
         return cancelled();
     }
@@ -1467,8 +1475,12 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         };
         let default_model_index =
             setup_default_model_pick_index(&selected_provider, &model, &displayed_suggested_models);
-        let suggested_pick =
-            hermes_cli::curses_select(&model_title, &suggested_labels, default_model_index);
+        let suggested_pick = hermes_cli::checklist::searchable_select(
+            &model_title,
+            &suggested_labels,
+            None,
+            default_model_index,
+        );
         if !suggested_pick.confirmed {
             return cancelled();
         }

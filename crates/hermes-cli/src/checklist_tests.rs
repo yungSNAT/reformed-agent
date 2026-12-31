@@ -141,7 +141,7 @@ fn embedded_search_confirms_the_original_row_after_ranking_and_navigation() {
     let models = ["alpha", "alphabet", "better", "Beta"].map(String::from);
     let cases: &[(&[KeyCode], usize)] = &[(&[], 3), (&[Down], 2), (&[Up], 1), (&[Up, Down], 3)];
     for &(keys, expected) in cases {
-        let mut list = SelectList::new(&models, 0, true);
+        let mut list = SelectList::new(&models, 0, SelectMode::Embedded);
         for key in "bet".chars().map(Char).chain(keys.iter().copied()) {
             assert!(list.step(key).is_none());
         }
@@ -176,7 +176,7 @@ fn embedded_search_shows_the_query_and_only_rows_that_can_be_confirmed() {
     let _lock = crate::test_env_lock::lock();
     let colors = skin_colors();
     let models = ["alpha", "beta"].map(String::from);
-    let mut list = SelectList::new(&models, 0, true);
+    let mut list = SelectList::new(&models, 0, SelectMode::Embedded);
     let draw = |list: &mut SelectList<'_>, width| {
         let mut output = Vec::new();
         list.draw(&mut output, &colors, "Models", (width, 24))
@@ -186,7 +186,7 @@ fn embedded_search_shows_the_query_and_only_rows_that_can_be_confirmed() {
     assert!(draw(&mut list, 80).contains("/ before j, k or q"));
     assert!(draw(&mut list, 59).contains("↑↓ move"));
     assert!(draw(&mut list, 60).contains("↑↓ navigate"));
-    let mut standalone = SelectList::new(&models, 0, false);
+    let mut standalone = SelectList::new(&models, 0, SelectMode::Plain);
     assert!(draw(&mut standalone, 40).contains("↑↓ navigate"));
     for ch in "bet".chars() {
         assert!(list.step(KeyCode::Char(ch)).is_none());
@@ -211,7 +211,7 @@ fn embedded_search_shows_the_query_and_only_rows_that_can_be_confirmed() {
 fn empty_search_cannot_confirm_and_can_be_edited_or_cancelled() {
     use KeyCode::*;
     let models = ["alpha", "模型", "omega"].map(String::from);
-    let mut list = SelectList::new(&models, 2, true);
+    let mut list = SelectList::new(&models, 2, SelectMode::Embedded);
     for ch in "模e\u{301}".chars() {
         assert!(list.step(Char(ch)).is_none());
     }
@@ -235,7 +235,7 @@ fn embedded_shortcuts_are_literal_after_slash_or_inside_a_query() {
     use KeyCode::*;
     let providers = ["plain", "qjk", "kqj", "jkq"].map(String::from);
     for (index, name) in providers.iter().enumerate().skip(1) {
-        let mut list = SelectList::new(&providers, 0, true);
+        let mut list = SelectList::new(&providers, 0, SelectMode::Embedded);
         for ch in format!("/{name}").chars() {
             assert!(list.step(Char(ch)).is_none());
         }
@@ -244,7 +244,7 @@ fn embedded_shortcuts_are_literal_after_slash_or_inside_a_query() {
         assert!(chosen.confirmed);
         assert_eq!(chosen.index, index);
     }
-    let mut list = SelectList::new(&providers, 2, true);
+    let mut list = SelectList::new(&providers, 2, SelectMode::Embedded);
     for key in [Backspace, Char('p'), Backspace, Char('j')] {
         assert!(list.step(key).is_none());
     }
@@ -257,10 +257,52 @@ fn embedded_shortcuts_are_literal_after_slash_or_inside_a_query() {
 }
 
 #[test]
+fn provider_search_does_not_match_letters_scattered_through_descriptions() {
+    use KeyCode::*;
+    let labels = [
+        "Cloud (optional local language models available locally via proxy)",
+        "Ollama Local (no key required)",
+    ]
+    .map(String::from);
+    let names = ["Cloud", "Ollama Local"];
+    let mut list = SelectList::new(&labels, 0, SelectMode::Searchable(Some(&names)));
+    for ch in "ollama lx".chars() {
+        assert!(list.step(Char(ch)).is_none());
+    }
+    assert!(list.rows.is_empty());
+    assert!(list.step(Enter).is_none());
+    assert!(list.step(Backspace).is_none());
+    assert_eq!(list.step(Enter).unwrap().index, 1);
+    let mut detail = SelectList::new(&labels, 1, SelectMode::Searchable(Some(&names)));
+    for ch in "proxy".chars() {
+        assert!(detail.step(Char(ch)).is_none());
+    }
+    assert_eq!(detail.step(Enter).unwrap().index, 0);
+}
+
+#[test]
+fn clearing_a_provider_filter_restores_the_initial_choice() {
+    use KeyCode::*;
+    let providers = ["LocalAI", "Ollama Local", "Custom"].map(String::from);
+    let mut list = SelectList::new(&providers, 2, SelectMode::Searchable(None));
+    for key in "oll".chars().map(Char) {
+        assert!(list.step(key).is_none());
+    }
+    assert_eq!(list.rows, [1]);
+    for _ in 0..3 {
+        assert!(list.step(Backspace).is_none());
+    }
+    assert_eq!(list.rows, [0, 1, 2]);
+    let chosen = list.step(Enter).expect("initial provider");
+    assert!(chosen.confirmed);
+    assert_eq!(chosen.index, 2);
+}
+
+#[test]
 fn standalone_selection_still_ignores_typing() {
     use KeyCode::*;
     let items = ["alpha", "beta"].map(String::from);
-    let mut list = SelectList::new(&items, 0, false);
+    let mut list = SelectList::new(&items, 0, SelectMode::Plain);
     for key in [Char('b'), Char('/'), Backspace, Char('x')] {
         assert!(list.step(key).is_none());
     }
@@ -298,7 +340,7 @@ fn test_curses_select_empty_items() {
 fn numbered_pickers_preserve_selection_and_handle_piped_input() {
     if !crate::isolated_test_profile::enter_with_input(
         "checklist::tests::numbered_pickers_preserve_selection_and_handle_piped_input",
-        b"invalid\n99\n1\n2\n\n1\n\n99\n",
+        b"invalid\n99\n1\n2\n\n1\n\n99\n2\n\ninvalid\n",
     ) {
         return;
     }
@@ -328,6 +370,16 @@ fn numbered_pickers_preserve_selection_and_handle_piped_input() {
     let invalid = curses_select_embedded("Choose a report", &items, 0);
     assert!(!invalid.confirmed);
     assert_eq!(invalid.index, 0);
+
+    let chosen = searchable_select("Provider", &items, None, 0);
+    assert!(chosen.confirmed);
+    assert_eq!(chosen.index, 1);
+    let default = searchable_select("Model", &items, None, 99);
+    assert!(default.confirmed);
+    assert_eq!(default.index, 1);
+    let cancelled = searchable_select("Model", &items, None, 1);
+    assert!(!cancelled.confirmed);
+    assert_eq!(cancelled.index, 1);
 }
 
 #[test]

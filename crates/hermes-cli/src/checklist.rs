@@ -140,21 +140,19 @@ pub fn curses_checklist(
 /// Uses arrow keys (`↑↓` / `j``k`) and Enter to confirm. Esc cancels and
 /// returns `confirmed = false` while keeping the initial index.
 pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> SelectResult {
-    if items.is_empty() {
-        return SelectResult {
-            index: 0,
-            confirmed: false,
-        };
-    }
+    select_one(title, items, initial_index, SelectMode::Plain)
+}
 
-    let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if let Some(result) = atty_is_tty()
-        .then(|| curses_select_inner(title, items, clamped_initial, true).ok())
-        .flatten()
-    {
-        return result;
-    }
-    numbered_select_fallback(title, items, clamped_initial)
+/// Type to filter a list, then confirm the highlighted choice with Enter.
+/// Supply short names to keep fuzzy matches out of descriptions.
+/// Piped input uses the same numbered choices as `curses_select`.
+pub fn searchable_select(
+    title: &str,
+    items: &[String],
+    names: Option<&[&str]>,
+    initial_index: usize,
+) -> SelectResult {
+    select_one(title, items, initial_index, SelectMode::Searchable(names))
 }
 
 /// Run a single-select list inside an already-active TUI/raw-mode session.
@@ -162,23 +160,37 @@ pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> Sel
 /// Unlike `curses_select`, this does not enter/leave alternate-screen or toggle
 /// raw mode. It only draws over the current terminal and restores cursor state.
 pub fn curses_select_embedded(title: &str, items: &[String], initial_index: usize) -> SelectResult {
+    select_one(title, items, initial_index, SelectMode::Embedded)
+}
+
+enum SelectMode<'a> {
+    Plain,
+    Searchable(Option<&'a [&'a str]>),
+    Embedded,
+}
+
+fn select_one(
+    title: &str,
+    items: &[String],
+    initial_index: usize,
+    mode: SelectMode<'_>,
+) -> SelectResult {
     if items.is_empty() {
         return SelectResult {
             index: 0,
             confirmed: false,
         };
     }
-    let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if let Some(result) = atty_is_tty()
-        .then(|| {
-            let _guard = EmbeddedPickerGuard::enter();
-            curses_select_inner(title, items, clamped_initial, false).ok()
-        })
-        .flatten()
-    {
-        return result;
+    let initial = initial_index.min(items.len().saturating_sub(1));
+    if atty_is_tty() {
+        let embedded = matches!(mode, SelectMode::Embedded);
+        let _guard = embedded.then(EmbeddedPickerGuard::enter);
+        let list = SelectList::new(items, initial, mode);
+        if let Ok(result) = curses_select_inner(title, list, !embedded) {
+            return result;
+        }
     }
-    numbered_select_fallback(title, items, clamped_initial)
+    numbered_select_fallback(title, items, initial)
 }
 
 /// Check that the prompt has interactive input and output.
@@ -519,6 +531,7 @@ fn numbered_fallback(
 struct SelectList<'a> {
     items: &'a [String],
     initial: usize,
+    names: &'a [&'a str],
     query: Option<String>,
     rows: Vec<usize>,
     cursor: usize,
@@ -526,11 +539,15 @@ struct SelectList<'a> {
 }
 
 impl<'a> SelectList<'a> {
-    fn new(items: &'a [String], initial: usize, embedded: bool) -> Self {
+    fn new(items: &'a [String], initial: usize, mode: SelectMode<'a>) -> Self {
         Self {
             items,
             initial,
-            query: embedded.then(String::new),
+            names: match mode {
+                SelectMode::Searchable(Some(names)) => names,
+                _ => &[],
+            },
+            query: (!matches!(mode, SelectMode::Plain)).then(String::new),
             rows: (0..items.len()).collect(),
             cursor: initial,
             offset: 0,
@@ -554,7 +571,13 @@ impl<'a> SelectList<'a> {
         }
         // A leading slash lets a search start with a navigation or quit key.
         let needle = query.strip_prefix('/').unwrap_or(query);
-        let labels = self.items.iter().map(|item| (item.as_str(), ""));
+        let labels = self.items.iter().enumerate().map(|(i, item)| {
+            if let Some(&name) = self.names.get(i) {
+                (name, item.as_str())
+            } else {
+                (item.as_str(), "")
+            }
+        });
         self.rows = crate::tui::ranked_picker_indices(needle, labels);
         self.cursor = if needle.trim().is_empty() {
             self.initial
@@ -647,11 +670,9 @@ fn search_line(query: &str, width: usize) -> String {
 
 fn curses_select_inner(
     title: &str,
-    items: &[String],
-    initial_index: usize,
+    mut list: SelectList<'_>,
     manage_terminal: bool,
 ) -> Result<SelectResult, io::Error> {
-    let mut list = SelectList::new(items, initial_index, !manage_terminal);
     let colors = skin_colors();
     let mut stdout = io::stdout();
     let mut usable_from = None;

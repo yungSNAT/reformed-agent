@@ -141,6 +141,50 @@ async fn standalone_picker_wraps_scrolls_and_confirms_the_highlighted_row() {
 }
 
 #[tokio::test]
+async fn setup_filters_the_provider_and_model_before_saving_the_confirmed_choice() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let config = sandbox.path().join("hermes/config.yaml");
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "first-chat-fixture"}, {"id": "second-chat-fixture"}]
+        })))
+        .expect(1)
+        .mount(&catalogue)
+        .await;
+    let mut command = super::isolated_pty_command(sandbox.path(), &["setup"], true);
+    command.env("OLLAMA_BASE_URL", format!("{}/v1", catalogue.uri()));
+    let (mut child, mut terminal, flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"Quick setup").await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Select provider").await;
+    terminal.write_all(b"ollama l").unwrap();
+    read_until(&mut terminal, b"Search: ollama l").await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Select Ollama Local model").await;
+    terminal.write_all(b"second").unwrap();
+    read_until(&mut terminal, b"Search: second").await;
+    assert!(!config.exists());
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Setup complete").await;
+    assert!(timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(terminal_flags(&terminal), flags);
+    let saved = hermes_config::load_user_config_file(&config).unwrap();
+    assert_eq!(
+        saved.model.as_deref(),
+        Some("ollama-local:second-chat-fixture")
+    );
+}
+
+#[tokio::test]
 async fn embedded_picker_cancel_preserves_initial_selection_and_screen() {
     let home = tempfile::tempdir().unwrap();
     let command = picker_command(home.path(), "embedded");
