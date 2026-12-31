@@ -9,8 +9,8 @@
 // next turn. After Ctrl+C or a failed reply they wait until the user presses Enter on an empty
 // composer. `/steer <text>`, or plain text when `display.busy_input_mode` is `steer`, goes to the
 // running reply instead, and waits with the others if the reply ends before the agent reads it or
-// does not leave it in the conversation. `/agents` opens a list to look at. Other slash commands are
-// refused and stay in the composer.
+// does not leave it in the conversation. `/stop` stops the reply as Ctrl+C does, and `/agents` opens
+// a list to look at. Other slash commands are refused and stay in the composer.
 // A message that starts with a file path is not a command, so it waits like any other.
 //
 // The unsent draft of the session holds the redirects of a running reply, the waiting messages and
@@ -111,6 +111,26 @@ pub(super) fn submit_during_reply(app: &mut App, state: &mut TuiState) {
     state.take_message(app);
     state.forget_edits();
     persist_tui_composer_draft(app, state);
+}
+
+/// Enter on `/stop` whilst a reply runs: stops the reply as Ctrl+C does and takes the command out of
+/// the composer. Returns whether it did so.
+pub(super) async fn submit_stop(
+    app: &mut App,
+    state: &mut TuiState,
+    active_agent_task: &mut Option<JoinHandle<()>>,
+    stream_events: &mut mpsc::UnboundedReceiver<Event>,
+) -> bool {
+    if !state.processing || !state.input.trim().eq_ignore_ascii_case("/stop") {
+        return false;
+    }
+    state.take_message(app);
+    let stopped = stop_running_turn(app, state, active_agent_task, stream_events).await;
+    let now = Instant::now();
+    state.stopped_at = Some(now);
+    // A second Enter must not send the oldest waiting message or the text that came back.
+    state.approvals.rest_keys(now);
+    stopped
 }
 
 /// Sends the oldest message as the next turn, if it may go. It keeps its place if the turn cannot

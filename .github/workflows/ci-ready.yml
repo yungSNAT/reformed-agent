@@ -5,7 +5,7 @@ on:
     branches: ["main", "master"]
   pull_request:
     # Ordinary drafts stay light. A same-repository draft can opt into native
-    # tests and target builds before review. Upload coverage only on Ready.
+    # tests, target builds and workspace coverage uploads before review.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -36,6 +36,8 @@ jobs:
       workspace: ${{ steps.platform.outputs.workspace }}
       workspace_run: ${{ steps.reports.outcome == 'success' && steps.platform.outputs.workspace_run || '' }}
       platform_run: ${{ steps.reports.outcome == 'success' && steps.platform.outputs.run || '' }}
+      codecov_uploaded: ${{ steps.reports.outcome == 'success' && steps.platform.outputs.codecov_uploaded || '' }}
+      codecov_macos_uploaded: ${{ steps.reports.outcome == 'success' && steps.platform.outputs.codecov_macos_uploaded || '' }}
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
       cross_build: ${{ steps.classify.outputs.cross_build }}
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
@@ -879,17 +881,26 @@ jobs:
           [[ "$HALVES" == "$EXPECTED" ]]
 
   # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
-  # isolated from test execution. Same-repo PRs and pushes authenticate via
-  # OIDC; external fork PRs use Codecov's tokenless public-repo upload with no
-  # privileged credentials exposed. Same-repo docs-only PRs satisfy
+  # isolated from test execution. Same-repo PRs (including opted-in drafts that
+  # measured the whole workspace) and pushes authenticate via OIDC; external
+  # fork PRs use Codecov's tokenless public-repo upload with no privileged
+  # credentials exposed. Ready skips a duplicate upload once a verified draft
+  # run has already uploaded the same tree. Same-repo docs-only PRs satisfy
   # codecov/patch via codecov-docs (forced empty-upload via OIDC),
-  # while fork docs-only PRs use codecov-macos.
+  # whilst fork docs-only PRs use codecov-macos.
   codecov:
     name: upload coverage to Codecov
     needs: [changes, coverage, windows-test]
     if: >-
       !cancelled() &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft &&
+         needs.changes.outputs.codecov_uploaded != 'true') ||
+        (github.event.pull_request.draft &&
+         github.event.pull_request.head.repo.id == github.event.repository.id &&
+         needs.changes.result == 'success' &&
+         needs.changes.outputs.early != '' &&
+         needs.changes.outputs.workspace == 'true')) &&
       needs.coverage.result == 'success' &&
       needs.windows-test.result == 'success' &&
       (github.event_name != 'pull_request' ||
@@ -916,14 +927,15 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.changes.outputs.platform_run == ''
         with:
-          name: coverage-rust-windows-cli
+          name: coverage-rust-windows-cli${{ needs.changes.outputs.early }}
           path: windows-cli
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.changes.outputs.platform_run == ''
         with:
-          name: coverage-rust-windows-libraries
+          name: coverage-rust-windows-libraries${{ needs.changes.outputs.early }}
           path: windows-libraries
-      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+      - name: Upload core coverage to Codecov
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: core
@@ -1289,7 +1301,9 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
-  # Uploads macOS coverage on Rust ready PRs, main pushes and fork docs-only PRs.
+  # Uploads macOS coverage on Rust ready PRs, opted-in drafts that measured the
+  # whole workspace, main pushes and fork docs-only PRs. Ready skips a duplicate
+  # upload once a verified draft run has already uploaded the same tree.
   # Same-repo docs-only ready PRs skip macOS execution and satisfy codecov/patch
   # through codecov-docs below.
   codecov-macos:
@@ -1297,7 +1311,14 @@ jobs:
     needs: [changes, macos-test]
     if: >-
       !cancelled() && needs.macos-test.result == 'success' &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft &&
+         needs.changes.outputs.codecov_macos_uploaded != 'true') ||
+        (github.event.pull_request.draft &&
+         github.event.pull_request.head.repo.id == github.event.repository.id &&
+         needs.changes.result == 'success' &&
+         needs.changes.outputs.early != '' &&
+         needs.changes.outputs.workspace == 'true')) &&
       (needs.macos-test.outputs.uploaded == 'true' || needs.changes.outputs.platform_run != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1312,8 +1333,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.changes.outputs.platform_run && 'platform-coverage' || 'coverage-rust-macos' }}
-      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+          name: ${{ needs.changes.outputs.platform_run && 'platform-coverage' || format('coverage-rust-macos{0}', needs.changes.outputs.early) }}
+      - name: Upload macOS coverage to Codecov
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           flags: macos

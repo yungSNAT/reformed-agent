@@ -176,14 +176,46 @@ fn split_jobs_run_report_and_gate_both_halves() {
         jobs["changes"]["outputs"]["platform_run"],
         "${{ steps.reports.outcome == 'success' && steps.platform.outputs.run || '' }}"
     );
+    assert_eq!(
+        jobs["changes"]["outputs"]["codecov_uploaded"],
+        "${{ steps.reports.outcome == 'success' && steps.platform.outputs.codecov_uploaded || '' }}"
+    );
+    assert_eq!(
+        jobs["changes"]["outputs"]["codecov_macos_uploaded"],
+        "${{ steps.reports.outcome == 'success' && steps.platform.outputs.codecov_macos_uploaded || '' }}"
+    );
+    for guard in [
+        "needs.changes.outputs.codecov_uploaded != 'true'",
+        "github.event.pull_request.head.repo.id == github.event.repository.id",
+        "needs.changes.outputs.early != ''",
+        "needs.changes.outputs.workspace == 'true'",
+    ] {
+        assert!(condition.contains(guard), "codecov missing {guard}");
+    }
+    let macos_condition = text(&jobs["codecov-macos"]["if"]);
+    for guard in [
+        "needs.changes.outputs.codecov_macos_uploaded != 'true'",
+        "github.event.pull_request.head.repo.id == github.event.repository.id",
+        "needs.changes.outputs.early != ''",
+        "needs.changes.outputs.workspace == 'true'",
+    ] {
+        assert!(
+            macos_condition.contains(guard),
+            "codecov-macos missing {guard}"
+        );
+    }
     let reused = "needs.changes.outputs.platform_run != ''";
     let fresh = "needs.changes.outputs.platform_run == ''";
     let expected = [
         ("coverage-rust", "", ""),
         ("platform-coverage", reused, ""),
-        ("coverage-rust-windows-cli", fresh, "windows-cli"),
         (
-            "coverage-rust-windows-libraries",
+            "coverage-rust-windows-cli${{ needs.changes.outputs.early }}",
+            fresh,
+            "windows-cli",
+        ),
+        (
+            "coverage-rust-windows-libraries${{ needs.changes.outputs.early }}",
             fresh,
             "windows-libraries",
         ),
@@ -195,10 +227,30 @@ fn split_jobs_run_report_and_gate_both_halves() {
         assert_eq!(text(&step["if"]), condition, "{name}");
         assert_eq!(text(&step["with"]["path"]), path, "{name}");
     }
+    let oidc_guard = "${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
     let upload = steps("codecov").pop().unwrap();
+    assert_eq!(upload["name"], "Upload core coverage to Codecov");
+    assert_eq!(upload["with"]["use_oidc"], oidc_guard);
     assert_eq!(upload["with"]["flags"], "core");
     assert_eq!(
         upload["with"]["files"],
         "coverage-rust.lcov,windows-cli/coverage-rust-windows.lcov,windows-libraries/coverage-rust-windows.lcov"
     );
+    assert_eq!(upload["with"]["fail_ci_if_error"], true);
+
+    let macos_downloads = artifacts("codecov-macos", "download");
+    assert_eq!(macos_downloads.len(), 1);
+    assert_eq!(
+        macos_downloads[0]["with"]["name"],
+        "${{ needs.changes.outputs.platform_run && 'platform-coverage' || format('coverage-rust-macos{0}', needs.changes.outputs.early) }}"
+    );
+    let macos_upload = steps("codecov-macos").pop().unwrap();
+    assert_eq!(macos_upload["name"], "Upload macOS coverage to Codecov");
+    assert_eq!(macos_upload["with"]["use_oidc"], oidc_guard);
+    assert_eq!(macos_upload["with"]["flags"], "macos");
+    assert_eq!(
+        macos_upload["with"]["files"],
+        "coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov"
+    );
+    assert_eq!(macos_upload["with"]["fail_ci_if_error"], true);
 }

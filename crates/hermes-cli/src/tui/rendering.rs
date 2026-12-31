@@ -5,6 +5,8 @@ mod assistant_markdown;
 mod frame_runtime;
 mod header_live_details;
 mod inline_markdown;
+#[cfg(test)]
+mod line_width_tests;
 mod message_times;
 mod message_window;
 mod modals_events;
@@ -36,7 +38,6 @@ use super::*;
 
 const TRANSCRIPT_HARD_WRAP_COLS: u16 = 80;
 const TRANSCRIPT_CONTENT_WRAP_COLS: usize = 76;
-pub(super) const OFFSET_ANCHOR_SEARCH_RADIUS: usize = 1200;
 const DEFAULT_MAX_ASSISTANT_RENDER_LINES: usize = 260;
 const MAX_STREAM_RENDER_LINES: usize = 140;
 const DEFAULT_TOOL_OUTPUT_MAX_LINES: usize = 16;

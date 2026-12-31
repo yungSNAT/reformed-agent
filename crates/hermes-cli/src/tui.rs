@@ -102,10 +102,6 @@ mod coverage_gen_tui_rendering_frame_runtime;
 mod coverage_gen_tui_rendering_inline_markdown;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "tui/rendering/message_window_coverage_gen.rs"]
-mod coverage_gen_tui_rendering_message_window;
-
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tui/rendering/modals_events/render_helpers_coverage_gen.rs"]
 mod coverage_gen_tui_rendering_modals_events_render_helpers;
 

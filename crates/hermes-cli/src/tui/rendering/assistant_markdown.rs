@@ -6,6 +6,7 @@ use super::*;
 
 use hermes_tools::ansi_strip::strip_ansi;
 
+/// The lines of a reply, which are not yet split into rows.
 pub(in crate::tui) fn render_assistant_markdown_lines(
     content: &str,
     styles: &crate::theme::ResolvedStyles,
@@ -189,10 +190,10 @@ pub(in crate::tui) fn render_assistant_markdown_lines(
             continue;
         }
 
-        rendered.extend(wrap_inline_markdown(
+        rendered.push(inline_line(
             Span::styled("    ", styles.assistant_response),
-            &inline_markdown_chars(trimmed, styles.assistant_response, inline_code_style),
-            TRANSCRIPT_CONTENT_WRAP_COLS,
+            trimmed,
+            styles.assistant_response,
         ));
     }
 

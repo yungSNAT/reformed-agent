@@ -2,7 +2,6 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::*;
-use ratatui::text::Line;
 use std::time::Duration;
 
 #[test]
@@ -63,32 +62,4 @@ fn stream_lane_budget_matches_env_derived_inputs() {
 
     let expected_idle = stream_lane_budget_from(mode.as_str(), profile.as_str(), false, 0);
     assert_eq!(stream_lane_budget(false, 0), expected_idle);
-}
-
-#[test]
-fn find_anchor_line_index_empty_lines_returns_none() {
-    let lines: Vec<Line<'static>> = Vec::new();
-    assert_eq!(find_anchor_line_index(&lines, "anything", 0), None);
-}
-
-#[test]
-fn find_anchor_line_index_falls_back_to_full_scan() {
-    let radius = OFFSET_ANCHOR_SEARCH_RADIUS;
-    let len = radius.saturating_mul(2).saturating_add(10);
-    let mut lines: Vec<Line<'static>> = (0..len).map(|i| Line::from(format!("line {i}"))).collect();
-    let anchor_idx = len - 1;
-    lines[anchor_idx] = Line::from("the-anchor".to_string());
-
-    // Expected index 0 => search window is [0, radius], anchor lies outside it.
-    assert!(anchor_idx > radius);
-    assert_eq!(
-        find_anchor_line_index(&lines, "the-anchor", 0),
-        Some(anchor_idx)
-    );
-}
-
-#[test]
-fn find_anchor_line_index_missing_anchor_returns_none() {
-    let lines: Vec<Line<'static>> = (0..5).map(|i| Line::from(format!("row {i}"))).collect();
-    assert_eq!(find_anchor_line_index(&lines, "absent", 2), None);
 }

@@ -9,13 +9,12 @@ pub(super) fn render_header(
     area: Rect,
     colors: &crate::theme::RatatuiColors,
 ) {
-    let session_short = &app.session_id[..app.session_id.floor_char_boundary(8)];
-    let chrome = format!(
-        "  ·  Printing press 2.0  ·  session {}  ·  Enter send  ·  Ctrl+J newline  ·  / commands  ·  Ctrl+L lane  ·  Ctrl+O cockpit  ·  Ctrl+G refresh-tail",
-        session_short
-    );
+    const REST: &str = "  ·  Printing press 2.0  ·  Enter send  ·  Ctrl+J newline  ·  / commands  ·  Ctrl+L lane  ·  Ctrl+O cockpit  ·  Ctrl+G refresh-tail";
     let name = crate::banner::startup_banner();
     let available = (area.width as usize).saturating_sub(name.len() + 3);
+    let session = session_label(&app.session_id, available);
+    let session = one_line::keep_start(&format!("  ·  session {session}"), available);
+    let rest = truncate_chars(REST, available.saturating_sub(session.width()));
     let text = Text::from(vec![Line::from(vec![
         Span::styled(
             " ▤ ",
@@ -32,7 +31,7 @@ pub(super) fn render_header(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            truncate_chars(&chrome, available),
+            session + &rest,
             Style::default()
                 .fg(colors.status_bar_text)
                 .bg(colors.status_bar_bg)

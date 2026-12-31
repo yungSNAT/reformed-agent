@@ -212,7 +212,8 @@ fn every_kind_of_reply_line_is_formatted() {
 #[test]
 fn a_wrapped_reply_keeps_each_style_on_its_own_text() {
     let words = "word ".repeat(14);
-    let lines = reply_lines(&format!("{words} **bold  words** `end`"));
+    let line = reply_lines(&format!("{words}**bold  words** `end`")).remove(0);
+    let lines = wrap_line(line, 80);
     let text: Vec<String> = lines.iter().map(Line::to_string).collect();
     assert_eq!(
         text,

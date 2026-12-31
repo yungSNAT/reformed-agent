@@ -108,28 +108,16 @@ pub(in crate::tui) fn stream_lane_budget_from(
     (cap, Duration::from_millis(budget_ms))
 }
 
-pub(in crate::tui) fn find_anchor_line_index(
-    lines: &[Line<'static>],
-    anchor_text: &str,
-    expected_index: usize,
-) -> Option<usize> {
-    if lines.is_empty() {
-        return None;
+/// Takes the new size of the window. The rows for the old one stay, as the next frame needs them to
+/// find the reader's place.
+pub(in crate::tui) fn take_new_size<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    state: &mut TuiState,
+) {
+    let _ = terminal.autoresize();
+    if state.auto_follow_transcript {
+        state.scroll_offset = 0;
     }
-    let len = lines.len();
-    let center = expected_index.min(len.saturating_sub(1));
-    let radius = OFFSET_ANCHOR_SEARCH_RADIUS.min(len.saturating_sub(1));
-    let start = center.saturating_sub(radius);
-    let end = (center + radius).min(len.saturating_sub(1));
-
-    for (idx, line) in lines.iter().enumerate().take(end + 1).skip(start) {
-        if line.to_string() == anchor_text {
-            return Some(idx);
-        }
-    }
-    lines
-        .iter()
-        .position(|line| line.to_string() == anchor_text)
 }
 
 /// Render the full TUI frame.
