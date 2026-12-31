@@ -565,6 +565,20 @@
       </div>
     </dialog>
 
+    <dialog
+      id="close-dialog"
+      class="card link-dialog"
+      aria-labelledby="close-title"
+      aria-describedby="close-text"
+    >
+      <h2 id="close-title">The app could not save your changes</h2>
+      <p id="close-text">You may lose unsent text if you close now. Keep editing to copy it or try again.</p>
+      <div class="action-row">
+        <button type="button" id="close-cancel-btn" class="btn-primary">Keep editing</button>
+        <button type="button" id="close-discard-btn" class="btn-secondary">Close without saving</button>
+      </div>
+    </dialog>
+
     <footer class="app-footer">
       <p>This app connects only to a gateway on this computer. Web links open in your browser, and only after you agree.</p>
       <div id="sr-live" class="sr-only" aria-live="polite"></div>

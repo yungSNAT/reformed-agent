@@ -96,8 +96,12 @@ impl AgentLoop {
     ) -> bool {
         let (system_content, restored_system) =
             self.resolve_initial_system_prompt(task_hint, tool_schemas);
-        ctx.add_message(Message::system(&system_content));
-        if restored_system {
+        let verified = self.config.legacy_inline_prompt.as_deref().filter(|saved| {
+            !restored_system
+                && crate::session_persistence::same_inline_prompt(saved, &system_content)
+        });
+        ctx.add_message(Message::system(verified.unwrap_or(&system_content)));
+        if restored_system || verified.is_some() {
             return false;
         }
         let hook_ctx = serde_json::json!({
@@ -237,3 +241,6 @@ fn latest_user_text(messages: &[Message]) -> String {
         .and_then(|m| m.content.clone())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+include!("setup_tests.rs");
