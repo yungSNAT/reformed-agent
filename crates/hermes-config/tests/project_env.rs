@@ -66,7 +66,6 @@ fn start(folder: &Path, home: &Path, vars: &[(&str, &str)]) -> Start {
         .current_dir(folder)
         .env_clear()
         .env("HOME", scratch.path())
-        .env("USERPROFILE", scratch.path())
         // Windows otherwise falls back to the system directory in the child.
         .env("TMP", scratch.path())
         .env("TEMP", scratch.path())
@@ -189,9 +188,11 @@ fn an_opted_in_project_env_file_cannot_set_a_refused_name() {
     if cfg!(windows) {
         // Windows reads it as `HERMES_ACCEPT_HOOKS`.
         refused.push("Hermes_Accept_Hooks");
+        refused.push("UserProfile");
     }
     // Refused from the project file only.
     let home_may_set = [
+        "USERPROFILE",
         "HERMES_REAL_HOME",
         "TERMINAL_SHELL_INIT_FILES",
         "XDG_CONFIG_HOME",

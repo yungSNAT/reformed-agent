@@ -25,6 +25,7 @@ fn build_live_cron_scheduler(cli: &Cli, data_dir: &Path) -> Result<CronScheduler
 
     let runner = Arc::new(
         build_standalone_cron_runner(&config, provider, tool_registry)
+            .with_default_model(current_model)
             .with_inbox_config(hermes_cron::InboxDeliveryConfig::for_cron_dir(data_dir)),
     );
     let persistence = Arc::new(FileJobPersistence::with_dir(data_dir.to_path_buf()));

@@ -726,66 +726,154 @@ impl AgentLoop {
             .map_err(|e| AgentError::LlmApi(e.to_string()))
     }
 
+    #[cfg(test)]
     fn execute_tool_call_terminal(
         registry: &ToolRegistry,
         tool_call_id: &str,
         tool_name: &str,
-        mut params: Value,
+        params: Value,
         max_delegate_depth: u32,
         current_delegate_depth: u32,
         parent_budget_remaining_usd: Option<f64>,
     ) -> ToolResult {
-        match registry.get(tool_name) {
-            Some(entry) => {
-                if tool_name == "delegate_task" {
-                    if current_delegate_depth >= max_delegate_depth {
-                        return ToolResult::err(
-                            tool_call_id,
-                            format!(
-                                "Delegation depth limit reached ({}/{}).",
-                                current_delegate_depth, max_delegate_depth
-                            ),
-                        );
-                    }
-                    if let Some(obj) = params.as_object_mut() {
-                        obj.insert(
-                            "child_depth".to_string(),
-                            Value::from(current_delegate_depth + 1),
-                        );
-                        obj.insert("max_depth".to_string(), Value::from(max_delegate_depth));
-                        if let Some(remaining) = parent_budget_remaining_usd {
-                            obj.insert(
-                                "parent_budget_remaining_usd".to_string(),
-                                Value::from(remaining),
-                            );
-                        }
-                    }
-                }
+        Self::execute_tool_call_stoppable(
+            registry,
+            tool_call_id,
+            tool_name,
+            params,
+            (
+                max_delegate_depth,
+                current_delegate_depth,
+                parent_budget_remaining_usd,
+            ),
+            (&InterruptController::new(), &std::cell::Cell::new(false)),
+        )
+    }
 
-                let call = || (entry.handler)(params);
-                match hermes_core::traits::with_tool_call_delegate_depth(
-                    current_delegate_depth,
-                    call,
-                ) {
-                    Ok(output) => {
-                        if looks_like_tool_error_output(&output) {
-                            ToolResult::err(tool_call_id, output)
-                        } else {
-                            ToolResult::ok(tool_call_id, output)
-                        }
-                    }
-                    Err(e) => ToolResult::err(tool_call_id, e.to_string()),
-                }
-            }
-            None => {
-                let available = registry.names().join(", ");
-                let error_msg = format!(
-                    "Unknown tool '{}'. Available tools: [{}]",
-                    tool_name, available
+    fn prepare_delegate_task_params(
+        tool_call_id: &str,
+        params: &mut Value,
+        delegate: (u32, u32, Option<f64>),
+    ) -> Option<ToolResult> {
+        let (max_delegate_depth, current_delegate_depth, parent_budget_remaining_usd) = delegate;
+        if current_delegate_depth >= max_delegate_depth {
+            return Some(ToolResult::err(
+                tool_call_id,
+                format!(
+                    "Delegation depth limit reached ({}/{}).",
+                    current_delegate_depth, max_delegate_depth
+                ),
+            ));
+        }
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert(
+                "child_depth".to_string(),
+                Value::from(current_delegate_depth + 1),
+            );
+            obj.insert("max_depth".to_string(), Value::from(max_delegate_depth));
+            if let Some(remaining) = parent_budget_remaining_usd {
+                obj.insert(
+                    "parent_budget_remaining_usd".to_string(),
+                    Value::from(remaining),
                 );
-                ToolResult::err(tool_call_id, error_msg)
             }
         }
+        None
+    }
+
+    fn execute_tool_call_stoppable(
+        registry: &ToolRegistry,
+        tool_call_id: &str,
+        tool_name: &str,
+        mut params: Value,
+        delegate: (u32, u32, Option<f64>),
+        stop: (&InterruptController, &std::cell::Cell<bool>),
+    ) -> ToolResult {
+        let (interrupt, stopped) = stop;
+        let Some(entry) = registry.get(tool_name) else {
+            return ToolResult::err(
+                tool_call_id,
+                format!(
+                    "Unknown tool '{}'. Available tools: [{}]",
+                    tool_name,
+                    registry.names().join(", ")
+                ),
+            );
+        };
+        if tool_name == "delegate_task" {
+            if let Some(err) =
+                Self::prepare_delegate_task_params(tool_call_id, &mut params, delegate)
+            {
+                return err;
+            }
+        }
+        match hermes_core::traits::with_tool_call_delegate_depth(delegate.1, || {
+            entry.invoke(params)
+        }) {
+            Ok(Some(output)) if looks_like_tool_error_output(&output) => {
+                ToolResult::err(tool_call_id, output)
+            }
+            Ok(Some(output)) => ToolResult::ok(tool_call_id, output),
+            Ok(None) if interrupt.is_interrupted() => {
+                stopped.set(true);
+                ToolResult::err(tool_call_id, "")
+            }
+            Ok(None) => ToolResult::err(
+                tool_call_id,
+                "Error: the tool stopped without returning a result.",
+            ),
+            Err(e) => ToolResult::err(tool_call_id, e.to_string()),
+        }
+    }
+
+    /// Record one completed tool task outcome and capture any tool error.
+    /// Returns `true` when the tool stopped cooperatively before finishing.
+    fn record_tool_join(
+        result: Result<Option<ToolResult>, tokio::task::JoinError>,
+        tool_calls: &[ToolCall],
+        turn: u32,
+        results: &mut Vec<ToolResult>,
+        tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
+    ) -> bool {
+        match result {
+            Ok(Some(tool_result)) => {
+                if tool_result.is_error {
+                    if let Some(tc) = tool_calls
+                        .iter()
+                        .find(|tc| tc.id == tool_result.tool_call_id)
+                    {
+                        tool_errors.push(hermes_core::ToolErrorRecord {
+                            tool_name: tc.function.name.clone(),
+                            error: tool_result.content.clone(),
+                            turn,
+                        });
+                    }
+                }
+                results.push(tool_result);
+                false
+            }
+            Ok(None) => true,
+            Err(e) => {
+                tracing::error!("Task join error: {}", e);
+                false
+            }
+        }
+    }
+
+    /// Drain every started tool task to completion so no command is orphaned.
+    /// Returns `true` if any task stopped cooperatively before finishing.
+    async fn drain_tool_join_set(
+        join_set: &mut JoinSet<Option<ToolResult>>,
+        tool_calls: &[ToolCall],
+        turn: u32,
+        results: &mut Vec<ToolResult>,
+        tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
+    ) -> bool {
+        let mut stopped_any = false;
+        while let Some(result) = join_set.join_next().await {
+            stopped_any |= Self::record_tool_join(result, tool_calls, turn, results, tool_errors);
+        }
+        stopped_any
     }
 
     /// Execute a batch of tool calls in parallel using a JoinSet.
@@ -918,42 +1006,18 @@ impl AgentLoop {
             );
         }
 
-        let record_join =
-            |result: Result<ToolResult, tokio::task::JoinError>,
-             results: &mut Vec<ToolResult>,
-             tool_errors: &mut Vec<hermes_core::ToolErrorRecord>| {
-                match result {
-                    Ok(tool_result) => {
-                        if tool_result.is_error {
-                            if let Some(tc) = tool_calls
-                                .iter()
-                                .find(|tc| tc.id == tool_result.tool_call_id)
-                            {
-                                tool_errors.push(hermes_core::ToolErrorRecord {
-                                    tool_name: tc.function.name.clone(),
-                                    error: tool_result.content.clone(),
-                                    turn,
-                                });
-                            }
-                        }
-                        results.push(tool_result);
-                    }
-                    Err(e) => {
-                        tracing::error!("Task join error: {}", e);
-                    }
-                }
-            };
-
         let cloud_forbidden =
             CloudEscalationPolicy::effective(self.config.cloud_escalation).is_never();
-        for tc in tool_calls {
+        let mut stopped_early_at: Option<usize> = None;
+        let mut stopped_any = false;
+        for (idx, tc) in tool_calls.iter().enumerate() {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
                 continue;
             }
             if self.interrupt.is_interrupted() {
-                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
-                continue;
+                stopped_early_at = Some(idx);
+                break;
             }
             if contextlattice_connect_intent
                 && tc.function.name == "terminal"
@@ -980,6 +1044,7 @@ impl AgentLoop {
             let registry = self.tool_registry.clone();
             let plugin_manager = self.plugin_manager.clone();
             let session_id = self.config.session_id.clone();
+            let interrupt = self.interrupt.clone();
 
             let tool_span = otel_genai::start_tool_span(
                 &tool_name,
@@ -996,7 +1061,7 @@ impl AgentLoop {
                              Please check your parameters and retry with valid JSON.",
                             tool_name, e
                         );
-                        return ToolResult::err(&tool_call_id, error_msg);
+                        return Some(ToolResult::err(&tool_call_id, error_msg));
                     }
                 };
                 let middleware_ctx = ToolExecutionMiddlewareContext {
@@ -1006,6 +1071,7 @@ impl AgentLoop {
                     original_args: params.clone(),
                     turn,
                 };
+                let stopped = std::cell::Cell::new(false);
                 let terminal = |mut next_params: Value| {
                     hermes_core::file_edit::scope_file_tool_params(
                         &tool_name,
@@ -1014,18 +1080,21 @@ impl AgentLoop {
                         &tool_call_id,
                     );
                     hermes_core::traits::with_tool_call_cloud_forbidden(cloud_forbidden, || {
-                        Self::execute_tool_call_terminal(
+                        Self::execute_tool_call_stoppable(
                             &registry,
                             &tool_call_id,
                             &tool_name,
                             next_params,
-                            max_delegate_depth,
-                            current_delegate_depth,
-                            parent_budget_remaining_usd,
+                            (
+                                max_delegate_depth,
+                                current_delegate_depth,
+                                parent_budget_remaining_usd,
+                            ),
+                            (&interrupt, &stopped),
                         )
                     })
                 };
-                if let Some(pm) = plugin_manager {
+                let result = if let Some(pm) = plugin_manager {
                     match pm.lock() {
                         Ok(pm) => pm.run_tool_execution_middleware(middleware_ctx, terminal),
                         Err(_) => {
@@ -1037,19 +1106,37 @@ impl AgentLoop {
                     }
                 } else {
                     terminal(params)
-                }
+                };
+                (!stopped.get()).then_some(result)
             };
             join_set.spawn(tracing::Instrument::instrument(
                 async move {
                     let res = fut.await;
-                    otel_genai::record_tool_outcome(&tool_span_done, res.is_error);
+                    if let Some(ref tool_result) = res {
+                        otel_genai::record_tool_outcome(&tool_span_done, tool_result.is_error);
+                    }
                     res
                 },
                 tool_span,
             ));
             if join_set.len() >= tool_concurrency {
-                if let Some(result) = join_set.join_next().await {
-                    record_join(result, &mut results, tool_errors);
+                tokio::select! {
+                    biased;
+                    result = join_set.join_next() => {
+                        if let Some(result) = result {
+                            stopped_any |= Self::record_tool_join(
+                                result,
+                                tool_calls,
+                                turn,
+                                &mut results,
+                                tool_errors,
+                            );
+                        }
+                    }
+                    () = self.interrupt.interrupted() => {
+                        stopped_early_at = Some(idx + 1);
+                        break;
+                    }
                 }
             }
         }
@@ -1069,8 +1156,19 @@ impl AgentLoop {
             }
             results.push(tool_result);
         }
-        while let Some(result) = join_set.join_next().await {
-            record_join(result, &mut results, tool_errors);
+        stopped_any |=
+            Self::drain_tool_join_set(&mut join_set, tool_calls, turn, &mut results, tool_errors)
+                .await;
+        if stopped_any {
+            return results;
+        }
+        if let Some(start) = stopped_early_at {
+            for tc in &tool_calls[start..] {
+                if orchestrator.is_some() && tc.function.name == "delegate_task" {
+                    continue;
+                }
+                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
+            }
         }
 
         // A tool task that panicked returns nothing, but its call still needs

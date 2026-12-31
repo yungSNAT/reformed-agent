@@ -876,23 +876,44 @@ mod firecrawl_managed_tests {
     #[test]
     fn from_env_or_managed_accepts_self_hosted_url_without_key() {
         let _g = EnvScope::new();
-        std::env::set_var("FIRECRAWL_API_URL", "http://127.0.0.1:3002/v1/");
-        let b = FirecrawlExtractBackend::from_env_or_managed().unwrap();
-        assert_eq!(b.transport_label(), "direct");
-        match &b.transport {
-            FirecrawlTransport::Direct {
-                endpoint_root,
-                api_key,
-            } => {
-                assert_eq!(endpoint_root, "http://127.0.0.1:3002");
-                assert!(api_key.is_none());
-                assert_eq!(
-                    b.transport.endpoint("scrape"),
-                    "http://127.0.0.1:3002/v1/scrape"
-                );
-            }
-            _ => panic!("expected direct transport"),
+        let proxy = "http://127.0.0.1:3002/proxy";
+        for (root, suffix) in [
+            (proxy, ""),
+            (proxy, "/v1/"),
+            (proxy, "/v2"),
+            (proxy, "/v2///"),
+            ("http://v2", ""),
+            ("http://v1", ""),
+            ("http://v1", "/v2"),
+        ] {
+            std::env::set_var("FIRECRAWL_API_URL", format!("{root}{suffix}"));
+            let search = FirecrawlSearchBackend::from_env_or_managed().unwrap();
+            let extract = FirecrawlExtractBackend::from_env_or_managed().unwrap();
+            assert_eq!(search.transport_label(), "direct");
+            assert_eq!(extract.transport_label(), "direct");
+            assert!(search.transport.auth_bearer().is_none());
+            assert!(extract.transport.auth_bearer().is_none());
+            assert_eq!(
+                search.transport.endpoint("search"),
+                format!("{root}/v2/search")
+            );
+            assert_eq!(
+                extract.transport.endpoint("scrape"),
+                format!("{root}/v2/scrape")
+            );
         }
+    }
+
+    #[test]
+    fn firecrawl_version_only_changes_the_path() {
+        let direct = FirecrawlTransport::Direct {
+            endpoint_root: "https://v2/proxy/v1?route=/v2".into(),
+            api_key: None,
+        };
+        assert_eq!(
+            direct.endpoint("/search"),
+            "https://v2/proxy/v2/search?route=/v2"
+        );
     }
 
     #[test]

@@ -522,6 +522,8 @@ def main():
     brief = render_brief(plan)
     team = render_team_md(plan)
     setup = render_setup_sh(plan, brief, team)
+    if "\0" in setup:
+        ap.error("setup script must not contain NUL bytes")
 
     Path(args.out).write_text(setup, encoding="utf-8")
     os.chmod(args.out, 0o755)

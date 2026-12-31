@@ -838,6 +838,44 @@ class ParrotTemplateTests(unittest.TestCase):
         self.assertEqual(mutate(organism, [failure], []), [])
 
 
+class KanbanSetupTests(unittest.TestCase):
+    def test_invalid_script_leaves_every_output_alone(self):
+        script = ROOT / "optional-skills/creative/kanban-video-orchestrator/scripts/bootstrap_pipeline.py"
+        plan = {
+            "slug": "demo", "tenant": "demo", "duration_s": 3, "aspect": "1:1",
+            "resolution": "64x64", "fps": 12, "audio": {},
+            "team": [{"profile": "director", "role": "director", "toolsets": ["kanban"],
+                      "skills": [], "responsibilities": "Check the brief"}],
+            "scenes": [{"n": 1, "time": "0:00-0:03", "content": "Demo", "tool": "sample"}],
+            "deliverables": [{"format": "mp4", "resolution": "64x64"}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "plan.json"
+            outputs = [Path(folder) / name for name in ("setup.sh", "brief.md", "TEAM.md")]
+
+            def render(title):
+                source.write_text(json.dumps(dict(plan, title=title)), encoding="utf-8")
+                return subprocess.run(
+                    [sys.executable, "-I", "-B", script, source, "--brief-out", "brief.md", "--team-out", "TEAM.md"],
+                    cwd=folder, capture_output=True, timeout=10, check=False,
+                )
+
+            def reject():
+                result = render("Sample\0label")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"NUL", result.stderr)
+
+            reject()
+            self.assertFalse(any(path.exists() for path in outputs))
+            result = render("Sample label")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            saved = [path.read_bytes() for path in outputs]
+            for data in saved:
+                self.assertIn(b"Sample label", data)
+            reject()
+            self.assertEqual([path.read_bytes() for path in outputs], saved)
+
+
 class SkillEnvFileTests(unittest.TestCase):
     """A skill page must not tell the agent to load every stored key into a command."""
 

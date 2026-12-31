@@ -1187,10 +1187,11 @@ fn build_agent_for_gateway_context(
         .or(config.home_dir.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(h) = home {
-        let _ = AgentLoop::hydrate_stored_system_prompt_from_hermes_home(
+    if let (Some(h), Some(conversation)) = (home, ctx.stored_session().1) {
+        let _ = AgentLoop::hydrate_chat_system_prompt(
             &mut agent_config,
             FsPath::new(h),
+            Some(conversation),
         );
     }
     let agent = AgentLoop::new(agent_config, agent_tools, provider).with_callbacks(
@@ -1221,7 +1222,10 @@ fn finish_gateway_run(
         session_key,
         conversation,
         &result,
-        &agent.config.model,
+        hermes_agent::session_persistence::PromptSettings {
+            model: &agent.config.model,
+            personality: agent.config.personality.as_deref(),
+        },
         &ctx.platform,
     );
     Ok(extract_last_assistant_reply(&result.messages))

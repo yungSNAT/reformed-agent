@@ -256,6 +256,9 @@ const appState = {
 };
 let unsentTimer = null;
 let unsentRevision = 0;
+let loadingUnsent;
+let savingUnsent;
+let closing = false;
 // How often this window has saved a name for each chat, so that an older answer cannot replace it.
 const nameSaves = new Map();
 let retryTimer = null;
@@ -277,7 +280,7 @@ async function invokeCommand(command, args = {}) {
   return window.__TAURI_INTERNALS__.invoke(command, args);
 }
 
-async function listenTauriEvent(eventName, onPayload) {
+async function listenTauriEvent(eventName, onPayload, target = { kind: "Any" }) {
   if (
     !hasTauriIpc() ||
     typeof window.__TAURI_INTERNALS__.transformCallback !== "function"
@@ -292,7 +295,7 @@ async function listenTauriEvent(eventName, onPayload) {
   // These listeners live for the page. Tauri removes them on navigation or reload.
   await window.__TAURI_INTERNALS__.invoke("plugin:event|listen", {
     event: eventName,
-    target: { kind: "Any" },
+    target,
     handler: handlerId,
   });
 }
@@ -2527,12 +2530,16 @@ function unsentText() {
 }
 
 // Saves at once. A file that the app could not read may still be good, so it stays.
-async function saveUnsent() {
+function saveUnsent() {
   if (appState.savedUnsent === null) return;
   clearTimeout(retryTimer);
+  retryTimer = null;
   const unsent = unsentText();
   appState.savedUnsent = JSON.stringify(unsent);
-  const revision = ++unsentRevision;
+  savingUnsent = writeUnsent(++unsentRevision, unsent);
+}
+
+async function writeUnsent(revision, unsent) {
   try {
     await invokeCommand("save_unsent", { revision, ...unsent });
     retryPause = SAVE_PAUSE;
@@ -2552,6 +2559,48 @@ function saveUnsentSoon() {
     unsentTimer = null;
     saveUnsentSoon();
   }, SAVE_PAUSE);
+}
+
+// Tauri holds the window open for its close listener. A pagehide save alone can end mid-write.
+async function flushUnsent() {
+  await loadingUnsent;
+  if (appState.savedUnsent === null) {
+    const { text, messages } = unsentText();
+    return !text && messages.length === 0;
+  }
+
+  const changed = () => appState.savedUnsent !== JSON.stringify(unsentText());
+  if (retryTimer) saveUnsent();
+  let write;
+  do {
+    if (changed()) saveUnsent();
+    write = savingUnsent;
+    await write;
+    // A keystroke or a change to the queue can arrive whilst the file is being written.
+  } while (write !== savingUnsent || changed());
+  return !retryTimer;
+}
+
+async function closeWindow(discard = false) {
+  const dialog = document.getElementById("close-dialog");
+  if (closing || dialog.open) return;
+  closing = true;
+  try {
+    if (!discard && !(await flushUnsent())) {
+      dialog.showModal();
+      document.getElementById("close-cancel-btn").focus();
+      closing = false;
+      return;
+    }
+    window.removeEventListener("pagehide", saveUnsent);
+    await invokeCommand("finish_close");
+  } catch {
+    closing = false;
+    window.addEventListener("pagehide", saveUnsent);
+    const banner = document.getElementById("runtime-banner");
+    banner.textContent = "The window could not close. Try again.";
+    banner.hidden = false;
+  }
 }
 
 // Brings back what the last window did not send. Only the person sends it.
@@ -3715,6 +3764,13 @@ function wireEvents() {
       waiting.update();
     });
   }
+  const closeDialog = document.getElementById("close-dialog");
+  document.getElementById("close-cancel-btn").addEventListener("click", () => closeDialog.close());
+  document.getElementById("close-discard-btn").addEventListener("click", () => {
+    closeDialog.close();
+    void closeWindow(true);
+  });
+
   const linkDialog = document.getElementById("link-dialog");
   document.getElementById("link-open-btn").addEventListener("click", (event) => {
     // The second click of a double-click on a link can land here, before the address is read.
@@ -3797,8 +3853,9 @@ async function bootstrap() {
       listenTauriEvent(CHAT_STREAM_EVENT, handleStreamEvent),
       listenTauriEvent(GATEWAY_STATUS_EVENT, handleGatewayStatusEvent),
       listenTauriEvent(GATEWAY_CONNECTED_EVENT, handleGatewayConnectedEvent),
+      listenTauriEvent("tauri://close-requested", () => closeWindow(), { kind: "Window", label: "main" }),
     ]);
-    void restoreUnsent();
+    loadingUnsent = restoreUnsent();
     const preBootstrapGatewayEpoch = appState.gatewayEventEpoch;
     const preBootstrapOnboardingEpoch = appState.onboardingEpoch;
     const [info, gwStatus, obStatus] = await Promise.all([

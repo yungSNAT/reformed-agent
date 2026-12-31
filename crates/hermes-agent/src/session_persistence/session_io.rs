@@ -1,6 +1,56 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum ChatPrompt {
+    Stored(String),
+    LegacyInline(String),
+}
+
+// Old desktop sessions saved the assembled prompt without its settings. A
+// section heading can be part of an inline instruction, even after a blank line.
+fn legacy_chat_prompt(prompt: String, selected: Option<&str>) -> Option<ChatPrompt> {
+    let selected = selected.unwrap_or_default().trim();
+    let default = selected.is_empty() || selected.eq_ignore_ascii_case("default");
+    let mut sections = std::iter::successors(Some(prompt.as_str()), |part| {
+        part.split_once("\n\n")
+            .map(|(_, rest)| rest.trim_start_matches('\n'))
+    })
+    .filter(|part| {
+        part.starts_with("## Active Personality (") || part.starts_with("Personality: ")
+    });
+    let Some(section) = sections.next() else {
+        return default.then_some(ChatPrompt::Stored(prompt));
+    };
+    if default || sections.next().is_some() {
+        return None;
+    }
+
+    if let Some(inline) = section.strip_prefix("Personality: ") {
+        let rest = inline.strip_prefix(selected)?;
+        if rest.starts_with("\n\n") {
+            return Some(ChatPrompt::LegacyInline(prompt));
+        }
+        return rest.is_empty().then_some(ChatPrompt::Stored(prompt));
+    }
+    let profile = section.strip_prefix("## Active Personality (")?;
+    let (name, _) = profile.split_once(")\n")?;
+    (name == selected).then_some(ChatPrompt::Stored(prompt))
+}
+
+// Only the builder's final start time may differ. Compare the instructions,
+// model, provider and every other byte before reusing an old inline prompt.
+pub(crate) fn same_inline_prompt(saved: &str, fresh: &str) -> bool {
+    fn parts(text: &str) -> Option<(&str, &str)> {
+        let (before, stamp) = text.rsplit_once("\n\nConversation started: ")?;
+        let (_, after) = stamp.split_once('\n')?;
+        Some((before, after))
+    }
+
+    parts(saved).is_some_and(|old| Some(old) == parts(fresh))
+        && crate::context::is_built_system_prompt(&Message::system(saved))
+}
+
 impl SessionPersistence {
     /// Persist a session's messages to SQLite.
     pub fn persist_session(
@@ -107,16 +157,24 @@ impl SessionPersistence {
         )
     }
 
-    /// Persist a chat run as [`Self::persist_agent_result`] does, in the live
-    /// session `session_key`. Rows an earlier conversation left there first
-    /// become a session of their own, and a late run of a conversation already
-    /// moved is saved to that session.
+    /// Desktop sessions have a unique id, so a new conversation needs no row move.
+    pub fn persist_desktop_result(
+        &self,
+        session_id: &str,
+        result: &AgentResult,
+        settings: PromptSettings<'_>,
+    ) -> Result<(), AgentError> {
+        self.persist_conversation_result(session_id, None, result, settings, "desktop")
+    }
+
+    /// Move a previous conversation out of the live row before saving the new
+    /// one. Late replies go to the row already moved for that conversation.
     fn persist_conversation_result(
         &self,
         session_key: &str,
-        conversation: &str,
+        conversation: Option<&str>,
         result: &AgentResult,
-        model: &str,
+        settings: PromptSettings<'_>,
         platform: &str,
     ) -> Result<(), AgentError> {
         let system_prompt = leading_system_prompt_for_persist(&result.messages);
@@ -124,13 +182,15 @@ impl SessionPersistence {
             AgentError::Io(format!("Failed to keep the earlier conversation: {e}"))
         };
         self.write_session(|tx| {
-            let session_id =
-                Self::conversation_row(tx, session_key, conversation).map_err(failed)?;
+            let session_id = match conversation {
+                Some(id) => Self::conversation_row(tx, session_key, id).map_err(failed)?,
+                None => session_key,
+            };
             Self::upsert_session(
                 tx,
                 session_id,
                 &result.messages,
-                Some(model),
+                Some(settings.model),
                 Some(platform),
                 None,
                 system_prompt.as_deref(),
@@ -138,15 +198,23 @@ impl SessionPersistence {
             for transcript in &result.compressed_transcripts {
                 Self::insert_compressed_parent(tx, session_id, transcript)?;
             }
-            // Last, because insert_compressed_parent clears model_config.
+            // A desktop question can change sessions.model before the next
+            // prompt loads. Record which settings actually built this prompt.
+            let mut patch = serde_json::json!({
+                "_legacy_prompt_model": null,
+                "_prompt_model": system_prompt.as_ref().map(|_| settings.model),
+                "_prompt_personality": settings.personality,
+            });
+            if let Some(id) = conversation {
+                patch["_conversation"] = id.into();
+            }
             tx.execute(
-                "UPDATE sessions SET model_config = json_set(
-                     CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END,
-                     '$._conversation', ?2)
+                "UPDATE sessions SET model_config = json_patch(
+                     CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END, ?2)
                  WHERE id = ?1",
-                [session_id, conversation],
+                rusqlite::params![session_id, patch.to_string()],
             )
-            .map_err(failed)?;
+            .map_err(|e| AgentError::Io(format!("Failed to save prompt settings: {e}")))?;
             Ok(())
         })
     }
@@ -226,6 +294,14 @@ impl SessionPersistence {
              VALUES (?1, COALESCE(?2, 'unknown'), COALESCE(?3, 'cli'), ?4, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                 updated_at = ?4,
+                model_config = CASE
+                    WHEN sessions.model_config IS NULL
+                        AND sessions.platform = 'desktop'
+                        AND sessions.system_prompt IS NOT NULL
+                        AND ?7 IS NULL
+                    THEN json_object('_legacy_prompt_model', sessions.model)
+                    ELSE sessions.model_config
+                END,
                 model = COALESCE(?2, sessions.model),
                 platform = COALESCE(?3, sessions.platform),
                 message_count = ?6,
@@ -269,8 +345,18 @@ impl SessionPersistence {
             &parent_id,
             transcript.iter().map(|msg| (msg, now.as_str())),
         )?;
+        // Restricted desktop turns keep the pinned prompt. Keep its settings
+        // on the live row whilst moving the lineage markers to the parent.
         conn.execute(
-            "UPDATE sessions SET parent_session_id = ?1, model_config = NULL WHERE id = ?2",
+            "UPDATE sessions SET parent_session_id = ?1, model_config =
+                CASE WHEN platform = 'desktop' AND json_valid(model_config) THEN
+                    NULLIF(json_patch('{}', json_object(
+                        '_legacy_prompt_model', json_extract(model_config, '$._legacy_prompt_model'),
+                        '_prompt_model', json_extract(model_config, '$._prompt_model'),
+                        '_prompt_personality', json_extract(model_config, '$._prompt_personality')
+                    )), '{}')
+                END
+             WHERE id = ?2",
             rusqlite::params![parent_id, session_id],
         )
         .map_err(|e| AgentError::Io(format!("Failed to link compressed turns: {e}")))?;
@@ -1018,15 +1104,62 @@ impl SessionPersistence {
 
     /// Load persisted full system prompt for prefix-cache continuity (Python `sessions.system_prompt`).
     pub fn get_system_prompt(&self, session_id: &str) -> Result<Option<String>, AgentError> {
+        self.query_system_prompt(
+            "SELECT system_prompt FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn chat_system_prompt(
+        &self,
+        session_id: &str,
+        conversation: Option<&str>,
+        settings: PromptSettings<'_>,
+    ) -> Result<Option<ChatPrompt>, AgentError> {
+        let mut legacy = false;
+        let prompt = self.query_system_prompt(
+            "SELECT system_prompt,
+                 CASE WHEN model_config IS NULL THEN model
+                      WHEN json_valid(model_config)
+                      THEN json_extract(model_config, '$._legacy_prompt_model')
+                 END AS legacy_model
+             FROM sessions WHERE id = ?1
+             AND CASE WHEN legacy_model IS NOT NULL THEN
+                 platform = 'desktop' AND ?2 IS NULL AND legacy_model = ?3
+             WHEN json_valid(model_config) THEN
+                 json_extract(model_config, '$._conversation') IS ?2
+                 AND json_extract(model_config, '$._prompt_model') = ?3
+                 AND json_extract(model_config, '$._prompt_personality') IS ?4
+             END",
+            rusqlite::params![
+                session_id,
+                conversation,
+                settings.model,
+                settings.personality
+            ],
+            |row| {
+                legacy = !matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null);
+                row.get(0)
+            },
+        )?;
+        Ok(if legacy {
+            prompt.and_then(|text| legacy_chat_prompt(text, settings.personality))
+        } else {
+            prompt.map(ChatPrompt::Stored)
+        })
+    }
+
+    fn query_system_prompt(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<Option<String>>,
+    ) -> Result<Option<String>, AgentError> {
         self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let mut stmt = conn
-            .prepare("SELECT system_prompt FROM sessions WHERE id = ?1")
-            .map_err(|e| AgentError::Io(format!("Failed to prepare query: {e}")))?;
-        match stmt.query_row(rusqlite::params![session_id], |r| {
-            r.get::<_, Option<String>>(0)
-        }) {
+        match conn.query_row(sql, params, read) {
             Ok(s) => Ok(s.filter(|t| !t.trim().is_empty())),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AgentError::Io(format!("Failed to read system_prompt: {e}"))),

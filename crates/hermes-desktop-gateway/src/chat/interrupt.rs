@@ -58,6 +58,7 @@ const GRACE: Duration = Duration::from_secs(1);
 pub(super) async fn unless_stopped<T>(
     session: &LiveSession,
     agent: &InterruptController,
+    active: &super::tools::ActiveTools,
     work: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     let stop = session.stop_signal();
@@ -68,6 +69,11 @@ pub(super) async fn unless_stopped<T>(
         done = &mut work => return done,
     }
     agent.interrupt(None);
+    tokio::select! {
+        biased;
+        done = &mut work => return done,
+        () = active.wait_idle() => {}
+    }
     match tokio::time::timeout(GRACE, work).await {
         Ok(Ok(done)) => Ok(done),
         Ok(Err(_)) | Err(_) => Err(STOPPED.to_string()),

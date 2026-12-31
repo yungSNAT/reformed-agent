@@ -24,6 +24,9 @@ impl AgentLoop {
             if let Some(ref cb) = self.callbacks.on_tool_outcome {
                 cb(&tc.function.name, &res.content, res.is_error);
             }
+            if let Some(ref cb) = self.callbacks.on_tool_call_outcome {
+                cb(&tc.id, &tc.function.name, &res.content, res.is_error);
+            }
         }
     }
 
