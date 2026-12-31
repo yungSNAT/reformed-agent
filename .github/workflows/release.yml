@@ -646,6 +646,16 @@ jobs:
           dotnet tool install --tool-path $wixDir --configfile $nugetCfg wix --version 6.0.2
           if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
           $wixExe = Join-Path $wixDir 'wix.exe'
+          $wixNugetDir = Join-Path $env:RUNNER_TEMP 'wix-nuget'
+          New-Item -ItemType Directory -Force -Path $wixNugetDir | Out-Null
+          Set-Content -Path (Join-Path $wixNugetDir 'NuGet.config') -Value $nugetXml -Encoding Ascii
+          Push-Location $wixNugetDir
+          try {
+            & $wixExe extension add -g WixToolset.UI.wixext/6.0.2
+            if ($LASTEXITCODE -ne 0) { throw "wix extension add failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
           New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
           # The runner's installed VC++ runtime can hide a missing dependency in the MSI.
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -664,11 +674,15 @@ jobs:
             Copy-Item -LiteralPath $exe -Destination stage-win
           }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
+          if (-not (Test-Path -LiteralPath 'packaging\desktop\windows\license.rtf') -or (Get-Item -LiteralPath 'packaging\desktop\windows\license.rtf').Length -le 0) {
+            throw "Missing or empty Windows license RTF: packaging\desktop\windows\license.rtf"
+          }
+          Copy-Item -LiteralPath 'packaging\desktop\windows\license.rtf' -Destination 'stage-win\license.rtf'
           if (-not (Test-Path -LiteralPath 'desktop\icons\icon.ico') -or (Get-Item -LiteralPath 'desktop\icons\icon.ico').Length -le 0) {
             throw "Missing or empty Windows icon: desktop\icons\icon.ico"
           }
           Copy-Item -LiteralPath 'desktop\icons\icon.ico' -Destination 'stage-win\icon.ico'
-          & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
+          & $wixExe build -ext WixToolset.UI.wixext packaging\desktop\windows\reformed-desktop.wxs `
             -arch x64 `
             -d "Version=$ver" `
             -d "StageDir=stage-win" `
@@ -685,20 +699,29 @@ jobs:
           $startMenuDir = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Reformed Agent Desktop'
           $startMenuLnk = Join-Path $startMenuDir 'Reformed Agent Desktop.lnk'
           $desktopLnk = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'Reformed Agent Desktop.lnk'
+          $runKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $runName = 'Reformed Agent Desktop'
           $wsh = New-Object -ComObject WScript.Shell
           $installer = New-Object -ComObject WindowsInstaller.Installer
           $expectedExe = Join-Path $installDir 'reformed-desktop.exe'
-          foreach ($lnk in @($startMenuLnk, $desktopLnk)) {
-            if (-not (Test-Path -LiteralPath $lnk)) { throw "Missing installed shortcut: $lnk" }
-            $sc = $wsh.CreateShortcut($lnk)
-            # Advertised shortcuts identify an MSI component rather than a literal executable path.
-            $target = $installer.ShortcutTarget($lnk)
-            if (!$target -or $target.StringData(2) -ne 'MainFeature') { throw "Unexpected shortcut feature: $lnk" }
-            $exe = $installer.ComponentPath($target.StringData(1), $target.StringData(3))
-            if ($exe -ne $expectedExe) { throw "Unexpected shortcut target for ${lnk}: $exe" }
-            if ("$($sc.WorkingDirectory)".TrimEnd('\') -ne $installDir.TrimEnd('\')) {
-              throw "Unexpected shortcut working directory for ${lnk}: $($sc.WorkingDirectory)"
-            }
+          if (-not (Test-Path -LiteralPath $startMenuLnk)) { throw "Missing installed shortcut: $startMenuLnk" }
+          $startMenu = $wsh.CreateShortcut($startMenuLnk)
+          # Advertised shortcuts identify an MSI component rather than a literal executable path.
+          $target = $installer.ShortcutTarget($startMenuLnk)
+          if (!$target -or $target.StringData(2) -ne 'MainFeature') { throw "Unexpected shortcut feature: $startMenuLnk" }
+          $exe = $installer.ComponentPath($target.StringData(1), $target.StringData(3))
+          if ($exe -ne $expectedExe) { throw "Unexpected shortcut target for ${startMenuLnk}: $exe" }
+          if ("$($startMenu.WorkingDirectory)".TrimEnd('\') -ne $installDir.TrimEnd('\')) {
+            throw "Unexpected shortcut working directory for ${startMenuLnk}: $($startMenu.WorkingDirectory)"
+          }
+          if (-not (Test-Path -LiteralPath $desktopLnk)) { throw "Missing installed shortcut: $desktopLnk" }
+          $desktop = $wsh.CreateShortcut($desktopLnk)
+          if ("$($desktop.TargetPath)" -ne $expectedExe) { throw "Unexpected desktop shortcut target: $($desktop.TargetPath)" }
+          if ("$($desktop.WorkingDirectory)".TrimEnd('\') -ne $installDir.TrimEnd('\')) {
+            throw "Unexpected desktop shortcut working directory: $($desktop.WorkingDirectory)"
+          }
+          if ($null -ne (Get-ItemPropertyValue -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue)) {
+            throw "Startup entry was installed without START_AT_LOGIN=1"
           }
           $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'desktop-smoke-home'
           # Out-String makes PowerShell wait for a GUI program.
@@ -713,6 +736,23 @@ jobs:
           }
           foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
             if (Test-Path -LiteralPath $leftover) { throw "Uninstall left shortcut artifact behind: $leftover" }
+          }
+          if ($null -ne (Get-ItemPropertyValue -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue)) {
+            throw "Uninstall left the startup entry behind"
+          }
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msiPath`"", '/qn', '/norestart', 'DESKTOP_SHORTCUT=0', 'START_AT_LOGIN=1', '/l*v', "`"$installLog`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec options install failed ($($p.ExitCode))" }
+          if (Test-Path -LiteralPath $desktopLnk) { throw "Desktop shortcut was created despite DESKTOP_SHORTCUT=0" }
+          if (-not (Test-Path -LiteralPath $startMenuLnk)) { throw "Missing Start Menu shortcut with the desktop shortcut disabled" }
+          $runValue = Get-ItemPropertyValue -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
+          if ($runValue -ne "`"$expectedExe`"") { throw "Unexpected startup entry: $runValue" }
+          $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "msiexec options uninstall failed ($($u.ExitCode))" }
+          foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
+            if (Test-Path -LiteralPath $leftover) { throw "Uninstall left shortcut artifact behind: $leftover" }
+          }
+          if ($null -ne (Get-ItemPropertyValue -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue)) {
+            throw "Uninstall left the startup entry behind"
           }
       # Opens the package only and installs nothing. Its own step, as it keeps a handle to the MSI open.
       - name: Check the MSI's WebView2 condition
@@ -748,6 +788,11 @@ jobs:
           $key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           $places = @{ WEBVIEW2MACHINE = "HKLM:\SOFTWARE\WOW6432Node\$key"; WEBVIEW2USER = "HKCU:\Software\$key" }
           $secure = (Get-MsiProperty 'SecureCustomProperties') -split ';'
+          foreach ($name in 'DESKTOP_SHORTCUT', 'START_AT_LOGIN') {
+            if ($name -notin $secure) { throw "$name does not reach the part of the install that runs as administrator" }
+          }
+          if ((Get-MsiProperty 'DESKTOP_SHORTCUT') -ne '1') { throw "The desktop shortcut option must default to on" }
+          if ((Get-MsiProperty 'START_AT_LOGIN') -ne '0') { throw "The startup option must default to off" }
           [void](Invoke-Com $session 'DoAction' 'InvokeMethod' @('AppSearch'))
           foreach ($name in $places.Keys) {
             if ($name -notin $secure) { throw "$name does not reach the part of the install that runs as administrator" }

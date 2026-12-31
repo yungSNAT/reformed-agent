@@ -1,4 +1,5 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Reformed Agent Desktop"
            Manufacturer="yungSNAT"
            Version="$(var.Version)"
@@ -6,6 +7,13 @@
            Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
+
+    <ui:WixUI Id="ReformedAgentUI" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.StageDir)\license.rtf" />
+
+    <!-- Public properties set by the options dialog or msiexec; Secure passes them to the elevated part. -->
+    <Property Id="DESKTOP_SHORTCUT" Value="1" Secure="yes" />
+    <Property Id="START_AT_LOGIN" Value="0" Secure="yes" />
 
     <!-- The 2 registry values that show WebView2 on 64-bit Windows, for the computer and for the user:
          https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed
@@ -35,12 +43,18 @@
                       Name="Reformed Agent Desktop" Advertise="yes" Icon="AppIcon.exe"
                       Description="Local-first desktop interface for Reformed Agent"
                       WorkingDirectory="INSTALLFOLDER" />
-            <Shortcut Id="ApplicationDesktopShortcut" Directory="DesktopFolder"
-                      Name="Reformed Agent Desktop" Advertise="yes" Icon="AppIcon.exe"
-                      Description="Local-first desktop interface for Reformed Agent"
-                      WorkingDirectory="INSTALLFOLDER" />
           </File>
           <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        </Component>
+        <Component Id="DesktopShortcut" Guid="9a3f6c2e-7d41-4b85-a6e2-5c81d4f09b73" Condition="DESKTOP_SHORTCUT=1">
+          <Shortcut Id="ApplicationDesktopShortcut" Directory="DesktopFolder"
+                    Name="Reformed Agent Desktop" Target="[INSTALLFOLDER]reformed-desktop.exe"
+                    Icon="AppIcon.exe" Description="Local-first desktop interface for Reformed Agent"
+                    WorkingDirectory="INSTALLFOLDER" />
+          <RegistryValue Root="HKCU" Key="Software\ReformedAgent\Reformed Agent Desktop" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+        <Component Id="StartupEntry" Guid="3d8b1e57-6a92-4c04-8f31-b7e5a2c90d46" Condition="START_AT_LOGIN=1">
+          <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Reformed Agent Desktop" Type="string" Value="&quot;[INSTALLFOLDER]reformed-desktop.exe&quot;" KeyPath="yes" />
         </Component>
         <Component Id="EngineBinary" Guid="4c2f7b18-9e3a-4d61-b509-2f81d6c4a912">
           <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" KeyPath="yes" />
@@ -64,10 +78,99 @@
 
     <Feature Id="MainFeature" Title="Reformed Agent Desktop" Level="1">
       <ComponentRef Id="DesktopBinary" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="StartupEntry" />
       <ComponentRef Id="EngineBinary" />
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="NoticeFile" />
       <ComponentRef Id="AttributionFile" />
     </Feature>
   </Package>
+
+  <Fragment>
+    <UI>
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="373" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="373" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="250" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Shortcuts and startup" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="330" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose shortcuts and startup options." />
+
+        <Control Id="DesktopShortcutCheckBox" Type="CheckBox" X="20" Y="70" Width="330" Height="17" Property="DESKTOP_SHORTCUT" CheckBoxValue="1" Text="Create a &amp;desktop shortcut" />
+        <Control Id="StartAtLoginCheckBox" Type="CheckBox" X="20" Y="95" Width="330" Height="17" Property="START_AT_LOGIN" CheckBoxValue="1" Text="&amp;Start Reformed Agent when I sign in to Windows" />
+        <Control Id="StartupNote" Type="Text" X="20" Y="122" Width="330" Height="32" Transparent="yes" NoPrefix="yes" Text="Starting with Windows opens Reformed Agent Desktop and starts the local agent gateway when you sign in." />
+      </Dialog>
+    </UI>
+  </Fragment>
+
+  <?foreach WIXUIARCH in X86;X64;A64 ?>
+  <Fragment>
+    <UI Id="ReformedAgentUI_$(WIXUIARCH)">
+      <Publish Dialog="BrowseDlg" Control="OK" Event="CheckTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="CheckTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="4" />
+    </UI>
+    <UIRef Id="ReformedAgentUI" />
+  </Fragment>
+  <?endforeach?>
+
+  <Fragment>
+    <UI Id="file ReformedAgentUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Condition="LicenseAccepted = &quot;1&quot;" />
+
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="3" />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1" />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SetTargetPath" Value="[_BrowseProperty]" Order="3" />
+      <Publish Dialog="BrowseDlg" Control="OK" Event="EndDialog" Value="Return" Order="4" />
+
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Property Id="ARPNOMODIFY" Value="1" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
 </Wix>
