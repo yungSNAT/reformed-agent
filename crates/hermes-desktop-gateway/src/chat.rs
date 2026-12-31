@@ -1809,8 +1809,17 @@ impl Turn {
         agent_config.background_review_enabled = false;
         let allow_ctx =
             self.allow_workspace_instructions && session.allows_workspace_instructions();
-        let agent_config = if allow_ctx {
+        if allow_ctx {
             agent_config.workspace_dir = chat.workspace_dir.clone();
+        } else {
+            agent_config.skip_context_files = true;
+            agent_config.workspace_dir = None;
+        }
+        // Pre-upgrade sessions have no `desktop_session_policy` row yet, so
+        // `allow_ctx` stays false (never loading workspace files or replacing
+        // the pinned prompt). A privileged caller still hydrates the stored
+        // prompt so continuation keeps the original transcript rows intact.
+        let agent_config = if self.allow_workspace_instructions {
             let home = chat.home.clone();
             tokio::task::spawn_blocking(move || {
                 AgentLoop::hydrate_chat_system_prompt(&mut agent_config, &home, None)
@@ -1820,8 +1829,6 @@ impl Turn {
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?
         } else {
-            agent_config.skip_context_files = true;
-            agent_config.workspace_dir = None;
             agent_config
         };
         let provider =

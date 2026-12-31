@@ -243,6 +243,14 @@ impl SessionPersistence {
              VALUES (?1, COALESCE(?2, 'unknown'), COALESCE(?3, 'cli'), ?4, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET
                 updated_at = ?4,
+                model_config = CASE
+                    WHEN sessions.model_config IS NULL
+                        AND sessions.platform = 'desktop'
+                        AND sessions.system_prompt IS NOT NULL
+                        AND ?7 IS NULL
+                    THEN json_object('_prompt_model', sessions.model)
+                    ELSE sessions.model_config
+                END,
                 model = COALESCE(?2, sessions.model),
                 platform = COALESCE(?3, sessions.platform),
                 message_count = ?6,
@@ -1062,6 +1070,12 @@ impl SessionPersistence {
                  json_extract(model_config, '$._conversation') IS ?2
                  AND json_extract(model_config, '$._prompt_model') = ?3
                  AND json_extract(model_config, '$._prompt_personality') IS ?4
+             ELSE
+                 model_config IS NULL
+                 AND platform = 'desktop'
+                 AND ?2 IS NULL
+                 AND model = ?3
+                 AND ?4 IS NULL
              END",
             rusqlite::params![
                 session_id,

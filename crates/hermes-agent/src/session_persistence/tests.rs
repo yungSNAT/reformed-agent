@@ -3513,3 +3513,156 @@ fn batched_schema_init_skips_fresh_fts_when_entry_exists_and_propagates_errors()
     assert!(SessionPersistence::init_schema_in_tx(&ro, Path::new("ro")).is_err());
     assert!(SessionPersistence::create_fresh_fts_in_tx(&ro, Path::new("ro")).is_err());
 }
+
+fn message_rows(store: &SessionPersistence) -> Vec<(i64, String, String, Option<String>)> {
+    let conn = SessionPersistence::connect(&store.db_path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, session_id, role, content FROM messages ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+fn seed_legacy_session(store: &SessionPersistence, id: &str, platform: &str, model: &str) {
+    let result = chat_run(vec![
+        Message::system("v0.25.11 prompt"),
+        Message::user("upgrade101"),
+        Message::assistant("Checked upgrade101"),
+    ]);
+    store
+        .persist_agent_result(id, &result, Some(model), Some(platform))
+        .unwrap();
+}
+
+#[test]
+fn pre_upgrade_desktop_session_reuses_pinned_prompt_and_preserves_ids() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "desktop", "desktop", "fixture");
+    let before = message_rows(&store);
+    let direct = store
+        .chat_system_prompt(
+            "desktop",
+            None,
+            PromptSettings {
+                model: "fixture",
+                personality: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(direct.as_deref(), Some("v0.25.11 prompt"));
+
+    let mut msgs = store.load_session("desktop").unwrap();
+    msgs.push(Message::user("return102"));
+    store
+        .persist_session(
+            "desktop",
+            &msgs,
+            Some("fixture"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        model: "fixture".into(),
+        ..Default::default()
+    };
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert_eq!(
+        config.stored_system_prompt.as_deref(),
+        Some("v0.25.11 prompt")
+    );
+    assert_eq!(&message_rows(&store)[..before.len()], before.as_slice());
+}
+
+#[test]
+fn pre_upgrade_desktop_session_refreshes_on_changed_model_or_personality() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "desktop", "desktop", "old-model");
+    let changed = PromptSettings {
+        model: "old-model",
+        personality: Some("coder"),
+    };
+    assert!(store
+        .chat_system_prompt("desktop", None, changed)
+        .unwrap()
+        .is_none());
+    assert!(store
+        .chat_system_prompt("desktop", None, "other-model".into())
+        .unwrap()
+        .is_none());
+
+    store
+        .persist_session(
+            "desktop",
+            &[Message::user("new")],
+            Some("new-model"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        model: "new-model".into(),
+        ..Default::default()
+    };
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert!(config.stored_system_prompt.is_none());
+}
+
+#[test]
+fn pre_upgrade_desktop_session_with_new_prompt_does_not_freeze_old_model() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "replaced", "desktop", "old-model");
+    store
+        .persist_session(
+            "replaced",
+            &[Message::user("new")],
+            Some("new-model"),
+            Some("desktop"),
+            None,
+            Some("fresh prompt"),
+        )
+        .unwrap();
+    assert!(store
+        .chat_system_prompt("replaced", None, "old-model".into())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn pre_upgrade_null_model_config_is_desktop_and_main_conversation_only() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "tg", "telegram", "fixture");
+    seed_legacy_session(&store, "desk", "desktop", "fixture");
+    assert!(store
+        .chat_system_prompt("tg", None, "fixture".into())
+        .unwrap()
+        .is_none());
+    assert!(store
+        .chat_system_prompt("desk", Some("c"), "fixture".into())
+        .unwrap()
+        .is_none());
+    store
+        .persist_session(
+            "tg",
+            &[Message::user("hi")],
+            Some("fixture"),
+            Some("telegram"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store
+        .chat_system_prompt("tg", None, "fixture".into())
+        .unwrap()
+        .is_none());
+}
