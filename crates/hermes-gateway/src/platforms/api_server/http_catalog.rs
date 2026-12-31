@@ -368,6 +368,10 @@ fn collect_api_toolset_names(manager: &ToolsetManager, roots: &[String]) -> Hash
         .filter(|name| !name.is_empty())
         .collect();
     while let Some(name) = queue.pop_front() {
+        if matches!(name.as_str(), "all" | "*") {
+            collected.extend(manager.list_toolsets());
+            continue;
+        }
         if !collected.insert(name.clone()) {
             continue;
         }
@@ -380,7 +384,11 @@ fn collect_api_toolset_names(manager: &ToolsetManager, roots: &[String]) -> Hash
     collected
 }
 
-fn disabled_api_tools(manager: &ToolsetManager, disabled_toolsets: &[String]) -> HashSet<String> {
+fn disabled_api_tools(
+    manager: &ToolsetManager,
+    disabled_toolsets: &[String],
+    disabled_tools: &[String],
+) -> HashSet<String> {
     let core: HashSet<String> = manager
         .resolve_toolset_unfiltered("hermes-cli")
         .unwrap_or_default()
@@ -402,6 +410,12 @@ fn disabled_api_tools(manager: &ToolsetManager, disabled_toolsets: &[String]) ->
             disabled.extend(resolved);
         }
     }
+    for tool_name in disabled_tools {
+        let trimmed = tool_name.trim();
+        if !trimmed.is_empty() {
+            disabled.insert(trimmed.to_string());
+        }
+    }
     disabled
 }
 
@@ -414,7 +428,11 @@ fn toolsets_response_body_for_config(cfg: &hermes_config::GatewayConfig) -> serd
         .cloned()
         .unwrap_or_else(|| vec!["hermes-api-server".to_string()]);
     let configured = collect_api_toolset_names(&manager, &roots);
-    let disabled_tools = disabled_api_tools(&manager, &cfg.agent.disabled_toolsets);
+    let disabled_tools = disabled_api_tools(
+        &manager,
+        &cfg.agent.disabled_toolsets,
+        &cfg.tools_config.disabled,
+    );
     let data: Vec<serde_json::Value> = manager
         .list_toolsets()
         .into_iter()
@@ -605,9 +623,41 @@ mod catalog_listing_tests {
         ));
         assert_eq!(canonical_api_toolset_token("browser-tools"), "browser");
         assert_eq!(canonical_api_toolset_token("browser_use"), "browser");
-        let disabled = disabled_api_tools(&manager, &["hermes-extra".to_string()]);
+        let disabled = disabled_api_tools(&manager, &["hermes-extra".to_string()], &[]);
         assert!(disabled.contains("extra_only_tool"));
         assert!(!disabled.contains("web_search"));
+    }
+
+    #[test]
+    fn toolsets_expand_wildcard_roots_and_respect_disabled_tools() {
+        for wildcard in ["all", "ALL", "*"] {
+            let mut wild_cfg = hermes_config::GatewayConfig::default();
+            wild_cfg
+                .platform_toolsets
+                .insert("api_server".to_string(), vec![wildcard.to_string()]);
+            let body = toolsets_response_body_for_config(&wild_cfg);
+            for name in ["hermes-api-server", "hermes-cli", "tts", "web"] {
+                assert_eq!(find_toolset(&body, name)["configured"], true, "{name}");
+                assert_eq!(find_toolset(&body, name)["enabled"], true, "{name}");
+            }
+        }
+
+        let mut cfg = hermes_config::GatewayConfig::default();
+        cfg.tools_config.disabled = vec![
+            " terminal ".to_string(),
+            "process".to_string(),
+            "process_registry".to_string(),
+            "  ".to_string(),
+        ];
+        let body = toolsets_response_body_for_config(&cfg);
+        assert_eq!(find_toolset(&body, "terminal")["configured"], true);
+        assert_eq!(find_toolset(&body, "terminal")["enabled"], false);
+        assert_eq!(find_toolset(&body, "web")["enabled"], true);
+
+        let mut partial_cfg = hermes_config::GatewayConfig::default();
+        partial_cfg.tools_config.disabled = vec!["terminal".to_string()];
+        let partial_body = toolsets_response_body_for_config(&partial_cfg);
+        assert_eq!(find_toolset(&partial_body, "terminal")["enabled"], true);
     }
 }
 
