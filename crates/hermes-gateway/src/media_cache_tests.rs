@@ -173,6 +173,88 @@ async fn cold_start_and_eviction_bursts_coalesce_concurrent_scans() {
     );
 }
 
+#[test]
+fn cancelling_removal_releases_the_active_download_path() {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = cache_with_limits(tmp.path(), 16, 0, 16);
+            let path = tmp.path().join(".cancel.part");
+            let part = TempFileGuard::tracked(path.clone(), &cache.size_tracker).await;
+            fs::write(&path, b"partial").await.unwrap();
+
+            // Keep removal queued until its waiter has been dropped.
+            let (release, gate) = std::sync::mpsc::channel();
+            let blocked = tokio::task::spawn_blocking(move || gate.recv().unwrap());
+            let mut cleanup = Box::pin(part.remove_now());
+            assert!(futures::poll!(cleanup.as_mut()).is_pending());
+            drop(cleanup);
+            release.send(()).unwrap();
+            blocked.await.unwrap();
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+
+            assert!(!path.try_exists().unwrap());
+            assert!(
+                cache.size_tracker.snapshot_active_temp_files().is_empty(),
+                "cancelled removal retained an active path"
+            );
+        });
+}
+
+#[test]
+fn dropping_a_partial_download_after_runtime_shutdown_cleans_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = cache_with_limits(tmp.path(), 16, 0, 16);
+    let path = tmp.path().join(".shutdown.part");
+    let other = tmp.path().join("other.part");
+    std::fs::write(&path, b"partial").unwrap();
+    std::fs::write(&other, b"keep").unwrap();
+    let part = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(TempFileGuard::tracked(path.clone(), &cache.size_tracker));
+    drop(part);
+    assert!(
+        !path.try_exists().unwrap(),
+        "partial file survived shutdown"
+    );
+    assert!(cache.size_tracker.snapshot_active_temp_files().is_empty());
+    assert_eq!(std::fs::read(other).unwrap(), b"keep");
+}
+
+#[test]
+fn explicit_cleanup_without_a_runtime_finishes_inline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join(".abandoned.part");
+    std::fs::write(&path, b"partial").unwrap();
+    let part = TempFileGuard::new(path.clone());
+    let removed = futures::FutureExt::now_or_never(part.remove_now());
+    assert_eq!(removed, Some(()));
+    assert!(!path.try_exists().unwrap());
+}
+
+#[test]
+fn entered_handle_cannot_lose_cleanup_after_shutdown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = cache_with_limits(tmp.path(), 16, 0, 16);
+    let path = tmp.path().join(".stopped.part");
+    std::fs::write(&path, b"partial").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let handle = runtime.handle().clone();
+    let part = runtime.block_on(TempFileGuard::tracked(path.clone(), &cache.size_tracker));
+    drop(runtime);
+
+    let _entered = handle.enter();
+    drop(part);
+    assert!(!path.try_exists().unwrap(), "stopped handle lost cleanup");
+    assert!(cache.size_tracker.snapshot_active_temp_files().is_empty());
+}
+
 #[tokio::test]
 async fn stale_high_and_stale_low_counters_self_heal_on_recount() {
     let tmp = tempfile::tempdir().expect("tempdir");

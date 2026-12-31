@@ -903,27 +903,38 @@ impl TempFileGuard {
     }
 
     async fn remove_now(mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(&path).await;
-            if let Some(state) = self.active_temps.take() {
-                state.lock_or_recover().active_temp_files.remove(&path);
-            }
+        if let Some(task) = self.start_removal() {
+            let _ = task.await;
         }
+    }
+
+    fn start_removal(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let removal = TempFileRemoval {
+            path: self.path.take()?,
+            active_temps: self.active_temps.take(),
+        };
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        Some(handle.spawn_blocking(move || drop(removal)))
     }
 }
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let active_temps = self.active_temps.take();
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    let _ = fs::remove_file(&path).await;
-                    if let Some(state) = active_temps {
-                        state.lock_or_recover().active_temp_files.remove(&path);
-                    }
-                });
-            }
+        drop(self.start_removal());
+    }
+}
+
+// A stopped runtime can discard a queued task without running its body.
+struct TempFileRemoval {
+    path: PathBuf,
+    active_temps: Option<Arc<Mutex<SizeState>>>,
+}
+
+impl Drop for TempFileRemoval {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(state) = &self.active_temps {
+            state.lock_or_recover().active_temp_files.remove(&self.path);
         }
     }
 }
