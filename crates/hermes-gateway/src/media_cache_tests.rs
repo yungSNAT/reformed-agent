@@ -482,3 +482,56 @@ async fn scan_error_when_cache_root_replaced_by_file_fails_cleanly() {
     assert!(err.to_string().contains("Cache size limit exceeded"));
     assert!(!cache.size_tracker.is_initialized());
 }
+
+#[test]
+fn disarm_and_missing_metadata_scan_paths_are_safe() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut untracked = TempFileGuard::new(tmp.path().join("untracked.part"));
+    untracked.disarm();
+    untracked.disarm();
+
+    let mut stats = WalkStats {
+        removed_files: 0,
+        remaining_bytes: 7,
+    };
+    account_scanned_file(&tmp.path().join("vanished.part"), None, None, &mut stats);
+    assert_eq!((stats.removed_files, stats.remaining_bytes), (0, 7));
+}
+
+#[test]
+fn concurrent_grow_reservations_coalesce_recount() {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = cache_with_limits(tmp.path(), 8, 0, 8);
+            cache.size_tracker.ensure_initialized(tmp.path()).await;
+            cache.size_tracker.apply_scan(6, false);
+
+            let mut res_a = cache.size_tracker.try_reserve(0, 8).unwrap();
+            let mut res_b = cache.size_tracker.try_reserve(0, 8).unwrap();
+
+            let (release, gate) = std::sync::mpsc::channel();
+            let blocked = tokio::task::spawn_blocking(move || gate.recv().unwrap());
+            let mut grow_a =
+                std::pin::pin!(cache
+                    .size_tracker
+                    .grow_reservation(&mut res_a, tmp.path(), 4, 8));
+            let mut grow_b =
+                std::pin::pin!(cache
+                    .size_tracker
+                    .grow_reservation(&mut res_b, tmp.path(), 4, 8));
+            assert!(futures::poll!(grow_a.as_mut()).is_pending());
+            assert!(futures::poll!(grow_b.as_mut()).is_pending());
+            release.send(()).unwrap();
+            blocked.await.unwrap();
+
+            let (ra, rb) = tokio::join!(grow_a, grow_b);
+            assert!(ra.is_ok());
+            assert!(rb.is_ok());
+            let (_, _, _, recount_epoch, _) = tracker_snapshot(&cache);
+            assert_eq!(recount_epoch, 3);
+        });
+}

@@ -598,6 +598,27 @@ type TtlScanSpec = (
     fn(&Metadata) -> std::io::Result<SystemTime>,
 );
 
+fn account_scanned_file(
+    path: &Path,
+    metadata: Option<Metadata>,
+    ttl: Option<TtlScanSpec>,
+    stats: &mut WalkStats,
+) {
+    let Some(metadata) = metadata else {
+        return;
+    };
+    let expired = ttl.is_some_and(|(ttl_seconds, now, modified_of)| {
+        modified_of(&metadata).is_ok_and(|modified| {
+            now.duration_since(modified).unwrap_or_default().as_secs() > ttl_seconds
+        })
+    });
+    if expired && std::fs::remove_file(path).is_ok() {
+        stats.removed_files += 1;
+    } else {
+        stats.remaining_bytes = stats.remaining_bytes.saturating_add(metadata.len());
+    }
+}
+
 fn scan_dir_sync(
     root: &Path,
     ttl: Option<TtlScanSpec>,
@@ -615,26 +636,15 @@ fn scan_dir_sync(
         })?;
         for entry_res in entries {
             let entry = entry_res.map_err(cache_err("Failed to read directory entry"))?;
-            if let Ok(file_type) = entry.file_type() {
-                let path = entry.path();
-                if file_type.is_dir() {
-                    stack.push(path);
-                } else if file_type.is_file() && !exclude.contains(&path) {
-                    if let Ok(metadata) = entry.metadata() {
-                        let expired = ttl.is_some_and(|(ttl_seconds, now, modified_of)| {
-                            modified_of(&metadata).is_ok_and(|modified| {
-                                now.duration_since(modified).unwrap_or_default().as_secs()
-                                    > ttl_seconds
-                            })
-                        });
-                        if expired && std::fs::remove_file(&path).is_ok() {
-                            stats.removed_files += 1;
-                        } else {
-                            stats.remaining_bytes =
-                                stats.remaining_bytes.saturating_add(metadata.len());
-                        }
+            match entry.file_type() {
+                Ok(file_type) if file_type.is_dir() => stack.push(entry.path()),
+                Ok(file_type) if file_type.is_file() => {
+                    let path = entry.path();
+                    if !exclude.contains(&path) {
+                        account_scanned_file(&path, entry.metadata().ok(), ttl, &mut stats);
                     }
                 }
+                _ => {}
             }
         }
     }
