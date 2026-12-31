@@ -1764,9 +1764,9 @@ impl Turn {
         session: &Arc<LiveSession>,
         completed: &mut Vec<Message>,
     ) -> Result<AgentResult, String> {
-        let (agent, offered, unfinished, code_index) = self.prepare(model, session).await?;
+        let (agent, offered, unfinished, active, code_index) = self.prepare(model, session).await?;
         let run = Box::pin(self.answer(&agent, messages, offered, session));
-        let turn = interrupt::unless_stopped(session, &agent.interrupt, run);
+        let turn = interrupt::unless_stopped(session, &agent.interrupt, &active, run);
         let answered = agent.with_tool_recovery(turn, completed).await;
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
@@ -1780,7 +1780,7 @@ impl Turn {
     }
 
     /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, the
-    /// calls its tools start and have not finished, and the code index it took ([`Chat`]). The agent starts no review agent once the
+    /// calls its tools start and have not finished, the in-flight tracker, and the code index it took ([`Chat`]). The agent starts no review agent once the
     /// turn ends: that would run the turn's tools unseen, and no stop could end it.
     async fn prepare(
         &self,
@@ -1791,6 +1791,7 @@ impl Turn {
             AgentLoop,
             Vec<ToolSchema>,
             tools::Unfinished,
+            tools::ActiveTools,
             Option<Arc<Mutex<CodeIndex>>>,
         ),
         String,
@@ -1836,7 +1837,13 @@ impl Turn {
             .take();
         let code_index = agent.reuse_code_index(kept);
         agent.callbacks = Arc::new(turn_tools.callbacks);
-        Ok((agent, turn_tools.offered, turn_tools.unfinished, code_index))
+        Ok((
+            agent,
+            turn_tools.offered,
+            turn_tools.unfinished,
+            turn_tools.active,
+            code_index,
+        ))
     }
 
     /// `agent`'s run over `messages`, offering `offered` and streaming the reply as it comes.

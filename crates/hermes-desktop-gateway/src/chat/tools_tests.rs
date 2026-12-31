@@ -635,19 +635,35 @@ struct SlowSearch {
 }
 
 #[cfg(unix)]
+struct SearchExitGuard {
+    exited: Arc<std::sync::atomic::AtomicUsize>,
+    done: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(unix)]
+impl Drop for SearchExitGuard {
+    fn drop(&mut self) {
+        self.exited
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.done.notify_waiters();
+    }
+}
+
+#[cfg(unix)]
 #[async_trait::async_trait]
 impl ToolHandler for SlowSearch {
     async fn execute(&self, _: Value) -> Result<String, hermes_core::ToolError> {
         self.entered
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _exit = SearchExitGuard {
+            exited: Arc::clone(&self.exited),
+            done: Arc::clone(&self.done),
+        };
         let mut release = self.release.clone();
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(4)) => {}
             _ = release.wait_for(|done| *done) => {}
         }
-        self.exited
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.done.notify_waiters();
         Ok("late-search".to_string())
     }
 
@@ -756,6 +772,11 @@ async fn assert_active_search_stop(search_count: usize) {
 
     assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
     assert_eq!(seen.last().unwrap()["payload"]["status"], "interrupted");
+    assert_eq!(
+        gate.exited.load(std::sync::atomic::Ordering::Acquire),
+        gate.entered.load(std::sync::atomic::Ordering::Acquire),
+        "web_search must exit before Stop returns"
+    );
     assert_paired_active_search_events(&seen, search_count);
     assert_active_search_persisted(home.path(), &session, &marker).await;
     gate.release_and_wait().await;
@@ -817,7 +838,6 @@ async fn assert_active_search_persisted(
     assert_active_search_follow_up(home, session, marker).await;
 }
 
-#[cfg(unix)]
 async fn replay_follow_up(home: &std::path::Path, session: &str, reply: &'static str) -> Model {
     let follow_up = model(vec![Reply::Text(reply)]);
     let restarted = gateway(home, &follow_up.api);
@@ -833,14 +853,13 @@ async fn replay_follow_up(home: &std::path::Path, session: &str, reply: &'static
     follow_up
 }
 
-#[cfg(unix)]
 fn sent_tool_call_ids(follow_up: &Model) -> Vec<String> {
     follow_up
         .messages(0)
         .into_iter()
         .filter_map(|m| m["tool_calls"].as_array().cloned())
         .flatten()
-        .filter_map(|c| c["id"].as_str().map(str::to_string))
+        .map(|c| c["id"].as_str().unwrap_or_default().to_owned())
         .collect()
 }
 
@@ -1152,6 +1171,11 @@ async fn a_stop_whilst_a_second_search_finishes_first_keeps_each_tool_id() {
     seen.extend(turn_events(&mut events).await);
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(seen.last().unwrap()["payload"]["status"], "interrupted");
+    assert_eq!(
+        gate.exited.load(std::sync::atomic::Ordering::Acquire),
+        gate.entered.load(std::sync::atomic::Ordering::Acquire),
+        "web_search must exit before Stop returns"
+    );
     assert_mixed_search_events(&seen);
     assert_mixed_search_persisted(home.path(), &session, &marker).await;
     gate.release_and_wait().await;
@@ -1193,4 +1217,107 @@ async fn save_failed_turn_keeps_unmatched_leading_break_and_trailing_text() {
     assert_eq!(rows[2].role, MessageRole::Assistant);
     assert_eq!(rows[2].content.as_deref().unwrap_or_default(), "");
     assert_eq!(rows[3].content.as_deref(), Some("\n\nTrailing."));
+}
+
+struct NotifyTodo {
+    entered: Arc<tokio::sync::Notify>,
+    inner: hermes_tools::tools::todo::TodoHandler,
+}
+
+#[async_trait::async_trait]
+impl ToolHandler for NotifyTodo {
+    async fn execute(&self, params: Value) -> Result<String, hermes_core::ToolError> {
+        self.entered.notify_one();
+        self.inner.execute(params).await
+    }
+
+    fn schema(&self) -> hermes_core::ToolSchema {
+        self.inner.schema()
+    }
+}
+
+fn install_notify_todo(chat: &Chat, todos_path: std::path::PathBuf) -> Arc<tokio::sync::Notify> {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let backend = Arc::new(hermes_tools::backends::todo::FileTodoBackend::new(
+        todos_path,
+    ));
+    let handler = NotifyTodo {
+        entered: Arc::clone(&entered),
+        inner: hermes_tools::tools::todo::TodoHandler::new(backend),
+    };
+    let registry = &chat.gateway_tools().registry;
+    let toolset = registry.get_tool("todo").expect("todo").toolset;
+    registry.register(
+        "todo",
+        toolset,
+        handler.schema(),
+        Arc::new(handler),
+        Arc::new(|| true),
+        Vec::new(),
+        false,
+        "real todo with entry signal",
+        "",
+        None,
+    );
+    entered
+}
+
+async fn assert_todo_kept_and_replayed(
+    home: &std::path::Path,
+    todos_path: &std::path::Path,
+    session: &str,
+) {
+    let text = tokio::fs::read_to_string(todos_path).await.unwrap();
+    let items: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(items[0]["title"], "kept-item");
+    let history = saved(home, session);
+    assert!(history
+        .iter()
+        .any(|m| m.role == MessageRole::Tool && m.tool_call_id.as_deref() == Some("call_0_1")));
+    let follow_up = replay_follow_up(home, session, "after-todo-stop").await;
+    assert_eq!(sent_tool_call_ids(&follow_up), ["call_0_1"]);
+    assert_eq!(follow_up.tool_results(0).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whilst_a_real_todo_holds_the_lock_waits_and_keeps_the_item() {
+    let home = tempfile::tempdir().unwrap();
+    let todos_path = home.path().join("todos.json");
+    let lock_target = hermes_config::resolve_symlink_target(&todos_path);
+    let guard = tokio::task::spawn_blocking(move || {
+        hermes_config::loader::lock_for_update(&lock_target).unwrap()
+    })
+    .await
+    .unwrap();
+    let todo_call = vec![(
+        "todo".to_string(),
+        r#"{"action":"create","title":"kept-item"}"#.to_string(),
+    )];
+    let first = model(vec![Reply::Batch(todo_call), Reply::Text("done")]);
+    let chat = gateway(home.path(), &first.api);
+    let entered = install_notify_todo(&chat, todos_path.clone());
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-todo")
+        .await
+        .unwrap();
+    tokio::time::timeout(EVENT_WAIT, entered.notified())
+        .await
+        .expect("todo handler entered");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let started = Instant::now();
+    chat.call(&conn, "session.interrupt", json!({"session_id": session}))
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        drop(guard);
+    });
+    let seen = turn_events(&mut events).await;
+    let elapsed = started.elapsed();
+    release.await.unwrap();
+    assert!(elapsed >= Duration::from_millis(1200), "{elapsed:?}");
+    assert_eq!(seen.last().unwrap()["payload"]["status"], "interrupted");
+    assert_todo_kept_and_replayed(home.path(), &todos_path, &session).await;
 }

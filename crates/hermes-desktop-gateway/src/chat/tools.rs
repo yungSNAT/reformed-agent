@@ -28,9 +28,11 @@
 //!   those characters are dropped, as the registry masks tool output.
 //! - The tools keep their own data in the gateway's home, not the process's.
 //!
-//! A stop ends a running command: the terminal gives up on it once the turn's agent is
-//! interrupted, which ends the command's process tree, and returns [`STOPPED_COMMAND`], so the
-//! agent can end with the call and that result kept. Other tools run until they return. The
+//! A stop ends a running command or async non-terminal tool promptly: the terminal ends the
+//! command's process tree and returns [`STOPPED_COMMAND`], whilst other async tools drop their
+//! future and return `Ok(None)` so cancelled calls are omitted from history and closed with
+//! `stopped before it finished`. Synchronous work already running inside `block_in_place`
+//! finishes atomically before Stop returns so no side effect outlives the turn. The
 //! terminal is offered without `background`, and a background command is refused
 //! ([`NO_BACKGROUND`]): a stop could not end it, and nothing in the desktop can list or end it.
 //! The refusal covers the `background` parameter and the terminal's own checks cover a trailing
@@ -46,8 +48,8 @@
 //! `tool.complete` has `is_error`, the agent's own verdict on the call: `summary` can be cut
 //! short, so a client cannot always tell from it.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hermes_agent::agent_loop::ToolRegistry as AgentTools;
@@ -175,13 +177,54 @@ pub(super) fn listing(offered: &BTreeMap<String, Vec<String>>) -> String {
     text
 }
 
+/// Count of desktop tool calls currently executing, so Stop waits until
+/// synchronous `block_in_place` calls return before dropping the turn future.
+#[derive(Clone, Default)]
+pub(super) struct ActiveTools {
+    count: Arc<AtomicUsize>,
+    idle: Arc<tokio::sync::Notify>,
+}
+
+struct ActiveGuard(ActiveTools);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+impl ActiveTools {
+    fn enter(&self) -> ActiveGuard {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        // Total order with InterruptController's store/load on ARM64 (Dekker).
+        std::sync::atomic::fence(Ordering::SeqCst);
+        ActiveGuard(self.clone())
+    }
+
+    pub(super) async fn wait_idle(&self) {
+        loop {
+            let notified = self.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if self.count.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 /// What one turn's agent gets: its tools, the schemas the model is offered, and the callbacks
-/// that report each call; and the calls they started and have not finished.
+/// that report each call; the calls they started and have not finished; and the in-flight tracker.
 pub(super) struct TurnTools {
     pub(super) agent: AgentTools,
     pub(super) offered: Vec<ToolSchema>,
     pub(super) callbacks: AgentCallbacks,
     pub(super) unfinished: Unfinished,
+    pub(super) active: ActiveTools,
 }
 
 /// One started tool call awaiting its completion event.
@@ -242,14 +285,53 @@ pub(super) fn for_turn(
         };
         overrides.insert("terminal".to_string(), Arc::new(stoppable));
     }
-    let agent = hermes_app_runtime::bridge_offered_tools_with(&tools.registry, &offered, overrides);
+    let (agent, active) = register_turn_tools(tools, &offered, overrides, stop);
     let unfinished = Unfinished::default();
     TurnTools {
         agent,
         offered,
         callbacks: callbacks(turn, session, &unfinished),
         unfinished,
+        active,
     }
+}
+
+fn register_turn_tools(
+    tools: &GatewayTools,
+    offered: &[ToolSchema],
+    overrides: ToolOverrides,
+    stop: &InterruptController,
+) -> (AgentTools, ActiveTools) {
+    let wanted: HashSet<String> = offered.iter().map(|schema| schema.name.clone()).collect();
+    let overrides = Arc::new(overrides);
+    let active = ActiveTools::default();
+    let mut agent = AgentTools::new();
+    for schema in tools.registry.get_definitions_for_names(&wanted) {
+        let name = schema.name.clone();
+        let registry = Arc::clone(&tools.registry);
+        let overrides = Arc::clone(&overrides);
+        let stop = stop.clone();
+        let active = active.clone();
+        agent.register_stoppable(
+            name.clone(),
+            schema,
+            Arc::new(move |params| {
+                let _guard = active.enter();
+                if overrides.contains_key(&name) {
+                    return Ok(Some(registry.dispatch_with(&name, params, &overrides)));
+                }
+                let stopped = Arc::new(AtomicBool::new(false));
+                let stopped_flag = Arc::clone(&stopped);
+                let stop_signal = stop.clone();
+                let out = registry.dispatch_until(&name, params, async move {
+                    stop_signal.interrupted().await;
+                    stopped_flag.store(true, Ordering::Release);
+                });
+                Ok((!stopped.load(Ordering::Acquire)).then_some(out))
+            }),
+        );
+    }
+    (agent, active)
 }
 
 /// A tool that gives up when its turn's agent is interrupted: dropping the call ends what it
@@ -512,5 +594,25 @@ mod tests {
         assert_eq!(seen[4]["payload"]["tool_id"], "turn-1");
         assert_eq!(seen[4]["payload"]["summary"], "first-ok");
         assert!(lock(&unfinished.0).is_empty());
+    }
+
+    #[tokio::test]
+    async fn active_tools_waits_until_last_guard_drops() {
+        let active = ActiveTools::default();
+        let g1 = active.enter();
+        let g2 = active.enter();
+        let wait = {
+            let active = active.clone();
+            tokio::spawn(async move { active.wait_idle().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        drop(g1);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!wait.is_finished(), "wait_idle woke with one guard held");
+        drop(g2);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .expect("wait_idle woke after last guard dropped")
+            .unwrap();
     }
 }

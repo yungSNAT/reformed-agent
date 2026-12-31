@@ -1143,11 +1143,10 @@ impl LlmProvider for FixedToolProvider {
 
 fn abandoned_stop_registry(
     interrupt: &crate::interrupt::InterruptController,
-    release: std::sync::mpsc::Receiver<()>,
 ) -> (ToolRegistry, Arc<tokio::sync::Notify>) {
-    let rx = Mutex::new(release);
     let mut registry = ToolRegistry::new();
-    let (stop_fast, entered) = (interrupt.clone(), Arc::new(tokio::sync::Notify::new()));
+    let (stop_fast, stop_slow) = (interrupt.clone(), interrupt.clone());
+    let entered = Arc::new(tokio::sync::Notify::new());
     let entered_slow = entered.clone();
     let obj = |n, d| ToolSchema::new(n, d, JsonSchema::new("object"));
     registry.register(
@@ -1159,18 +1158,22 @@ fn abandoned_stop_registry(
             Ok("fast-ok".into())
         }),
     );
-    registry.register(
+    registry.register_stoppable(
         "fixture_slow",
         obj("fixture_slow", "Slow"),
         Arc::new(move |_| {
             entered_slow.notify_one();
             tokio::task::block_in_place(|| {
-                let _ = rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(std::time::Duration::from_secs(5));
-            });
-            Ok("late".into())
+                tokio::runtime::Handle::current().block_on(async {
+                    tokio::select! {
+                        biased;
+                        () = stop_slow.interrupted() => Ok(None),
+                        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                            Ok(Some("late".into()))
+                        }
+                    }
+                })
+            })
         }),
     );
     (registry, entered)
@@ -1178,7 +1181,7 @@ fn abandoned_stop_registry(
 
 fn build_abandoned_stop_agent(
     interrupt: crate::interrupt::InterruptController,
-    release: std::sync::mpsc::Receiver<()>,
+    _release: std::sync::mpsc::Receiver<()>,
     outcomes: Arc<Mutex<Vec<(String, bool)>>>,
     calls: Vec<ToolCall>,
     content: Option<&str>,
@@ -1186,7 +1189,7 @@ fn build_abandoned_stop_agent(
 ) -> (AgentLoop, Arc<tokio::sync::Notify>, tempfile::TempDir) {
     let mut msg = Message::assistant_with_tool_calls(content.map(str::to_string), calls);
     msg.anthropic_content_blocks = blocks;
-    let (registry, entered) = abandoned_stop_registry(&interrupt, release);
+    let (registry, entered) = abandoned_stop_registry(&interrupt);
     let mut config = AgentConfig {
         isolated: true,
         skip_memory: true,
@@ -1501,4 +1504,100 @@ async fn a_stop_that_abandons_all_calls_keeps_assistant_text_and_strips_blocks()
     );
     assert!(result.messages.iter().all(|m| m.role != MessageRole::Tool));
     assert!(outcomes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn register_stoppable_supports_invoke_and_handler_fallback() {
+    let mut reg = ToolRegistry::new();
+    let schema = ToolSchema::new("s", "Stoppable", JsonSchema::new("object"));
+    reg.register_stoppable(
+        "s",
+        schema,
+        Arc::new(|p| Ok(p["v"].as_str().map(str::to_string))),
+    );
+    let entry = reg.get("s").unwrap();
+    let ok = serde_json::json!({"v": "ok"});
+    let empty = serde_json::json!({});
+    assert_eq!(entry.invoke(ok.clone()).unwrap(), Some("ok".into()));
+    assert_eq!(entry.invoke(empty.clone()).unwrap(), None);
+    assert_eq!((entry.handler)(ok).unwrap(), "ok");
+    let err = (entry.handler)(empty).unwrap_err().to_string();
+    assert!(err.contains("stopped before it finished"), "{err}");
+}
+
+fn isolated_dummy_agent(
+    reg: ToolRegistry,
+    interrupt: crate::interrupt::InterruptController,
+) -> (AgentLoop, tempfile::TempDir) {
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        code_index_enabled: false,
+        ..Default::default()
+    };
+    let home = isolate_route_learning_home(&mut config);
+    let agent =
+        AgentLoop::with_interrupt(config, Arc::new(reg), Arc::new(DummyProvider), interrupt);
+    (agent, home)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uninterrupted_stoppable_none_returns_error() {
+    let mut reg = ToolRegistry::new();
+    let schema = ToolSchema::new("none", "none", JsonSchema::new("object"));
+    reg.register_stoppable("none", schema, Arc::new(|_| Ok(None)));
+    let (agent, _home) = isolated_dummy_agent(reg, crate::interrupt::InterruptController::new());
+    let mut errors = Vec::new();
+    let none = agent
+        .execute_tool_calls(
+            &[fixture_call("c1", "none")],
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert!(none[0].is_error && none[0].content.contains("stopped without returning"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_agent_waits_for_blocking_tool_after_stop() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut reg = ToolRegistry::new();
+    let schema = ToolSchema::new("block", "block", JsonSchema::new("object"));
+    reg.register(
+        "block",
+        schema,
+        Arc::new(move |_| {
+            tokio::task::block_in_place(|| {
+                stop.interrupt(None);
+                std::thread::sleep(std::time::Duration::from_millis(550));
+            });
+            Ok("done-blocking".into())
+        }),
+    );
+    let (agent, _home) = isolated_dummy_agent(reg, interrupt);
+    let mut errors = Vec::new();
+    let started = std::time::Instant::now();
+    let block = agent
+        .execute_tool_calls(
+            &[fixture_call("c2", "block")],
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert!(started.elapsed() >= std::time::Duration::from_millis(500));
+    assert!(!block[0].is_error && block[0].content == "done-blocking");
 }
