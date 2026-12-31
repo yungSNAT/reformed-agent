@@ -74,6 +74,60 @@ test("find a model by provider and tag, then use it without sending the draft", 
   assert.deepEqual(calls("send_message"), []);
 });
 
+test("filtering a scrolled list brings the Enter target back into view", async (t) => {
+  const { get, show, search, values, key, field, calls } = await open(t);
+  show();
+  const results = get("model-results");
+  results.scrollTop = 480;
+  search("swift");
+  assert.equal(results.scrollTop, 0);
+  assert.equal(values()[0], "local:swift:8b");
+  results.scrollTop = 240;
+  search("swift 8b");
+  assert.equal(results.scrollTop, 0);
+  key("Enter", {}, field);
+  await settle();
+  assert.deepEqual(calls("update_session_settings"), [
+    { sessionId: "work", setting: "model", value: "local:swift:8b" },
+  ]);
+  assert.deepEqual(calls("send_message"), []);
+});
+
+test("reopening a scrolled picker shows the Enter target", async (t) => {
+  const { dialog, get, show, values } = await open(t);
+  const results = get("model-results");
+  // A hidden dialog has no layout box and ignores scroll requests.
+  let offset = 0;
+  Object.defineProperty(results, "scrollTop", {
+    get: () => offset,
+    set(value) { if (dialog.open) offset = value; },
+  });
+  show();
+  results.scrollTop = 480;
+  get("model-cancel").click();
+  show();
+  assert.equal(results.scrollTop, 0);
+  assert.equal(values()[0], "");
+});
+
+test("a search keeps unchanged choices and refreshes the same count of different matches", async (t) => {
+  const { get, show, search, choices, values, field, key } = await open(t);
+  show();
+  search("sw");
+  const first = choices()[0];
+  const results = get("model-results");
+  results.scrollTop = 240;
+  search("swift");
+  assert.equal(results.scrollTop, 0);
+  assert.equal(choices()[0], first);
+  search("local");
+  assert.deepEqual(values(), ["local:swift:8b", "local:swift:2b"]);
+  search("cloud");
+  assert.deepEqual(values(), ["cloud:swift:8b", "cloud:nest/<i>large</i>"]);
+  key("Enter", { shiftKey: true }, field);
+  assert.equal(choices()[0].nextElementSibling.getAttribute("aria-pressed"), "true");
+});
+
 test("starring moves only the qualified model and never changes the chat", async (t) => {
   const { get, calls, key, window, dialog, show, search, field, values, choices } = await open(t);
   show();

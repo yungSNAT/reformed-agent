@@ -1112,10 +1112,18 @@ function wireModelPicker() {
     draw();
   }
 
+  let lastResults;
   function draw() {
+    results.scrollTop = 0;
+    const query = search.value.trim();
+    const groups = modelChoices(query);
+    // Consecutive keystrokes can still match a provider's entire catalogue.
+    const key = query && JSON.stringify([select.value, ...groups]);
+    if (key && key === lastResults) return;
+    lastResults = key;
     const list = document.createDocumentFragment();
     let matches = 0;
-    for (const [name, models] of modelChoices(search.value.trim())) {
+    for (const [name, models] of groups) {
       if (name) {
         const heading = document.createElement("h3");
         heading.textContent = name;
@@ -1147,6 +1155,7 @@ function wireModelPicker() {
     modelId.setCustomValidity("");
     draw();
     dialog.showModal();
+    // The hidden list ignores scroll changes until the dialog opens.
     results.scrollTop = 0;
     search.focus();
   });
@@ -1182,10 +1191,9 @@ function wireModelPicker() {
       return;
     }
     if (event.target !== search && !results.contains(event.target)) return;
-    const choices = Array.from(results.querySelectorAll(".model-choice"));
     if (event.key === "Enter" && (event.target === search || event.shiftKey)) {
       event.preventDefault();
-      const option = event.target === search ? choices[0] : event.target;
+      const option = event.target === search ? results.querySelector(".model-choice") : event.target;
       if (event.shiftKey) {
         if (option?.value) toggle(option.value);
         search.focus();
@@ -1196,6 +1204,7 @@ function wireModelPicker() {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const step = event.key === "ArrowDown" ? 1 : -1;
+      const choices = Array.from(results.querySelectorAll(".model-choice"));
       const row = event.target.closest(".model-row");
       const index = choices.indexOf(row?.firstElementChild) + step;
       (choices[index] ?? search).focus();
