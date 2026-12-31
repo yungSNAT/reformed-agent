@@ -957,27 +957,32 @@ function hasModelChoice() {
   }
 }
 
-// Only restore choices the current profile can still offer. An empty list permits a typed ID.
+function listsModel({ slug, models }, value) {
+  return models.some((id) => qualifiedModel(slug, id) === value);
+}
+
+// Keep a typed ID even if its provider lists other models. Drop a listed model that disappeared.
 function lastModel({ picker_scope: scope, providers }) {
   if (!scope) return "";
   try {
-    const value = localStorage.getItem(`model-choice:${scope}`);
-    if (!value) return "";
-    return providers.some(({ slug, models }) =>
-      value.startsWith(`${slug}:`) && validModelId(value.slice(slug.length + 1)) &&
-      (!models.length || models.some((id) => qualifiedModel(slug, id) === value))
-    ) ? value : "";
+    const { model, custom } = JSON.parse(localStorage.getItem(`model-choice:${scope}`) || "{}");
+    return typeof model === "string" && providers.some((provider) =>
+      model.startsWith(`${provider.slug}:`) && validModelId(model.slice(provider.slug.length + 1)) &&
+      (custom === true || listsModel(provider, model))
+    ) ? model : "";
   } catch {
     return "";
   }
 }
 
-function rememberModel({ picker_scope: scope }, model) {
+function rememberModel({ picker_scope: scope, providers }, model) {
   if (!scope) return "";
   try {
     const key = `model-choice:${scope}`;
-    if (model) localStorage.setItem(key, model);
-    else localStorage.removeItem(key);
+    if (model) {
+      const custom = !providers.some((provider) => listsModel(provider, model));
+      localStorage.setItem(key, JSON.stringify({ model, custom }));
+    } else localStorage.removeItem(key);
     return "";
   } catch {
     return "The model changed in this chat, but this device could not save the choice for new chats.";
@@ -1012,7 +1017,7 @@ function modelChoices(query = "") {
       if (id.startsWith(`${slug}:`) && !choices.has(id)) choices.set(id, slug);
     }
   }
-  const own = settings?.session?.override.model || settings?.pendingModel;
+  const own = settings?.pendingModel || settings?.session?.override.model;
   if (own && !choices.has(own)) choices.set(own, "This chat");
   const terms = query.toLowerCase().split(/\s+/);
   const ordered = query ? choices.keys() : new Set([...favourites, "", ...choices.keys()]);
@@ -1045,7 +1050,7 @@ function fillModelSelect() {
     select.append(group);
   }
   const settings = appState.chatSettings;
-  select.value = settings?.session?.override.model || settings?.pendingModel || "";
+  select.value = settings?.pendingModel || settings?.session?.override.model || "";
   select.title = select.selectedOptions[0].textContent;
 }
 
@@ -1235,7 +1240,7 @@ function renderChatSettings(error = "") {
     hints.push("Choose Find to enter a model ID for your provider.");
   }
   if (settings?.pendingModel) {
-    hints.push("Using your last choice on this device. Choose Default to clear it.");
+    hints.push("The next message will try your last choice on this device. Choose Default to clear it.");
   }
   if (settings?.session?.supported_efforts.length === 0 && (own.model || settings.model)) {
     hints.push("This model reports no effort levels.");
@@ -1357,9 +1362,10 @@ async function changeChatSetting(setting, value, source = "saving") {
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
       const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
-      appState.chatSettings.pendingModel = "";
       if (restoring && update.session.override.model !== choice) {
-        error = "The gateway did not select your saved model. Choose a model before sending.";
+        error = "The gateway did not select your saved model. Try again or choose another model.";
+      } else {
+        appState.chatSettings.pendingModel = "";
       }
       if (!update.error && source === "chat-model") {
         error = rememberModel(appState.chatSettings, update.session.override.model);

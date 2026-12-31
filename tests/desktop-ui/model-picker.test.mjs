@@ -7,6 +7,7 @@ import { newProfile, openApp } from "./unsent.mjs";
 import { connected, history, openDesktop, outcome, settings, settle } from "./shell.mjs";
 
 const keyName = "model-favourites:first";
+const storedChoice = (model, custom = false) => JSON.stringify({ model, custom });
 const providers = [
   { slug: "local", source: "configured", models: ["swift:8b", "local:swift:8b", "swift:2b"] },
   { slug: "cloud", source: "configured", models: ["swift:8b", "nest/<i>large</i>"] },
@@ -136,6 +137,27 @@ test("arrows, cancellation and no matches leave the current override untouched",
   ]);
 });
 
+test("a typed ID stays selected even when its provider lists other models", async (t) => {
+  const { get, show, calls } = await open(t);
+  show();
+  get("model-provider").value = "cloud";
+  get("model-id").value = "personal:13b";
+  get("use-model-id").click();
+  await settle();
+  assert.equal(get("chat-model").value, "cloud:personal:13b");
+  get("new-chat-btn").click();
+  await settle();
+  assert.equal(get("chat-model").value, "cloud:personal:13b");
+  get("chat-input").value = "use the typed ID";
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.deepEqual(calls("update_session_settings"), [
+    { sessionId: "work", setting: "model", value: "cloud:personal:13b" },
+    { sessionId: null, setting: "model", value: "cloud:personal:13b" },
+  ]);
+  assert.equal(calls("send_message").length, 1);
+});
+
 test("a provider without a catalogue accepts an explicit model, preserving its tag", async (t) => {
   const { show, get, calls, window, dialog } = await open(t, { catalogue: [providers[2]] });
   show();
@@ -245,19 +267,19 @@ test("the last model applies on first send, without starting an empty chat or ch
   first.choices()[0].click();
   await settle();
   const saved = first.window.localStorage.getItem("model-choice:first");
-  assert.equal(saved, "cloud:swift:8b");
+  assert.equal(saved, storedChoice("cloud:swift:8b"));
   const before = ({ localStorage }) => localStorage.setItem("model-choice:first", saved);
   const { get, calls, show, choices, window } = await open(t, { before, model: "local:swift:2b" });
   assert.equal(get("chat-model").value, "local:swift:2b");
   get("new-chat-btn").click();
   await settle();
-  assert.equal(get("chat-model").value, saved);
+  assert.equal(get("chat-model").value, "cloud:swift:8b");
   assert.deepEqual(calls("update_session_settings"), []);
   get("chat-input").value = "send on cloud";
   get("chat-form").requestSubmit();
   await settle();
   assert.deepEqual(calls("update_session_settings"), [
-    { sessionId: null, setting: "model", value: saved },
+    { sessionId: null, setting: "model", value: "cloud:swift:8b" },
   ]);
   assert.equal(calls("send_message").length, 1);
   assert.equal(calls("send_message")[0].sessionId, "work");
@@ -274,7 +296,7 @@ test("the last model applies on first send, without starting an empty chat or ch
 test("a removed provider, another profile or an invalid saved ID falls back to Default", async (t) => {
   for (const [scope, value] of [["other", "local:swift:8b"], ["first", "gone:model"],
     ["first", "cloud:bad id"], ["first", "local:"], ["first", "local:removed"]]) {
-    const before = ({ localStorage }) => localStorage.setItem("model-choice:first", value);
+    const before = ({ localStorage }) => localStorage.setItem("model-choice:first", storedChoice(value));
     const { get, calls } = await open(t, { before, scope });
     get("new-chat-btn").click();
     await settle();
@@ -283,14 +305,25 @@ test("a removed provider, another profile or an invalid saved ID falls back to D
   }
 });
 
+test("invalid choices and a removed provider cannot restore a custom ID", async (t) => {
+  for (const data of ["{", storedChoice("gone:mine", true), storedChoice("cloud:removed", "true")]) {
+    const before = ({ localStorage }) => localStorage.setItem("model-choice:first", data);
+    const { get, calls } = await open(t, { before });
+    get("new-chat-btn").click();
+    await settle();
+    assert.equal(get("chat-model").value, "");
+    assert.deepEqual(calls("update_session_settings"), []);
+  }
+});
+
 test("a refused choice never replaces the saved model or sends a draft to another route", async (t) => {
-  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", "cloud:swift:8b");
+  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", storedChoice("cloud:swift:8b"));
   const change = () => ({ session: held(), error: "model unavailable" });
   const { get, calls, show, choices, window } = await open(t, { before, change });
   show();
   choices()[1].click();
   await settle();
-  assert.equal(window.localStorage.getItem("model-choice:first"), "cloud:swift:8b");
+  assert.equal(window.localStorage.getItem("model-choice:first"), storedChoice("cloud:swift:8b"));
   get("new-chat-btn").click();
   await settle();
   get("chat-input").value = "keep this";
@@ -303,7 +336,7 @@ test("a refused choice never replaces the saved model or sends a draft to anothe
 });
 
 test("edits made whilst restoring the model keep the draft in the box", async (t) => {
-  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", "private:mine:4b");
+  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", storedChoice("private:mine:4b", true));
   const { promise, resolve } = Promise.withResolvers();
   const { get, calls } = await open(t, { before, change: () => promise });
   get("new-chat-btn").click();
@@ -349,7 +382,7 @@ test("a star follows the same row navigation and Shift+Enter never submits it", 
 
 test("effort follows the saved model, including when restoring it fails", async (t) => {
   for (const failed of [false, true]) {
-    const before = ({ localStorage }) => localStorage.setItem("model-choice:first", "cloud:swift:8b");
+    const before = ({ localStorage }) => localStorage.setItem("model-choice:first", storedChoice("cloud:swift:8b"));
     const change = ({ setting }) => ({
       session: held(failed ? null : "cloud:swift:8b"),
       error: failed && setting === "model" ? "unavailable" : null,
@@ -374,7 +407,7 @@ test("choosing the active model updates the device without a redundant gateway c
   show();
   search("local 2b");
   choices()[0].click();
-  assert.equal(window.localStorage.getItem("model-choice:first"), "local:swift:2b");
+  assert.equal(window.localStorage.getItem("model-choice:first"), storedChoice("local:swift:2b"));
   assert.deepEqual(calls("update_session_settings"), []);
 });
 
@@ -396,7 +429,7 @@ test("blocked device storage keeps the chat usable and reports an unsaved choice
 });
 
 test("a different model in the save response cannot receive the draft", async (t) => {
-  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", "cloud:swift:8b");
+  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", storedChoice("cloud:swift:8b"));
   const change = () => ({ session: held("local:swift:8b"), error: null });
   const { get, calls } = await open(t, { before, change });
   get("new-chat-btn").click();
@@ -407,6 +440,12 @@ test("a different model in the save response cannot receive the draft", async (t
   assert.deepEqual(calls("send_message"), []);
   assert.equal(get("chat-input").value, "Only for the intended model");
   assert.match(get("chat-settings-error").textContent, /did not select/);
+  assert.equal(get("chat-model").value, "cloud:swift:8b");
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.deepEqual(calls("send_message"), []);
+  assert.equal(get("chat-input").value, "Only for the intended model");
+  assert.equal(calls("update_session_settings").length, 2);
 });
 
 for (const action of ["send", "refuse", "edit"]) {
@@ -419,7 +458,7 @@ for (const action of ["send", "refuse", "edit"]) {
       }),
       update_session_settings: () => change.promise,
     });
-    window.localStorage.setItem("model-choice:first", "local:swift:8b");
+    window.localStorage.setItem("model-choice:first", storedChoice("local:swift:8b"));
     get("new-chat-btn").click();
     press("Send message", "chat-transcript");
     assert.deepEqual(calls("send_message"), []);
