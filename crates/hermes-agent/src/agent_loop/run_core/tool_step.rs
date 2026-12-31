@@ -6,7 +6,30 @@ enum ToolStepOutcome {
     Return(Result<AgentResult, AgentError>),
 }
 
+tokio::task_local! {
+    static COMPLETED_TOOLS: (Arc<AgentCallbacks>, std::cell::RefCell<Vec<Message>>);
+}
+
 impl AgentLoop {
+    /// Recover completed tool batches if the turn fails or a stop drops the run.
+    /// Successful turns already return those messages in the agent result.
+    pub async fn with_tool_recovery<T, E>(
+        &self,
+        turn: impl std::future::Future<Output = Result<T, E>>,
+        completed: &mut Vec<Message>,
+    ) -> Result<T, E> {
+        let saved = (Arc::clone(&self.callbacks), std::cell::RefCell::default());
+        COMPLETED_TOOLS
+            .scope(saved, async {
+                let result = turn.await;
+                if result.is_err() {
+                    *completed = COMPLETED_TOOLS.with(|(_, rows)| rows.take());
+                }
+                result
+            })
+            .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn execute_tool_turn(
         &self,
@@ -240,10 +263,16 @@ impl AgentLoop {
                 "turn": state.total_turns,
             });
             self.invoke_hook(HookType::PreToolCall, &tc_ctx);
-            if let Some(ref cb) = self.callbacks.on_tool_start {
+            if self.callbacks.on_tool_start.is_some() || self.callbacks.on_tool_call_start.is_some()
+            {
                 let args: Value =
                     serde_json::from_str(&tc.function.arguments).unwrap_or(Value::Null);
-                cb(&tc.function.name, &args);
+                if let Some(ref cb) = self.callbacks.on_tool_start {
+                    cb(&tc.function.name, &args);
+                }
+                if let Some(ref cb) = self.callbacks.on_tool_call_start {
+                    cb(&tc.id, &tc.function.name, &args);
+                }
             }
         }
     }
@@ -382,6 +411,24 @@ impl AgentLoop {
         true
     }
 
+    fn completed_tool_calls(
+        ctx: &mut ContextManager,
+        assistant_idx: usize,
+        tool_calls: &[ToolCall],
+        results: &[ToolResult],
+    ) -> Option<Vec<ToolCall>> {
+        if results.len() >= tool_calls.len() {
+            return None;
+        }
+        let completed: Vec<ToolCall> = tool_calls
+            .iter()
+            .filter(|tc| results.iter().any(|r| r.tool_call_id == tc.id))
+            .cloned()
+            .collect();
+        Self::sync_stored_tool_calls(ctx, assistant_idx, &completed);
+        Some(completed)
+    }
+
     async fn commit_tool_results_and_guards(
         &self,
         state: &mut RunLoopState,
@@ -391,32 +438,35 @@ impl AgentLoop {
         mut results: Vec<ToolResult>,
         turn_tool_error_count: u32,
     ) -> ToolStepOutcome {
-        self.notify_post_tool_results(tool_calls, &results, state.total_turns);
-        self.notify_memory_writes(tool_calls, &results);
-        self.notify_delegations(tool_calls, &results);
+        let completed =
+            Self::completed_tool_calls(&mut state.ctx, assistant_idx, tool_calls, &results);
+        let active_calls = completed.as_deref().unwrap_or(tool_calls);
+        self.notify_post_tool_results(active_calls, &results, state.total_turns);
+        self.notify_memory_writes(active_calls, &results);
+        self.notify_delegations(active_calls, &results);
         budget::enforce_budget_for_calls(
             &mut results,
-            tool_calls,
+            active_calls,
             &self.config.budget,
             self.config.session_id.as_deref(),
         );
         self.apply_budget_pressure_to_tool_results(state.total_turns, &mut results);
         let stop_after =
-            self.append_tool_results_to_context(state, assistant_idx, tool_calls, results);
+            self.append_tool_results_to_context(state, assistant_idx, active_calls, results);
         if stop_after {
             return ToolStepOutcome::Return(Ok(state.graceful_interrupt(self)));
         }
         if should_trip_tool_loop_guard(
             state.governor_consecutive_error_turns,
-            tool_calls.len(),
+            active_calls.len(),
             turn_tool_error_count,
         ) {
             return ToolStepOutcome::Return(
-                self.trip_tool_loop_guard(state, mode, tool_calls.len(), turn_tool_error_count)
+                self.trip_tool_loop_guard(state, mode, active_calls.len(), turn_tool_error_count)
                     .await,
             );
         }
-        self.finalize_tool_turn_housekeeping(state, mode, tool_calls);
+        self.finalize_tool_turn_housekeeping(state, mode, active_calls);
         ToolStepOutcome::Continue
     }
 
@@ -444,7 +494,16 @@ impl AgentLoop {
                 &result, tool_calls,
             ));
         }
-        state.insert_tool_results(assistant_idx, messages);
+        if !messages.is_empty() {
+            let _ = COMPLETED_TOOLS.try_with(|(owner, rows)| {
+                if Arc::ptr_eq(owner, &self.callbacks) {
+                    let mut rows = rows.borrow_mut();
+                    rows.push(state.ctx.get_messages()[assistant_idx].clone());
+                    rows.extend_from_slice(&messages);
+                }
+            });
+            state.insert_tool_results(assistant_idx, messages);
+        }
         if let Some(note) = lsp_note {
             state.ctx.add_message(Message::system(note));
         }

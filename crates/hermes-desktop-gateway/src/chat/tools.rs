@@ -28,25 +28,28 @@
 //!   those characters are dropped, as the registry masks tool output.
 //! - The tools keep their own data in the gateway's home, not the process's.
 //!
-//! A stop ends a running command: the terminal gives up on it once the turn's agent is
-//! interrupted, which ends the command's process tree, and returns [`STOPPED_COMMAND`], so the
-//! agent can end with the call and that result kept. Other tools run until they return. The
+//! A stop ends a running command or async non-terminal tool promptly: the terminal ends the
+//! command's process tree and returns [`STOPPED_COMMAND`], whilst other async tools drop their
+//! future and return `Ok(None)` so cancelled calls are omitted from history and closed with
+//! `stopped before it finished`. Synchronous work already running inside `block_in_place`
+//! finishes atomically before Stop returns so no side effect outlives the turn. The
 //! terminal is offered without `background`, and a background command is refused
 //! ([`NO_BACKGROUND`]): a stop could not end it, and nothing in the desktop can list or end it.
 //! The refusal covers the `background` parameter and the terminal's own checks cover a trailing
 //! `&`, `nohup`, `setsid` and `disown`; a foreground command that starts a process inside itself
 //! (`sleep 600 >/dev/null 2>&1 & echo started`) passes both, and a stop does not end that process.
 //!
-//! The agent reports a call by name and arguments only, starting each batch's calls before they
-//! run and finishing them afterwards in call order; a call's `tool_id` pairs its 2 events by name
-//! in that order. No `duration_s` is sent: a finish is reported only when the whole batch ends.
+//! The agent starts each batch's calls before they run and reports each finished call with its
+//! internal call ID, which pairs `tool.start` and `tool.complete` without swapping same-name calls
+//! whilst retaining the gateway's public `{turn_id}-{n}` `tool_id`. No `duration_s` is sent: a
+//! finish is reported only when the whole batch ends.
 //! A call the turn started and never finished (stopped before it ran, or dropped whilst it ran)
 //! gets a `tool.complete` with an `error` when the turn ends ([`Unfinished`]). Any other
 //! `tool.complete` has `is_error`, the agent's own verdict on the call: `summary` can be cut
 //! short, so a client cannot always tell from it.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hermes_agent::agent_loop::ToolRegistry as AgentTools;
@@ -80,6 +83,8 @@ const UNFINISHED: &str = "stopped before it finished";
 pub(super) struct GatewayTools {
     pub(super) registry: Arc<ToolRegistry>,
     terminal: Arc<dyn TerminalBackend>,
+    #[cfg(test)]
+    pub(super) terminal_done: Arc<tokio::sync::Notify>,
 }
 
 impl GatewayTools {
@@ -98,7 +103,12 @@ impl GatewayTools {
             hermes_tools::unbound_browser(),
             false,
         );
-        Self { registry, terminal }
+        Self {
+            registry,
+            terminal,
+            #[cfg(test)]
+            terminal_done: Arc::new(tokio::sync::Notify::new()),
+        }
     }
 }
 
@@ -167,25 +177,73 @@ pub(super) fn listing(offered: &BTreeMap<String, Vec<String>>) -> String {
     text
 }
 
+/// Count of desktop tool calls currently executing, so Stop waits until
+/// synchronous `block_in_place` calls return before dropping the turn future.
+#[derive(Clone, Default)]
+pub(super) struct ActiveTools {
+    count: Arc<AtomicUsize>,
+    idle: Arc<tokio::sync::Notify>,
+}
+
+struct ActiveGuard(ActiveTools);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+impl ActiveTools {
+    fn enter(&self) -> ActiveGuard {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        // Total order with InterruptController's store/load on ARM64 (Dekker).
+        std::sync::atomic::fence(Ordering::SeqCst);
+        ActiveGuard(self.clone())
+    }
+
+    pub(super) async fn wait_idle(&self) {
+        loop {
+            let notified = self.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            std::sync::atomic::fence(Ordering::SeqCst);
+            if self.count.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 /// What one turn's agent gets: its tools, the schemas the model is offered, and the callbacks
-/// that report each call; and the calls they started and have not finished.
+/// that report each call; the calls they started and have not finished; and the in-flight tracker.
 pub(super) struct TurnTools {
     pub(super) agent: AgentTools,
     pub(super) offered: Vec<ToolSchema>,
     pub(super) callbacks: AgentCallbacks,
     pub(super) unfinished: Unfinished,
+    pub(super) active: ActiveTools,
 }
 
-/// A turn's calls reported started and not yet finished, oldest first, as `tool_id` and name.
+/// One started tool call awaiting its completion event.
+struct PendingCall {
+    call_id: String,
+    tool_id: String,
+    name: String,
+}
+
+/// A turn's calls reported started and not yet finished, oldest first.
 #[derive(Clone, Default)]
-pub(super) struct Unfinished(Arc<Mutex<VecDeque<(String, String)>>>);
+pub(super) struct Unfinished(Arc<Mutex<VecDeque<PendingCall>>>);
 
 impl Unfinished {
     /// Ends each call still open with `emit`, given its `tool.complete` payload.
     pub(super) fn close(&self, mut emit: impl FnMut(Value)) {
         let open: Vec<_> = lock(&self.0).drain(..).collect();
-        for (id, name) in open {
-            emit(json!({"tool_id": id, "name": name, "error": UNFINISHED}));
+        for call in open {
+            emit(json!({"tool_id": call.tool_id, "name": call.name, "error": UNFINISHED}));
         }
     }
 }
@@ -222,17 +280,58 @@ pub(super) fn for_turn(
         let stoppable = Stoppable {
             inner: terminal,
             stop: stop.clone(),
+            #[cfg(test)]
+            on_done: Some(Arc::clone(&tools.terminal_done)),
         };
         overrides.insert("terminal".to_string(), Arc::new(stoppable));
     }
-    let agent = hermes_app_runtime::bridge_offered_tools_with(&tools.registry, &offered, overrides);
+    let (agent, active) = register_turn_tools(tools, &offered, overrides, stop);
     let unfinished = Unfinished::default();
     TurnTools {
         agent,
         offered,
         callbacks: callbacks(turn, session, &unfinished),
         unfinished,
+        active,
     }
+}
+
+fn register_turn_tools(
+    tools: &GatewayTools,
+    offered: &[ToolSchema],
+    overrides: ToolOverrides,
+    stop: &InterruptController,
+) -> (AgentTools, ActiveTools) {
+    let wanted: HashSet<String> = offered.iter().map(|schema| schema.name.clone()).collect();
+    let overrides = Arc::new(overrides);
+    let active = ActiveTools::default();
+    let mut agent = AgentTools::new();
+    for schema in tools.registry.get_definitions_for_names(&wanted) {
+        let name = schema.name.clone();
+        let registry = Arc::clone(&tools.registry);
+        let overrides = Arc::clone(&overrides);
+        let stop = stop.clone();
+        let active = active.clone();
+        agent.register_stoppable(
+            name.clone(),
+            schema,
+            Arc::new(move |params| {
+                let _guard = active.enter();
+                if overrides.contains_key(&name) {
+                    return Ok(Some(registry.dispatch_with(&name, params, &overrides)));
+                }
+                let stopped = Arc::new(AtomicBool::new(false));
+                let stopped_flag = Arc::clone(&stopped);
+                let stop_signal = stop.clone();
+                let out = registry.dispatch_until(&name, params, async move {
+                    stop_signal.interrupted().await;
+                    stopped_flag.store(true, Ordering::Release);
+                });
+                Ok((!stopped.load(Ordering::Acquire)).then_some(out))
+            }),
+        );
+    }
+    (agent, active)
 }
 
 /// A tool that gives up when its turn's agent is interrupted: dropping the call ends what it
@@ -240,6 +339,8 @@ pub(super) fn for_turn(
 pub(super) struct Stoppable {
     pub(super) inner: Arc<dyn ToolHandler>,
     pub(super) stop: InterruptController,
+    #[cfg(test)]
+    pub(super) on_done: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait::async_trait]
@@ -251,7 +352,13 @@ impl ToolHandler for Stoppable {
         tokio::select! {
             biased;
             () = self.stop.interrupted() => Ok(STOPPED_COMMAND.to_string()),
-            done = self.inner.execute(params) => done,
+            done = self.inner.execute(params) => {
+                #[cfg(test)]
+                if let Some(notify) = &self.on_done {
+                    notify.notify_one();
+                }
+                done
+            }
         }
     }
 
@@ -260,7 +367,8 @@ impl ToolHandler for Stoppable {
     }
 }
 
-/// `tool.start` before each call and `tool.complete` after it, paired by `tool_id`.
+/// `tool.start` before each call and `tool.complete` after it, paired internally by call ID
+/// whilst exposing `{turn_id}-{n}` as `tool_id`.
 fn callbacks(turn: &Turn, session: &Arc<LiveSession>, unfinished: &Unfinished) -> AgentCallbacks {
     let running = Arc::clone(&unfinished.0);
     let calls = Arc::new(AtomicU64::new(0));
@@ -272,25 +380,31 @@ fn callbacks(turn: &Turn, session: &Arc<LiveSession>, unfinished: &Unfinished) -
     let (started, start_id) = (Arc::clone(&running), new_id.clone());
     let (end_turn, end_session) = (unslotted(turn), Arc::clone(session));
     AgentCallbacks {
-        on_tool_start: Some(Box::new(move |name: &str, arguments: &Value| {
-            let id = start_id();
-            lock(&started).push_back((id.clone(), name.to_string()));
-            let payload = json!({"tool_id": id, "name": name, "context": context(arguments)});
+        on_tool_call_start: Some(Box::new(move |call_id: &str, name: &str, args: &Value| {
+            let tool_id = start_id();
+            lock(&started).push_back(PendingCall {
+                call_id: call_id.to_string(),
+                tool_id: tool_id.clone(),
+                name: name.to_string(),
+            });
+            let payload = json!({"tool_id": tool_id, "name": name, "context": context(args)});
             start_turn.emit(&start_session, "tool.start", payload, None);
         })),
-        on_tool_outcome: Some(Box::new(move |name: &str, result: &str, failed: bool| {
-            let id = {
-                let mut running = lock(&running);
-                running
-                    .iter()
-                    .position(|(_, started)| started == name)
-                    .and_then(|at| running.remove(at))
-                    .map_or_else(&new_id, |(id, _)| id)
-            };
-            let payload = json!({"tool_id": id, "name": name, "is_error": failed,
-                "summary": shown(result, SUMMARY_CHARS)});
-            end_turn.emit(&end_session, "tool.complete", payload, None);
-        })),
+        on_tool_call_outcome: Some(Box::new(
+            move |call_id: &str, name: &str, result: &str, failed: bool| {
+                let id = {
+                    let mut running = lock(&running);
+                    running
+                        .iter()
+                        .position(|call| call.call_id == call_id)
+                        .and_then(|at| running.remove(at))
+                        .map_or_else(&new_id, |call| call.tool_id)
+                };
+                let payload = json!({"tool_id": id, "name": name, "is_error": failed,
+                    "summary": shown(result, SUMMARY_CHARS)});
+                end_turn.emit(&end_session, "tool.complete", payload, None);
+            },
+        )),
         ..AgentCallbacks::default()
     }
 }
@@ -419,8 +533,16 @@ mod tests {
     fn closing_ends_each_open_call_once() {
         let unfinished = Unfinished::default();
         lock(&unfinished.0).extend([
-            ("t-1".into(), "terminal".into()),
-            ("t-2".into(), "read_file".into()),
+            PendingCall {
+                call_id: "c-1".into(),
+                tool_id: "t-1".into(),
+                name: "terminal".into(),
+            },
+            PendingCall {
+                call_id: "c-2".into(),
+                tool_id: "t-2".into(),
+                name: "read_file".into(),
+            },
         ]);
         let mut sent = Vec::new();
         unfinished.close(|payload| sent.push(payload));
@@ -432,5 +554,65 @@ mod tests {
             ]
         );
         unfinished.close(|payload| panic!("closed twice: {payload}"));
+    }
+
+    #[tokio::test]
+    async fn callbacks_pair_out_of_order_same_name_calls_by_call_id() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = super::super::admissions_tests::gateway(home.path(), "http://127.0.0.1:0/v1");
+        let (conn, mut events) = super::super::admissions_tests::canonical(1);
+        let id = super::super::admissions_tests::create(&chat, &conn).await;
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
+        let turn = Turn {
+            chat: Arc::clone(&chat),
+            id,
+            turn_id: "turn".to_string(),
+            slot: None,
+            owner: conn.id,
+            allow_workspace_instructions: false,
+            admission: None,
+            receipt: String::new(),
+            turn_config: super::super::defaults::TurnModelConfig::default(),
+        };
+        let unfinished = Unfinished::default();
+        let cb = callbacks(&turn, &session, &unfinished);
+        let start = cb.on_tool_call_start.as_ref().unwrap();
+        let outcome = cb.on_tool_call_outcome.as_ref().unwrap();
+        start("c1", "web_search", &json!({"query": "first"}));
+        start("c2", "web_search", &json!({"query": "second"}));
+        outcome("unmatched", "web_search", "extra", false);
+        outcome("c2", "web_search", "second-ok", false);
+        outcome("c1", "web_search", "first-ok", false);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let frame = events.recv().await.unwrap();
+            seen.push(serde_json::from_str::<Value>(&frame.text).unwrap()["params"].clone());
+        }
+        assert_eq!(seen[2]["payload"]["tool_id"], "turn-3");
+        assert_eq!(seen[3]["payload"]["tool_id"], "turn-2");
+        assert_eq!(seen[3]["payload"]["summary"], "second-ok");
+        assert_eq!(seen[4]["payload"]["tool_id"], "turn-1");
+        assert_eq!(seen[4]["payload"]["summary"], "first-ok");
+        assert!(lock(&unfinished.0).is_empty());
+    }
+
+    #[tokio::test]
+    async fn active_tools_waits_until_last_guard_drops() {
+        let active = ActiveTools::default();
+        let g1 = active.enter();
+        let g2 = active.enter();
+        let wait = {
+            let active = active.clone();
+            tokio::spawn(async move { active.wait_idle().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        drop(g1);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!wait.is_finished(), "wait_idle woke with one guard held");
+        drop(g2);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .expect("wait_idle woke after last guard dropped")
+            .unwrap();
     }
 }
