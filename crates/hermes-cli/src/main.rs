@@ -84,6 +84,7 @@ use hermes_cron::{
     cron_scheduler_for_data_dir, CronCompletionEvent, CronError, CronScheduler, DeliverTarget,
     FileJobPersistence,
 };
+use hermes_gateway::gateway::resolve_model_for_gateway;
 use hermes_gateway::gateway::GatewayConfig as RuntimeGatewayConfig;
 #[cfg(any(
     feature = "gateway-api-server",

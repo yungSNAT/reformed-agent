@@ -27,7 +27,7 @@ pub mod gemini_schema;
 pub mod handoff;
 pub mod honcho_provider;
 pub mod interrupt;
-pub mod local_backends;
+pub use hermes_core::local_backends;
 pub mod local_policy;
 pub mod lsp_context;
 pub mod memory_manager;

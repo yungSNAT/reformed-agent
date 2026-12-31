@@ -64,23 +64,44 @@ fn gateway_model_selection_preserves_explicit_routes_and_combines_unqualified_na
         ..GatewayRuntimeContext::default()
     };
     assert_eq!(
-        resolve_model_for_gateway("default-model", &context),
+        resolve_model_for_gateway(&GatewayConfig::default(), "default-model", &context),
         "fixture-provider:default-model"
     );
     assert_eq!(
-        resolve_model_for_gateway("default-provider:default-model", &context),
+        resolve_model_for_gateway(&GatewayConfig::default(), "openai:default-model", &context),
         "fixture-provider:default-model"
     );
     context.model = Some("other-provider:chosen-model".into());
     assert_eq!(
-        resolve_model_for_gateway("default-model", &context),
+        resolve_model_for_gateway(&GatewayConfig::default(), "default-model", &context),
         "other-provider:chosen-model"
     );
     context.model = Some("chosen-model".into());
     assert_eq!(
-        resolve_model_for_gateway("default-model", &context),
+        resolve_model_for_gateway(&GatewayConfig::default(), "default-model", &context),
         "fixture-provider:chosen-model"
     );
+}
+
+#[test]
+fn a_model_chosen_in_a_messaging_chat_keeps_the_provider() {
+    for (provider, model, expected) in [
+        (None, "llama3.2", "ollama:llama3.2"),
+        (None, "llama3:8b", "ollama:llama3:8b"),
+        (None, "openai:gpt-4o", "openai:gpt-4o"),
+        (Some("openrouter"), "gpt-4o-mini", "openrouter:gpt-4o-mini"),
+        (Some("openrouter"), "llama3:free", "openrouter:llama3:free"),
+        (Some("openrouter"), "openai:gpt-4o", "openai:gpt-4o"),
+    ] {
+        let ctx = GatewayRuntimeContext {
+            provider: provider.map(str::to_owned),
+            model: Some(model.to_owned()),
+            ..Default::default()
+        };
+        let resolved =
+            resolve_model_for_gateway(&GatewayConfig::default(), "ollama:qwen3:8b", &ctx);
+        assert_eq!(resolved, expected);
+    }
 }
 
 #[tokio::test]
@@ -240,7 +261,11 @@ async fn message_uses_header_session_and_joins_only_current_output() {
             let outbound = adapter.buf.clone();
             Box::pin(async move {
                 let adapter = HttpPlatformAdapter { buf: outbound };
-                let model = resolve_model_for_gateway("openai:coverage-default", &ctx);
+                let model = resolve_model_for_gateway(
+                    &GatewayConfig::default(),
+                    "openai:coverage-default",
+                    &ctx,
+                );
                 adapter
                     .send_message("effective-chat", &format!("model={model}"), None)
                     .await?;

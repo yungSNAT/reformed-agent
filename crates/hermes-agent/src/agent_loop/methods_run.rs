@@ -7,7 +7,7 @@ impl AgentLoop {
     /// Earlier messages stay as the history holds them: text an earlier expansion attached
     /// can itself name a file. In an ACP prompt's parts, only the text parts are expanded.
     async fn expand_context_references(&self, messages: &mut [Message]) {
-        if self.config.isolated {
+        if self.config.isolated || self.config.skip_context_references {
             return;
         }
         let Some(msg) = messages.iter_mut().rfind(|m| m.role == MessageRole::User) else {
@@ -23,6 +23,11 @@ impl AgentLoop {
             async move {
                 let result =
                     preprocess_context_references_async(&text, &cwd, context_length, None).await;
+                // The size notice is appended last. Earlier warnings can name files.
+                if let Some(warning) = result.warnings.last().filter(|_| result.blocked) {
+                    tracing::warn!("{warning}");
+                    self.emit_status("lifecycle", warning);
+                }
                 (result.expanded && result.message != text).then_some(result.message)
             }
         };

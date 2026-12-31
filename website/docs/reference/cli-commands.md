@@ -25,7 +25,7 @@ These work before or after any command.
 | `-C`, `--config-dir <DIR>` | Use another configuration folder |
 | `--profile <NAME>` | Use a profile: `default` is the home folder, any other name its `profiles/<name>` folder |
 | `-w`, `--worktree[=<NAME>]` | Start the conversation in a git worktree of its own. `-w=<NAME>` names it, or returns to an earlier one. See [Git Worktrees](../user-guide/git-worktrees.md#using-reformed--w-automatic-worktree-mode) |
-| `-m`, `--model <MODEL>` | Override the default model, such as `openai:gpt-5.5` |
+| `-m`, `--model <MODEL>` | Override the default model, such as `openai:gpt-5.5`. A name without a provider uses the one in your settings. See [Which provider a model name uses](https://github.com/yungSNAT/reformed-agent/blob/main/website/docs/user-guide/configuring-models.md#which-provider-a-model-name-uses) |
 | `--provider <PROVIDER>` | Override the provider for this run |
 | `-z`, `--oneshot <PROMPT>` | Run one prompt without an interactive session |
 | `--allow-tools` | Enable tools in a one-shot or `chat --query` run (on by default; `HERMES_QUERY_DISABLE_TOOLS=1` turns them off) |

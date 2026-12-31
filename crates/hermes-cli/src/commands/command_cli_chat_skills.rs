@@ -15,7 +15,7 @@ fn resolve_cli_chat_provider_model(
 ) -> Result<String, AgentError> {
     let configured_providers = provider_slugs_for_config(config);
     resolve_cli_chat_provider_model_for_config_with(
-        config.model.as_deref(),
+        config,
         model_override,
         provider_override,
         &configured_providers,

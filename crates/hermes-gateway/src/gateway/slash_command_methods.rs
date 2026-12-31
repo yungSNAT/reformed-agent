@@ -665,18 +665,8 @@ impl Gateway {
             ModelSwitchScope::Default => self.config.model_switch_persist_by_default,
         };
 
-        {
-            let mut states = self.runtime_state.write().await;
-            let state = states.entry(session_key.to_string()).or_default();
-            state.model = Some(request.model.clone());
-            if let Some(provider) = request.provider.clone() {
-                state.provider = Some(provider);
-            } else if request.model.contains(':') {
-                state.provider = None;
-            }
-        }
-
-        let mut lines = vec![format!("🔀 Model switched to: {}", request.model)];
+        let model = self.choose_model(session_key, &request).await;
+        let mut lines = vec![format!("🔀 Model switched to: {model}")];
         if let Some(provider) = request.provider.as_deref() {
             lines.push(hermes_config::i18n::t(
                 "gateway.model.provider_label",
@@ -685,7 +675,7 @@ impl Gateway {
         }
 
         if persist {
-            lines.push(self.persist_gateway_default_model_to_config(&request.model).await);
+            lines.push(self.persist_gateway_default_model_to_config(&model).await);
         } else {
             lines.push("Session only. Use `/model <name> --global` to persist.".to_string());
         }
@@ -1160,9 +1150,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::SwitchProvider { provider, reply } => {
-                let mut states = self.runtime_state.write().await;
-                states.entry(session_key.to_string()).or_default().provider = Some(provider);
-                drop(states);
+                self.choose_provider(session_key, provider).await;
                 self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
                     .await?;
                 Ok(true)

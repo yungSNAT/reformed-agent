@@ -1060,6 +1060,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_override_keeps_local_model_tags() {
+        let config = GatewayConfig::default();
+        for (model, expected) in [
+            ("mistral:7b", "ollama:mistral:7b"),
+            ("qwen:latest", "ollama:qwen:latest"),
+            ("solar:10.7b", "ollama:solar:10.7b"),
+            ("mistral:mistral-large", "ollama:mistral-large"),
+            ("ollama:mistral:7b", "ollama:mistral:7b"),
+        ] {
+            let actual = resolve_cli_chat_provider_model_for_config_with(
+                &config,
+                Some(model),
+                Some("ollama"),
+                &["ollama", "mistral", "qwen", "solar"],
+                test_normalize_provider_model,
+            )
+            .expect("resolve model");
+            assert_eq!(actual, expected, "{model}");
+        }
+    }
+
+    #[test]
     fn provider_override_keeps_model_slug() {
         let resolved = resolve_cli_chat_provider_model_with(
             Some("openai: catalogue/model"),
@@ -1070,8 +1092,12 @@ mod tests {
         .expect("resolve");
         assert_eq!(resolved, "new:catalogue/model");
 
+        let config = GatewayConfig {
+            model: Some("original: catalogue/model".to_string()),
+            ..GatewayConfig::default()
+        };
         let configured = resolve_cli_chat_provider_model_for_config_with(
-            Some("original: catalogue/model"),
+            &config,
             None,
             Some(" NEW "),
             &["original"],
@@ -1079,6 +1105,38 @@ mod tests {
         )
         .expect("resolve configured");
         assert_eq!(configured, "new:catalogue/model");
+    }
+
+    #[test]
+    fn a_typed_model_keeps_the_provider_from_the_flag_and_the_environment() {
+        let _lock = env_test_lock();
+        let _env = EnvSnapshot::capture(&["HERMES_INFERENCE_MODEL"]);
+        for (settings, typed, expected) in [
+            (Some("ollama:qwen3:8b"), "llama3:8b", "ollama:llama3:8b"),
+            (Some("ollama:qwen3:8b"), "mistral:7b", "ollama:mistral:7b"),
+            (Some("ollama:qwen3:8b"), "openai:gpt-4o", "openai:gpt-4o"),
+            (Some("ollama:qwen3:8b"), "list", "normalised list"),
+            (Some("ollama:qwen3:8b"), "qwen", "ollama:qwen"),
+            (Some("ollama:qwen3:8b"), "mistral", "ollama:mistral"),
+            (Some("ollama:qwen3:8b"), "solar", "ollama:solar"),
+            (Some("ollama:qwen3:8b"), "auto", "ollama:auto"),
+            (Some("gpt-5.5"), "gpt-4o", "normalised gpt-4o"),
+            (None, "gpt-4o", "normalised gpt-4o"),
+        ] {
+            let resolve = |flag| {
+                let normalise = |model: &str| Ok(format!("normalised {model}"));
+                resolve_cli_chat_provider_model_with(settings, flag, None, normalise).unwrap()
+            };
+            std::env::remove_var("HERMES_INFERENCE_MODEL");
+            assert_eq!(resolve(Some(typed)), expected, "{typed}");
+            std::env::set_var("HERMES_INFERENCE_MODEL", typed);
+            assert_eq!(resolve(None), expected, "{typed}");
+        }
+        // A command that explains a provider's name still does.
+        let explain = |_: &str| Err(AgentError::Config("a provider, not a model".into()));
+        let explained =
+            resolve_cli_chat_provider_model_with(Some("openai:x"), Some("nous"), None, explain);
+        assert!(explained.unwrap_err().to_string().contains("not a model"));
     }
 
     #[test]

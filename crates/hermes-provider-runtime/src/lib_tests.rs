@@ -538,6 +538,30 @@ mod tests {
     }
 
     #[test]
+    fn a_startup_fallback_without_a_provider_uses_the_one_in_the_settings() {
+        let _guard = env_test_lock();
+        let variables = ["HERMES_FALLBACK_MODELS", "HERMES_FALLBACK_MODEL"];
+        let _env = EnvSnapshot::capture(&variables);
+        for source in ["settings", variables[0], variables[1]] {
+            for key in variables {
+                std::env::remove_var(key);
+            }
+            let mut cfg = GatewayConfig {
+                model: Some("ollama:qwen3:8b".into()),
+                ..GatewayConfig::default()
+            };
+            if source == "settings" {
+                cfg.fallback_model = Some("llama3:8b".into());
+            } else {
+                std::env::set_var(source, "llama3:8b");
+            }
+            assert_eq!(configured_model_fallback_chain(&cfg), ["ollama:llama3:8b"], "{source}");
+            cfg.model = None;
+            assert_eq!(configured_model_fallback_chain(&cfg), ["llama3:8b"], "{source}");
+        }
+    }
+
+    #[test]
     fn startup_model_selector_honors_env_fallback_override() {
         let _guard = env_test_lock();
         let _env = EnvSnapshot::capture(&[

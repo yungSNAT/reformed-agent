@@ -256,7 +256,7 @@ impl App {
             .split_once(':')
             .unwrap_or(("openai", self.current_model.as_str()));
         let provider = provider.trim().to_ascii_lowercase();
-        if provider.is_empty() {
+        if provider.is_empty() || self.config.is_local_or_custom_provider(&provider) {
             return None;
         }
 

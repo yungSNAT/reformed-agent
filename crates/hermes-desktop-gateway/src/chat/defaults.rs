@@ -8,6 +8,7 @@
 //! SQLite transaction. In-memory session defaults update only after commit, and in-flight or
 //! already-admitted turns keep the [`TurnModelConfig`] captured at admission time.
 
+use hermes_config::GatewayConfig;
 use hermes_core::model_capabilities::validate_reasoning_effort;
 use hermes_provider_runtime::resolve_provider_and_model;
 use serde_json::{json, Map, Value};
@@ -132,7 +133,10 @@ fn parse_string_patch(params: &Map<String, Value>, key: &str) -> Result<FieldPat
     }
 }
 
-fn canonicalize_model_patch(patch: FieldPatch) -> Result<FieldPatch, RpcError> {
+fn canonicalize_model_patch(
+    config: &GatewayConfig,
+    patch: FieldPatch,
+) -> Result<FieldPatch, RpcError> {
     match patch {
         FieldPatch::Keep => Ok(FieldPatch::Keep),
         FieldPatch::Clear => Ok(FieldPatch::Clear),
@@ -143,11 +147,8 @@ fn canonicalize_model_patch(patch: FieldPatch) -> Result<FieldPatch, RpcError> {
                     format!("unsupported model switch: {raw}"),
                 )
             })?;
-            let canonical = match provider {
-                Some(provider) => format!("{provider}:{model}"),
-                None => model,
-            };
-            Ok(FieldPatch::Set(canonical))
+            let chosen = super::model::chosen_model(config, &model, provider.as_deref());
+            Ok(FieldPatch::Set(chosen))
         }
     }
 }
@@ -227,7 +228,8 @@ impl Chat {
     fn session_defaults_update(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
         let session_id = parse_session_id(params)?;
         let expected_revision = parse_expected_revision(params)?;
-        let model_patch = canonicalize_model_patch(parse_string_patch(params, "model")?)?;
+        let model_patch =
+            canonicalize_model_patch(&self.config, parse_string_patch(params, "model")?)?;
         let effort_patch = parse_string_patch(params, "reasoning_effort")?;
 
         let Some(session) = self.lock_sessions().get(session_id).cloned() else {

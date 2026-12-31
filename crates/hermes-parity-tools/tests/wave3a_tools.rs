@@ -679,7 +679,7 @@ fn test_transcript_wrap_width_caps_at_80() {}
     fs::write(
         local.join("crates/hermes-cli/src/tui/extra.rs"),
         r#"
-fn test_find_anchor_line_index_prefers_near_expected_window() {}
+fn transcript_keeps_its_anchor_when_resized_with_new_messages() {}
 fn test_submit_shortcuts_are_detected() {}
 fn test_stream_handle() {}
 fn test_is_ctrl_c_detection() {}

@@ -144,9 +144,28 @@ Three things to check:
 2. **Is `provider` set to something other than `auto`?** If the field shows `auto`, the task is still using your main model. Click **Change** and pick a real provider.
 3. **Is the provider authenticated?** If you assigned `minimax` to a task but don't have a MiniMax API key, that task falls back to the openrouter default and logs a warning in `agent.log`.
 
-### I picked a model but Hermes switched providers on me
+### Which provider a model name uses
 
-On OpenRouter (or any aggregator), bare model names resolve *within* the aggregator first. So `claude-sonnet-4` on OpenRouter becomes `anthropic/claude-sonnet-4.6`, staying on your OpenRouter auth. But if you typed `claude-sonnet-4` on a native Anthropic auth, it would stay as `claude-sonnet-4-6`. If you see an unexpected provider switch, check that your current provider is what you expect — the picker always shows the current main at the top of the dialog.
+A model name without a provider uses the provider in your settings, even when the name is also a provider's, such as `qwen` or `mistral`. A name with a provider in front, such as `openai:gpt-5.5`, uses that provider.
+
+| In your settings | You type | Model used |
+|---|---|---|
+| `ollama:qwen3:8b` | `llama3:8b` | `ollama:llama3:8b` |
+| `ollama:qwen3:8b` | `gpt-4o-mini` | `ollama:gpt-4o-mini` |
+| `ollama:qwen3:8b` | `qwen` | `ollama:qwen` |
+| `ollama:qwen3:8b` | `openai:gpt-4o-mini` | `openai:gpt-4o-mini` |
+| `anthropic:claude-sonnet-4-6` | `nosuch:model` | `anthropic:nosuch:model`, which Anthropic answers with an error |
+
+Only a built-in provider (including `minimax-oauth`), one of its aliases or a key of `llm_providers` counts as a provider. Any other text before a colon is part of the model name.
+
+This applies to `-m`, `HERMES_MODEL`, `HERMES_INFERENCE_MODEL`, `reformed model`, `reformed config set model`, the fallback models used at start-up, `/model` in a messaging chat and a model chosen in an editor or the desktop app. In a terminal chat, `/model`, `/config set model`, `/model failover set` and `/quorum models` use the provider of the model that the chat is using.
+
+- Some commands treat a provider's name alone as the provider. `/model mistral` in a terminal chat lists its models, and `-m`, `reformed model` and `/model failover set` explain that a name such as `anthropic` is a provider.
+- `mistral`, `qwen` and `solar` are hosted providers and also families of local models. With a local or custom provider, a name whose tag starts with a digit or is `latest`, such as `mistral:7b`, stays with your provider. Once `llm_providers` has an entry with that name and its own `base_url`, `mistral:7b` uses the entry. An API key alone, such as `DASHSCOPE_API_KEY` for `qwen`, does not change this.
+- If your settings name no provider, a name without one goes to OpenAI.
+- `--provider` replaces the provider for the run.
+
+With `/model`, a local or custom provider gets the name as you typed it, with a note when its list lacks the name. For a hosted provider, a short name can resolve to a listed model, and the chat says so.
 
 ## Alternative methods
 
@@ -155,11 +174,11 @@ On OpenRouter (or any aggregator), bare model names resolve *within* the aggrega
 Inside any `reformed chat` session:
 
 ```
-/model gpt-5.4 --provider openrouter             # session-only
-/model gpt-5.4 --provider openrouter --global    # also persists to config.yaml
+/model openrouter:openai/gpt-5.4                 # name the provider
+/model openai/gpt-5.4 --provider openrouter      # the same model
 ```
 
-`--global` does the same thing the dashboard's **Change** button does, plus it switches the running session in-place.
+Either form switches the running session and saves the model as the default.
 
 ### `reformed model` subcommand
 

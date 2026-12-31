@@ -2428,6 +2428,60 @@ async fn plain_and_streamed_runs_wait_for_their_session_end_hook() {
     }
 }
 
+#[tokio::test]
+async fn oversized_attachment_keeps_the_prompt_and_reports_the_limit() {
+    let dir = tempfile::Builder::new()
+        .prefix("attachment-")
+        .tempdir_in(".")
+        .expect("folder");
+    std::fs::write(dir.path().join("note.txt"), "sample ".repeat(100_000)).expect("large note");
+    let folder = dir
+        .path()
+        .file_name()
+        .expect("folder name")
+        .to_string_lossy();
+    let missing = format!("@file:{folder}/missing.txt");
+    let prompt = format!("question {missing} @file:{folder}/note.txt");
+    let log = dir.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_target(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Mutex::new(std::fs::File::create(&log).expect("log")))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let seen = notices.clone();
+    let agent = AgentLoop::new(
+        AgentConfig {
+            model: "gpt-4".into(),
+            ..AgentConfig::default()
+        },
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    )
+    .with_callbacks(AgentCallbacks {
+        status_callback: Some(Arc::new(move |kind, text| {
+            assert_eq!(kind, "lifecycle");
+            seen.lock().expect("notices").push(text.to_owned());
+        })),
+        ..AgentCallbacks::default()
+    });
+    agent
+        .expand_context_references(&mut [Message::user(&missing)])
+        .await;
+    let mut messages = [Message::user(&prompt)];
+    agent.expand_context_references(&mut messages).await;
+    assert_eq!(messages[0].content.as_deref(), Some(prompt.as_str()));
+    let notices = notices.lock().expect("notices");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("50% hard limit"));
+    assert!(!notices[0].contains(folder.as_ref()));
+    let warnings = std::fs::read_to_string(log).expect("warnings");
+    assert_eq!(warnings.trim(), format!("WARN {}", notices[0]));
+}
+
 #[test]
 fn streamed_and_plain_runs_both_expand_file_references() {
     let sent = user_messages_sent(vec![Message::user(

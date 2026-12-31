@@ -198,3 +198,36 @@ async fn explicitly_cleared_model_default_is_not_resurrected_after_restart() {
     assert!(got["override"]["model"].is_null());
     assert_eq!(got["effective"]["model"], "openai:gpt-5.4");
 }
+
+#[tokio::test]
+async fn a_chosen_model_without_a_provider_uses_the_one_in_the_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = chat_with_home(home.path(), Some("ollama:qwen3:8b"));
+    let conn = legacy_conn();
+    let created = chat.call(&conn, "session.create", json!({})).await.unwrap();
+    let sid = &created["session_id"];
+    for (typed, expected) in [
+        ("llama3.2", "ollama:llama3.2"),
+        ("llama3:8b", "ollama:llama3:8b"),
+        ("mistral:7b", "ollama:mistral:7b"),
+        ("openai:gpt-5.4", "openai:gpt-5.4"),
+        ("gpt-5.4 --provider openai", "openai:gpt-5.4"),
+    ] {
+        let set = json!({ "session_id": sid, "key": "model", "value": typed });
+        chat.call(&conn, "config.set", set).await.unwrap();
+        let get = json!({ "session_id": sid });
+        let now = chat.call(&conn, "session.defaults.get", get).await.unwrap();
+        assert_eq!(now["effective"]["model"], expected, "config.set {typed}");
+
+        let revision = &now["settings_revision"];
+        let update = json!({ "session_id": sid, "expected_revision": revision, "model": typed });
+        let now = chat
+            .call(&conn, "session.defaults.update", update)
+            .await
+            .unwrap();
+        assert_eq!(
+            now["effective"]["model"], expected,
+            "session.defaults.update {typed}"
+        );
+    }
+}

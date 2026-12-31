@@ -52,7 +52,9 @@ use hermes_config::GatewayConfig;
 use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 use hermes_core::{AgentError, LlmProvider, Message, MessageRole, StreamChunk};
-use hermes_gateway::gateway::{GatewayConfig as RuntimeGatewayConfig, IncomingMessage};
+use hermes_gateway::gateway::{
+    resolve_model_for_gateway, GatewayConfig as RuntimeGatewayConfig, IncomingMessage,
+};
 use hermes_gateway::{DmManager, Gateway, GatewayRuntimeContext, SessionManager};
 use hermes_provider_runtime::{
     active_llm_provider_config, build_provider as build_runtime_provider,
@@ -164,11 +166,13 @@ impl HttpServerState {
             ..RuntimeGatewayConfig::default()
         };
         let session_manager = Arc::new(SessionManager::new(config.session.clone()));
-        let gateway = Arc::new(Gateway::new(
+        let gateway = Gateway::new(
             session_manager,
             DmManager::with_ignore_behavior(),
             runtime_gateway_config,
-        ));
+        )
+        .with_model_settings(Arc::new(config.clone()));
+        let gateway = Arc::new(gateway);
 
         let outbound = ChatOutboundBuffer::default();
         let adapter = Arc::new(HttpPlatformAdapter {
@@ -500,6 +504,20 @@ fn session_key_from_headers(headers: &HeaderMap) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// The model that `req` asks for. Its provider applies to its model, or else to the default one.
+fn requested_model(config: &GatewayConfig, req: &SendMessageRequest) -> Option<String> {
+    if req.provider.is_none() {
+        return req.model.clone();
+    }
+    let request = GatewayRuntimeContext {
+        provider: req.provider.clone(),
+        model: req.model.clone(),
+        ..GatewayRuntimeContext::default()
+    };
+    let default = config.model.as_deref().unwrap_or("dynamic");
+    Some(resolve_model_for_gateway(config, default, &request))
+}
+
 async fn send_message(
     Path(session_id): Path<String>,
     State(state): State<HttpServerState>,
@@ -511,18 +529,13 @@ async fn send_message(
     let effective_session_id = session_key_from_headers(&headers).unwrap_or(session_id);
 
     if req.model.is_some() || req.provider.is_some() {
-        let full = resolve_model(
-            state.config.model.as_deref().unwrap_or("dynamic"),
-            req.provider.as_deref(),
-            req.model.as_deref(),
-        );
         state
             .gateway
             .merge_request_runtime_overrides(
                 HTTP_PLATFORM,
                 &effective_session_id,
                 &user_id,
-                Some(full),
+                requested_model(&state.config, &req),
                 None,
                 req.personality.clone(),
             )
@@ -1149,27 +1162,6 @@ pub fn build_provider(config: &GatewayConfig, model: &str) -> Arc<dyn LlmProvide
     build_runtime_provider(config, model)
 }
 
-fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -> String {
-    if let Some(model) = &ctx.model {
-        if model.contains(':') {
-            return model.clone();
-        }
-        if let Some(provider) = &ctx.provider {
-            return format!("{}:{}", provider, model);
-        }
-        return model.clone();
-    }
-
-    if let Some(provider) = &ctx.provider {
-        if let Some((_, model_part)) = default_model.split_once(':') {
-            return format!("{}:{}", provider, model_part);
-        }
-        return format!("{}:{}", provider, default_model);
-    }
-
-    default_model.to_string()
-}
-
 fn build_agent_for_gateway_context(
     config: &GatewayConfig,
     ctx: &GatewayRuntimeContext,
@@ -1177,11 +1169,12 @@ fn build_agent_for_gateway_context(
 ) -> AgentLoop {
     let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model =
-        resolve_model_for_gateway(config.model.as_deref().unwrap_or("dynamic"), ctx);
+        resolve_model_for_gateway(config, config.model.as_deref().unwrap_or("dynamic"), ctx);
     let effective_model =
         select_startup_model_with_fallback(config, &effective_model).selected_model;
     let provider = build_provider(config, &effective_model);
     let mut agent_config = build_agent_config(config, &effective_model);
+    agent_config.skip_context_references = true;
     if let Some(personality) = ctx.personality.clone() {
         agent_config.personality = Some(personality);
     }
@@ -1194,10 +1187,11 @@ fn build_agent_for_gateway_context(
         .or(config.home_dir.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(h) = home {
-        let _ = AgentLoop::hydrate_stored_system_prompt_from_hermes_home(
+    if let (Some(h), Some(conversation)) = (home, ctx.stored_session().1) {
+        let _ = AgentLoop::hydrate_chat_system_prompt(
             &mut agent_config,
             FsPath::new(h),
+            Some(conversation),
         );
     }
     let agent = AgentLoop::new(agent_config, agent_tools, provider).with_callbacks(
@@ -1228,7 +1222,10 @@ fn finish_gateway_run(
         session_key,
         conversation,
         &result,
-        &agent.config.model,
+        hermes_agent::session_persistence::PromptSettings {
+            model: &agent.config.model,
+            personality: agent.config.personality.as_deref(),
+        },
         &ctx.platform,
     );
     Ok(extract_last_assistant_reply(&result.messages))
@@ -1259,22 +1256,6 @@ fn extract_last_assistant_reply(messages: &[Message]) -> String {
             }
         })
         .unwrap_or_else(|| "(no assistant reply)".to_string())
-}
-
-fn resolve_model(default_model: &str, provider: Option<&str>, model: Option<&str>) -> String {
-    match (provider, model) {
-        (Some(p), Some(m)) if !m.contains(':') => format!("{}:{}", p, m),
-        (Some(_), Some(m)) => m.to_string(),
-        (Some(p), None) => {
-            let m = default_model
-                .split_once(':')
-                .map(|(_, mm)| mm)
-                .unwrap_or(default_model);
-            format!("{}:{}", p, m)
-        }
-        (None, Some(m)) => m.to_string(),
-        (None, None) => default_model.to_string(),
-    }
 }
 
 #[cfg(test)]

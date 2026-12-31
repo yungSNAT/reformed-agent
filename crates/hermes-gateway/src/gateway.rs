@@ -535,6 +535,8 @@ pub struct Gateway {
     /// Process-wide gateway default model updated by persistent `/model` switches.
     default_model: Arc<RwLock<Option<String>>>,
     model_writer: Arc<tokio::sync::Mutex<()>>,
+    /// The settings that a model chosen in a chat is resolved with.
+    model_settings: Arc<hermes_config::GatewayConfig>,
     tool_progress_modes: RwLock<BTreeMap<String, String>>,
     /// Basic usage counters for each session.
     usage_stats: RwLock<HashMap<String, UsageStats>>,
@@ -589,6 +591,8 @@ struct ReactionLifecyclePlan {
 }
 
 mod lifecycle_methods;
+mod model_choice;
+pub use model_choice::resolve_model_for_gateway;
 mod routing_fence_guards;
 use routing_fence_guards::*;
 include!("gateway/routing_fence_methods.rs");

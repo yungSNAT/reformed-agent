@@ -169,15 +169,21 @@ async fn quorum_defers_to_the_normal_run_when_voters_resolve_to_one_model() {
     let server = MockServer::start().await;
     let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
     let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
-    let policy = QuorumPolicy {
-        models: vec![app.current_model.clone(), "CUSTOM:survey-summary".into()],
-        ..survey_quorum_policy()
-    };
-
-    assert!(!app
-        .run_quorum_fanout_turn(Instant::now(), policy)
-        .await
-        .unwrap());
+    // The current model is a voter too when there are fewer models than voters.
+    for (current, voters) in [
+        ("custom:mistral:7b", ["mistral:7b", "custom:mistral:7b"]),
+        ("custom:survey-summary", ["custom:survey-summary", "CUSTOM:survey-summary"]),
+    ] {
+        app.try_switch_model(current).unwrap();
+        let policy = QuorumPolicy {
+            models: voters.map(str::to_owned).to_vec(),
+            ..survey_quorum_policy()
+        };
+        assert!(!app
+            .run_quorum_fanout_turn(Instant::now(), policy)
+            .await
+            .unwrap());
+    }
     assert_eq!(app.current_model, "custom:survey-summary");
     assert!(App::extract_last_assistant_output(&app.messages).is_empty());
     assert!(!temp.path().join("quorum").exists());

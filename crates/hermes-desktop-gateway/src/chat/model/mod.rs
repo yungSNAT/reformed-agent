@@ -40,7 +40,7 @@ pub(super) use keys::Keys;
 use keys::{
     config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
 };
-pub(super) use options::parse_switch;
+pub(super) use options::{chosen_model, parse_switch};
 use options::{key_vars, literal_source, option_rows, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
@@ -697,10 +697,7 @@ impl Chat {
         }
         let (model, provider) =
             parse_switch(&value).ok_or((UNKNOWN, format!("unsupported model switch: {value}")))?;
-        let chosen = match &provider {
-            Some(provider) => format!("{provider}:{model}"),
-            None => model.clone(),
-        };
+        let chosen = chosen_model(&self.config, &model, provider.as_deref());
         // The session's waiting prompts are recorded to run on it too, so they do after a
         // restart; a choice they cannot record is not made.
         let chosen_for = chosen.clone();

@@ -16,7 +16,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
     state: &mut TuiState,
     styles: &crate::theme::ResolvedStyles,
     colors: &crate::theme::RatatuiColors,
-    divider: &str,
+    content_width: u16,
 ) {
     // Hide internal orchestration/system payloads from the chat transcript.
     if matches!(msg.role, hermes_core::MessageRole::System) {
@@ -26,6 +26,7 @@ pub(in crate::tui) fn append_transcript_message_lines(
         lines.push(Line::from(String::new()));
     }
     *rendered_messages += 1;
+    let first_line = lines.len();
     let (glyph, label, label_style, body_style) = role_visuals(msg.role, styles, colors);
     let stamp = if state.show_timestamps {
         state
@@ -77,16 +78,14 @@ pub(in crate::tui) fn append_transcript_message_lines(
                         .bg(colors.background),
                 )]));
                 for line in all_lines.iter().take(shown) {
-                    for segment in hard_wrap_segments(line, TRANSCRIPT_CONTENT_WRAP_COLS) {
-                        lines.push(render_inline_with_code(
-                            "    ",
-                            &segment,
-                            styles.tool_result,
-                            Style::default()
-                                .fg(colors.accent)
-                                .add_modifier(Modifier::BOLD),
-                        ));
-                    }
+                    lines.push(render_inline_with_code(
+                        "    ",
+                        line.trim(),
+                        styles.tool_result,
+                        Style::default()
+                            .fg(colors.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
                 }
                 if all_lines.len() > shown {
                     lines.push(Line::from(vec![Span::styled(
@@ -99,16 +98,14 @@ pub(in crate::tui) fn append_transcript_message_lines(
             }
             _ => {
                 for line in strip_ansi(content).lines() {
-                    for segment in hard_wrap_segments(line, TRANSCRIPT_CONTENT_WRAP_COLS) {
-                        lines.push(render_inline_with_code(
-                            "    ",
-                            &segment,
-                            body_style,
-                            Style::default()
-                                .fg(colors.accent)
-                                .add_modifier(Modifier::BOLD),
-                        ));
-                    }
+                    lines.push(render_inline_with_code(
+                        "    ",
+                        &line.trim().replace(char::is_control, " "),
+                        body_style,
+                        Style::default()
+                            .fg(colors.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
                 }
             }
         }
@@ -165,14 +162,27 @@ pub(in crate::tui) fn append_transcript_message_lines(
     }
     if matches!(state.view_density, ViewDensity::Detailed) {
         lines.push(Line::from(vec![Span::styled(
-            divider.to_string(),
+            transcript_divider(content_width),
             Style::default()
                 .fg(colors.status_bar_dim)
                 .bg(colors.background),
         )]));
     }
+    split_into_rows(lines, first_line, content_width);
 }
 
+/// Splits the lines from `first` on, so that each line is 1 row on the screen. This comes after a
+/// long reply is cut, so that a narrow window does not cut more of it.
+fn split_into_rows(lines: &mut Vec<Line<'static>>, first: usize, width: u16) {
+    let whole = lines.split_off(first);
+    lines.extend(
+        whole
+            .into_iter()
+            .flat_map(|line| wrap_line(line, usize::from(width))),
+    );
+}
+
+/// The rows of the conversation in a window with `content_width` columns for them.
 pub(in crate::tui) fn build_transcript_lines(
     messages: &[hermes_core::Message],
     state: &mut TuiState,
@@ -182,7 +192,6 @@ pub(in crate::tui) fn build_transcript_lines(
 ) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut rendered_messages = 0usize;
-    let divider = transcript_divider(content_width);
 
     for (msg_idx, msg) in messages.iter().enumerate() {
         append_transcript_message_lines(
@@ -193,10 +202,11 @@ pub(in crate::tui) fn build_transcript_lines(
             state,
             styles,
             colors,
-            &divider,
+            content_width,
         );
     }
 
+    let first_line = lines.len();
     // Streaming buffer (partial assistant response)
     if !state.stream_buffer.is_empty() {
         if !lines.is_empty() {
@@ -225,7 +235,7 @@ pub(in crate::tui) fn build_transcript_lines(
                 .add_modifier(Modifier::BOLD),
         )]));
         lines.push(Line::from(vec![Span::styled(
-            divider,
+            transcript_divider(content_width),
             Style::default()
                 .fg(colors.status_bar_dim)
                 .bg(colors.background),
@@ -251,5 +261,6 @@ pub(in crate::tui) fn build_transcript_lines(
                 .add_modifier(Modifier::ITALIC),
         )]));
     }
+    split_into_rows(&mut lines, first_line, content_width);
     lines
 }

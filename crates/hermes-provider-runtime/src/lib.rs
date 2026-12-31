@@ -583,7 +583,13 @@ fn resolve_effective_base_url(
         .or_else(|| default_base_url.map(ToString::to_string))
 }
 
+/// The fallback models, each with the provider in the settings unless it names one.
 pub fn configured_model_fallback_chain(config: &GatewayConfig) -> Vec<String> {
+    let keep = |model: &String| config.keep_settings_provider(config.model.as_deref(), model);
+    dedupe_model_chain(written_fallback_chain(config).iter().map(keep).collect())
+}
+
+fn written_fallback_chain(config: &GatewayConfig) -> Vec<String> {
     if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODELS") {
         let parsed: Vec<String> = raw
             .split(',')
@@ -592,7 +598,7 @@ pub fn configured_model_fallback_chain(config: &GatewayConfig) -> Vec<String> {
             .map(ToString::to_string)
             .collect();
         if !parsed.is_empty() {
-            return dedupe_model_chain(parsed);
+            return parsed;
         }
     }
 
@@ -607,7 +613,7 @@ pub fn configured_model_fallback_chain(config: &GatewayConfig) -> Vec<String> {
     if let Some(model) = config.fallback_model.as_deref() {
         chain.push(model.to_string());
     }
-    dedupe_model_chain(chain)
+    chain
 }
 
 fn dedupe_model_chain(chain: Vec<String>) -> Vec<String> {

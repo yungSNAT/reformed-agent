@@ -160,12 +160,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 if raw.starts_with(':') {
                     continue;
                 }
-                let normalized = normalize_model_target_for_providers(
-                    &app.current_model,
-                    raw.as_str(),
-                    &configured_providers,
-                    None,
-                );
+                let normalized = typed_model_target(app, &raw, &configured_providers, None);
                 let (provider, model_id) = split_provider_model(&normalized);
                 let provider = provider.trim().to_ascii_lowercase();
                 let model_id = model_id.trim();
@@ -173,7 +168,11 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                     continue;
                 }
                 let mut final_model = normalized.clone();
-                let catalog = provider_model_ids(&provider).await;
+                let catalog = if App::quorum_uses_catalog(&provider) {
+                    provider_model_ids(&provider).await
+                } else {
+                    Vec::new()
+                };
                 if !catalog.is_empty() {
                     if let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) {
                         final_model = format!("{}:{}", provider, candidate.trim());

@@ -286,10 +286,10 @@ Make sure the key matches the provider. An OpenAI key won't work with OpenRouter
 hermes model
 
 # Set a valid model
-hermes config set HERMES_MODEL anthropic/claude-opus-4.7
+reformed config set model openrouter:anthropic/claude-opus-4.7
 
 # Or specify per-session
-hermes chat --model openrouter/meta-llama/llama-3.1-70b-instruct
+reformed -m openrouter:meta-llama/llama-3.1-70b-instruct
 ```
 
 #### Rate limiting (429 errors)

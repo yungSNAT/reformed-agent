@@ -39,8 +39,8 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
     let positional_refs: Vec<&str> = positional.iter().map(String::as_str).collect();
     match parse_model_switch_request(&positional_refs, &known_providers) {
         ModelSwitchRequest::SetDirect(raw) => {
-            let provider_model = normalize_model_target_for_providers(
-                &app.current_model,
+            let provider_model = typed_model_target(
+                app,
                 &raw,
                 &known_providers,
                 provider_override.as_deref(),

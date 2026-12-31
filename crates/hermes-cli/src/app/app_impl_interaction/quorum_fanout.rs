@@ -5,8 +5,13 @@ impl App {
     async fn run_quorum_fanout_turn(
         &mut self,
         run_started_at: Instant,
-        policy: QuorumPolicy,
+        mut policy: QuorumPolicy,
     ) -> Result<bool, AgentError> {
+        for model in policy.models.iter_mut().filter(|m| !m.starts_with(':')) {
+            *model = self
+                .config
+                .keep_settings_provider(Some(&self.current_model), model);
+        }
         let quorum_contract = self.load_quorum_agent_contract_text();
         let (voter_models, model_resolution_notes) =
             Self::resolve_quorum_models(&self.current_model, &policy, provider_model_ids).await;

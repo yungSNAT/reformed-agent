@@ -210,6 +210,18 @@ pub(super) fn option_rows(
     rows
 }
 
+/// The model for a session, from the words [`parse_switch`] read.
+pub(in crate::chat) fn chosen_model(
+    config: &GatewayConfig,
+    model: &str,
+    provider: Option<&str>,
+) -> String {
+    match provider {
+        Some(provider) => format!("{provider}:{model}"),
+        None => config.keep_settings_provider(config.model.as_deref(), model),
+    }
+}
+
 /// A `config.set model` value: the model and the provider it names with `--provider`; `None`
 /// for a switch flag this gateway does not honour (`--global`, `--once` and others).
 pub(in crate::chat) fn parse_switch(value: &str) -> Option<(String, Option<String>)> {

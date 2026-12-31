@@ -770,7 +770,8 @@ pub fn continue_saved_chat(
     held: Option<&str>,
     messages: Vec<hermes_core::Message>,
     model: Option<&str>,
-) {
+    personality: Option<&str>,
+) -> Result<(), AgentError> {
     let id = held
         .map(str::trim)
         .filter(|held| held.eq_ignore_ascii_case(name))
@@ -778,13 +779,16 @@ pub fn continue_saved_chat(
             || uuid::Uuid::new_v4().to_string(),
             crate::app::resumed_session_id,
         );
-    if id != app.session_id {
-        app.discard_current_session_if_empty();
+    // Build with the saved personality. A failed load keeps the previous chat intact.
+    let previous = app.current_personality.take();
+    app.restore_personality(personality);
+    if let Err(error) = app.resume_session_id(id) {
+        app.current_personality = previous;
+        return Err(error);
     }
     app.messages = messages;
+    app.ui_messages.clear();
     app.history_redone_from = Some(0);
-    // Before the model, which is also recorded under the session ID.
-    app.resume_session_id(id);
     if let Some(model) = model.filter(|model| !model.eq_ignore_ascii_case(&app.current_model)) {
         app.switch_model(model);
     }
@@ -798,6 +802,7 @@ pub fn continue_saved_chat(
             Err(err) => tracing::warn!("loaded session not saved yet: {err}"),
         }
     }
+    Ok(())
 }
 
 fn copy_modified_time(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -824,8 +829,6 @@ fn load_session_from_path(
         return Ok(CommandResult::Handled);
     };
 
-    app.ui_messages.clear();
-
     let session_info = data.get("session_info");
     let saved = |field: &str| {
         session_info
@@ -834,8 +837,6 @@ fn load_session_from_path(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
-    // Before the agent is rebuilt, which reads it.
-    app.restore_personality(saved("personality"));
     let previous = app.current_model.clone();
     continue_saved_chat(
         app,
@@ -843,7 +844,8 @@ fn load_session_from_path(
         saved("session_id").filter(|_| resume_mode),
         crate::app::messages_from_rows(messages),
         saved("model"),
-    );
+        saved("personality"),
+    )?;
     let mut model_note = String::new();
     if app.current_model != previous {
         model_note = format!("\nModel restored: {} -> {}", previous, app.current_model);

@@ -20,7 +20,7 @@ fn gateway_model_resolution_preserves_qualified_models_and_applies_overrides() {
             Some("large"),
             "local:large",
         ),
-        ("fallback:small:v2", Some("local"), None, "local:small:v2"),
+        ("openai:small:v2", Some("local"), None, "local:small:v2"),
         ("small", Some("local"), None, "local:small"),
     ] {
         let context = GatewayRuntimeContext {
@@ -28,7 +28,7 @@ fn gateway_model_resolution_preserves_qualified_models_and_applies_overrides() {
             model: model.map(str::to_owned),
             ..Default::default()
         };
-        assert_eq!(resolve_model_for_gateway(default_model, &context), expected);
+        assert_eq!(resolve_model_for_gateway(&GatewayConfig::default(), default_model, &context), expected);
     }
 }
 

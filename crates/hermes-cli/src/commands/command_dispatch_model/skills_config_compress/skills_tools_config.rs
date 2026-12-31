@@ -447,6 +447,9 @@ fn get_config_value(app: &App, key: &str) -> Option<String> {
 fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
     match key {
         "model" => {
+            let value = &app
+                .config
+                .keep_settings_provider(Some(&app.current_model), value);
             app.config = Arc::new({
                 let mut cfg = (*app.config).clone();
                 cfg.model = Some(value.to_string());

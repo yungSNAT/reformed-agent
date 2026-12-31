@@ -668,6 +668,8 @@ mod tests {
             replacement_model.as_str(),
             ":fixture",
             "unknown-fixture:retired",
+            // A local server runs models that no list names.
+            "ollama:llama3:8b",
         ] {
             app.current_model = current.to_string();
             assert!(app
@@ -682,7 +684,7 @@ mod tests {
         use wiremock::matchers::body_partial_json;
 
         const TEST: &str = "app::tests::not_found_response_switches_to_catalogue_model_and_retries";
-        const PROVIDER: &str = "ollama-local";
+        const PROVIDER: &str = "arcee";
         const RETIRED: &str = "fixture-model-20200101";
         const PROMPT: &str = "When did the observatory open?";
         const ANSWER: &str = "At dawn.";
@@ -694,7 +696,8 @@ mod tests {
         let server = MockServer::start().await;
         assert!(server.address().ip().is_loopback());
         let base_url = format!("{}/v1", server.uri());
-        std::env::set_var("OLLAMA_BASE_URL", &base_url);
+        // The settings give no address, which would make the provider a custom one.
+        std::env::set_var("ARCEE_BASE_URL", base_url);
         let replacement = crate::model_switch::provider_curated_models(PROVIDER)[0];
         for (model, response) in [
             (
@@ -735,7 +738,6 @@ mod tests {
         config.llm_providers.insert(
             PROVIDER.into(),
             LlmProviderConfig {
-                base_url: Some(base_url),
                 request_timeout_seconds: Some(3.0),
                 ..Default::default()
             },
@@ -1710,7 +1712,7 @@ mod tests {
         attach_lifecycle_recorder(&mut app, seen.clone());
         let old_session_id = app.session_id.clone();
 
-        app.new_session();
+        app.new_session().expect("new session");
 
         let events = seen.lock().unwrap().clone();
         assert_eq!(events.len(), 2);
@@ -1771,7 +1773,7 @@ mod tests {
                     .is_some_and(|t| t.contains("Warning:") && t.contains("kit"))
             })
         };
-        app.new_session();
+        app.new_session().expect("new session");
         assert!(has_warning(&app));
         app.reset_session();
         assert!(has_warning(&app));

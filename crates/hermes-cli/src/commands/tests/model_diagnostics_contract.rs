@@ -125,12 +125,20 @@ async fn model_diagnostics_report_capability_gaps_and_suggest_configured_alterna
         },
     );
     let requirements = ["--cap", "tools,vision,reasoning", "--min-context", "48000"];
-    let mut args = vec!["explain", "another:brief", "--provider", "FIXTURE-LOCAL"];
+    // This provider may serve a model that its settings do not list.
+    let output = command_output(
+        &mut app,
+        "/model",
+        &["explain", "brief", "--provider", "fixture-local"],
+    )
+    .await;
+    assert!(output.contains("target: fixture-local:brief"), "{output}");
+    assert!(output.contains("catalog_guard: Note: `brief`"), "{output}");
+    let mut args = vec!["explain", "acme/brief", "--provider", "fixture-local"];
     args.extend(requirements);
     let output = command_output(&mut app, "/model", &args).await;
     for expected in [
         "target: fixture-local:acme/brief",
-        "catalog_guard: Model catalog guard remapped",
         "acp_multimodal_parts: text-only fallback",
         "missing: tools, vision, reasoning, context>=48000 (actual=8000)",
         "alternatives: fixture-local:acme/full",
@@ -365,9 +373,9 @@ async fn model_catalog_guard_rejects_unknown_models_and_persists_a_resolved_alia
         return;
     }
     let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
-    let endpoint = "http://127.0.0.1:1/v1";
+    let endpoint = "https://models.invalid/v1";
     Arc::make_mut(&mut app.config).llm_providers.insert(
-        "fixture-local".into(),
+        "huggingface".into(),
         hermes_config::LlmProviderConfig {
             api_key: Some("fixture-model-key".into()),
             base_url: Some(endpoint.into()),
@@ -379,32 +387,29 @@ async fn model_catalog_guard_rejects_unknown_models_and_persists_a_resolved_alia
     let model = app.current_model.clone();
     let agent = app.agent.clone();
     let path = app.state_root.join("config.yaml");
-    let initial = "model: {default: original, provider: fixture-local}\n";
+    let initial = "model: {default: original, provider: huggingface}\n";
     std::fs::write(&path, initial).expect("write the model preference fixture");
 
-    let rejected = handle_slash_command(&mut app, "/model", &["fixture-local:zzzzz"]).await;
+    let rejected = handle_slash_command(&mut app, "/model", &["huggingface:zzzzz"]).await;
     assert!(matches!(
         rejected,
         Err(AgentError::Config(message))
-            if message.contains("Model 'zzzzz' is not available for provider 'fixture-local'")
-                && message.contains("Use `/model fixture-local`")
+            if message.contains("Model 'zzzzz' is not available for provider 'huggingface'")
+                && message.contains("Use `/model huggingface`")
     ));
     assert_eq!(app.current_model, model);
     assert!(Arc::ptr_eq(&app.agent, &agent));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
 
-    let switched = command_output(&mut app, "/model", &["fixture-local:kestrel"]).await;
+    let switched = command_output(&mut app, "/model", &["huggingface:kestrel"]).await;
     assert!(
         switched.contains("Model catalog guard remapped"),
         "{switched}"
     );
-    assert_eq!(app.current_model, "fixture-local:fixture/kestrel");
+    assert_eq!(app.current_model, "huggingface:fixture/kestrel");
     let persisted: serde_yaml::Value =
         serde_yaml::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(
-        persisted["model"]["provider"].as_str(),
-        Some("fixture-local")
-    );
+    assert_eq!(persisted["model"]["provider"].as_str(), Some("huggingface"));
     assert_eq!(
         persisted["model"]["default"].as_str(),
         Some("fixture/kestrel")

@@ -1017,7 +1017,7 @@ llm_providers:
     async fn guard_provider_model_selection_uses_configured_provider_models() {
         let mut cfg = GatewayConfig::default();
         cfg.llm_providers.insert(
-            "qianfan-coding".to_string(),
+            "huggingface".to_string(),
             LlmProviderConfig {
                 models: vec!["kimi-k2.5".to_string(), "glm-5".to_string()],
                 discover_models: false,
@@ -1026,11 +1026,11 @@ llm_providers:
         );
 
         let (guarded, note) =
-            guard_provider_model_selection_for_config("qianfan-coding:kimi", &cfg)
+            guard_provider_model_selection_for_config("huggingface:kimi", &cfg)
                 .await
                 .expect("guard");
 
-        assert_eq!(guarded, "qianfan-coding:kimi-k2.5");
+        assert_eq!(guarded, "huggingface:kimi-k2.5");
         assert!(note
             .as_deref()
             .is_some_and(|text| text.contains("Model catalog guard remapped")));

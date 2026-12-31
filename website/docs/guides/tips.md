@@ -44,7 +44,7 @@ The CLI auto-detects multi-line pastes. Just paste a code block or error traceba
 
 ### Interrupt and Redirect
 
-Press **Ctrl+C** once to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. To redirect a reply without stopping it, type `/steer <text>`. Any other message you send [waits its turn](/user-guide/cli#messages-typed-during-a-reply). Wait 1 second after a stop, then press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
+Press **Ctrl+C** once, or send `/stop`, to stop the agent mid-response. The chat stays open, so you can type a new message to redirect it. To redirect a reply without stopping it, type `/steer <text>`. Any other message you send [waits its turn](/user-guide/cli#messages-typed-during-a-reply). Wait 1 second after a stop, then press Ctrl+C again when nothing is running to exit. This is invaluable when the agent starts going down the wrong path.
 
 ### Resume Sessions
 

@@ -98,7 +98,7 @@ Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set 
 | `OPENCODE_GO_API_KEY` | OpenCode Go API key, for the open models subscription ([opencode.ai](https://opencode.ai/auth)) |
 | `OPENCODE_GO_BASE_URL` | Override OpenCode Go base URL |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code token, used when neither `ANTHROPIC_API_KEY` nor `ANTHROPIC_TOKEN` is set |
-| `HERMES_MODEL` | Model name for this process. Overrides `model` in `config.yaml`, which is the better place for normal use |
+| `HERMES_MODEL` | Model name for this process. A name without a provider [uses the one in your settings](../user-guide/configuring-models.md#which-provider-a-model-name-uses). Overrides `model` in `config.yaml`, which is the better place for normal use |
 | `VOICE_TOOLS_OPENAI_KEY` | Preferred OpenAI key for OpenAI speech-to-text and text-to-speech providers |
 | `HERMES_HOME` | Override the Reformed Agent home directory (default: `~/.reformed-agent`). It holds `config.yaml`, the variables file, the gateway PID file and the kanban boards, so several homes can run side by side. Set it in the shell that starts Reformed Agent, because it decides which variables file is read |
 | `HERMES_KANBAN_BOARD` | Board that a kanban worker is held to. The dispatcher sets it for each worker, with `HERMES_KANBAN_TASK` and `HERMES_KANBAN_RUN_ID`. Do not set it yourself: it does not choose a board for `reformed kanban` |
@@ -360,7 +360,7 @@ The Telegram adapter waits briefly so that it can join text messages sent close 
 
 | Variable | Description |
 |----------|-------------|
-| `HERMES_INFERENCE_MODEL` | Set the model for `reformed chat` and `reformed -z` without changing `config.yaml`. Takes priority over `config.yaml`. `-m`/`--model` takes priority over it, and it is not used when you pass `--provider` without a model. Useful for scripts and CI that need a different model per run. |
+| `HERMES_INFERENCE_MODEL` | Set the model for `reformed chat` and `reformed -z` without changing `config.yaml`. A name without a provider [uses the one in your settings](../user-guide/configuring-models.md#which-provider-a-model-name-uses). Takes priority over `config.yaml`. `-m`/`--model` takes priority over it, and it is not used when you pass `--provider` without a model. Useful for scripts and CI that need a different model per run. |
 | `HERMES_YOLO_MODE` | Set to `1` to run dangerous commands in a local session without approval. It takes effect only when `HERMES_INTERACTIVE` or `HERMES_EXEC_ASK` is also `1`. Some commands are still refused. |
 | `HERMES_IGNORE_USER_CONFIG` | Skip `~/.reformed-agent/config.yaml` and use built-in defaults (credentials in `.env` still load). Equivalent to `--ignore-user-config`. |
 | `HERMES_IGNORE_RULES` | Skip the project instruction files, such as `AGENTS.md`, `CLAUDE.md` and `.cursorrules`, and the files in `~/.reformed-agent/context/`. `SOUL.md` and memory still load. Equivalent to `--ignore-rules`. |

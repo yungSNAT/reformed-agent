@@ -33,6 +33,7 @@ impl Gateway {
             runtime_state: RwLock::new(HashMap::new()),
             default_model: Arc::new(RwLock::new(default_model)),
             model_writer: Arc::new(tokio::sync::Mutex::new(())),
+            model_settings: Arc::default(),
             tool_progress_modes: RwLock::new(BTreeMap::new()),
             usage_stats: RwLock::new(HashMap::new()),
             background_tasks: Arc::new(BackgroundTaskManager::new(8)),

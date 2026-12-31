@@ -1,27 +1,6 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -> String {
-    if let Some(model) = &ctx.model {
-        if model.contains(':') {
-            return model.clone();
-        }
-        if let Some(provider) = &ctx.provider {
-            return format!("{}:{}", provider, model);
-        }
-        return model.clone();
-    }
-
-    if let Some(provider) = &ctx.provider {
-        if let Some((_, model_part)) = default_model.split_once(':') {
-            return format!("{}:{}", provider, model_part);
-        }
-        return format!("{}:{}", provider, default_model);
-    }
-
-    default_model.to_string()
-}
-
 #[derive(Clone)]
 struct GatewayAgentBusyControl {
     interrupt: hermes_agent::InterruptController,
@@ -207,6 +186,7 @@ fn build_agent_for_gateway_context(
 ) -> AgentLoop {
     let config = &*config_for_home(config, ctx.home.as_deref());
     let effective_model = resolve_model_for_gateway(
+        config,
         config
             .model
             .as_deref()
@@ -221,6 +201,7 @@ fn build_agent_for_gateway_context(
     .selected_model;
     let provider = build_provider(config, &effective_model);
     let mut agent_config = build_agent_config(config, &effective_model);
+    agent_config.skip_context_references = true;
     if let Some(personality) = ctx.personality.clone() {
         agent_config.personality = Some(personality);
     }
@@ -242,10 +223,11 @@ fn build_agent_for_gateway_context(
         .or(config.home_dir.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(h) = home {
-        let _ = AgentLoop::hydrate_stored_system_prompt_from_hermes_home(
+    if let (Some(h), Some(conversation)) = (home, ctx.stored_session().1) {
+        let _ = AgentLoop::hydrate_chat_system_prompt(
             &mut agent_config,
             Path::new(h),
+            Some(conversation),
         );
     }
     let agent =

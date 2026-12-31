@@ -2295,3 +2295,341 @@ async fn chat_query_keeps_the_chosen_model_and_suggests_close_matches() {
         ]
     );
 }
+
+/// The arguments and the environment of one run.
+type Run<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)]);
+
+/// A program whose requests all reach one server. The first part of a request's path is
+/// the provider that it was sent to.
+struct ModelFixture {
+    server: wiremock::MockServer,
+    sandbox: tempfile::TempDir,
+}
+
+impl ModelFixture {
+    /// `settings` is YAML, in which `SERVER` stands for the server's address.
+    async fn start(settings: &str) -> Self {
+        let server = wiremock::MockServer::start().await;
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        std::fs::create_dir(sandbox.path().join("hermes")).expect("hermes home");
+        let settings = format!("{settings}tools: []\nstreaming:\n  enabled: false\n")
+            .replace("SERVER", &server.uri());
+        std::fs::write(sandbox.path().join("hermes/config.yaml"), settings).expect("config");
+        let fixture = Self { server, sandbox };
+        fixture.answer().await;
+        fixture
+    }
+
+    async fn answer(&self) {
+        let reply = serde_json::json!({
+            "model": "deterministic",
+            "choices": [{
+                "message": {"role": "assistant", "content": "OK"},
+                "finish_reason": "stop"
+            }]
+        });
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(reply))
+            .mount(&self.server)
+            .await;
+    }
+
+    fn settings(&self) -> String {
+        std::fs::read_to_string(self.sandbox.path().join("hermes/config.yaml")).expect("config")
+    }
+
+    fn command(&self) -> tokio::process::Command {
+        let mut command = isolated_hermes(self.sandbox.path());
+        command
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("OPENAI_API_KEY", "fixture-only")
+            .env(
+                "OPENAI_BASE_URL",
+                format!("{}/openai/v1", self.server.uri()),
+            );
+        command
+    }
+
+    async fn run(&self, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+        let mut command = self.command();
+        let output = command.envs(env.iter().copied()).args(args).output();
+        tokio::time::timeout(QUERY_TIMEOUT, output)
+            .await
+            .expect("the program timed out")
+            .expect("run the program")
+    }
+
+    /// The provider and model of each request so far.
+    async fn sent(&self) -> Vec<(String, String)> {
+        let requests = self.server.received_requests().await.expect("requests");
+        requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| {
+                let body: serde_json::Value = request.body_json().expect("request body");
+                let provider = request.url.path().split('/').nth(1).unwrap_or_default();
+                let model = body["model"].as_str().unwrap_or_default();
+                (provider.to_string(), model.to_string())
+            })
+            .collect()
+    }
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(provider, model): &(&str, &str)| (provider.to_string(), model.to_string());
+    expected.iter().map(owned).collect()
+}
+
+const LOCAL: &str =
+    "model:\n  default: qwen3:8b\n  provider: ollama\n  base_url: SERVER/ollama/v1\n";
+const HOSTED: &str = "model:\n  default: gpt-4o-mini\n  provider: openai\n";
+const ASK: &[&str] = &["chat", "--query", "Today?"];
+
+#[tokio::test]
+async fn a_typed_model_reaches_the_provider_it_names_or_the_configured_one() {
+    let fixture = ModelFixture::start(LOCAL).await;
+    let app_runtime = [("HERMES_ONESHOT_APP_RUNTIME", "1")];
+    let runs: &[(Run, (&str, &str))] = &[
+        (
+            (&["chat", "--query", "Today?", "-m", "llama3:8b"], &[]),
+            ("ollama", "llama3:8b"),
+        ),
+        (
+            (&["-z", "Today?", "-m", "gpt-4o-mini"], &[]),
+            ("ollama", "gpt-4o-mini"),
+        ),
+        (
+            (ASK, &[("HERMES_INFERENCE_MODEL", "mistral:7b")]),
+            ("ollama", "mistral:7b"),
+        ),
+        (
+            (ASK, &[("HERMES_MODEL", "llama3:8b")]),
+            ("ollama", "llama3:8b"),
+        ),
+        (
+            (&["-z", "Today?", "-m", "llama3:8b"], &app_runtime),
+            ("ollama", "llama3:8b"),
+        ),
+        (
+            (&["-z", "Today?", "-m", "nosuch:x"], &[]),
+            ("ollama", "nosuch:x"),
+        ),
+        (
+            (&["-z", "Today?", "-m", "openai:gpt-4o-mini"], &[]),
+            ("openai", "gpt-4o-mini"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for ((args, env), expected) in runs {
+        let output = fixture.run(args, env).await;
+        let sent = fixture.sent().await;
+        if sent != pairs(&[*expected]) {
+            wrong.push(format!("{args:?} {env:?} sent {sent:?}: {output:?}"));
+        }
+        fixture.server.reset().await;
+        fixture.answer().await;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn a_saved_model_reaches_the_configured_provider_as_it_was_typed() {
+    let fixture = ModelFixture::start(LOCAL).await;
+    for args in [
+        &["model", "llama3:8b"][..],
+        ASK,
+        &["config", "set", "model", "mistral:7b"],
+        ASK,
+    ] {
+        let output = fixture.run(args, &[]).await;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    let expected = pairs(&[("ollama", "llama3:8b"), ("ollama", "mistral:7b")]);
+    assert_eq!(fixture.sent().await, expected);
+}
+
+#[tokio::test]
+async fn config_set_model_reads_the_providers_in_every_settings_file() {
+    let fixture = ModelFixture::start(LOCAL).await;
+    let home = fixture.sandbox.path().join("hermes");
+    let managed = fixture.sandbox.path().join("managed");
+    std::fs::create_dir(&managed).expect("managed settings");
+    let providers = |name: &str| format!("llm_providers: {{{name}: {{base_url: SERVER}}}}\n");
+    std::fs::write(home.join("cli-config.yaml"), providers("lab")).expect("cli-config");
+    std::fs::write(managed.join("config.yaml"), providers("works")).expect("managed");
+    let managed_dir = [("HERMES_MANAGED_DIR", managed.to_str().expect("UTF-8 path"))];
+    for (typed, provider, model) in [
+        ("llama3:8b", "ollama", "llama3:8b"),
+        ("nosuch:x", "ollama", "nosuch:x"),
+    ] {
+        let args = ["config", "set", "model", typed];
+        let output = fixture.run(&args, &managed_dir).await;
+        assert!(output.status.success(), "{typed}: {output:?}");
+        let saved: serde_yaml::Value = serde_yaml::from_str(&fixture.settings()).expect("YAML");
+        assert_eq!(saved["model"]["provider"].as_str(), Some(provider));
+        assert_eq!(saved["model"]["default"].as_str(), Some(model));
+        assert!(saved["model"]["base_url"].is_string(), "{saved:?}");
+    }
+    for typed in ["lab:nova", "works:nova", ""] {
+        let args = ["config", "set", "model", typed];
+        let output = fixture.run(&args, &managed_dir).await;
+        assert!(output.status.success(), "{typed}: {output:?}");
+        let saved: serde_yaml::Value = serde_yaml::from_str(&fixture.settings()).expect("YAML");
+        assert_eq!(saved["model"].as_str(), Some(typed));
+    }
+}
+
+#[tokio::test]
+async fn an_openai_model_name_with_a_colon_reaches_the_server_in_use() {
+    let fixture = ModelFixture::start(HOSTED).await;
+    let ollama = format!("{}/ollama/v1", fixture.server.uri());
+    let runs: &[Run] = &[
+        (&["-z", "Today?", "-m", "llama4:scout"], &[]),
+        (ASK, &[("HERMES_MODEL", "llama4:scout")]),
+        (
+            &["-z", "Today?", "--provider", "ollama"],
+            &[
+                ("HERMES_MODEL", "llama4:scout"),
+                ("OLLAMA_BASE_URL", &ollama),
+            ],
+        ),
+        (
+            &["config", "get", "model"],
+            &[("HERMES_MODEL", "llama4:scout")],
+        ),
+        (ASK, &[]),
+    ];
+    for (args, env) in runs {
+        let output = fixture.run(args, env).await;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    let expected = pairs(&[
+        ("openai", "llama4:scout"),
+        ("openai", "llama4:scout"),
+        ("ollama", "llama4:scout"),
+        ("openai", "gpt-4o-mini"),
+    ]);
+    assert_eq!(fixture.sent().await, expected);
+}
+
+#[tokio::test]
+async fn a_provider_name_alone_is_explained_and_changes_nothing() {
+    let fixture = ModelFixture::start(HOSTED).await;
+    let settings = fixture.settings();
+    let output = fixture.run(&["model", "anthropic"], &[]).await;
+    assert!(!output.status.success(), "{output:?}");
+    let shown = [output.stdout, output.stderr].concat();
+    let shown = String::from_utf8_lossy(&shown);
+    let reason = "`anthropic` is a provider, not a model";
+    assert!(shown.contains(reason), "{shown}");
+    assert_eq!(fixture.settings(), settings);
+}
+
+#[tokio::test]
+async fn a_model_from_the_settings_is_used_as_it_is_written() {
+    for (settings, args, expected) in [
+        ("model: gpt-4o-mini\n", ASK, ("openai", "gpt-4o-mini")),
+        (
+            "model: gpt-4o-mini\n",
+            &["-z", "Today?", "-m", "gpt-4.1"],
+            ("openai", "gpt-4.1"),
+        ),
+        (
+            "model: \"ft:gpt-4o-mini:acme::abc\"\n",
+            ASK,
+            ("openai", "ft:gpt-4o-mini:acme::abc"),
+        ),
+        (
+            "model: \"qwen:30b\"\nllm_providers:\n  qwen: {base_url: SERVER/local/v1}\n",
+            ASK,
+            ("local", "30b"),
+        ),
+    ] {
+        let fixture = ModelFixture::start(settings).await;
+        let output = fixture.run(args, &[]).await;
+        assert!(output.status.success(), "{settings}: {output:?}");
+        assert_eq!(fixture.sent().await, pairs(&[expected]), "{settings}");
+    }
+}
+
+/// Sends `text` to the messaging gateway at `base` and returns its reply.
+#[cfg(all(unix, feature = "gateway-api-server"))]
+async fn gateway_reply(client: &reqwest::Client, base: &str, token: &str, text: &str) -> String {
+    let response = client
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "user": "fixture-client",
+            "session_id": "fixture-session",
+            "messages": [{"role": "user", "content": text}],
+            "stream": false
+        }))
+        .send()
+        .await
+        .expect("gateway reply");
+    assert!(response.status().is_success(), "{text}: {response:?}");
+    response.text().await.expect("gateway reply text")
+}
+
+#[cfg(all(unix, feature = "gateway-api-server"))]
+#[tokio::test]
+async fn the_messaging_gateway_keeps_the_provider_in_the_settings() {
+    let reservation = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a port");
+    let port = reservation.local_addr().expect("port").port();
+    let base = format!("http://127.0.0.1:{port}");
+    let token = format!("fixture-{}", uuid::Uuid::new_v4());
+    let fixture = ModelFixture::start(&format!(
+        "{LOCAL}platforms:\n  api_server:\n    enabled: true\n    token: {token}\n    \
+         host: 127.0.0.1\n    port: {port}\n    allowed_users: [fixture-client]\n"
+    ))
+    .await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(QUERY_TIMEOUT)
+        .build()
+        .expect("client");
+    drop(reservation);
+    let mut command = fixture.command();
+    let mut gateway = command
+        .args(["gateway", "run"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the gateway");
+    tokio::time::timeout(QUERY_TIMEOUT * 2, async {
+        let health = format!("{base}/health");
+        loop {
+            let status = gateway.try_wait().expect("gateway status");
+            assert!(status.is_none(), "the gateway stopped: {status:?}");
+            let ready = client.get(&health).bearer_auth(&token).send().await;
+            if ready.is_ok_and(|response| response.status().is_success()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the gateway did not become ready");
+
+    for (command, expected) in [
+        ("/model llama3:8b --session", "llama3:8b"),
+        ("/model llama4:scout --session", "llama4:scout"),
+        ("/model openai:gpt-4o-mini --session", "openai:gpt-4o-mini"),
+    ] {
+        let reply = gateway_reply(&client, &base, &token, command).await;
+        assert!(reply.contains(expected), "{reply}");
+        gateway_reply(&client, &base, &token, "Today?").await;
+    }
+    gateway.kill().await.expect("stop the gateway");
+
+    let mut sent = fixture.sent().await;
+    // A turn can make more than one request.
+    sent.dedup();
+    let expected = pairs(&[
+        ("ollama", "llama3:8b"),
+        ("ollama", "llama4:scout"),
+        ("openai", "gpt-4o-mini"),
+    ]);
+    assert_eq!(sent, expected);
+}

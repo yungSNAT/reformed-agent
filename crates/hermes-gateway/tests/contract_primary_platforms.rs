@@ -496,7 +496,7 @@ async fn contract_runtime_commands_preserve_session_and_usage_state() {
         .rev()
         .find(|m| m.contains("Gateway status"))
         .expect("status reply should exist");
-    assert!(status.contains("model: gpt-4o"));
+    assert!(status.contains("model: openai:gpt-4o"));
     assert!(status.contains("provider: openai"));
     assert!(status.contains("profile: prod"));
     assert!(status.contains("branch: feature/gateway-contracts"));

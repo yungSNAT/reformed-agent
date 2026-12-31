@@ -510,7 +510,11 @@ async fn session_defaults_rejects_bad_params_unknown_session_and_forgets_on_dele
 
     // Explicit `--provider` switch flag canonicalises to `provider:model`.
     assert_eq!(
-        canonicalize_model_patch(FieldPatch::Set("gpt-5.4 --provider openai".into())).unwrap(),
+        canonicalize_model_patch(
+            &Default::default(),
+            FieldPatch::Set("gpt-5.4 --provider openai".into())
+        )
+        .unwrap(),
         FieldPatch::Set("openai:gpt-5.4".into())
     );
 }

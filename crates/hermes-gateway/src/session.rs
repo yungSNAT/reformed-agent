@@ -1199,17 +1199,26 @@ impl SessionManager {
         self.expire_idle_session_snapshots().await.len()
     }
 
-    /// Infer the session type from the chat_id format.
-    /// By convention, DMs have negative or small numeric IDs,
-    /// groups have positive IDs. Override as needed.
+    /// Infer whether a chat_id represents a group chat or a direct message.
     fn infer_session_type(chat_id: &str) -> SessionType {
-        // Simple heuristic: if the chat_id starts with a '-' or contains
-        // a group-like prefix, treat as group; otherwise DM.
-        if chat_id.starts_with('-') || chat_id.contains("group") {
+        let trimmed = chat_id.trim();
+        if trimmed.starts_with('-') || trimmed.ends_with("@g.us") || has_group_chat_prefix(trimmed)
+        {
             SessionType::Group
         } else {
             SessionType::Dm
         }
+    }
+}
+
+fn has_group_chat_prefix(chat_id: &str) -> bool {
+    let bytes = chat_id.as_bytes();
+    if bytes.len() < 5 || !bytes[..5].eq_ignore_ascii_case(b"group") {
+        return false;
+    }
+    match bytes.get(5) {
+        None => true,
+        Some(b) => b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-' | b'.' | b'/'),
     }
 }
 

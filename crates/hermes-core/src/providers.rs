@@ -20,6 +20,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "kimi-coding-cn",
     "minimax",
     "minimax-cn",
+    "minimax-oauth",
     "novita",
     "stepfun",
     "nous",
@@ -266,6 +267,65 @@ pub fn split_qualified_provider_model<'a, S: AsRef<str>>(
     } else {
         None
     }
+}
+
+/// `typed` under the provider that `settings_model` names.
+///
+/// `typed` comes back unchanged when `settings_model` names no provider, and when
+/// `typed` is empty, is `settings_model`, starts with a provider or asks for a list. A
+/// provider's name alone, such as `qwen`, is a model name here.
+pub fn keep_settings_provider<S: AsRef<str>>(
+    settings_model: &str,
+    typed: &str,
+    configured_providers: &[S],
+    is_local_or_custom: impl Fn(&str) -> bool,
+) -> String {
+    let name = typed.trim();
+    let split = |model| split_qualified_provider_model(model, configured_providers, None);
+    let Some((provider, _)) = split(settings_model) else {
+        return typed.to_string();
+    };
+    let is_unchanged = name.is_empty()
+        || name == settings_model.trim()
+        || provider.eq_ignore_ascii_case("auto")
+        || ["list", "ls"].contains(&name.to_ascii_lowercase().as_str())
+        || split(name).is_some_and(|(prefix, tag)| {
+            !(is_ollama_tag(prefix, tag, configured_providers) && is_local_or_custom(provider))
+        });
+    if is_unchanged {
+        typed.to_string()
+    } else {
+        format!("{provider}:{name}")
+    }
+}
+
+/// `model` on `provider`, instead of on the provider that its name starts with.
+pub fn replace_provider<S: AsRef<str>>(
+    provider: &str,
+    model: &str,
+    configured_providers: &[S],
+    is_local_or_custom: impl Fn(&str) -> bool,
+) -> String {
+    let name = match split_qualified_provider_model(model, configured_providers, Some(provider)) {
+        Some((prefix, tag))
+            if !(is_ollama_tag(prefix, tag, configured_providers)
+                && is_local_or_custom(provider)) =>
+        {
+            tag
+        }
+        _ => model.trim(),
+    };
+    format!("{provider}:{name}")
+}
+
+/// Whether `prefix:tag` is a name such as `mistral:7b`, whose family Ollama lists
+/// under the name of a hosted provider.
+fn is_ollama_tag<S: AsRef<str>>(prefix: &str, tag: &str, configured_providers: &[S]) -> bool {
+    ["mistral", "qwen", "solar"].contains(&prefix)
+        && (tag == "latest" || tag.starts_with(|first: char| first.is_ascii_digit()))
+        && !configured_providers
+            .iter()
+            .any(|name| name.as_ref().eq_ignore_ascii_case(prefix))
 }
 
 pub fn provider_capability_for(provider: &str) -> Option<ProviderCapability> {
@@ -618,6 +678,93 @@ mod tests {
     }
 
     #[test]
+    fn the_minimax_sign_in_service_is_a_provider_under_each_name() {
+        let keep = |settings: &str, typed: &str| {
+            super::keep_settings_provider(settings, typed, &[] as &[&str], |_| false)
+        };
+        for name in [
+            "minimax-oauth",
+            "minimax_oauth",
+            "minimax-portal",
+            "minimax-global",
+        ] {
+            let typed = format!("{name}:MiniMax-M3");
+            assert_eq!(keep("openai:gpt-5.5", &typed), typed);
+            assert_eq!(keep(&format!("{name}:MiniMax-M2.5"), "MiniMax-M3"), typed);
+        }
+    }
+
+    #[test]
+    fn a_chosen_provider_replaces_the_one_in_the_name() {
+        for (provider, model, expected) in [
+            ("ollama", "anthropic:claude", "ollama:claude"),
+            ("ollama", " claude ", "ollama:claude"),
+            ("openai", "lab:tuned", "openai:tuned"),
+            ("other", "other:tuned", "other:tuned"),
+            ("openai", "llama3:8b", "openai:llama3:8b"),
+            // An Ollama tag is not a provider for a local server.
+            ("ollama", "mistral:7b", "ollama:mistral:7b"),
+            ("openai", "mistral:7b", "openai:7b"),
+        ] {
+            let replaced =
+                super::replace_provider(provider, model, &["lab"], |name| name == "ollama");
+            assert_eq!(replaced, expected, "{provider} {model}");
+        }
+    }
+
+    #[test]
+    fn a_typed_model_keeps_the_provider_in_the_settings() {
+        let keep = |settings: &str, typed: &str, providers: &[&str]| {
+            super::keep_settings_provider(settings, typed, providers, |name| {
+                ["ollama", "lab"].contains(&name)
+            })
+        };
+        for (settings, typed, expected) in [
+            ("ollama:qwen3:8b", "llama3.2", "ollama:llama3.2"),
+            ("ollama:qwen3:8b", " llama3:8b ", "ollama:llama3:8b"),
+            ("ollama:qwen3:8b", "org/model:tag", "ollama:org/model:tag"),
+            ("anthropic:claude", "nosuch:x", "anthropic:nosuch:x"),
+            // A provider in the name is a choice.
+            ("ollama:qwen3:8b", "openai:gpt-4o", "openai:gpt-4o"),
+            ("ollama:qwen3:8b", "claude:opus", "claude:opus"),
+            ("ollama:qwen3:8b", "LAB:nova", "LAB:nova"),
+            // These are the names of local models as well as of hosted providers.
+            ("ollama:qwen3:8b", "mistral:7b", "ollama:mistral:7b"),
+            ("lab:nova", "qwen:latest", "lab:qwen:latest"),
+            ("ollama:qwen3:8b", "solar:10.7b", "ollama:solar:10.7b"),
+            (
+                "ollama:qwen3:8b",
+                "mistral:mistral-large",
+                "mistral:mistral-large",
+            ),
+            ("openai:gpt-5.5", "mistral:7b", "mistral:7b"),
+            // Later steps explain or resolve these.
+            ("ollama:qwen3:8b", "", ""),
+            ("ollama:qwen3:8b", "list", "list"),
+            // A provider's name alone is a model name.
+            ("ollama:qwen3:8b", "qwen", "ollama:qwen"),
+            ("openai:gpt-5.5", "mistral", "openai:mistral"),
+            ("ollama:qwen3:8b", "AUTO", "ollama:AUTO"),
+            // The settings name no provider, or the name is the one in use.
+            ("gpt-5.5", "llama3:8b", "llama3:8b"),
+            ("auto:gpt-4o", "gpt-4.1", "gpt-4.1"),
+            ("ft:gpt-4o-mini:acme::abc", "gpt-4.1", "gpt-4.1"),
+            ("qwen:30b", "qwen:30b", "qwen:30b"),
+        ] {
+            assert_eq!(
+                keep(settings, typed, &["lab"]),
+                expected,
+                "{settings} {typed}"
+            );
+        }
+        assert_eq!(
+            keep("ollama:qwen3:8b", "mistral:7b", &["Mistral"]),
+            "mistral:7b"
+        );
+        assert_eq!(keep("auto:x", "gpt-4.1", &["auto"]), "gpt-4.1");
+    }
+
+    #[test]
     fn local_backends_are_known_and_not_oauth() {
         for provider in [
             "ollama-local",
@@ -793,11 +940,7 @@ mod tests {
             &["minimax-oauth"],
             None
         ));
-        assert!(!super::is_provider_prefix(
-            "minimax-global",
-            &["minimax"],
-            None
-        ));
+        assert!(super::is_provider_prefix("minimax-global", none, None));
         assert_eq!(
             super::split_qualified_provider_model(
                 "minimax-global:MiniMax-M3",
@@ -814,11 +957,6 @@ mod tests {
             ),
             Some(("minimax-global", "MiniMax-M3"))
         );
-        assert!(!super::is_provider_prefix(
-            "minimax-global",
-            none,
-            Some("minimax")
-        ));
 
         for model in [
             "bf16/auto:fast",

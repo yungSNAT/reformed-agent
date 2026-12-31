@@ -1743,8 +1743,9 @@ pub fn project_env_values(home: &Path) -> Option<std::collections::HashMap<Strin
 /// Names the project `.env` may not set, though the home's may: they choose what runs unasked,
 /// which approvals, tool policy, plugins and skills apply, and which credentials commands receive.
 const PROJECT_ENV_DENYLIST: &[&str] = &[
-    // The shell sources `.bashrc` and its like from these homes.
+    // Home directories determine which user settings and shell startup files are loaded.
     "HOME",
+    "USERPROFILE",
     "HERMES_REAL_HOME",
     "TERMINAL_SHELL_INIT_FILES",
     // Git reads a config there, which can name programs to run.
@@ -2255,6 +2256,8 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 
     // Layer 4: environment variables (highest priority)
     check_terminal_backend_env()?;
+    let settings_model = config.model.clone();
+    let mut env_model = std::env::var("HERMES_MODEL").ok();
     apply_env_overrides(&mut config);
     normalize_provider_secrets(&mut config);
 
@@ -2277,6 +2280,7 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
                 Ok(()) => {
                     MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
                     config = managed_config;
+                    env_model = env_model.filter(|_| overlay.get("model").is_none());
                     bridge_managed_overlay_to_env(&config, &overlay);
                 }
                 Err(err) => {
@@ -2296,6 +2300,11 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
             tracing::warn!("managed scope: {err}");
             MANAGED_CONFIG_SKIPPED.store(true, Ordering::Relaxed);
         }
+    }
+
+    // The managed settings can name a provider too, so this waits for them.
+    if let Some(typed) = env_model {
+        config.model = Some(config.keep_startup_provider(settings_model.as_deref(), &typed));
     }
 
     config

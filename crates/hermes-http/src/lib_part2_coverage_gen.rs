@@ -287,25 +287,6 @@ fn agent_config_copies_the_cheap_model_route() {
     assert_eq!(route.api_key_env, expected.api_key_env);
 }
 
-#[test]
-fn request_model_resolution_preserves_explicit_qualification() {
-    for (default, provider, model, expected) in [
-        ("old:default", Some("new"), Some("picked"), "new:picked"),
-        (
-            "old:default",
-            Some("new"),
-            Some("other:picked"),
-            "other:picked",
-        ),
-        ("old:default", Some("new"), None, "new:default"),
-        ("default", Some("new"), None, "new:default"),
-        ("old:default", None, Some("picked"), "picked"),
-        ("old:default", None, None, "old:default"),
-    ] {
-        assert_eq!(resolve_model(default, provider, model), expected);
-    }
-}
-
 #[tokio::test]
 async fn gateway_model_resolution_handles_each_form_of_override() {
     let home = TempDir::new().unwrap();
@@ -323,13 +304,15 @@ async fn gateway_model_resolution_handles_each_form_of_override() {
                         "other:picked",
                     ),
                     ("old:default", None, Some("picked"), "picked"),
-                    ("old:default", Some("new"), None, "new:default"),
+                    ("openai:default", Some("new"), None, "new:default"),
+                    // Only a known provider is replaced: this could be a tag, as in `qwen3:8b`.
+                    ("old:default", Some("new"), None, "new:old:default"),
                     ("default", Some("new"), None, "new:default"),
                     ("old:default", None, None, "old:default"),
                 ] {
                     ctx.provider = provider.map(str::to_owned);
                     ctx.model = model.map(str::to_owned);
-                    assert_eq!(resolve_model_for_gateway(default, &ctx), expected);
+                    assert_eq!(resolve_model_for_gateway(&GatewayConfig::default(), default, &ctx), expected);
                 }
                 Ok("checked model overrides".into())
             })
@@ -583,4 +566,38 @@ async fn rpc_llm_oneshot_succeeds_against_loopback_openai_provider() {
         output.status.success() && stdout.contains("running 1 test"),
         "{stdout}\n{stderr}",
     );
+}
+
+#[tokio::test]
+async fn a_provider_in_a_request_applies_to_the_model_in_it() {
+    let home = TempDir::new().unwrap();
+    let state = offline_state(home.path()).await;
+    let config = state.config.clone();
+    state
+        .gateway
+        .set_message_handler_with_context(Arc::new(move |_, ctx| {
+            let default = config.model.as_deref().unwrap();
+            let model = resolve_model_for_gateway(&config, default, &ctx);
+            Box::pin(async move { Ok(model) })
+        }))
+        .await;
+    for (provider, model, expected) in [
+        (Some("ollama"), Some("llama3:8b"), "ollama:llama3:8b"),
+        (Some("ollama"), Some("llama3.2"), "ollama:llama3.2"),
+        (Some("ollama"), Some("mistral"), "ollama:mistral"),
+        (Some("ollama"), Some("anthropic:claude"), "anthropic:claude"),
+        (Some("ollama"), None, "ollama:coverage-default"),
+        (None, Some("llama3:8b"), "openai:llama3:8b"),
+        (None, Some("mistral"), "openai:mistral"),
+    ] {
+        let mut request = message_request("which model");
+        request.provider = provider.map(str::to_owned);
+        request.model = model.map(str::to_owned);
+        let session = Path("request-provider".into());
+        let Json(response) =
+            send_message(session, State(state.clone()), HeaderMap::new(), Json(request))
+                .await
+                .unwrap();
+        assert_eq!(response.reply, expected, "{provider:?} {model:?}");
+    }
 }

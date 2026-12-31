@@ -165,11 +165,106 @@ fn app_tracks_actual_usage_from_agent_results_and_resets() {
     assert_eq!(app.session_cost_usd, 0.0);
 }
 
+async fn check_failed_session_change(test: &str, command: &str) {
+    if !crate::isolated_test_profile::enter(test) {
+        return;
+    }
+    let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+    let sessions = app.state_root.join("sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions folder");
+    let snapshot = sessions.join("saved.json");
+    let saved = r#"{"session_info":{"session_id":"saved","personality":"other"},
+        "messages":[{"role":"User","content":"other"}]}"#;
+    std::fs::write(&snapshot, saved).expect("saved chat");
+
+    let id = app.session_id.clone();
+    let agent = app.agent.clone();
+    app.messages.push(hermes_core::Message::user("keep me"));
+    app.push_ui_assistant("still here");
+    app.current_personality = Some("current".into());
+    app.input_history.push("typed".into());
+    app.history_index = 1;
+    app.session_cost_usd = 0.25;
+    app.force_model_rebuild_failure_for_test(&app.current_model.clone());
+    let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(tx)));
+
+    let error = app
+        .handle_command(command)
+        .await
+        .expect_err("rebuild failed");
+    assert!(matches!(error, AgentError::Config(reason) if reason.contains("test forced rebuild")));
+    assert_eq!(app.session_id, id);
+    assert!(Arc::ptr_eq(&app.agent, &agent));
+    assert_eq!(app.messages, [hermes_core::Message::user("keep me")]);
+    assert_eq!(app.input_history, ["typed"]);
+    assert_eq!(app.current_personality.as_deref(), Some("current"));
+    assert_eq!(app.history_index, 1);
+    assert_eq!(app.session_cost_usd, 0.25);
+    assert_eq!(app.ui_messages.len(), 2);
+    assert_eq!(
+        app.ui_messages[0].message,
+        hermes_core::Message::assistant("still here")
+    );
+    assert_eq!(
+        app.ui_messages[1].message,
+        hermes_core::Message::user(command)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&snapshot).expect("read chat"),
+        saved
+    );
+    let chats: Vec<_> = std::fs::read_dir(sessions)
+        .expect("session list")
+        .map(|item| item.expect("session entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(chats, [snapshot]);
+}
+
+#[tokio::test]
+async fn failed_new_preserves_the_active_chat() {
+    check_failed_session_change("app::tests::failed_new_preserves_the_active_chat", "/new").await;
+}
+
+#[tokio::test]
+async fn failed_restart_preserves_the_active_chat() {
+    check_failed_session_change(
+        "app::tests::failed_restart_preserves_the_active_chat",
+        "/restart",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_resume_preserves_the_active_chat() {
+    check_failed_session_change(
+        "app::tests::failed_resume_preserves_the_active_chat",
+        "/resume saved",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_load_preserves_the_active_chat() {
+    check_failed_session_change(
+        "app::tests::failed_load_preserves_the_active_chat",
+        "/load saved",
+    )
+    .await;
+}
+
 #[test]
 fn test_resume_session_id_rebuilds_the_agent_for_that_session() {
     let _guard = env_test_lock();
     let mut app = build_minimal_test_app();
-    app.resume_session_id("resumed-session".to_string());
+    app.session_cost_usd = 0.25;
+    app.resume_session_id(app.session_id.clone())
+        .expect("resume current session");
+    assert_eq!(app.session_cost_usd, 0.25);
+    app.resume_session_id("resumed-session".to_string())
+        .expect("resume different session");
+    assert_eq!(app.session_cost_usd, 0.0);
     assert_eq!(app.session_id, "resumed-session");
     assert_eq!(
         app.agent.config.session_id.as_deref(),
@@ -828,7 +923,7 @@ fn test_new_session_persists_startup_stub_snapshot() {
     std::fs::create_dir_all(app.state_root.join("sessions")).expect("create sessions dir");
     let old_session_id = app.session_id.clone();
 
-    app.new_session();
+    app.new_session().expect("new session");
 
     assert_ne!(app.session_id, old_session_id);
     let snapshot_path = app
@@ -861,7 +956,7 @@ fn new_session_discards_previous_empty_stub_snapshot() {
         .expect("persist old empty snapshot");
     assert!(old_path.exists());
 
-    app.new_session();
+    app.new_session().expect("new session");
 
     assert!(!old_path.exists());
     assert!(app
@@ -883,7 +978,7 @@ fn new_session_keeps_previous_nonempty_snapshot() {
         .persist_session_snapshot(None)
         .expect("persist old nonempty snapshot");
 
-    app.new_session();
+    app.new_session().expect("new session");
 
     assert!(old_path.exists());
 }
@@ -996,6 +1091,31 @@ fn test_apply_cli_runtime_overrides_applies_provider_to_prefixed_model() {
 
     apply_cli_runtime_overrides(&mut cfg, &cli);
     assert_eq!(cfg.model.as_deref(), Some("nous:dynamic"));
+}
+
+#[test]
+fn cli_model_flag_keeps_the_provider_in_the_settings() {
+    for (settings, flags, expected) in [
+        (Some("ollama:qwen3:8b"), &["-m", "llama3:8b"][..], "ollama:llama3:8b"),
+        (Some("ollama:qwen3:8b"), &["-m", "gpt-4o-mini"], "ollama:gpt-4o-mini"),
+        (Some("ollama:qwen3:8b"), &["-m", "openai:gpt-4o"], "openai:gpt-4o"),
+        // With no provider in the settings, the start-up checks choose one.
+        (None, &["-m", "gpt-4o-mini"], "gpt-4o-mini"),
+        (Some("openai:gpt-5.5"), &["-m", "gpt-4o", "--provider", "nous"], "nous:gpt-4o"),
+        // A provider given with the model takes the place of the one in the settings.
+        (Some("ollama:qwen3:8b"), &["-m", "mistral:7b", "--provider", "mistral"], "mistral:7b"),
+        (None, &["-m", "llama3:8b", "--provider", "ollama"], "ollama-local:llama3:8b"),
+        (Some("ollama:qwen3:8b"), &["-m", "a/b:free", "--provider", "openrouter"], "openrouter:a/b:free"),
+    ] {
+        let mut cfg = GatewayConfig {
+            model: settings.map(str::to_string),
+            ..Default::default()
+        };
+        let args = [&["reformed"][..], flags].concat();
+        let cli = <Cli as clap::Parser>::try_parse_from(args).expect("parse cli");
+        apply_cli_runtime_overrides(&mut cfg, &cli);
+        assert_eq!(cfg.model.as_deref(), Some(expected), "{flags:?}");
+    }
 }
 
 #[test]
@@ -2742,6 +2862,21 @@ fn test_rank_catalog_candidates_prefers_syntactic_nearest() {
     assert_eq!(ranked[0], "qwen/qwen3.6-max-preview");
 }
 
+#[tokio::test]
+async fn quorum_keeps_distinct_openai_voters_missing_from_suggestions() {
+    let policy = QuorumPolicy {
+        enabled: true,
+        voters: 2,
+        models: vec!["openai:gpt-4o-mini".into(), "openai:gpt-4.1".into()],
+        mode: "fixture".into(),
+        updated_at: "2026-12-30T00:00:00Z".into(),
+    };
+    let catalog = async |_: &str| vec!["gpt-5.4-mini".into()];
+    let (models, notes) = App::resolve_quorum_models("openai:gpt-5.4-mini", &policy, catalog).await;
+    assert_eq!(models, policy.models);
+    assert!(notes.is_empty());
+}
+
 #[test]
 fn test_resolve_quorum_catalog_candidate_uses_relative_match_when_exact_missing() {
     let catalog = vec![
@@ -3057,7 +3192,11 @@ async fn test_app_interaction_remediation_quorum_and_lock_edge_branches() {
     std::sync::Arc::make_mut(&mut app.config)
         .agent
         .max_session_cost_usd = Some(1.0);
-    app.resume_session_id("s-err".to_string());
+    let previous_id = app.session_id.clone();
+    let previous_agent = app.agent.clone();
+    assert!(app.resume_session_id("s-err".to_string()).is_err());
+    assert_eq!(app.session_id, previous_id);
+    assert!(Arc::ptr_eq(&app.agent, &previous_agent));
     app.messages.push(hermes_core::Message::user("hello"));
     let _ = app.persist_session_snapshot(None);
     app.force_model_rebuild_failure_for_test(&app.current_model.clone());

@@ -1882,6 +1882,7 @@ note the fixtures"));
     include!("tests/tool_scope.rs");
     #[cfg(unix)]
     include!("tests/quorum_policy_contract.rs");
+    include!("tests/model_choice_contract.rs");
 
     async fn command_output(app: &mut App, command: &str, args: &[&str]) -> String {
         app.ui_messages.clear();

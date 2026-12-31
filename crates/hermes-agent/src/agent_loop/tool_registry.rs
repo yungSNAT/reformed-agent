@@ -5,6 +5,9 @@
 // ToolRegistry
 // ---------------------------------------------------------------------------
 
+/// Handler returning `Ok(None)` when cancelled by Stop before finishing.
+type StoppableHandler = Arc<dyn Fn(Value) -> Result<Option<String>, ToolError> + Send + Sync>;
+
 /// A single tool entry in the registry.
 #[derive(Clone)]
 pub struct ToolEntry {
@@ -12,6 +15,7 @@ pub struct ToolEntry {
     pub schema: ToolSchema,
     /// A handler function: takes a JSON Value and returns the tool output string.
     pub handler: Arc<dyn Fn(Value) -> Result<String, ToolError> + Send + Sync>,
+    stoppable: Option<StoppableHandler>,
 }
 
 impl std::fmt::Debug for ToolEntry {
@@ -20,6 +24,17 @@ impl std::fmt::Debug for ToolEntry {
             .field("schema", &self.schema)
             .field("handler", &"<function>")
             .finish()
+    }
+}
+
+impl ToolEntry {
+    /// Invoke this tool, returning `Ok(None)` only for a stoppable handler that
+    /// stopped before finishing.
+    pub(crate) fn invoke(&self, params: Value) -> Result<Option<String>, ToolError> {
+        match &self.stoppable {
+            Some(handler) => handler(params),
+            None => (self.handler)(params).map(Some),
+        }
     }
 }
 
@@ -47,8 +62,36 @@ impl ToolRegistry {
         schema: ToolSchema,
         handler: Arc<dyn Fn(Value) -> Result<String, ToolError> + Send + Sync>,
     ) {
-        self.tools
-            .insert(name.into(), ToolEntry { schema, handler });
+        self.tools.insert(
+            name.into(),
+            ToolEntry {
+                schema,
+                handler,
+                stoppable: None,
+            },
+        );
+    }
+
+    /// Register a tool that can report cooperative cancellation by returning `Ok(None)`.
+    pub fn register_stoppable(
+        &mut self,
+        name: impl Into<String>,
+        schema: ToolSchema,
+        handler: StoppableHandler,
+    ) {
+        let fallback = Arc::clone(&handler);
+        self.tools.insert(
+            name.into(),
+            ToolEntry {
+                schema,
+                handler: Arc::new(move |params| {
+                    fallback(params)?.ok_or_else(|| {
+                        ToolError::ExecutionFailed("tool stopped before it finished".to_string())
+                    })
+                }),
+                stoppable: Some(handler),
+            },
+        );
     }
 
     /// Look up a tool by name.

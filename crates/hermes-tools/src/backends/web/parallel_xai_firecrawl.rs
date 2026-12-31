@@ -929,9 +929,19 @@ impl FirecrawlTransport {
     fn endpoint(&self, path: &str) -> String {
         let path = path.trim_start_matches('/');
         match self {
-            Self::Direct { endpoint_root, .. } | Self::Managed { endpoint_root, .. } => {
-                format!("{endpoint_root}/v1/{path}")
+            Self::Direct { endpoint_root, .. } => {
+                let Ok(mut endpoint) = url::Url::parse(endpoint_root) else {
+                    return endpoint_root.clone();
+                };
+                let root = endpoint.path().trim_end_matches('/');
+                let root = root
+                    .strip_suffix("/v1")
+                    .or_else(|| root.strip_suffix("/v2"))
+                    .unwrap_or(root);
+                endpoint.set_path(&format!("{root}/v2/{path}"));
+                endpoint.into()
             }
+            Self::Managed { endpoint_root, .. } => format!("{endpoint_root}/v1/{path}"),
         }
     }
 
@@ -967,10 +977,7 @@ fn firecrawl_transport_from_env_or_managed() -> Result<FirecrawlTransport, ToolE
     let api_key = env_optional_nonempty("FIRECRAWL_API_KEY");
     let api_url = env_optional_nonempty("FIRECRAWL_API_URL");
     if api_key.is_some() || api_url.is_some() {
-        let endpoint_root = api_url
-            .as_deref()
-            .map(normalize_firecrawl_endpoint_root)
-            .unwrap_or_else(|| FIRECRAWL_BASE_URL_DEFAULT.to_string());
+        let endpoint_root = api_url.unwrap_or_else(|| FIRECRAWL_BASE_URL_DEFAULT.to_string());
         return Ok(FirecrawlTransport::Direct {
             endpoint_root,
             api_key,
@@ -988,7 +995,7 @@ fn firecrawl_transport_from_env_or_managed() -> Result<FirecrawlTransport, ToolE
     ))
 }
 
-/// Firecrawl search backend using `/v1/search`.
+/// Firecrawl search via the direct v2 API or the managed gateway.
 #[derive(Debug)]
 pub struct FirecrawlSearchBackend {
     client: Client,
@@ -1166,12 +1173,18 @@ impl FirecrawlExtractBackend {
 impl WebExtractBackend for FirecrawlExtractBackend {
     async fn extract(&self, url: &str, include_links: bool) -> Result<String, ToolError> {
         validate_url_does_not_exfiltrate_secret(url)?;
-        let body = json!({
+        let mut body = json!({
             "url": url,
             "formats": ["markdown"],
             "onlyMainContent": true,
-            "includeLinks": include_links,
         });
+        match self.transport {
+            FirecrawlTransport::Direct { .. } if include_links => {
+                body["formats"] = json!(["markdown", "links"]);
+            }
+            FirecrawlTransport::Managed { .. } => body["includeLinks"] = json!(include_links),
+            FirecrawlTransport::Direct { .. } => {}
+        }
 
         let resp = self
             .client

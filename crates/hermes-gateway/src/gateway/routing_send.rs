@@ -257,7 +257,7 @@ impl Gateway {
             chat_id: incoming.chat_id.clone(),
             thread_id: incoming.thread_id.clone(),
             user_id: incoming.user_id.clone(),
-            model: state.model.or(default_model),
+            model: self.chat_model(&state, default_model),
             provider: state.provider,
             profile: state.profile,
             branch: state.branch,
@@ -598,9 +598,7 @@ impl Gateway {
         format!(
             "🧭 Gateway status\n- title: {}\n- model: {}\n- provider: {}\n- profile: {}\n- branch: {}\n- personality: {}\n- service tier: {}\n- reasoning: {}\n- verbose: {}\n- tool progress: {}\n- busy input: {}\n- busy ack: {}\n- busy active: {}\n- busy queued: {}\n- yolo: {}\n- home: {}\n- messages in session: {}\n- running background tasks: {}\n- mcp generation: {}\n- input/output chars: {}/{}",
             title.unwrap_or_else(|| "(untitled)".to_string()),
-            state
-                .model
-                .or(default_model)
+            self.chat_model(&state, default_model)
                 .unwrap_or_else(|| "default".to_string()),
             state.provider.unwrap_or_else(|| "default".to_string()),
             state.profile.unwrap_or_else(|| "default".to_string()),

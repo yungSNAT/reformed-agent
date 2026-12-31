@@ -406,6 +406,10 @@ pub struct AgentConfig {
     #[serde(default)]
     pub skip_context_files: bool,
 
+    /// Pass the opening message through as written, including any @ references.
+    #[serde(default)]
+    pub skip_context_references: bool,
+
     /// Explicit workspace directory for project instruction file loading. When
     /// unset, callers fall back to `TERMINAL_CWD` or the process working dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +807,7 @@ impl Default for AgentConfig {
             hermes_home: None,
             skip_memory: false,
             skip_context_files: false,
+            skip_context_references: false,
             workspace_dir: None,
             coding_context: default_coding_context(),
             smart_model_routing: SmartModelRoutingConfig::default(),

@@ -320,6 +320,14 @@ fn run_config(
                 .as_ref()
                 .map(PathBuf::from)
                 .unwrap_or_else(hermes_home);
+            let kept = config.keep_startup_provider(config.model.as_deref(), &value);
+            if key.trim() == "model" && kept != value {
+                let cfg_path = base.join("config.yaml");
+                hermes_config::persist_model_selection(&cfg_path, &kept)
+                    .map_err(|e| AgentError::Config(e.to_string()))?;
+                println!("Saved {key} = {kept} -> {}", cfg_path.display());
+                return Ok(());
+            }
             let outcome = set_user_config_value(&base, &key, &value)
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             if let (Some(cfg_path), Some(env_path), Some(env_key)) = (

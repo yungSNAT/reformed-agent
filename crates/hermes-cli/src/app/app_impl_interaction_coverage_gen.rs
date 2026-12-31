@@ -556,12 +556,12 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         .unwrap();
     app.quorum_armed_once = false;
     let remediation_err = app
-        .submit_user_message("trigger double remediation failure")
+        .submit_user_message("ask for a missing model")
         .await
         .unwrap_err()
         .to_string();
     assert!(remediation_err.contains("does not exist") || remediation_err.contains("404"));
-    // The provider may retry HTTP requests for one model before the CLI chooses its replacement.
+    // The provider may retry HTTP requests for one model.
     let mut attempted_models: Vec<_> = not_found_server
         .received_requests()
         .await
@@ -574,12 +574,9 @@ async fn interaction_preflight_seed_autosave_warn_and_quorum_fanout_paths() {
         })
         .collect();
     attempted_models.dedup();
-    let replacement = app.current_model.strip_prefix("openai:").unwrap();
-    assert_ne!(replacement, "nonexistent-remediation-model");
-    assert_eq!(
-        attempted_models,
-        ["nonexistent-remediation-model", replacement]
-    );
+    // The settings give a local address, whose models no list names.
+    assert_eq!(attempted_models, ["nonexistent-remediation-model"]);
+    assert_eq!(app.current_model, "openai:nonexistent-remediation-model");
 }
 
 #[tokio::test]

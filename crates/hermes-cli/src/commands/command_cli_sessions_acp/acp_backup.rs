@@ -328,6 +328,15 @@ fn acp_stream_callbacks(
     }
 }
 
+/// The model that a prompt in `session` runs on.
+fn acp_model(config: &hermes_config::GatewayConfig, session: &hermes_acp::SessionState) -> String {
+    let settings = config.model.as_deref();
+    match &session.model {
+        Some(chosen) => config.keep_settings_provider(settings, chosen),
+        None => settings.unwrap_or("dynamic").to_string(),
+    }
+}
+
 #[async_trait::async_trait]
 impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
     async fn execute_prompt(
@@ -336,12 +345,7 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
         user_text: &str,
         history: &[serde_json::Value],
     ) -> Result<hermes_acp::PromptExecutionOutput, String> {
-        let model = session
-            .model
-            .clone()
-            .or_else(|| self.config.model.clone())
-            .unwrap_or_else(|| "dynamic".to_string());
-
+        let model = acp_model(&self.config, session);
         let provider = crate::app::build_provider(&self.config, &model);
         let mut agent_config = crate::app::build_agent_config(&self.config, &model);
         agent_config.session_id = Some(session.session_id.clone());

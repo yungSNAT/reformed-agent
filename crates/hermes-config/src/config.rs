@@ -791,6 +791,85 @@ pub fn default_auxiliary_task_configs() -> BTreeMap<String, AuxiliaryTaskConfig>
 const BUILTIN_AUXILIARY_ENV_BRIDGE_TASKS: &[&str] = &["approval", "vision", "web_extract"];
 
 impl GatewayConfig {
+    /// [`keep_settings_provider`](hermes_core::providers::keep_settings_provider)
+    /// with the providers in this configuration.
+    pub fn keep_settings_provider(&self, settings_model: Option<&str>, typed: &str) -> String {
+        hermes_core::providers::keep_settings_provider(
+            settings_model.unwrap_or_default(),
+            typed,
+            &self.named_providers(),
+            |provider| self.is_local_or_custom_provider(provider),
+        )
+    }
+
+    /// [`replace_provider`](hermes_core::providers::replace_provider)
+    /// with the providers in this configuration.
+    pub fn replace_provider(&self, provider: &str, model: &str) -> String {
+        hermes_core::providers::replace_provider(
+            provider,
+            model,
+            &self.named_providers(),
+            |provider| self.is_local_or_custom_provider(provider),
+        )
+    }
+
+    /// The `llm_providers` entries whose names can start a model name.
+    fn named_providers(&self) -> Vec<&String> {
+        // An API key in the environment makes an entry for a built-in provider. Only an
+        // address there says that a name such as `qwen:7b` is meant for that provider.
+        let has_address = |entry: &LlmProviderConfig| {
+            let base_url = entry.base_url.as_deref();
+            base_url.is_some_and(|url| !url.trim().is_empty())
+        };
+        let entries = self.llm_providers.iter();
+        entries
+            .filter(|(name, entry)| {
+                has_address(entry) || !hermes_core::providers::is_known_provider(name)
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Like [`Self::keep_settings_provider`], for a model that a chat can start with: there the
+    /// name of an `llm_providers` entry stands for the model in that entry.
+    pub fn keep_startup_provider(&self, settings_model: Option<&str>, typed: &str) -> String {
+        let kept = self.keep_settings_provider(settings_model, typed);
+        if kept == typed {
+            return kept;
+        }
+        self.provider_default_model(typed).unwrap_or(kept)
+    }
+
+    /// The `provider:model` in the `llm_providers` entry that `name` names, if it has a model.
+    pub fn provider_default_model(&self, name: &str) -> Option<String> {
+        let (provider, entry) = self
+            .llm_providers
+            .iter()
+            .find(|(provider, _)| provider.eq_ignore_ascii_case(name.trim()))?;
+        let model = entry.model.as_deref()?.trim();
+        if model.is_empty() || model.eq_ignore_ascii_case(provider) {
+            None
+        } else if model.contains(':') {
+            Some(model.to_string())
+        } else {
+            Some(format!("{provider}:{model}"))
+        }
+    }
+
+    /// Whether `provider` is a local server or an address of the user's own, so no
+    /// catalogue says which models it serves.
+    pub fn is_local_or_custom_provider(&self, provider: &str) -> bool {
+        use hermes_core::local_backends as local;
+        provider == "custom"
+            || !hermes_core::providers::is_known_provider(provider)
+            || local::is_local_backend_provider(provider)
+            || self.llm_providers.iter().any(|(name, entry)| {
+                let base_url = entry.base_url.as_deref();
+                name.eq_ignore_ascii_case(provider)
+                    && base_url.is_some_and(local::is_local_or_private_base_url)
+            })
+    }
+
     /// Return auxiliary tasks pinned to a provider other than `main_provider`.
     ///
     /// Switching the main model does not clear auxiliary overrides. This helper

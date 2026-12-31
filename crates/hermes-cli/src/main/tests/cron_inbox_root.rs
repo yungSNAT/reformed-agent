@@ -1,6 +1,68 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cron_schedulers_keep_the_model_selected_with_the_provider() {
+    use serde_json::{json, Value};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    if !crate::isolated_test_profile::enter(
+        "tests::cron_schedulers_keep_the_model_selected_with_the_provider",
+    ) {
+        return;
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "fixture", "choices": [{"index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "cron reply"}}]
+        })))
+        .mount(&server)
+        .await;
+
+    let home = std::env::current_dir().expect("profile");
+    let cli = cli_for_temp_state_root(&home);
+    let dir = home.join("cron");
+    std::fs::create_dir_all(&dir).expect("job folder");
+    let settings = home.join("config.yaml");
+    let mut profile = json!({
+        "model": "local-test:configured", "tools": [],
+        "llm_providers": {"local-test": {"base_url": server.uri(), "api_key": "fixture",
+            "discover_models": false, "models": {"configured": {}, "selected": {}, "later": {}}}}
+    });
+    std::fs::write(&settings, profile.to_string()).expect("profile settings");
+    let config = load_config(cli.config_dir.as_deref()).expect("config");
+    let tools = ToolRegistry::new();
+    let runtime = hermes_cli::app::build_runtime_cron_scheduler(
+        &config,
+        "local-test:selected",
+        dir.clone(),
+        &tools,
+    );
+    let (_, gateway) = build_gateway_cron_scheduler(&cli, &config, &tools);
+    let standalone = build_live_cron_scheduler(&cli, &dir).expect("CLI scheduler");
+    profile["model"] = json!("local-test:later");
+    std::fs::write(&settings, profile.to_string()).expect("changed settings");
+
+    for scheduler in [runtime, gateway, standalone] {
+        let job = hermes_cron::CronJob::new("0 9 * * *", "cron prompt").with_owner(
+            hermes_cron::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
+        let id = scheduler.create_job(job).await.expect("create job");
+        scheduler.run_job(&id).await.expect("run job");
+    }
+    let models: Vec<_> = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .map(|request| request.body_json::<Value>().expect("JSON")["model"].clone())
+        .collect();
+    assert_eq!(models, ["selected", "configured", "configured"]);
+}
+
 #[tokio::test]
 async fn runtime_and_gateway_cron_builders_isolate_inbox_to_selected_config_dir() {
     let _guard = env_lock_async().await;

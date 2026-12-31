@@ -285,6 +285,53 @@ fn settled_outcomes_retire_the_record_and_report_once() {
 }
 
 #[test]
+fn a_reply_that_was_not_saved_stays_until_the_person_dismisses_it() {
+    let home = TempDir::new().expect("tempdir");
+    let unsaved = |reply: &str| Outcome::Unsaved(Some(reply.to_owned()));
+    let next = |running| Outcome::Interrupted {
+        prompt: "next".to_owned(),
+        running,
+    };
+    let running = Running {
+        admission_id: "adm-2".to_owned(),
+        queued: false,
+    };
+    let (ledger, view) = settle(home.path(), unsaved("one"));
+    let [message, one] = &view.lines[..] else {
+        panic!("not a reply that was not saved: {view:?}");
+    };
+    let both = format!("{message}\n{one}");
+    let all = format!("{both}\n{message}\nReply: two\n{message}\nReply: three");
+    // The next message runs when the connection comes back, or nobody can say what became of it.
+    for (outcome, starts, count) in [
+        (next(Some(running)), &[message, one][..], 3),
+        (Outcome::Unknown, &[&both], 3),
+        (unsaved("one"), &[message, one], 2),
+        (unsaved("two"), &[&both, message], 3),
+        (unsaved("three"), &[], 3),
+        // The page has room for 5 lines, however many replies there are.
+        (next(None), &[&all], 4),
+    ] {
+        let target = Target::new(home.path(), false);
+        let bytes = b"next".to_vec();
+        fs::write(&target.path, &bytes).expect("write");
+        *ledger.lock() = None;
+        let session = Some("s-1".to_owned());
+        let mut held = ledger.lock();
+        ledger.settle(&mut held, target, Some(bytes), session, (outcome, None));
+        drop(held);
+        let lines = ledger.view(true).lines;
+        assert!(
+            lines.iter().zip(starts).all(|(line, start)| line == *start),
+            "{lines:?}"
+        );
+        assert_eq!(lines.len(), count, "{lines:?}");
+    }
+    ledger.dismiss().expect("dismissal hides it");
+    assert_eq!(ledger.view(true), RecoveryView::default());
+}
+
+#[test]
 fn sending_is_never_blocked_without_a_visible_reason() {
     let home = TempDir::new().expect("tempdir");
     let path = home.path().join(OWNED_RECORD);

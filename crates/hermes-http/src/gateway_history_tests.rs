@@ -4,9 +4,15 @@
 use super::*;
 use hermes_core::{LlmResponse, ToolSchema};
 
-struct Fixture;
+struct Fixture(Option<&'static str>);
 
-fn needs_tool(messages: &[Message]) -> bool {
+fn needs_tool(messages: &[Message], expected: Option<&str>) -> bool {
+    if let Some(prompt) = expected {
+        let user = messages
+            .iter()
+            .find(|msg| msg.role == hermes_core::MessageRole::User);
+        assert_eq!(user.and_then(|msg| msg.content.as_deref()), Some(prompt));
+    }
     !messages
         .iter()
         .any(|m| m.tool_call_id.as_deref() == Some("fixture-call"))
@@ -23,7 +29,7 @@ impl LlmProvider for Fixture {
         _: Option<&str>,
         _: Option<&serde_json::Value>,
     ) -> Result<LlmResponse, AgentError> {
-        let first = needs_tool(messages);
+        let first = needs_tool(messages, self.0);
         let message = if first {
             Message::assistant_with_tool_calls(
                 None,
@@ -37,7 +43,7 @@ impl LlmProvider for Fixture {
                 }],
             )
         } else {
-            Message::assistant("done")
+            Message::assistant(self.0.unwrap_or("done"))
         };
         Ok(LlmResponse {
             message,
@@ -56,10 +62,10 @@ impl LlmProvider for Fixture {
         _: Option<&str>,
         _: Option<&serde_json::Value>,
     ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
-        let first = needs_tool(messages);
+        let first = needs_tool(messages, self.0);
         Box::pin(futures::stream::iter([Ok(StreamChunk {
             delta: Some(hermes_core::StreamDelta {
-                content: (!first).then(|| "done".into()),
+                content: (!first).then(|| self.0.unwrap_or("done").into()),
                 tool_calls: first.then(|| {
                     vec![hermes_core::ToolCallDelta {
                         index: 0,
@@ -94,7 +100,7 @@ async fn both_handlers_save_the_selected_model_and_count_only_completed_steps() 
             let ctx = GatewayRuntimeContext {
                 session_key: format!("http:fixture-{stream}-{fallback}"),
                 platform: HTTP_PLATFORM.into(),
-                model: fallback.then(|| "missing-fixture:unavailable".into()),
+                model: fallback.then(|| "deepseek:unavailable".into()),
                 ..Default::default()
             };
             let mut tools = AgentToolRegistry::new();
@@ -108,7 +114,9 @@ async fn both_handlers_save_the_selected_model_and_count_only_completed_steps() 
                 Arc::new(|_| Ok("found".into())),
             );
             let mut agent = build_agent_for_gateway_context(&config, &ctx, Arc::new(tools));
-            agent.llm_provider = Arc::new(Fixture);
+            // Echo the request so the focus check does not ask for a rewrite.
+            let prompt = "respond about @file:Cargo.toml";
+            agent.llm_provider = Arc::new(Fixture(Some(prompt)));
             assert_eq!(agent.config.model, model);
             assert!(finish_gateway_run(
                 &config,
@@ -118,7 +126,7 @@ async fn both_handlers_save_the_selected_model_and_count_only_completed_steps() 
             )
             .is_err());
             assert_eq!(hermes_telemetry::snapshot().llm_requests_total, completed);
-            let messages = vec![Message::user("respond")];
+            let messages = vec![Message::user(prompt)];
             let result = if stream {
                 agent
                     .run_stream(messages, None, Some(Box::new(|_| {})))
@@ -128,7 +136,7 @@ async fn both_handlers_save_the_selected_model_and_count_only_completed_steps() 
             };
             assert_eq!(
                 finish_gateway_run(&config, &ctx, &agent, result).unwrap(),
-                "done"
+                prompt
             );
             completed += 2;
             assert_eq!(hermes_telemetry::snapshot().llm_requests_total, completed);
@@ -196,9 +204,13 @@ async fn fixture_gateway(
                 // another test reads.
                 let mut agent = build_agent_for_gateway_context(&config, &ctx, Arc::new(tools))
                     .with_callbacks(hermes_agent::AgentCallbacks::default());
-                agent.llm_provider = Arc::new(Fixture);
-                let result = agent.run(messages, None).await;
-                finish_gateway_run(&config, &ctx, &agent, result)
+                agent.llm_provider = Arc::new(Fixture(None));
+                let run = agent.run(messages, None).await.expect("fixture response");
+                assert_eq!(
+                    run.session_started_hooks_fired,
+                    agent.config.stored_system_prompt.is_none()
+                );
+                finish_gateway_run(&config, &ctx, &agent, Ok(run))
             })
         }))
         .await;
@@ -287,6 +299,7 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
         say(&gateway, "first question").await.unwrap();
         let first = store.load_session(CHAT).unwrap();
         assert!(says(&first, "first question") && says(&first, "found"));
+        std::fs::write(home.path().join("SOUL.md"), "Fresh after reset").unwrap();
 
         match boundary {
             Boundary::New => say(&gateway, "/new").await.unwrap(),
@@ -307,6 +320,14 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
 
         let live = store.load_session(CHAT).unwrap();
         assert!(says(&live, "second question"), "{boundary:?}: {live:?}");
+        assert!(
+            store
+                .get_system_prompt(CHAT)
+                .unwrap()
+                .unwrap()
+                .contains("Fresh after reset"),
+            "{boundary:?}"
+        );
         assert!(!says(&live, "first question"), "{boundary:?}: {live:?}");
         let request = requests.lock().unwrap().pop().unwrap();
         assert!(
@@ -317,6 +338,57 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
         assert_eq!(kept.len(), 1, "{boundary:?}: {kept:?}");
         assert_eq!(store.load_session(&kept[0]).unwrap(), first, "{boundary:?}");
     }
+}
+
+async fn prompts_across_turns(command: Option<&str>) -> (String, String) {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let policy = hermes_config::SessionResetPolicy::None;
+    let (gateway, _) = fixture_gateway(home.path(), &policy, &Requests::default()).await;
+    let soul = home.path().join("SOUL.md");
+    tokio::fs::write(&soul, "Original fixture instructions")
+        .await
+        .unwrap();
+    say(&gateway, "first question").await.unwrap();
+    let first = store.get_system_prompt(CHAT).unwrap().unwrap();
+    assert!(first.contains("Original fixture instructions"));
+
+    tokio::fs::write(&soul, "Updated fixture instructions")
+        .await
+        .unwrap();
+    if let Some(command) = command {
+        say(&gateway, command).await.unwrap();
+    }
+    say(&gateway, "second question").await.unwrap();
+    let second = store.get_system_prompt(CHAT).unwrap().unwrap();
+    (first, second)
+}
+
+#[tokio::test]
+async fn a_new_conversation_on_the_same_key_builds_a_fresh_prompt() {
+    let (_, next) = prompts_across_turns(Some("/new")).await;
+    assert!(next.contains("Updated fixture instructions"));
+    assert!(!next.contains("Original fixture instructions"));
+}
+
+#[tokio::test]
+async fn changing_the_model_rebuilds_the_prompt() {
+    let (_, next) = prompts_across_turns(Some("/model ollama:second --session")).await;
+    assert!(next.contains("Updated fixture instructions"));
+    assert!(next.lines().any(|line| line == "Model: ollama:second"));
+}
+
+#[tokio::test]
+async fn changing_the_personality_rebuilds_the_prompt() {
+    let (_, next) = prompts_across_turns(Some("/personality coder")).await;
+    assert!(next.contains("Updated fixture instructions"));
+    assert!(next.contains("Active Personality (coder)"));
+}
+
+#[tokio::test]
+async fn unchanged_conversation_reuses_the_exact_prompt() {
+    let (first, next) = prompts_across_turns(None).await;
+    assert_eq!(first, next);
 }
 
 #[tokio::test]

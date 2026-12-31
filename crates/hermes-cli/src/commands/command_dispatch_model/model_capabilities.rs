@@ -355,8 +355,8 @@ async fn handle_model_explain_command(
     let target = if positional.is_empty() {
         app.current_model.clone()
     } else {
-        normalize_model_target_for_providers(
-            &app.current_model,
+        typed_model_target(
+            app,
             &positional[0],
             &known_providers,
             provider_override.as_deref(),
@@ -506,19 +506,23 @@ async fn guard_provider_model_selection_for_config(
 
     let catalog = provider_model_ids_for_config(&provider, config).await;
     let mut requested = model_id.trim().to_string();
-    // The OpenCode catalogue can lag behind the models the service accepts, and a
-    // close match is a different model, so an unlisted name is kept as it was typed.
-    if matches!(provider.as_str(), "opencode-go" | "opencode-zen") && !requested.is_empty() {
+    // The OpenCode catalogue can lag behind the models the service accepts, and a local
+    // or custom provider has no full one. A close match is a different model, so an
+    // unlisted name is kept as it was typed.
+    let is_partial = matches!(provider.as_str(), "opencode-go" | "opencode-zen")
+        || (!catalog.is_empty() && config.is_local_or_custom_provider(&provider));
+    if is_partial && !requested.is_empty() {
         let listed = |id: &str| catalog.iter().any(|m| m.trim().eq_ignore_ascii_case(id));
         if !listed(&requested) {
             requested =
                 hermes_agent::model_normalize::normalize_model_for_provider(&requested, &provider);
         }
         if !listed(&requested) {
+            let refusal = refused_base_url_note(&provider, config).await;
             return Ok((
                 provider_model.to_string(),
                 Some(format!(
-                    "Note: `{}` was not found in the {provider} catalog. It may still work if the provider serves it. Use `/model {provider}` to pick a listed model.",
+                    "Note: `{}` was not found in the {provider} catalog. It may still work if the provider serves it. Use `/model {provider}` to pick a listed model.{refusal}",
                     model_id.trim()
                 )),
             ));
@@ -528,9 +532,8 @@ async fn guard_provider_model_selection_for_config(
         return Ok((provider_model.to_string(), None));
     }
     let Some(candidate) = resolve_catalog_model_candidate(&requested, &catalog) else {
-        let refusal = refused_base_url_note(&provider, config).await;
         return Err(AgentError::Config(format!(
-            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.{refusal}",
+            "Model '{}' is not available for provider '{}'. Close matches: (none). Use `/model {}` to pick a valid catalog entry.",
             model_id.trim(),
             provider,
             provider,
@@ -540,11 +543,10 @@ async fn guard_provider_model_selection_for_config(
     if guarded.eq_ignore_ascii_case(provider_model) {
         return Ok((provider_model.to_string(), None));
     }
-    let refusal = refused_base_url_note(&provider, config).await;
     Ok((
         guarded.clone(),
         Some(format!(
-            "Model catalog guard remapped `{}` -> `{}` based on provider catalog.{refusal}",
+            "Model catalog guard remapped `{}` -> `{}` based on provider catalog.",
             provider_model, guarded
         )),
     ))
@@ -557,6 +559,22 @@ async fn refused_base_url_note(provider: &str, config: &GatewayConfig) -> String
         .await
         .map(|reason| format!(" {reason}"))
         .unwrap_or_default()
+}
+
+/// The `provider:model` for a name typed in this chat. An `explicit_provider` is
+/// already part of `raw`.
+fn typed_model_target(
+    app: &App,
+    raw: &str,
+    known_providers: &[String],
+    explicit_provider: Option<&str>,
+) -> String {
+    let current = app.current_model.as_str();
+    let kept = match explicit_provider {
+        Some(_) => raw.to_string(),
+        None => app.config.keep_settings_provider(Some(current), raw),
+    };
+    normalize_model_target_for_providers(current, &kept, known_providers, explicit_provider)
 }
 
 fn normalize_model_target_for_providers<S: AsRef<str>>(
@@ -832,7 +850,14 @@ fn handle_model_failover_command(
                 })?
                 .trim();
             let known_providers = provider_slugs_for_config(&app.config);
-            let chain = parse_failover_chain_for_providers(raw, &known_providers)?;
+            let keep = |name| {
+                app.config
+                    .keep_settings_provider(Some(&app.current_model), name)
+            };
+            // This explains a name such as `anthropic`, which the command does not take.
+            parse_failover_chain_for_providers(raw, &known_providers)?;
+            let raw = raw.split(',').map(keep).collect::<Vec<_>>().join(",");
+            let chain = parse_failover_chain_for_providers(&raw, &known_providers)?;
             if chain.is_empty() {
                 return Err(AgentError::Config(
                     "Failover chain cannot be empty.".to_string(),
@@ -905,20 +930,59 @@ mod model_capabilities_extra_cov_tests {
                       invalid endpoint URL: forbidden character in authority.";
         for (base_url, reason) in [(refused.as_str(), reason), ("http://127.0.0.1:9/v1", "")] {
             let _url = EnvGuard::set("VLLM_BASE_URL", base_url);
-            let rejected = guard_provider_model_selection_for_config("vllm:zzzzz", &config)
-                .await
-                .unwrap_err()
-                .to_string();
-            let ending = format!("catalog entry.{reason}");
-            assert!(rejected.ends_with(&ending), "{rejected}");
-            let (_, note) =
+            let (kept, note) =
                 guard_provider_model_selection_for_config("vllm:my-served-model", &config)
                     .await
                     .unwrap();
-            let remapped = note.unwrap();
-            let ending = format!("provider catalog.{reason}");
-            assert!(remapped.ends_with(&ending), "{remapped}");
-            assert!(!format!("{rejected}{remapped}").contains(password));
+            assert_eq!(kept, "vllm:my-served-model");
+            let note = note.unwrap();
+            let ending = format!("to pick a listed model.{reason}");
+            assert!(note.ends_with(&ending), "{note}");
+            assert!(!note.contains(password));
+        }
+    }
+
+    #[tokio::test]
+    async fn guard_keeps_a_model_that_a_local_or_custom_provider_does_not_list() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let _guard = EnvGuard::remove("HERMES_MODEL_CATALOG_GUARD");
+        let config = |name: &str, base_url: Option<&str>| {
+            let mut config = GatewayConfig::default();
+            config.llm_providers.insert(
+                name.into(),
+                hermes_config::LlmProviderConfig {
+                    base_url: base_url.map(str::to_string),
+                    discover_models: false,
+                    models: vec!["llama3.1:8b".into(), "Mistral:7b".into()],
+                    ..Default::default()
+                },
+            );
+            config
+        };
+        let local = Some("http://127.0.0.1:1/v1");
+        let hosted = Some("https://models.invalid/v1");
+        for (name, base_url, keeps) in [
+            ("ollama", None, true),
+            ("custom", hosted, true),
+            ("lab", hosted, true),
+            ("huggingface", local, true),
+            ("huggingface", hosted, false),
+            ("huggingface", None, false),
+        ] {
+            let config = config(name, base_url);
+            let typed = format!("{name}:llama3:8b");
+            let (model, note) = guard_provider_model_selection_for_config(&typed, &config)
+                .await
+                .unwrap();
+            let expected = if keeps { "llama3:8b" } else { "llama3.1:8b" };
+            assert_eq!(model, format!("{name}:{expected}"), "{base_url:?}");
+            let note = note.unwrap();
+            assert_eq!(note.contains("was not found in the"), keeps, "{note}");
+
+            // A listed name is accepted without a note, whatever its case.
+            let listed = format!("{name}:mistral:7b");
+            let result = guard_provider_model_selection_for_config(&listed, &config).await;
+            assert_eq!(result.unwrap(), (listed, None), "{base_url:?}");
         }
     }
 
@@ -985,11 +1049,11 @@ mod model_capabilities_extra_cov_tests {
                 .unwrap(),
             ("empty-custom:foo".to_string(), None)
         );
-        let (remapped, note) =
+        let (kept, note) =
             guard_provider_model_selection_for_config("coverage-local:studio-tex", &config)
                 .await
                 .unwrap();
-        assert_eq!(remapped, "coverage-local:studio-text");
+        assert_eq!(kept, "coverage-local:studio-tex");
         assert!(note.is_some());
 
         let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();

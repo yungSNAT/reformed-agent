@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use ratatui::buffer::CellWidth;
+use ratatui::text::StyledGrapheme;
+
 use super::*;
 
 /// Render the message history area.
@@ -534,25 +537,64 @@ pub(super) fn push_inline_spans(
     }
 }
 
-/// `hard_wrap_segments` for styled characters, with `margin` before each line.
-pub(super) fn wrap_inline_markdown(
-    margin: Span<'static>,
-    chars: &[(char, Style)],
-    width: usize,
-) -> Vec<Line<'static>> {
-    let text: String = chars.iter().map(|(ch, _)| ch).collect();
-    let mut rest = chars.iter();
-    hard_wrap_segments(&text, width)
+/// Splits `line` into rows of `width` columns between words, or inside a word that is longer than
+/// a row. The text starts after the first of several spans and the blanks there, and the other rows
+/// are indented by as much, but by no more than half of a row.
+pub(super) fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    // As ratatui does: the width of a whole text can differ, such as in Arabic.
+    let columns = |cells: &[StyledGrapheme<'_>]| -> usize {
+        let widths = cells.iter().map(|cell| cell.symbol.cell_width());
+        widths.map(usize::from).sum()
+    };
+    let cells: Vec<_> = line.styled_graphemes(Style::default()).collect();
+    if columns(&cells) <= width {
+        return vec![line];
+    }
+    let marker = match line.spans.as_slice() {
+        [marker, _, ..] => marker.styled_graphemes(Style::default()).count(),
+        _ => 0,
+    };
+    let blanks = cells[marker..]
         .iter()
-        .map(|segment| {
-            let mut spans = vec![margin.clone()];
-            // Wrapping only drops blanks or turns them into spaces.
-            let styled = segment.chars().filter_map(|ch| {
-                rest.find(|(from, _)| *from == ch || (ch == ' ' && from.is_whitespace()))
-                    .map(|(_, style)| (ch, *style))
+        .take_while(|cell| cell.is_whitespace());
+    let (margin, text) = cells.split_at(marker + blanks.count());
+    let indent = columns(margin).min(width / 2);
+    let blank = StyledGrapheme::new(" ", cells[0].style);
+
+    let mut rows = Vec::new();
+    let mut row = margin.to_vec();
+    let mut used = columns(margin);
+    let mut gap: &[StyledGrapheme<'_>] = &[];
+    for word in text.chunk_by(|a, b| a.is_whitespace() == b.is_whitespace()) {
+        if word[0].is_whitespace() {
+            gap = word;
+            continue;
+        }
+        let fits = used + columns(gap) + columns(word) <= width;
+        if fits {
+            row.extend_from_slice(gap);
+            used += columns(gap);
+        }
+        for (at, cell) in word.iter().enumerate() {
+            let cell_columns = columns(std::slice::from_ref(cell));
+            let breaks = !fits && at == 0 || used + cell_columns > width;
+            if breaks && used > indent {
+                rows.push(std::mem::replace(&mut row, vec![blank.clone(); indent]));
+                used = indent;
+            }
+            row.push(cell.clone());
+            used += cell_columns;
+        }
+    }
+    rows.push(row);
+    rows.iter()
+        .map(|row| {
+            let runs = row.chunk_by(|a, b| a.style == b.style);
+            let spans = runs.map(|run| {
+                let text: String = run.iter().map(|cell| cell.symbol).collect();
+                Span::styled(text, run[0].style)
             });
-            push_inline_spans(&mut spans, styled);
-            Line::from(spans)
+            Line::from_iter(spans)
         })
         .collect()
 }

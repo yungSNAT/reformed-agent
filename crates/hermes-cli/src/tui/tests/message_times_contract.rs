@@ -123,7 +123,8 @@ fn a_resumed_chat_shows_a_time_on_new_messages_only() {
     app.messages = turn("run it").to_vec();
     let mut state = drawn_with(&app, 2);
     let loaded = [turn("run it"), turn("again")].concat();
-    crate::commands::continue_saved_chat(&mut app, "chat", Some("chat"), loaded, None);
+    crate::commands::continue_saved_chat(&mut app, "chat", Some("chat"), loaded, None, None)
+        .unwrap();
     forget_redone_times(&mut state, &mut app);
     draw(&app, &mut state);
     assert_eq!(shown_times(&state), [""; 4]);
@@ -321,12 +322,16 @@ fn a_new_or_reset_chat_shows_no_time_of_the_old_one() {
         return;
     }
     let mut app = build_test_app(&hermes_config::hermes_home());
-    for start_again in [App::reset_session, App::new_session] {
+    for new_chat in [false, true] {
         app.messages.clear();
         app.push_ui_assistant("[Started again]");
         app.messages = turn("run it").to_vec();
         let mut state = drawn_with(&app, 3);
-        start_again(&mut app);
+        if new_chat {
+            app.new_session().unwrap();
+        } else {
+            app.reset_session();
+        }
         app.push_ui_assistant("[Started again]");
         forget_redone_times(&mut state, &mut app);
         draw(&app, &mut state);

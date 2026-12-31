@@ -1053,6 +1053,7 @@ mod tests {
 
     include!("tests/queued_messages_contract.rs");
     include!("tests/queued_messages_settle_contract.rs");
+    include!("tests/stop_command_contract.rs");
     include!("tests/path_message_contract.rs");
     include!("tests/message_box_contract.rs");
     include!("tests/message_box_draft_contract.rs");
@@ -1065,25 +1066,6 @@ mod tests {
         assert_eq!(bar_a.chars().count(), 12);
         assert_eq!(bar_b.chars().count(), 12);
         assert_ne!(bar_a, bar_b);
-    }
-
-    #[test]
-    fn test_find_anchor_line_index_prefers_near_expected_window() {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        lines.push(Line::from("dup anchor"));
-        for idx in 1..2500 {
-            lines.push(Line::from(format!("line-{idx}")));
-        }
-        lines.push(Line::from("dup anchor"));
-        let idx = find_anchor_line_index(&lines, "dup anchor", 2499).expect("anchor index");
-        assert_eq!(idx, 2500);
-    }
-
-    #[test]
-    fn test_find_anchor_line_index_falls_back_to_global_search() {
-        let lines = vec![Line::from("alpha"), Line::from("beta"), Line::from("gamma")];
-        let idx = find_anchor_line_index(&lines, "gamma", 0).expect("anchor index");
-        assert_eq!(idx, 2);
     }
 
     #[test]
@@ -1363,17 +1345,6 @@ mod tests {
         state.jump_to_oldest();
         assert_eq!(state.scroll_offset, usize::MAX);
         assert!(!state.auto_follow_transcript);
-    }
-
-    #[test]
-    fn test_project_transcript_window_virtualizes_large_offsets() {
-        let lines: Vec<Line<'static>> = (0..100_000)
-            .map(|idx| Line::from(format!("line-{idx}")))
-            .collect();
-        let (window, local_scroll) = project_transcript_window(&lines, 80, 70_000, 30);
-        assert!(!window.is_empty());
-        assert_eq!(local_scroll, 0);
-        assert_eq!(window[0].to_string(), "line-70000");
     }
 
     #[test]
@@ -1727,46 +1698,10 @@ mod tests {
     }
 
     #[test]
-    fn test_approximate_visual_rows_wraps_long_lines() {
-        let lines = vec![Line::from("x".repeat(120))];
-        assert_eq!(approximate_visual_rows(&lines, 40), 3);
-        assert_eq!(approximate_visual_rows(&lines, 80), 2);
-    }
-
-    #[test]
     fn test_transcript_wrap_width_caps_at_80() {
         assert_eq!(transcript_wrap_width(12), 12);
         assert_eq!(transcript_wrap_width(80), 80);
         assert_eq!(transcript_wrap_width(140), 80);
-    }
-
-    #[test]
-    fn test_hard_wrap_segments_prefers_word_boundaries() {
-        let wrapped = hard_wrap_segments("context lattice integration is core", 12);
-        assert_eq!(
-            wrapped,
-            vec![
-                "context".to_string(),
-                "lattice".to_string(),
-                "integration".to_string(),
-                "is core".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_hard_wrap_segments_splits_overlong_token() {
-        let wrapped = hard_wrap_segments("supercalifragilisticexpialidocious", 8);
-        assert_eq!(
-            wrapped,
-            vec![
-                "supercal".to_string(),
-                "ifragili".to_string(),
-                "sticexpi".to_string(),
-                "alidocio".to_string(),
-                "us".to_string(),
-            ]
-        );
     }
 
     #[test]
@@ -1818,7 +1753,6 @@ mod tests {
         let full = build_transcript_lines(&messages, &mut full_state, &styles, &colors, 80);
 
         let mut inc_state = TuiState::default();
-        let divider = transcript_divider(80);
         let mut lines = Vec::new();
         let mut rendered = 0usize;
         for (idx, msg) in messages.iter().enumerate() {
@@ -1830,7 +1764,7 @@ mod tests {
                 &mut inc_state,
                 &styles,
                 &colors,
-                &divider,
+                80,
             );
         }
 
@@ -1944,7 +1878,8 @@ mod tests {
         let colors = theme.colors.to_ratatui_colors();
         let styles = theme.resolved_styles();
         let code = "let note = \"draft";
-        let lines = render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors);
+        let lines =
+            render_assistant_markdown_lines(&format!("~~~rust\n{code}"), &styles, &colors);
 
         assert_eq!(lines[1].to_string(), format!("    │ {code}"));
         let string = lines[1].spans.last().unwrap();

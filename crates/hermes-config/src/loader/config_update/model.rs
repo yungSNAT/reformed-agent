@@ -129,6 +129,13 @@ fn select_in_block(
     let outer = provider_of(block);
     let previous = nested.as_deref().or(outer.as_deref());
     let change = provider.filter(|_| provider != previous);
+    // The settings belong to the same provider when the old name starts with it.
+    let is_named = previous.is_none()
+        && model_default(block).is_some_and(|current| {
+            let current = expand_env_refs_in_str(current.name);
+            let route = current.trim().split_once(':').map(|(route, _)| route);
+            route.is_some() && route == provider
+        });
     if change.is_some() && previous.is_some_and(|p| p.contains("${")) {
         return Err(invalid_block());
     }
@@ -143,7 +150,9 @@ fn select_in_block(
     let separate_outer = nested.is_some() && outer.is_some() && outer != nested;
     block.remove("context_length");
     if let Some(next) = change.filter(|_| !separate_outer) {
-        remove_route_settings(block);
+        if !is_named {
+            remove_route_settings(block);
+        }
         if nested.is_none() || outer.is_some() {
             block.insert("provider".into(), next.into());
         }
@@ -155,7 +164,9 @@ fn select_in_block(
             .ok_or_else(invalid_block)?;
         entry.remove("context_length");
         if let Some(next) = change {
-            remove_route_settings(entry);
+            if !is_named {
+                remove_route_settings(entry);
+            }
             if nested.is_some() {
                 entry.insert("provider".into(), next.into());
             }

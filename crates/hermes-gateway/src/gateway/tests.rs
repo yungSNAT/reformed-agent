@@ -1730,6 +1730,7 @@ mod compress_drain_fencing;
 mod compress_fencing;
 mod compress_recovery_fencing;
 mod hook_lifecycle;
+mod model_choice;
 mod routing_contract;
 mod runtime_controls;
 mod send_limit;

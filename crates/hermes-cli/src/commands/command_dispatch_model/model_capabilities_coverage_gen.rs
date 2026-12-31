@@ -72,7 +72,7 @@ llm_providers:
             &[
                 "--provider",
                 "coverage-local",
-                "unused:wattle-long",
+                "wattle-long",
                 "--min-context",
                 "200000",
             ],
