@@ -705,20 +705,11 @@ async fn wait_marker_equals(marker: &std::path::Path, expected: &str) {
 }
 
 #[cfg(unix)]
-fn active_search_batch(
-    marker: &std::path::Path,
-    tmp: &std::path::Path,
-    search_count: usize,
-) -> Vec<(String, String)> {
-    let command = format!(
-        "printf 'ok\\n' > {} && mv {} {}",
-        tmp.display(),
-        tmp.display(),
-        marker.display()
-    );
+fn active_search_batch(workdir: &std::path::Path, search_count: usize) -> Vec<(String, String)> {
+    let command = "printf 'ok\\n' > marker.tmp && mv marker.tmp marker.txt";
     let mut batch = vec![(
         "terminal".to_string(),
-        json!({"command": command}).to_string(),
+        json!({"command": command, "workdir": workdir}).to_string(),
     )];
     for idx in 0..search_count {
         batch.push((
@@ -732,12 +723,9 @@ fn active_search_batch(
 #[cfg(unix)]
 async fn assert_active_search_stop(search_count: usize) {
     let home = tempfile::tempdir().unwrap();
-    let (marker, tmp) = (
-        home.path().join("marker.txt"),
-        home.path().join("marker.tmp"),
-    );
+    let marker = home.path().join("marker.txt");
     let first = model(vec![
-        Reply::Batch(active_search_batch(&marker, &tmp, search_count)),
+        Reply::Batch(active_search_batch(home.path(), search_count)),
         Reply::Text("done"),
     ]);
     let chat = gateway(home.path(), &first.api);
@@ -913,23 +901,18 @@ async fn a_stop_at_second_approval_card_keeps_both_calls_and_results() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let guarded = home.path().join("guarded");
-    let (done_marker, tmp) = (
-        home.path().join("card_marker.txt"),
-        home.path().join("card_marker.tmp"),
-    );
+    let done_marker = home.path().join("card_marker.txt");
     tokio::fs::write(&guarded, "").await.unwrap();
     tokio::fs::set_permissions(&guarded, std::fs::Permissions::from_mode(0o600))
         .await
         .unwrap();
-    let cmd1 = format!(
-        "printf 'card-ok\\n' > {} && mv {} {}",
-        tmp.display(),
-        tmp.display(),
-        done_marker.display()
-    );
+    let cmd1 = "printf 'card-ok\\n' > card_marker.tmp && mv card_marker.tmp card_marker.txt";
     let cmd2 = format!("chmod 777 {} ", guarded.display());
     let batch = vec![
-        ("terminal".to_string(), json!({"command": cmd1}).to_string()),
+        (
+            "terminal".to_string(),
+            json!({"command": cmd1, "workdir": home.path()}).to_string(),
+        ),
         ("terminal".to_string(), json!({"command": cmd2}).to_string()),
     ];
     let first = model(vec![Reply::Batch(batch), Reply::Text("done")]);
@@ -1130,15 +1113,13 @@ async fn assert_mixed_search_follow_up(
 }
 
 #[cfg(unix)]
-fn mixed_search_batch(marker: &std::path::Path, tmp: &std::path::Path) -> Vec<(String, String)> {
-    let cmd = format!(
-        "printf 'ok\\n' > {} && mv {} {}",
-        tmp.display(),
-        tmp.display(),
-        marker.display()
-    );
+fn mixed_search_batch(workdir: &std::path::Path) -> Vec<(String, String)> {
+    let cmd = "printf 'ok\\n' > marker.tmp && mv marker.tmp marker.txt";
     vec![
-        ("terminal".to_string(), json!({"command": cmd}).to_string()),
+        (
+            "terminal".to_string(),
+            json!({"command": cmd, "workdir": workdir}).to_string(),
+        ),
         (
             "web_search".to_string(),
             json!({"query": "q-slow"}).to_string(),
@@ -1154,12 +1135,9 @@ fn mixed_search_batch(marker: &std::path::Path, tmp: &std::path::Path) -> Vec<(S
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_whilst_a_second_search_finishes_first_keeps_each_tool_id() {
     let home = tempfile::tempdir().unwrap();
-    let (marker, tmp) = (
-        home.path().join("marker.txt"),
-        home.path().join("marker.tmp"),
-    );
+    let marker = home.path().join("marker.txt");
     let first = model(vec![
-        Reply::Batch(mixed_search_batch(&marker, &tmp)),
+        Reply::Batch(mixed_search_batch(home.path())),
         Reply::Text("done"),
     ]);
     let chat = gateway(home.path(), &first.api);
