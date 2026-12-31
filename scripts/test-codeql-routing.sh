@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 workflow=.github/workflows/codeql.yml
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/paths" "$tmp/output" "$tmp/classify"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/{paths,output,classify,rust-load,rust-stop,stat,meminfo}; rmdir "$tmp"' EXIT
 
 # The scheduler applies these rules even if the path classifier fails.
 routing=$(tr -d '\r' < "$workflow")
@@ -99,3 +99,19 @@ check unknown "$all" changed.lock
 check mixed-unknown "$all" main.rs unknown.bin docs/readme.md
 check badref "$all" unrelated.md
 check baddiff "$all" unrelated.md
+
+# Feed two snapshots to the manual job's reporter. CPU is a delta across
+# all cores. Memory excludes reclaimable space, as reported by MemAvailable.
+sample=$(sed -n '/^      - name: Sample Rust runner usage$/,/^      - name: Perform CodeQL Analysis$/s/^          //p' <<< "$routing")
+report=$(sed -n '/^      - name: Report Rust runner usage$/,/^  [a-z]/s/^          //p' <<< "$routing")
+[[ -n $sample && -n $report ]]
+export RUNNER_TEMP="$tmp"
+printf 'cpu 20 3 22 40 5 2 3 5 2 1\n' > "$tmp/stat"
+printf 'MemTotal: 16777216 kB\nMemAvailable: 11264000 kB\n' > "$tmp/meminfo"
+sample=${sample//\/proc\//"\$RUNNER_TEMP/"}
+sample=${sample/'sleep 5'/break}
+bash -euc "$sample"$'\nwait'
+grep -Eq '^[0-9]+ 50 100 16384 11000$' "$tmp/rust-load"
+printf '105 150 300 16384 10240\n' >> "$tmp/rust-load"
+grep -Fxq 'rust-usage 105 cpu=50.0% memory=6144/16384 MiB' <<< "$(bash -euc "$report")"
+test -e "$tmp/rust-stop"
