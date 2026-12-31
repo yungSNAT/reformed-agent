@@ -8,6 +8,8 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::params;
 
+#[path = "tests/pre_upgrade.rs"]
+mod pre_upgrade;
 #[path = "prune_batch_tests.rs"]
 mod prune_batch_tests;
 
@@ -909,7 +911,7 @@ fn restricted_desktop_compression_keeps_the_original_prompt_settings() {
         let prompt = store
             .chat_system_prompt("desktop", None, PromptSettings { model, personality })
             .unwrap();
-        assert_eq!(prompt.as_deref(), expected);
+        assert_eq!(prompt, expected.map(|text| ChatPrompt::Stored(text.into())));
     }
 }
 
@@ -3552,7 +3554,7 @@ fn pre_upgrade_desktop_session_reuses_pinned_prompt_and_preserves_ids() {
             },
         )
         .unwrap();
-    assert_eq!(direct.as_deref(), Some("v0.25.11 prompt"));
+    assert_eq!(direct, Some(ChatPrompt::Stored("v0.25.11 prompt".into())));
 
     let mut msgs = store.load_session("desktop").unwrap();
     msgs.push(Message::user("return102"));

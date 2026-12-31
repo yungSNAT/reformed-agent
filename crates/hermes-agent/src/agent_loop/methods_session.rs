@@ -128,9 +128,10 @@ impl AgentLoop {
         hermes_home: &std::path::Path,
         conversation: Option<&str>,
     ) -> Result<(), AgentError> {
-        use crate::session_persistence::{PromptSettings, SessionPersistence};
+        use crate::session_persistence::{ChatPrompt, PromptSettings, SessionPersistence};
 
         config.stored_system_prompt = None;
+        config.legacy_inline_prompt = None;
         let Some(id) = config
             .session_id
             .as_deref()
@@ -138,7 +139,7 @@ impl AgentLoop {
         else {
             return Ok(());
         };
-        config.stored_system_prompt = SessionPersistence::new(hermes_home).chat_system_prompt(
+        let prompt = SessionPersistence::new(hermes_home).chat_system_prompt(
             id,
             conversation,
             PromptSettings {
@@ -146,6 +147,11 @@ impl AgentLoop {
                 personality: config.personality.as_deref(),
             },
         )?;
+        match prompt {
+            Some(ChatPrompt::Stored(text)) => config.stored_system_prompt = Some(text),
+            Some(ChatPrompt::LegacyInline(text)) => config.legacy_inline_prompt = Some(text),
+            None => {}
+        }
         Ok(())
     }
 
