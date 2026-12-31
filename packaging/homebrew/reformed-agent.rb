@@ -1,26 +1,26 @@
 class ReformedAgent < Formula
   desc "Reformed Agent autonomous AI agent"
   homepage "https://github.com/yungSNAT/reformed-agent"
-  version "0.25.11"
+  version "1.0.0"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/yungSNAT/reformed-agent/releases/download/v0.25.11/reformed-agent-macos-aarch64.tar.gz"
-      sha256 "658de78650978346385d08408b83bb71bf610fde149e0c4d4251b68e9e4b5b73"
+      url "https://github.com/yungSNAT/reformed-agent/releases/download/v1.0.0/reformed-agent-macos-aarch64.tar.gz"
+      sha256 "58af85e0134a25c7d1a8169ca07337aad7a0b27b3ce30904435e0e89d44339c0"
     else
-      url "https://github.com/yungSNAT/reformed-agent/releases/download/v0.25.11/reformed-agent-macos-x86_64.tar.gz"
-      sha256 "575f0d84d416bcc0c057c93f4e5d908f27194087900635639064a77473c54976"
+      url "https://github.com/yungSNAT/reformed-agent/releases/download/v1.0.0/reformed-agent-macos-x86_64.tar.gz"
+      sha256 "f24adf4c805f177b0893bdba6bc90663208eab4b18a94a159683a559a0836782"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/yungSNAT/reformed-agent/releases/download/v0.25.11/reformed-agent-linux-aarch64.tar.gz"
-      sha256 "16b17d0d013fefcfbb1f8dea7b3a4e86730de7e4b1b5a5a35dbe583b9fd59f99"
+      url "https://github.com/yungSNAT/reformed-agent/releases/download/v1.0.0/reformed-agent-linux-aarch64.tar.gz"
+      sha256 "d8ff6fba839d24834287883609567202ef6f5309046da05cf4088c79ad3109fb"
     else
-      url "https://github.com/yungSNAT/reformed-agent/releases/download/v0.25.11/reformed-agent-linux-x86_64.tar.gz"
-      sha256 "e68d57aa9f9700cbd41f29f9a71e96fb5197d8724913e38e334cb384e48f0026"
+      url "https://github.com/yungSNAT/reformed-agent/releases/download/v1.0.0/reformed-agent-linux-x86_64.tar.gz"
+      sha256 "2b38771868612f5bfe4f5ebf3c885903e4883a4a1ecf4ef843570e8cd7732559"
     end
   end
 
