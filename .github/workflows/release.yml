@@ -790,9 +790,12 @@ jobs:
           $secure = (Get-MsiProperty 'SecureCustomProperties') -split ';'
           foreach ($name in 'DESKTOP_SHORTCUT', 'START_AT_LOGIN') {
             if ($name -notin $secure) { throw "$name does not reach the part of the install that runs as administrator" }
+            if (Get-MsiProperty $name) { throw "$name must not have a default property value because MSI treats any value as a checked checkbox" }
           }
-          if ((Get-MsiProperty 'DESKTOP_SHORTCUT') -ne '1') { throw "The desktop shortcut option must default to on" }
-          if ((Get-MsiProperty 'START_AT_LOGIN') -ne '0') { throw "The startup option must default to off" }
+          $costInitialize = Get-SequenceNumber 'CostInitialize'
+          foreach ($action in 'DefaultDesktopShortcut', 'DefaultStartAtLogin') {
+            if ((Get-SequenceNumber $action) -ge $costInitialize) { throw "$action runs after CostInitialize" }
+          }
           [void](Invoke-Com $session 'DoAction' 'InvokeMethod' @('AppSearch'))
           foreach ($name in $places.Keys) {
             if ($name -notin $secure) { throw "$name does not reach the part of the install that runs as administrator" }

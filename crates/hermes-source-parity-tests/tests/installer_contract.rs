@@ -1274,16 +1274,31 @@ fn windows_msi_offers_desktop_shortcut_and_startup_options() {
         "xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\"",
         "<ui:WixUI Id=\"ReformedAgentUI\" InstallDirectory=\"INSTALLFOLDER\" />",
         "<WixVariable Id=\"WixUILicenseRtf\" Value=\"$(var.StageDir)\\license.rtf\" />",
-        "<Property Id=\"DESKTOP_SHORTCUT\" Value=\"1\" Secure=\"yes\" />",
-        "<Property Id=\"START_AT_LOGIN\" Value=\"0\" Secure=\"yes\" />",
+        "<Property Id=\"DESKTOP_SHORTCUT\" Secure=\"yes\" />",
+        "<Property Id=\"START_AT_LOGIN\" Secure=\"yes\" />",
+        "<Property Id=\"OPTIONS_UI\" Secure=\"yes\" />",
+        "<SetProperty Id=\"DESKTOP_SHORTCUT\" Action=\"DefaultDesktopShortcut\" Value=\"1\" After=\"NormalizeStartupChoice\"",
+        "<SetProperty Id=\"START_AT_LOGIN\" Action=\"DefaultStartAtLogin\" Value=\"1\" After=\"DefaultDesktopShortcut\"",
+        "<RegistrySearch Id=\"SavedDesktopShortcutOff\" Root=\"HKLM\" Name=\"DesktopShortcutOff\" Type=\"raw\"",
+        "<RegistrySearch Id=\"SavedStartAtLoginOn\" Root=\"HKLM\" Name=\"StartAtLoginOn\" Type=\"raw\"",
         "<Dialog Id=\"OptionsDlg\"",
         "<Publish Dialog=\"InstallDirDlg\" Control=\"Next\" Event=\"NewDialog\" Value=\"OptionsDlg\" Order=\"4\" />",
-        "<Publish Dialog=\"OptionsDlg\" Control=\"Next\" Event=\"NewDialog\" Value=\"VerifyReadyDlg\" />",
+        "<Publish Dialog=\"OptionsDlg\" Control=\"Next\" Property=\"OPTIONS_UI\" Value=\"1\" Order=\"1\" />",
+        "<Publish Dialog=\"OptionsDlg\" Control=\"Next\" Event=\"NewDialog\" Value=\"VerifyReadyDlg\" Order=\"2\" />",
         "<Publish Dialog=\"VerifyReadyDlg\" Control=\"Back\" Event=\"NewDialog\" Value=\"OptionsDlg\" Order=\"1\" Condition=\"NOT Installed\" />",
     ] {
         assert!(
             text.contains(required),
             "reformed-desktop.wxs missing required marker: {required}"
+        );
+    }
+
+    // MSI checks a checkbox for any non-empty property value, including "0".
+    for property in ["DESKTOP_SHORTCUT", "START_AT_LOGIN"] {
+        let with_value = format!("<Property Id=\"{property}\" Value=");
+        assert!(
+            !text.contains(&with_value),
+            "{property} must not define a default value because MSI treats any value as checked"
         );
     }
 
@@ -1305,6 +1320,19 @@ fn windows_msi_offers_desktop_shortcut_and_startup_options() {
     assert!(startup.contains("Key=\"Software\\Microsoft\\Windows\\CurrentVersion\\Run\""));
     assert!(startup.contains("Name=\"Reformed Agent Desktop\""));
     assert!(startup.contains("Value=\"&quot;[INSTALLFOLDER]reformed-desktop.exe&quot;\""));
+
+    for (component, condition) in [
+        ("SavedDesktopShortcutOff", "DESKTOP_SHORTCUT&lt;&gt;1"),
+        ("SavedStartAtLoginOn", "START_AT_LOGIN=1"),
+    ] {
+        let marker = format!("<Component Id=\"{component}\"");
+        let saved = text
+            .split(&marker)
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing {component} component"));
+        let saved = &saved[..saved.find("</Component>").expect("saved component end")];
+        assert!(saved.contains(&format!("Condition=\"{condition}\"")));
+    }
 
     let options = text
         .split("<Dialog Id=\"OptionsDlg\"")

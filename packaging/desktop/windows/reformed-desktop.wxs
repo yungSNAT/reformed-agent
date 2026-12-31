@@ -11,9 +11,35 @@
     <ui:WixUI Id="ReformedAgentUI" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.StageDir)\license.rtf" />
 
-    <!-- Public properties set by the options dialog or msiexec; Secure passes them to the elevated part. -->
-    <Property Id="DESKTOP_SHORTCUT" Value="1" Secure="yes" />
-    <Property Id="START_AT_LOGIN" Value="0" Secure="yes" />
+    <!-- Public properties set by the options dialog, msiexec or the defaults below; Secure passes them to the elevated part. -->
+    <Property Id="DESKTOP_SHORTCUT" Secure="yes" />
+    <Property Id="START_AT_LOGIN" Secure="yes" />
+    <Property Id="OPTIONS_UI" Secure="yes" />
+    <Property Id="DESKTOP_CHOICE_EXPLICIT" Secure="yes" />
+    <Property Id="START_CHOICE_EXPLICIT" Secure="yes" />
+    <Property Id="SAVED_DESKTOP_SHORTCUT_OFF" Secure="yes">
+      <RegistrySearch Id="SavedDesktopShortcutOff" Root="HKLM" Name="DesktopShortcutOff" Type="raw"
+                      Key="Software\ReformedAgent\Reformed Agent Desktop" />
+    </Property>
+    <Property Id="SAVED_START_AT_LOGIN_ON" Secure="yes">
+      <RegistrySearch Id="SavedStartAtLoginOn" Root="HKLM" Name="StartAtLoginOn" Type="raw"
+                      Key="Software\ReformedAgent\Reformed Agent Desktop" />
+    </Property>
+
+    <!-- Remember explicit command-line choices, clear a literal 0 so checkboxes show unchecked,
+         then apply saved upgrade choices or fresh defaults before costing and dialogs. -->
+    <SetProperty Id="DESKTOP_CHOICE_EXPLICIT" Action="MarkDesktopExplicit" Value="1" After="AppSearch"
+                 Condition="DESKTOP_SHORTCUT &lt;&gt; &quot;&quot;" />
+    <SetProperty Id="DESKTOP_SHORTCUT" Action="NormalizeDesktopChoice" Value="" After="MarkDesktopExplicit"
+                 Condition="DESKTOP_SHORTCUT = &quot;0&quot;" />
+    <SetProperty Id="START_CHOICE_EXPLICIT" Action="MarkStartupExplicit" Value="1" After="NormalizeDesktopChoice"
+                 Condition="START_AT_LOGIN &lt;&gt; &quot;&quot;" />
+    <SetProperty Id="START_AT_LOGIN" Action="NormalizeStartupChoice" Value="" After="MarkStartupExplicit"
+                 Condition="START_AT_LOGIN = &quot;0&quot;" />
+    <SetProperty Id="DESKTOP_SHORTCUT" Action="DefaultDesktopShortcut" Value="1" After="NormalizeStartupChoice"
+                 Condition="DESKTOP_SHORTCUT = &quot;&quot; AND DESKTOP_CHOICE_EXPLICIT &lt;&gt; &quot;1&quot; AND OPTIONS_UI &lt;&gt; &quot;1&quot; AND SAVED_DESKTOP_SHORTCUT_OFF &lt;&gt; &quot;1&quot;" />
+    <SetProperty Id="START_AT_LOGIN" Action="DefaultStartAtLogin" Value="1" After="DefaultDesktopShortcut"
+                 Condition="START_AT_LOGIN = &quot;&quot; AND START_CHOICE_EXPLICIT &lt;&gt; &quot;1&quot; AND OPTIONS_UI &lt;&gt; &quot;1&quot; AND SAVED_START_AT_LOGIN_ON = &quot;1&quot;" />
 
     <!-- The 2 registry values that show WebView2 on 64-bit Windows, for the computer and for the user:
          https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution#detect-if-a-webview2-runtime-is-already-installed
@@ -56,6 +82,12 @@
         <Component Id="StartupEntry" Guid="3d8b1e57-6a92-4c04-8f31-b7e5a2c90d46" Condition="START_AT_LOGIN=1">
           <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Reformed Agent Desktop" Type="string" Value="&quot;[INSTALLFOLDER]reformed-desktop.exe&quot;" KeyPath="yes" />
         </Component>
+        <Component Id="SavedDesktopShortcutOff" Guid="5f01f047-f8d8-4c30-be0a-510d0914153f" Condition="DESKTOP_SHORTCUT&lt;&gt;1">
+          <RegistryValue Root="HKLM" Key="Software\ReformedAgent\Reformed Agent Desktop" Name="DesktopShortcutOff" Type="string" Value="1" KeyPath="yes" />
+        </Component>
+        <Component Id="SavedStartAtLoginOn" Guid="5bf65f35-443a-4ba8-b60b-ac9c5f1a248b" Condition="START_AT_LOGIN=1">
+          <RegistryValue Root="HKLM" Key="Software\ReformedAgent\Reformed Agent Desktop" Name="StartAtLoginOn" Type="string" Value="1" KeyPath="yes" />
+        </Component>
         <Component Id="EngineBinary" Guid="4c2f7b18-9e3a-4d61-b509-2f81d6c4a912">
           <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" KeyPath="yes" />
         </Component>
@@ -80,6 +112,8 @@
       <ComponentRef Id="DesktopBinary" />
       <ComponentRef Id="DesktopShortcut" />
       <ComponentRef Id="StartupEntry" />
+      <ComponentRef Id="SavedDesktopShortcutOff" />
+      <ComponentRef Id="SavedStartAtLoginOn" />
       <ComponentRef Id="EngineBinary" />
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="NoticeFile" />
@@ -156,7 +190,8 @@
       <Publish Dialog="BrowseDlg" Control="OK" Event="EndDialog" Value="Return" Order="4" />
 
       <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
-      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Property="OPTIONS_UI" Value="1" Order="1" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
 
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />

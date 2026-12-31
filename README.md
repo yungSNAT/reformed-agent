@@ -222,7 +222,8 @@ system web view:
 On Windows, the MSI shows a setup wizard where you can choose whether to create
 a desktop shortcut and whether Reformed Agent starts when you sign in to
 Windows. The desktop shortcut is created by default and startup is off by
-default. Silent installs accept `DESKTOP_SHORTCUT=0` and `START_AT_LOGIN=1`, for
+default. Upgrades keep the choices from the previous install. Silent installs
+accept `DESKTOP_SHORTCUT=0` and `START_AT_LOGIN=1`, for
 example `msiexec /i reformed-desktop-windows-x86_64.msi /qn START_AT_LOGIN=1`.
 
 ```bash
