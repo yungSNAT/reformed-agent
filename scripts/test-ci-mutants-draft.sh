@@ -140,3 +140,39 @@ NEEDS_DESKTOP=false DESKTOP=skipped check
 REUSED_RUN=url SHARD=skipped DESKTOP=skipped COUNT='' check
 REUSED_RUN=url reject unexpected
 echo 'Mutation draft reuse and required job checks passed'
+
+# Check the ordinary shard against the cache writer, without contacting Actions.
+sed -n '/^  shard:$/,/^  desktop:$/p' .github/workflows/mutants.yml > "$tmp/shard"
+sed -n '/^  test-core:$/,/^  [a-z].*:$/p' .github/workflows/ci.yml > "$tmp/writer"
+cache_key() {
+    sed -n '/link-arg=-fuse-ld=mold/,/^      - name: Install cargo-/s/^          shared-key: //p' "$1"
+}
+key=$(cache_key "$tmp/writer")
+[[ -n $key && $key == "$(cache_key "$tmp/shard")" ]]
+grep -Fxq '          save-if: "false"' "$tmp/shard"
+
+# Run the real shard script with a fake cargo and observe what reaches rustc.
+sed -n '/^      - name: Mutate the changed lines$/,/^      - name: Keep the mutants output$/s/^          //p' "$tmp/shard" > "$tmp/mutate"
+mkdir "$tmp/runner temp"
+cat > "$tmp/cargo" <<'CARGO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == mutants && $CARGO_INCREMENTAL == 1 ]]
+[[ $RUSTFLAGS == '-C link-arg=-fuse-ld=mold' && $CARGO_ENCODED_RUSTFLAGS == "$EXPECTED_FLAGS" ]]
+"$RUSTC_WORKSPACE_WRAPPER" printf '<%s>' 'path with spaces' > "$RUNNER_TEMP/args"
+exit "$FAKE_STATUS"
+CARGO
+chmod +x "$tmp/cargo"
+(
+    cd "$tmp"
+    export PATH="$tmp:$PATH" RUNNER_TEMP="$tmp/runner temp" SOFT_LIMIT_MINUTES=1 SHARD=0/1
+    export EXPECTED_FLAGS=$'-C\x1flink-arg=-fuse-ld=mold' RUSTFLAGS='-C link-arg=-fuse-ld=mold'
+    export CARGO_ENCODED_RUSTFLAGS="$EXPECTED_FLAGS" RUSTC_WORKSPACE_WRAPPER=''
+    FAKE_STATUS=0 bash -euo pipefail mutate
+    [[ $(cat "$RUNNER_TEMP/args") == '<path with spaces><--cfg><coverage>' ]]
+    if FAKE_STATUS=2 bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'Missed or timed-out mutants' error
+    if RUSTC_WORKSPACE_WRAPPER=occupied FAKE_STATUS=0 bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'existing workspace compiler wrapper' error
+)
+echo 'Mutation cache and coverage flags passed'
