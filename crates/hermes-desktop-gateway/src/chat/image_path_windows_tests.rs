@@ -87,6 +87,16 @@ impl Drop for Mapping {
     }
 }
 
+/// Searches `letters` in order so parallel test processes pick opposite ends of `M:`..=`Z:`
+/// (`SUBST_LOCK` only serialises within one process, not across `nextest` test processes).
+fn map_spare_drive(target: &Path, letters: impl Iterator<Item = char>) -> Mapping {
+    let drive = letters
+        .map(|letter| format!("{letter}:"))
+        .find(|drive| subst(drive, target))
+        .expect("no free drive letter to define");
+    Mapping(drive)
+}
+
 /// A link the walk holds keeps the target it had when opened after its drive letter is
 /// redefined to another local tree, whose link at the same path holds another target.
 #[test]
@@ -100,22 +110,18 @@ fn redefining_the_drive_letter_does_not_change_a_held_link_target() {
         std::os::windows::fs::symlink_file(target, tree.join("d").join("link.png"))
             .expect("a symlink on Windows needs Developer Mode or an elevated shell");
     }
-    let drive = ('M'..='Z')
-        .rev()
-        .map(|letter| format!("{letter}:"))
-        .find(|drive| subst(drive, &a))
-        .expect("no free drive letter to define");
-    let _mapping = Mapping(drive.clone());
+    let mapping = map_spare_drive(&a, ('M'..='Z').rev());
+    let drive = mapping.0.as_str();
     let root = open_dir_pinned(Path::new(&format!("{drive}\\"))).unwrap();
     let d = open_windows_child(&root, OsStr::new("d")).unwrap();
     let link = open_windows_child(&d, OsStr::new("link.png")).unwrap();
 
     let removed = std::process::Command::new("subst")
-        .args([drive.as_str(), "/D"])
+        .args([drive, "/D"])
         .status()
         .unwrap();
     assert!(
-        removed.success() && subst(&drive, &b),
+        removed.success() && subst(drive, &b),
         "cannot redefine {drive}"
     );
     let by_path = std::fs::read_link(format!("{drive}\\d\\link.png")).unwrap();
@@ -319,12 +325,8 @@ fn windows_subst_roots_and_non_fs_handles_are_refused() {
     std::fs::create_dir_all(cwd.join(".ssh")).unwrap();
     std::fs::write(cwd.join(".ssh\\shot.png"), b"png").unwrap();
 
-    let drive = ('M'..='Z')
-        .rev()
-        .map(|letter| format!("{letter}:"))
-        .find(|d| subst(d, &cwd.join(".ssh")))
-        .expect("no free drive letter");
-    let _mapping = Mapping(drive.clone());
+    let mapping = map_spare_drive(&cwd.join(".ssh"), 'M'..='Z');
+    let drive = mapping.0.as_str();
     assert_eq!(
         super::super::resolve_with(&format!("{drive}\\shot.png"), cwd, &policy).err(),
         Some(Refused::SensitivePath)

@@ -108,6 +108,12 @@ fn requested_read_paths(user: &str, root: &Path, reads: &HashMap<PathBuf, bool>)
         regex::Regex::new(r#"`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s,;]+"#)
             .expect("valid read path tokens")
     });
+    static REFERENCE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:read|consult)\s+(?:it|them|both|this|that|these|those|each|all)[.?!]?$",
+        )
+        .expect("valid reference to a previous read")
+    });
     let mut paths = Vec::new();
     let mut words = Vec::new();
     let mut previous = None;
@@ -120,8 +126,11 @@ fn requested_read_paths(user: &str, root: &Path, reads: &HashMap<PathBuf, bool>)
             || name.contains(['/', '\\'])
             || (name.contains('.') && name.parse::<f64>().is_err() && !is_read_version(&name))
         {
-            previous = Some(token.end());
-            paths.push(name);
+            // Keep the list position so "read it and SELECTION" still requires SELECTION.
+            let prior = previous.replace(token.end());
+            if !prior.is_some_and(|end| REFERENCE.is_match(&user[end..token.end()])) {
+                paths.push(name);
+            }
         } else if reads.contains_key(&root.join(&name)) {
             words.push(name);
         }
@@ -445,6 +454,40 @@ mod requested_read_tests {
         }
         let prompt = "Read colours.txt and SELECTION with read_file. Return only the colour.";
         assert!(retry(&lookup(prompt, "colours.txt", "west=BLUE"), "BLUE"));
+    }
+
+    #[test]
+    fn follow_up_reads_can_refer_to_files_already_named() {
+        for instruction in [
+            "Read it",
+            "Consult it",
+            "Read it again",
+            "Read them",
+            "Read both",
+        ] {
+            let prompt =
+                format!("Use read_file on colours.txt. {instruction} and return only the colour.");
+            let messages = lookup(&prompt, "colours.txt", "west=BLUE");
+            assert!(!retry(&messages, "BLUE"), "{instruction}");
+            assert!(retry(&messages, "RED"), "{instruction}");
+        }
+        let prompt = "Use read_file on colours.txt. Read it. Return only the colour.";
+        assert!(!retry(&lookup(prompt, "colours.txt", "west=BLUE"), "BLUE"));
+        for request in [
+            "it and colours.txt",
+            "colours.txt and it",
+            "colours.txt. Read 'it'",
+            "colours.txt. Read ./it",
+            "colours.txt. Read the file it",
+            "colours.txt. Read it and SELECTION",
+            "colours.txt. Read SELECTION",
+        ] {
+            let prompt = format!("Use read_file on {request}. Return only the colour.");
+            assert!(
+                retry(&lookup(&prompt, "colours.txt", "west=BLUE"), "BLUE"),
+                "{request}"
+            );
+        }
     }
 
     #[test]

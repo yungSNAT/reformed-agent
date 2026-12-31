@@ -2862,6 +2862,21 @@ fn test_rank_catalog_candidates_prefers_syntactic_nearest() {
     assert_eq!(ranked[0], "qwen/qwen3.6-max-preview");
 }
 
+#[tokio::test]
+async fn quorum_keeps_distinct_openai_voters_missing_from_suggestions() {
+    let policy = QuorumPolicy {
+        enabled: true,
+        voters: 2,
+        models: vec!["openai:gpt-4o-mini".into(), "openai:gpt-4.1".into()],
+        mode: "fixture".into(),
+        updated_at: "2026-12-30T00:00:00Z".into(),
+    };
+    let catalog = async |_: &str| vec!["gpt-5.4-mini".into()];
+    let (models, notes) = App::resolve_quorum_models("openai:gpt-5.4-mini", &policy, catalog).await;
+    assert_eq!(models, policy.models);
+    assert!(notes.is_empty());
+}
+
 #[test]
 fn test_resolve_quorum_catalog_candidate_uses_relative_match_when_exact_missing() {
     let catalog = vec![

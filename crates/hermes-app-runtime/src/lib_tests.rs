@@ -1060,6 +1060,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_override_keeps_local_model_tags() {
+        let config = GatewayConfig::default();
+        for (model, expected) in [
+            ("mistral:7b", "ollama:mistral:7b"),
+            ("qwen:latest", "ollama:qwen:latest"),
+            ("solar:10.7b", "ollama:solar:10.7b"),
+            ("mistral:mistral-large", "ollama:mistral-large"),
+            ("ollama:mistral:7b", "ollama:mistral:7b"),
+        ] {
+            let actual = resolve_cli_chat_provider_model_for_config_with(
+                &config,
+                Some(model),
+                Some("ollama"),
+                &["ollama", "mistral", "qwen", "solar"],
+                test_normalize_provider_model,
+            )
+            .expect("resolve model");
+            assert_eq!(actual, expected, "{model}");
+        }
+    }
+
+    #[test]
     fn provider_override_keeps_model_slug() {
         let resolved = resolve_cli_chat_provider_model_with(
             Some("openai: catalogue/model"),

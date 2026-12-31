@@ -51,18 +51,48 @@ pub fn leading_system_prompt_for_persist(messages: &[Message]) -> Option<String>
     }
 }
 
+/// Settings used to build the system prompt, after any model fallback.
+pub struct PromptSettings<'a> {
+    pub model: &'a str,
+    pub personality: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for PromptSettings<'a> {
+    fn from(model: &'a str) -> Self {
+        Self {
+            model,
+            personality: None,
+        }
+    }
+}
+
+impl<'a> From<&'a String> for PromptSettings<'a> {
+    fn from(model: &'a String) -> Self {
+        model.as_str().into()
+    }
+}
+
+impl<'a> From<&'a (String, Option<String>)> for PromptSettings<'a> {
+    fn from((model, personality): &'a (String, Option<String>)) -> Self {
+        Self {
+            model,
+            personality: personality.as_deref(),
+        }
+    }
+}
+
 /// Save a gateway or HTTP API run as session `session_key` under `home`.
 /// `conversation` is the ID the turns of one conversation share. When the
 /// stored session belongs to another conversation, that one is first moved to
 /// a session of its own. A caller that passes `None` replaces nothing, so each
 /// of its runs is kept. A blank `home` or `session_key` saves nothing. A failed
 /// save is logged as a warning and the reply still goes out.
-pub fn persist_gateway_result(
+pub fn persist_gateway_result<'a>(
     home: Option<&str>,
     session_key: &str,
     conversation: Option<&str>,
     result: &AgentResult,
-    model: &str,
+    settings: impl Into<PromptSettings<'a>>,
     platform: &str,
 ) {
     let Some(home) = home.map(str::trim).filter(|h| !h.is_empty()) else {
@@ -74,9 +104,9 @@ pub fn persist_gateway_result(
     let unnamed = uuid::Uuid::new_v4().to_string();
     if let Err(err) = SessionPersistence::new(home).persist_conversation_result(
         session_key,
-        conversation.unwrap_or(&unnamed),
+        Some(conversation.unwrap_or(&unnamed)),
         result,
-        model,
+        settings.into(),
         platform,
     ) {
         // The session key can carry a chat or user id, so it stays out of the log.

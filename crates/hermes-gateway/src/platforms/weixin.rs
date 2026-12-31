@@ -924,39 +924,27 @@ impl WeChatAdapter {
     }
 
     fn guess_chat(message: &Value, account_id: &str) -> (&'static str, String) {
-        let room_id = message
-            .get("room_id")
-            .or_else(|| message.get("chat_room_id"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let to_user = message
-            .get("to_user_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let from_user = message
-            .get("from_user_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let msg_type = message
-            .get("msg_type")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let is_group =
-            !room_id.is_empty() || (!to_user.is_empty() && to_user != account_id && msg_type == 1);
-        if is_group {
-            (
-                "group",
-                if !room_id.is_empty() {
-                    room_id.to_string()
-                } else {
-                    to_user.to_string()
-                },
-            )
+        let text = |key: &str| {
+            message
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+        };
+        for key in ["group_id", "room_id", "chat_room_id"] {
+            let room = text(key);
+            if !room.is_empty() {
+                return ("group", room.to_string());
+            }
+        }
+        let to = text("to_user_id");
+        if !to.is_empty()
+            && to != account_id
+            && message.get("msg_type").and_then(Value::as_i64) == Some(1)
+        {
+            ("group", to.to_string())
         } else {
-            ("dm", from_user.to_string())
+            ("dm", text("from_user_id").to_string())
         }
     }
 
@@ -1447,6 +1435,78 @@ impl PlatformAdapter for WeChatAdapter {
 
     fn platform_name(&self) -> &str {
         "weixin"
+    }
+}
+
+#[cfg(test)]
+mod chat_settings_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn weixin_groups_follow_the_group_settings() {
+        let cache = tempfile::tempdir().unwrap();
+        for (policy, allowed, expected) in [
+            ("disabled", "room", None),
+            ("allowlist", "other", None),
+            ("allowlist", "room", Some("room")),
+            ("open", "other", Some("room")),
+        ] {
+            let config = serde_json::from_value(serde_json::json!({
+                "account_id": "bot",
+                "token": "fixture",
+                "dm_policy": "open",
+                "group_policy": policy,
+                "group_allow_from": [allowed],
+            }))
+            .unwrap();
+            let adapter = WeChatAdapter::new(config).unwrap();
+            let (tx, mut rx) = mpsc::channel(1);
+            adapter.set_inbound_sender(tx).await;
+            let message = serde_json::json!({
+                "from_user_id": "person",
+                "to_user_id": "bot",
+                "group_id": " room ",
+                "item_list": [{"type": ITEM_TEXT, "text_item": {"text": "hello"}}]
+            });
+            WeChatAdapter::process_inbound(adapter.inner.clone(), message, cache.path()).await;
+            drop(adapter);
+            let received = rx.recv().await;
+            assert_eq!(
+                received.as_ref().map(|m| m.chat_id.as_str()),
+                expected,
+                "{policy}"
+            );
+            if let Some(message) = received {
+                assert!(!message.is_dm);
+            }
+        }
+    }
+
+    #[test]
+    fn weixin_keeps_room_names_and_direct_chats() {
+        for message in [
+            serde_json::json!({"room_id":"room"}),
+            serde_json::json!({"chat_room_id":"room"}),
+            serde_json::json!({"room_id":" ", "chat_room_id":null, "group_id":"room"}),
+            serde_json::json!({"group_id":" ", "room_id":null, "chat_room_id":"room"}),
+            serde_json::json!({"group_id":"room", "room_id":"other"}),
+            serde_json::json!({"to_user_id":" room ", "msg_type":1}),
+        ] {
+            assert_eq!(
+                WeChatAdapter::guess_chat(&message, "bot"),
+                ("group", "room".into())
+            );
+        }
+        for direct in [
+            serde_json::json!({"from_user_id":"person", "group_id":" "}),
+            serde_json::json!({"from_user_id":"person", "to_user_id":"bot", "msg_type":1}),
+            serde_json::json!({"from_user_id":"person", "to_user_id":"other", "msg_type":2}),
+        ] {
+            assert_eq!(
+                WeChatAdapter::guess_chat(&direct, "bot"),
+                ("dm", "person".into())
+            );
+        }
     }
 }
 

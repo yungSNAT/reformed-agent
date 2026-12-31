@@ -121,9 +121,35 @@ impl Drop for BudgetReservation<'_> {
 }
 
 impl AgentLoop {
-    /// Populate [`AgentConfig::stored_system_prompt`] from SQLite (`sessions.system_prompt`) for session continuation.
-    ///
-    /// Call before [`AgentLoop::run`] when resuming a gateway/CLI session so Anthropic prefix cache matches Python.
+    /// Reuse the prompt only for the conversation and settings that built it.
+    /// Desktop sessions have their own id and no separate conversation id.
+    pub fn hydrate_chat_system_prompt(
+        config: &mut AgentConfig,
+        hermes_home: &std::path::Path,
+        conversation: Option<&str>,
+    ) -> Result<(), AgentError> {
+        use crate::session_persistence::{PromptSettings, SessionPersistence};
+
+        config.stored_system_prompt = None;
+        let Some(id) = config
+            .session_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return Ok(());
+        };
+        config.stored_system_prompt = SessionPersistence::new(hermes_home).chat_system_prompt(
+            id,
+            conversation,
+            PromptSettings {
+                model: &config.model,
+                personality: config.personality.as_deref(),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Load an explicitly resumed session by id, without checking chat settings.
     pub fn hydrate_stored_system_prompt_from_hermes_home(
         config: &mut AgentConfig,
         hermes_home: &std::path::Path,
