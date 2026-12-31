@@ -303,6 +303,70 @@ async fn stale_high_and_stale_low_counters_self_heal_on_recount() {
     assert_eq!(healed_committed, 30);
 }
 
+#[test]
+fn recount_cannot_erase_a_write_that_completed_after_the_scan() {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = cache_with_limits(tmp.path(), 4, 0, 4);
+            cache.size_tracker.ensure_initialized(tmp.path()).await;
+
+            // Queue the directory creation and recount before either can run.
+            let (release, gate) = std::sync::mpsc::channel();
+            let blocked = tokio::task::spawn_blocking(move || gate.recv().unwrap());
+            let mut write = std::pin::pin!(futures::future::maybe_done(
+                cache.write_bytes_to_cache("docs", b"full", "a")
+            ));
+            let mut recount = std::pin::pin!(cache.write_bytes_to_cache("docs", b"x", "b"));
+            assert!(futures::poll!(write.as_mut()).is_pending());
+            assert!(futures::poll!(&mut recount).is_pending());
+            release.send(()).unwrap();
+            blocked.await.unwrap();
+            // Drain directory creation and then the write before applying the scan.
+            // A writer waiting on the scan lock can finish in the join below.
+            for _ in 0..2 {
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                let _ = futures::poll!(write.as_mut());
+            }
+            let ((), result) = tokio::join!(write.as_mut(), recount);
+            write.as_mut().take_output().unwrap().unwrap();
+            let err = result.expect_err("a stale scan admitted a fifth byte");
+            assert!(err.to_string().contains("Cache size limit exceeded"));
+            assert_eq!(cache.calculate_cache_size().await.unwrap(), 4);
+            let (_, committed, pending, _, _) = tracker_snapshot(&cache);
+            assert_eq!((committed, pending), (4, 0));
+        });
+}
+
+#[tokio::test]
+async fn cleanup_does_not_charge_a_flushed_download_twice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = cache_with_limits(tmp.path(), 16, 0, 16);
+    let reservation = cache
+        .prepare_download_reservation(Some(8), "a")
+        .await
+        .unwrap();
+    let part = TempFileGuard::tracked(tmp.path().join(".a.part"), &cache.size_tracker).await;
+    fs::write(part.path(), b"complete").await.unwrap();
+    fs::write(tmp.path().join("unrelated.part"), b"old")
+        .await
+        .unwrap();
+
+    assert_eq!(cache.calculate_cache_size().await.unwrap(), 11);
+    cache.cleanup_expired(3600).await.unwrap();
+    cache
+        .commit_downloaded_file(part, &tmp.path().join("a"), 8, reservation)
+        .await
+        .unwrap();
+    let (_, committed, pending, _, _) = tracker_snapshot(&cache);
+    let disk = cache.calculate_cache_size().await.unwrap();
+    assert_eq!(disk, 11);
+    assert_eq!((committed, pending), (disk, 0));
+}
+
 #[tokio::test]
 async fn concurrent_writers_strictly_respect_max_size_under_contention() {
     let max_size = 50 * 1024;
