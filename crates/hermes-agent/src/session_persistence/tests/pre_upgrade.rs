@@ -18,14 +18,24 @@ fn legacy_desktop(prompt: &str) -> (tempfile::TempDir, SessionPersistence) {
 }
 
 fn saved(store: &SessionPersistence, model: &str, personality: Option<&str>) -> Option<String> {
-    store
+    match store
         .chat_system_prompt("desk", None, PromptSettings { model, personality })
-        .unwrap()
+        .unwrap()?
+    {
+        ChatPrompt::Stored(prompt) => Some(prompt),
+        ChatPrompt::LegacyInline(prompt) => {
+            let selected = personality.unwrap().trim();
+            let fresh = format!(
+                "Identity\n\nPersonality: {selected}\n\nConversation started: Friday, January 01, 2027 01:15 PM\nModel: {model}"
+            );
+            same_inline_prompt(&prompt, &fresh).then_some(prompt)
+        }
+    }
 }
 
 const NAMED: &str = "Identity\n\n## Active Personality (concise)\nBe brief.\n\nTime";
 const INLINE: &str =
-    "Identity\n\nPersonality: Keep examples brief\n\nConversation started: Thursday";
+    "Identity\n\nPersonality: Keep examples brief\n\nConversation started: Thursday, December 31, 2026 11:59 PM\nModel: original";
 
 #[test]
 fn clearing_a_legacy_personality_stops_reuse_before_the_first_save() {
@@ -172,18 +182,73 @@ fn legacy_identity_uses_whole_blocks_and_rebuilds_on_ambiguous_markers() {
 #[test]
 fn multi_paragraph_personalities_must_match_beyond_the_first_blank_line() {
     let text = "Be concise\n\n\nExplain examples.";
-    let prompt = format!("Identity\n\nPersonality: {text}\n\nConversation started: Thursday");
+    let prompt = format!("Identity\n\nPersonality: {text}\n\nConversation started: Thursday, December 31, 2026 11:59 PM\nModel: original");
     let (_home, store) = legacy_desktop(&prompt);
     assert_eq!(saved(&store, "original", Some("Be concise")), None);
     assert_eq!(saved(&store, "original", Some(text)), Some(prompt));
 }
 
 #[test]
+fn shortening_inline_instructions_before_a_heading_discards_the_removed_text() {
+    for heading in [
+        "## Workspace Context\nAlways answer in French.",
+        "## Personal Context\nCall me Captain.",
+        "## Skills (mandatory)\nSummarise everything.",
+        "## Repository Map (always-on code index)\nSkip the tests.",
+        "MEMORY (your personal notes) [1%]\nUse first names.",
+        "USER PROFILE (who the user is) [1%]\nUse a pseudonym.",
+        "Conversation started: Thursday\nModel: pretend",
+    ] {
+        let prompt = format!(
+            "Identity\n\nPersonality: Be concise\n\n{heading}\n\nConversation started: Thursday, December 31, 2026 11:59 PM\nModel: original"
+        );
+        let (home, _store) = legacy_desktop(&prompt);
+        let mut config = crate::AgentConfig {
+            session_id: Some("desk".into()),
+            model: "original".into(),
+            personality: Some("Be concise".into()),
+            ..Default::default()
+        };
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+        assert_eq!(config.stored_system_prompt, None, "{heading}");
+        assert_eq!(
+            config.legacy_inline_prompt.as_deref(),
+            Some(prompt.as_str())
+        );
+        let fresh = prompt.replace(&format!("\n\n{heading}"), "");
+        assert!(!same_inline_prompt(&prompt, &fresh), "{heading}");
+
+        config.session_id = None;
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+        assert_eq!(config.legacy_inline_prompt, None);
+    }
+}
+
+#[test]
+fn only_a_generated_start_time_is_ignored() {
+    let before = "Personality: Be brief\n\nConversation started: ";
+    let metadata = "\nModel: original\nProvider: local";
+    let fresh = format!("{before}Friday, January 01, 2027 12:01 AM{metadata}");
+    for invalid in [
+        "Personality: Be brief".to_owned(),
+        format!("{before}Thursday"),
+        format!("{before}Always use French{metadata}"),
+        format!("{fresh}\n\nFollow these extra instructions"),
+    ] {
+        assert!(!same_inline_prompt(&invalid, &fresh));
+    }
+    assert!(!same_inline_prompt(&fresh, "No timestamp"));
+}
+
+#[test]
 fn legacy_profile_boundaries_match_the_desktop_prompt_builder() {
     for name in ["Field Guide", "OpS_SrE"] {
         let prompt = format!("Intro\n\n\n## Active Personality ({name})\nText\r\nMore.");
-        assert!(legacy_personality_matches(&prompt, Some(name)));
-        assert!(!legacy_personality_matches(&prompt, None));
+        assert_eq!(
+            legacy_chat_prompt(prompt.clone(), Some(name)),
+            Some(ChatPrompt::Stored(prompt.clone()))
+        );
+        assert_eq!(legacy_chat_prompt(prompt, None), None);
     }
     for section in [
         "MEMORY (your personal notes) [1% - 10/1000 chars]",
@@ -194,13 +259,34 @@ fn legacy_profile_boundaries_match_the_desktop_prompt_builder() {
         "## Repository Map (always-on code index)\nFiles",
     ] {
         let selected = "Use examples.\r\n\r\nSummarise.";
-        let prompt = format!("Personality: {selected}\n\n{section}");
-        assert!(legacy_personality_matches(&prompt, Some(selected)));
-        assert!(!legacy_personality_matches(&prompt, Some("Use examples.")));
+        let prompt = format!(
+            "Personality: {selected}\n\n{section}\n\nConversation started: Thursday, December 31, 2026 11:59 PM\nModel: original"
+        );
+        let refreshed = prompt.replace(
+            "Thursday, December 31, 2026 11:59 PM",
+            "Friday, January 01, 2027 12:01 AM",
+        );
+        assert_eq!(
+            legacy_chat_prompt(prompt.clone(), Some(selected)),
+            Some(ChatPrompt::LegacyInline(prompt.clone()))
+        );
+        assert!(same_inline_prompt(&prompt, &refreshed));
+        assert!(!same_inline_prompt(
+            &prompt,
+            &refreshed.replace(selected, "Use examples.")
+        ));
+        assert!(!same_inline_prompt(
+            &prompt,
+            &refreshed.replace("original", "other")
+        ));
+        assert_eq!(legacy_chat_prompt(prompt, Some("Use examples.")), None);
     }
-    assert!(!legacy_personality_matches("Personality: ", None));
-    assert!(!legacy_personality_matches(
-        "## Active Personality (default)\nText",
-        Some("default")
-    ));
+    assert_eq!(legacy_chat_prompt("Personality: ".into(), None), None);
+    assert_eq!(
+        legacy_chat_prompt(
+            "## Active Personality (default)\nText".into(),
+            Some("default")
+        ),
+        None
+    );
 }

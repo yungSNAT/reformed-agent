@@ -1,51 +1,54 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-// Older desktop sessions saved the assembled prompt without its settings.
-// Rebuild if the prompt contains more than one possible personality.
-fn legacy_personality_matches(prompt: &str, selected: Option<&str>) -> bool {
-    let selected = selected.unwrap_or_default().trim();
-    let sections = std::iter::successors(Some(prompt), |part| {
-        part.split_once("\n\n")
-            .map(|(_, rest)| rest.trim_start_matches('\n'))
-    });
-    let mut matches = sections.filter_map(|section| {
-        if let Some(profile) = section.strip_prefix("## Active Personality (") {
-            return Some(
-                profile
-                    .split_once(")\n")
-                    .is_some_and(|(name, _)| name == selected),
-            );
-        }
-        let inline = section.strip_prefix("Personality: ")?;
-        Some(
-            inline
-                .strip_prefix(selected)
-                .is_some_and(legacy_personality_end),
-        )
-    });
-    let default = selected.is_empty() || selected.eq_ignore_ascii_case("default");
-    match matches.next() {
-        None => default,
-        Some(matched) => !default && matched && matches.next().is_none(),
-    }
+#[derive(Debug, PartialEq)]
+pub(crate) enum ChatPrompt {
+    Stored(String),
+    LegacyInline(String),
 }
 
-// Inline instructions can contain blank lines. Only a following section from
-// the legacy builder can end them early. Unknown sections force a fresh prompt.
-fn legacy_personality_end(rest: &str) -> bool {
-    rest.is_empty()
-        || [
-            "\n\nConversation started: ",
-            "\n\nMEMORY (your personal notes) [",
-            "\n\nUSER PROFILE (who the user is) [",
-            "\n\n## Skills (mandatory)\n",
-            "\n\n## Workspace Context\n",
-            "\n\n## Personal Context\n",
-            "\n\n## Repository Map (always-on code index)\n",
-        ]
-        .iter()
-        .any(|prefix| rest.starts_with(prefix))
+// Old desktop sessions saved the assembled prompt without its settings. A
+// section heading can be part of an inline instruction, even after a blank line.
+fn legacy_chat_prompt(prompt: String, selected: Option<&str>) -> Option<ChatPrompt> {
+    let selected = selected.unwrap_or_default().trim();
+    let default = selected.is_empty() || selected.eq_ignore_ascii_case("default");
+    let mut sections = std::iter::successors(Some(prompt.as_str()), |part| {
+        part.split_once("\n\n")
+            .map(|(_, rest)| rest.trim_start_matches('\n'))
+    })
+    .filter(|part| {
+        part.starts_with("## Active Personality (") || part.starts_with("Personality: ")
+    });
+    let Some(section) = sections.next() else {
+        return default.then_some(ChatPrompt::Stored(prompt));
+    };
+    if default || sections.next().is_some() {
+        return None;
+    }
+
+    if let Some(inline) = section.strip_prefix("Personality: ") {
+        let rest = inline.strip_prefix(selected)?;
+        if rest.starts_with("\n\n") {
+            return Some(ChatPrompt::LegacyInline(prompt));
+        }
+        return rest.is_empty().then_some(ChatPrompt::Stored(prompt));
+    }
+    let profile = section.strip_prefix("## Active Personality (")?;
+    let (name, _) = profile.split_once(")\n")?;
+    (name == selected).then_some(ChatPrompt::Stored(prompt))
+}
+
+// Only the builder's final start time may differ. Compare the instructions,
+// model, provider and every other byte before reusing an old inline prompt.
+pub(crate) fn same_inline_prompt(saved: &str, fresh: &str) -> bool {
+    fn parts(text: &str) -> Option<(&str, &str)> {
+        let (before, stamp) = text.rsplit_once("\n\nConversation started: ")?;
+        let (_, after) = stamp.split_once('\n')?;
+        Some((before, after))
+    }
+
+    parts(saved).is_some_and(|old| Some(old) == parts(fresh))
+        && crate::context::is_built_system_prompt(&Message::system(saved))
 }
 
 impl SessionPersistence {
@@ -1113,8 +1116,9 @@ impl SessionPersistence {
         session_id: &str,
         conversation: Option<&str>,
         settings: PromptSettings<'_>,
-    ) -> Result<Option<String>, AgentError> {
-        self.query_system_prompt(
+    ) -> Result<Option<ChatPrompt>, AgentError> {
+        let mut legacy = false;
+        let prompt = self.query_system_prompt(
             "SELECT system_prompt,
                  CASE WHEN model_config IS NULL THEN model
                       WHEN json_valid(model_config)
@@ -1135,13 +1139,15 @@ impl SessionPersistence {
                 settings.personality
             ],
             |row| {
-                let prompt: Option<String> = row.get(0)?;
-                let legacy = !matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null);
-                Ok(prompt.filter(|text| {
-                    !legacy || legacy_personality_matches(text, settings.personality)
-                }))
+                legacy = !matches!(row.get_ref(1)?, rusqlite::types::ValueRef::Null);
+                row.get(0)
             },
-        )
+        )?;
+        Ok(if legacy {
+            prompt.and_then(|text| legacy_chat_prompt(text, settings.personality))
+        } else {
+            prompt.map(ChatPrompt::Stored)
+        })
     }
 
     fn query_system_prompt(
