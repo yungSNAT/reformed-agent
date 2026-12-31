@@ -162,6 +162,57 @@ async fn embedded_picker_cancel_preserves_initial_selection_and_screen() {
 }
 
 #[tokio::test]
+async fn embedded_model_search_saves_only_a_confirmed_match() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let config = home.join("config.yaml");
+    std::fs::create_dir(&home).unwrap();
+    let fixture = b"model: {default: alpha, provider: second}
+tools: []
+llm_providers:
+  second:
+    base_url: http://127.0.0.1:1/v1
+    api_key: local-provider-fixture
+    discover_models: false
+    models: {alpha: {}, beta: {}}
+";
+    std::fs::write(&config, fixture).unwrap();
+    let (child, mut terminal, flags) =
+        super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    let original = std::fs::read(&config).unwrap();
+
+    terminal
+        .write_all(b"\x1b[200~/ops model second\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "❯ alpha".as_bytes()).await;
+    terminal.write_all(b"zzz").unwrap();
+    read_until(&mut terminal, b"No matches").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\r\x1b[A\x1b[B\x03").unwrap();
+    read_until(&mut terminal, b"Model switch cancelled.").await;
+    assert_eq!(std::fs::read(&config).unwrap(), original);
+
+    terminal
+        .write_all(b"\x1b[200~/model second\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "❯ alpha".as_bytes()).await;
+    terminal.write_all(b"betx").unwrap();
+    read_until(&mut terminal, b"No matches").await;
+    terminal.write_all(b"\x7f").unwrap();
+    let frame = read_until(&mut terminal, "❯ beta".as_bytes()).await;
+    assert!(String::from_utf8_lossy(&frame).contains("Search: bet"));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Persisted default model").await;
+    let saved: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(saved["model"]["provider"], "second");
+    assert_eq!(saved["model"]["default"], "beta");
+    super::interrupt_and_check_terminal(child, terminal, flags).await;
+}
+
+#[tokio::test]
 async fn embedded_picker_ignores_an_enter_from_before_it_opened() {
     let home = tempfile::tempdir().unwrap();
     let command = picker_command(home.path(), "embedded-early");

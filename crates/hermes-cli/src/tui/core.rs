@@ -99,6 +99,41 @@ pub(super) struct PickerItem {
     pub(super) value: String,
 }
 
+/// Original row indices in match order for the modal and embedded pickers.
+pub(crate) fn ranked_picker_indices<'a>(
+    query: &str,
+    rows: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+) -> Vec<usize> {
+    use std::cmp::Reverse;
+
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return (0..rows.len()).collect();
+    }
+    let mut ranked = Vec::new();
+    for (index, (label, detail)) in rows.enumerate() {
+        let lower = label.to_ascii_lowercase();
+        let score = if lower == needle {
+            1200
+        } else if lower.starts_with(&needle) {
+            1000 - (lower.len().saturating_sub(needle.len()) as i32)
+        } else if lower.contains(&needle) {
+            850
+        } else if detail.to_ascii_lowercase().contains(&needle) {
+            700
+        } else {
+            let subseq = fuzzy_subsequence_score(&needle, &lower);
+            if subseq <= 0 {
+                continue;
+            }
+            500 + subseq
+        };
+        ranked.push((Reverse(score), label, index));
+    }
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, _, index)| index).collect()
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct PickerModal {
     pub(super) kind: PickerKind,
@@ -130,46 +165,11 @@ impl PickerModal {
     }
 
     pub(super) fn refresh_filter(&mut self) {
-        let needle = self.query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            self.filtered_indices = (0..self.items.len()).collect();
-        } else {
-            let mut ranked: Vec<(usize, i32)> = self
-                .items
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
-                    let label = item.label.to_ascii_lowercase();
-                    let detail = item.detail.to_ascii_lowercase();
-                    if label == needle {
-                        return Some((idx, 1200));
-                    }
-                    if label.starts_with(&needle) {
-                        return Some((
-                            idx,
-                            1000 - (label.len().saturating_sub(needle.len()) as i32),
-                        ));
-                    }
-                    if label.contains(&needle) {
-                        return Some((idx, 850));
-                    }
-                    if detail.contains(&needle) {
-                        return Some((idx, 700));
-                    }
-                    let subseq = fuzzy_subsequence_score(&needle, &label);
-                    if subseq > 0 {
-                        return Some((idx, 500 + subseq));
-                    }
-                    None
-                })
-                .collect();
-            ranked.sort_by(|(a_idx, a_score), (b_idx, b_score)| {
-                b_score
-                    .cmp(a_score)
-                    .then_with(|| self.items[*a_idx].label.cmp(&self.items[*b_idx].label))
-            });
-            self.filtered_indices = ranked.into_iter().map(|(idx, _)| idx).collect();
-        }
+        let rows = self
+            .items
+            .iter()
+            .map(|item| (item.label.as_str(), item.detail.as_str()));
+        self.filtered_indices = ranked_picker_indices(&self.query, rows);
         if self.filtered_indices.is_empty() {
             self.selected_filtered = 0;
         } else if self.selected_filtered >= self.filtered_indices.len() {

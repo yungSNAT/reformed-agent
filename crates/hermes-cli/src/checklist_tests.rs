@@ -136,6 +136,140 @@ fn an_enter_from_before_the_list_was_there_chooses_nothing() {
 }
 
 #[test]
+fn embedded_search_confirms_the_original_row_after_ranking_and_navigation() {
+    use KeyCode::*;
+    let models = ["alpha", "alphabet", "better", "Beta"].map(String::from);
+    let cases: &[(&[KeyCode], usize)] = &[(&[], 3), (&[Down], 2), (&[Up], 1), (&[Up, Down], 3)];
+    for &(keys, expected) in cases {
+        let mut list = SelectList::new(&models, 0, true);
+        for key in "bet".chars().map(Char).chain(keys.iter().copied()) {
+            assert!(list.step(key).is_none());
+        }
+        assert_eq!(list.rows, [3, 2, 1]);
+        let chosen = list.step(Enter).expect("matching model");
+        assert!(chosen.confirmed);
+        assert_eq!(chosen.index, expected);
+    }
+}
+
+#[test]
+fn model_search_ranks_names_above_details_and_fuzzy_matches() {
+    let models = [
+        ("beast", ""),
+        ("better", ""),
+        ("bet", ""),
+        ("alphabet", ""),
+        ("model", "BET"),
+        ("b-e-t", ""),
+        ("be-t", ""),
+        ("Beta", ""),
+        ("boat", ""),
+    ];
+    assert_eq!(
+        crate::tui::ranked_picker_indices(" bet ", models.into_iter()),
+        [2, 7, 1, 3, 4, 5, 6, 0]
+    );
+}
+
+#[test]
+fn embedded_search_shows_the_query_and_only_rows_that_can_be_confirmed() {
+    let _lock = crate::test_env_lock::lock();
+    let colors = skin_colors();
+    let models = ["alpha", "beta"].map(String::from);
+    let mut list = SelectList::new(&models, 0, true);
+    let draw = |list: &mut SelectList<'_>, width| {
+        let mut output = Vec::new();
+        list.draw(&mut output, &colors, "Models", (width, 24))
+            .unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    assert!(draw(&mut list, 80).contains("/ before j, k or q"));
+    assert!(draw(&mut list, 59).contains("↑↓ move"));
+    assert!(draw(&mut list, 60).contains("↑↓ navigate"));
+    let mut standalone = SelectList::new(&models, 0, false);
+    assert!(draw(&mut standalone, 40).contains("↑↓ navigate"));
+    for ch in "bet".chars() {
+        assert!(list.step(KeyCode::Char(ch)).is_none());
+    }
+    let frame = draw(&mut list, 40);
+    assert!(frame.contains("Search: bet"));
+    assert!(frame.contains("❯ beta"));
+    assert!(frame.contains("showing 1-1 of 1"));
+    assert!(!frame.contains("alpha"));
+    assert!(list.step(KeyCode::Char('x')).is_none());
+    let empty = draw(&mut list, 40);
+    assert!(empty.contains("No matches"));
+    assert!(!empty.contains('❯'));
+    assert!(!empty.contains("beta"));
+    assert!(!empty.contains("showing"));
+    assert_eq!(search_line("abc模型", 2), "型");
+    assert_eq!(search_line("abc模型", 12), "Search: 模型");
+    assert_eq!(search_line("abcde\u{301}", 10), "Search: de\u{301}");
+}
+
+#[test]
+fn empty_search_cannot_confirm_and_can_be_edited_or_cancelled() {
+    use KeyCode::*;
+    let models = ["alpha", "模型", "omega"].map(String::from);
+    let mut list = SelectList::new(&models, 2, true);
+    for ch in "模e\u{301}".chars() {
+        assert!(list.step(Char(ch)).is_none());
+    }
+    for key in [Enter, Up, Down, Enter] {
+        assert!(list.step(key).is_none());
+        assert!(list.rows.is_empty());
+    }
+    assert!(list.step(Backspace).is_none());
+    assert_eq!(list.rows, [1]);
+    let chosen = list.step(Enter).expect("one match");
+    assert!(chosen.confirmed);
+    assert_eq!(chosen.index, 1);
+    assert!(list.step(Char('x')).is_none());
+    let cancelled = list.step(Esc).expect("cancel without matches");
+    assert!(!cancelled.confirmed);
+    assert_eq!(cancelled.index, 2);
+}
+
+#[test]
+fn embedded_shortcuts_are_literal_after_slash_or_inside_a_query() {
+    use KeyCode::*;
+    let providers = ["plain", "qjk", "kqj", "jkq"].map(String::from);
+    for (index, name) in providers.iter().enumerate().skip(1) {
+        let mut list = SelectList::new(&providers, 0, true);
+        for ch in format!("/{name}").chars() {
+            assert!(list.step(Char(ch)).is_none());
+        }
+        assert_eq!(list.rows, [index]);
+        let chosen = list.step(Enter).expect("literal provider");
+        assert!(chosen.confirmed);
+        assert_eq!(chosen.index, index);
+    }
+    let mut list = SelectList::new(&providers, 2, true);
+    for key in [Backspace, Char('p'), Backspace, Char('j')] {
+        assert!(list.step(key).is_none());
+    }
+    assert_eq!(list.cursor, 3);
+    assert!(list.step(Char('k')).is_none());
+    assert_eq!(list.cursor, 2);
+    let cancelled = list.step(Char('q')).expect("bare q cancels");
+    assert!(!cancelled.confirmed);
+    assert_eq!(cancelled.index, 2);
+}
+
+#[test]
+fn standalone_selection_still_ignores_typing() {
+    use KeyCode::*;
+    let items = ["alpha", "beta"].map(String::from);
+    let mut list = SelectList::new(&items, 0, false);
+    for key in [Char('b'), Char('/'), Backspace, Char('x')] {
+        assert!(list.step(key).is_none());
+    }
+    let chosen = list.step(Enter).expect("unfiltered selection");
+    assert!(chosen.confirmed);
+    assert_eq!(chosen.index, 0);
+}
+
+#[test]
 fn test_checklist_result_default() {
     let result = ChecklistResult {
         selected: HashSet::new(),

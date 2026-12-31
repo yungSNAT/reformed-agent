@@ -19,6 +19,7 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crossterm::{cursor, execute, terminal};
 use ratatui::backend::IntoCrossterm;
 use ratatui::style::{Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::RatatuiColors;
 
@@ -334,6 +335,13 @@ fn step_select_key(
     initial_index: usize,
 ) -> Option<SelectResult> {
     match code? {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            return Some(SelectResult {
+                index: initial_index,
+                confirmed: false,
+            });
+        }
+        _ if item_count == 0 => return None,
         KeyCode::Up | KeyCode::Char('k') => {
             *cursor_pos = if *cursor_pos == 0 {
                 item_count - 1
@@ -348,12 +356,6 @@ fn step_select_key(
             return Some(SelectResult {
                 index: *cursor_pos,
                 confirmed: true,
-            });
-        }
-        KeyCode::Esc | KeyCode::Char('q') => {
-            return Some(SelectResult {
-                index: initial_index,
-                confirmed: false,
             });
         }
         _ => {}
@@ -514,14 +516,142 @@ fn numbered_fallback(
     }
 }
 
+struct SelectList<'a> {
+    items: &'a [String],
+    initial: usize,
+    query: Option<String>,
+    rows: Vec<usize>,
+    cursor: usize,
+    offset: usize,
+}
+
+impl<'a> SelectList<'a> {
+    fn new(items: &'a [String], initial: usize, embedded: bool) -> Self {
+        Self {
+            items,
+            initial,
+            query: embedded.then(String::new),
+            rows: (0..items.len()).collect(),
+            cursor: initial,
+            offset: 0,
+        }
+    }
+
+    fn edit_query(&mut self, key: KeyCode) -> bool {
+        let Some(query) = &mut self.query else {
+            return false;
+        };
+        match key {
+            KeyCode::Char('j' | 'k' | 'q') if query.is_empty() => return false,
+            KeyCode::Char(ch) if !ch.is_control() => query.push(ch),
+            KeyCode::Backspace => {
+                let Some((start, _)) = query.grapheme_indices(true).next_back() else {
+                    return false;
+                };
+                query.truncate(start);
+            }
+            _ => return false,
+        }
+        // A leading slash lets a search start with a navigation or quit key.
+        let needle = query.strip_prefix('/').unwrap_or(query);
+        let labels = self.items.iter().map(|item| (item.as_str(), ""));
+        self.rows = crate::tui::ranked_picker_indices(needle, labels);
+        self.cursor = if needle.trim().is_empty() {
+            self.initial
+        } else {
+            0
+        };
+        true
+    }
+
+    fn step(&mut self, key: KeyCode) -> Option<SelectResult> {
+        if self.edit_query(key) {
+            return None;
+        }
+        let mut result =
+            step_select_key(Some(key), self.rows.len(), &mut self.cursor, self.initial)?;
+        if result.confirmed {
+            result.index = *self.rows.get(result.index)?;
+        }
+        Some(result)
+    }
+
+    fn draw(
+        &mut self,
+        stdout: &mut impl Write,
+        colors: &RatatuiColors,
+        title: &str,
+        (cols, rows): (u16, u16),
+    ) -> io::Result<()> {
+        let max_x = cols as usize;
+        let max_y = rows as usize;
+        let visible_rows = max_y.saturating_sub(5);
+        let count = self.rows.len();
+        adjust_scroll(self.cursor, &mut self.offset, visible_rows);
+
+        execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
+        let title_text = format!("✦ {title}");
+        render_header_line(stdout, colors, 0, &title_text, max_x)?;
+        if let Some(query) = &self.query {
+            execute!(stdout, cursor::MoveTo(0, 2))?;
+            render_note(stdout, colors, &search_line(query, max_x))?;
+        }
+        execute!(stdout, cursor::MoveTo(0, 1))?;
+        if count == 0 {
+            let hint = truncate_for_terminal("  No matches  Backspace edit  ESC cancel", max_x);
+            return render_note(stdout, colors, &hint);
+        }
+        if self.query.is_some() && max_x < 60 {
+            let hint = truncate_for_terminal("  ↑↓ move  ENTER confirm  ESC cancel", max_x);
+            render_note(stdout, colors, &hint)?;
+        } else {
+            render_select_hint(stdout, colors, count)?;
+        }
+
+        let shown = (self.offset..count).take(visible_rows);
+        let label = |i: usize| sanitize_display_text(&self.items[self.rows[i]]);
+        render_rows(stdout, colors, shown, self.cursor, max_x, label)?;
+
+        let footer = truncate_for_terminal(
+            &format!(
+                "showing {}-{} of {}",
+                self.offset + 1,
+                (self.offset + visible_rows).min(count),
+                count
+            ),
+            max_x,
+        );
+        execute!(stdout, cursor::MoveTo(0, max_y.saturating_sub(1) as u16))?;
+        render_note(stdout, colors, &footer)
+    }
+}
+
+fn search_line(query: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    if query.is_empty() {
+        return truncate_for_terminal("Search: type to filter, / before j, k or q", width);
+    }
+    let prefix = if width < 10 { "" } else { "Search: " };
+    let mut available = width - prefix.len();
+    let mut start = query.len();
+    for (index, grapheme) in query.grapheme_indices(true).rev() {
+        let Some(rest) = available.checked_sub(grapheme.width()) else {
+            break;
+        };
+        available = rest;
+        start = index;
+    }
+    format!("{prefix}{}", &query[start..])
+}
+
 fn curses_select_inner(
     title: &str,
     items: &[String],
     initial_index: usize,
     manage_terminal: bool,
 ) -> Result<SelectResult, io::Error> {
-    let mut cursor_pos = initial_index;
-    let mut scroll_offset: usize = 0;
+    let mut list = SelectList::new(items, initial_index, !manage_terminal);
     let colors = skin_colors();
     let mut stdout = io::stdout();
     let mut usable_from = None;
@@ -534,47 +664,19 @@ fn curses_select_inner(
     }
 
     let result = loop {
-        let (cols, rows) = terminal::size().unwrap_or((80, 24));
-        let max_x = cols as usize;
-        let max_y = rows as usize;
-        let visible_rows = max_y.saturating_sub(5);
-
-        adjust_scroll(cursor_pos, &mut scroll_offset, visible_rows);
-
-        execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
-
-        let title_text = format!("✦ {title}");
-        render_header_line(&mut stdout, &colors, 0, &title_text, max_x)?;
-        execute!(stdout, cursor::MoveTo(0, 1))?;
-        render_select_hint(&mut stdout, &colors, items.len())?;
-
-        let shown = (scroll_offset..items.len()).take(visible_rows);
-        let label = |i: usize| sanitize_display_text(&items[i]);
-        render_rows(&mut stdout, &colors, shown, cursor_pos, max_x, label)?;
-
-        let footer = truncate_for_terminal(
-            &format!(
-                "showing {}-{} of {}",
-                scroll_offset + 1,
-                (scroll_offset + visible_rows).min(items.len()),
-                items.len()
-            ),
-            max_x,
-        );
-        execute!(stdout, cursor::MoveTo(0, max_y.saturating_sub(1) as u16))?;
-        render_note(&mut stdout, &colors, &footer)?;
-
+        list.draw(
+            &mut stdout,
+            &colors,
+            title,
+            terminal::size().unwrap_or((80, 24)),
+        )?;
         stdout.flush()?;
         if !manage_terminal {
             usable_from.get_or_insert_with(crate::tui::list_usable_from);
         }
 
-        if let Some(done) = step_select_key(
-            without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from),
-            items.len(),
-            &mut cursor_pos,
-            initial_index,
-        ) {
+        let key = without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from);
+        if let Some(done) = key.and_then(|code| list.step(code)) {
             break done;
         }
     };
