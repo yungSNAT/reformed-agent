@@ -741,21 +741,21 @@ impl AgentLoop {
             tool_call_id,
             tool_name,
             params,
-            max_delegate_depth,
-            current_delegate_depth,
-            parent_budget_remaining_usd,
-            &InterruptController::new(),
-            &std::cell::Cell::new(false),
+            (
+                max_delegate_depth,
+                current_delegate_depth,
+                parent_budget_remaining_usd,
+            ),
+            (&InterruptController::new(), &std::cell::Cell::new(false)),
         )
     }
 
     fn prepare_delegate_task_params(
         tool_call_id: &str,
         params: &mut Value,
-        max_delegate_depth: u32,
-        current_delegate_depth: u32,
-        parent_budget_remaining_usd: Option<f64>,
+        delegate: (u32, u32, Option<f64>),
     ) -> Option<ToolResult> {
+        let (max_delegate_depth, current_delegate_depth, parent_budget_remaining_usd) = delegate;
         if current_delegate_depth >= max_delegate_depth {
             return Some(ToolResult::err(
                 tool_call_id,
@@ -781,18 +781,15 @@ impl AgentLoop {
         None
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn execute_tool_call_stoppable(
         registry: &ToolRegistry,
         tool_call_id: &str,
         tool_name: &str,
         mut params: Value,
-        max_delegate_depth: u32,
-        current_delegate_depth: u32,
-        parent_budget_remaining_usd: Option<f64>,
-        interrupt: &InterruptController,
-        stopped: &std::cell::Cell<bool>,
+        delegate: (u32, u32, Option<f64>),
+        stop: (&InterruptController, &std::cell::Cell<bool>),
     ) -> ToolResult {
+        let (interrupt, stopped) = stop;
         let Some(entry) = registry.get(tool_name) else {
             return ToolResult::err(
                 tool_call_id,
@@ -804,17 +801,13 @@ impl AgentLoop {
             );
         };
         if tool_name == "delegate_task" {
-            if let Some(err) = Self::prepare_delegate_task_params(
-                tool_call_id,
-                &mut params,
-                max_delegate_depth,
-                current_delegate_depth,
-                parent_budget_remaining_usd,
-            ) {
+            if let Some(err) =
+                Self::prepare_delegate_task_params(tool_call_id, &mut params, delegate)
+            {
                 return err;
             }
         }
-        match hermes_core::traits::with_tool_call_delegate_depth(current_delegate_depth, || {
+        match hermes_core::traits::with_tool_call_delegate_depth(delegate.1, || {
             entry.invoke(params)
         }) {
             Ok(Some(output)) if looks_like_tool_error_output(&output) => {
@@ -1092,11 +1085,12 @@ impl AgentLoop {
                             &tool_call_id,
                             &tool_name,
                             next_params,
-                            max_delegate_depth,
-                            current_delegate_depth,
-                            parent_budget_remaining_usd,
-                            &interrupt,
-                            &stopped,
+                            (
+                                max_delegate_depth,
+                                current_delegate_depth,
+                                parent_budget_remaining_usd,
+                            ),
+                            (&interrupt, &stopped),
                         )
                     })
                 };
