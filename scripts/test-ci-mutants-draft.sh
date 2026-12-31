@@ -166,6 +166,7 @@ chmod +x "$tmp/cargo"
 (
     cd "$tmp"
     export PATH="$tmp:$PATH" RUNNER_TEMP="$tmp/runner temp" SOFT_LIMIT_MINUTES=1 SHARD=0/1
+    export ASSIGNMENT=round-robin
     export EXPECTED_FLAGS=$'-C\x1flink-arg=-fuse-ld=mold' RUSTFLAGS='-C link-arg=-fuse-ld=mold'
     export CARGO_ENCODED_RUSTFLAGS="$EXPECTED_FLAGS" RUSTC_WORKSPACE_WRAPPER=''
     FAKE_STATUS=0 bash -euo pipefail mutate
@@ -176,3 +177,52 @@ chmod +x "$tmp/cargo"
     grep -Fq 'existing workspace compiler wrapper' error
 )
 echo 'Mutation cache and coverage flags passed'
+
+# Run the workflow planner offline. Only the first shard also tests the agent.
+sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/mutants.yml |
+    sed -n '/^        run: |$/,$s/^          //p' > "$tmp/plan"
+(
+    cd "$tmp"
+    export RUNNER_TEMP="$tmp/runner temp"
+    git() { [[ $1 == diff ]]; }
+    cargo() { [[ $* == 'mutants --in-diff '*" --list --json" ]]; cat list.json; }
+    export -f git cargo
+    plan() {
+        : > "$GITHUB_OUTPUT"
+        bash -euo pipefail plan
+        sed -n 's/^assignment=//p' "$GITHUB_OUTPUT"
+    }
+    jq -cn '[range(18) | (if . == 0 then "agent" else "tools" end) as $p |
+        {package:("hermes-"+$p),file:($p+".rs"),name:("f[0]::f("+tostring+")"),diff:"sample"}]' > list.json
+    result=$(plan)
+    [[ $result =~ ^[a-f0-9]{64}: ]]
+    jq -e 'sort_by(length) | .[0] == [0,2,4,6,8,10,12,14] and
+        .[1] == [1,3,5,7,9,11,13,15,16,17]' <<< "${result#*:}" >/dev/null
+    export SHARD=0/2 ASSIGNMENT="$result" SOFT_LIMIT_MINUTES=1
+    export PATH="$tmp:$PATH"
+    mkdir mutants.out
+    unset -f cargo
+    cat > cargo <<'CARGO'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $* == *' --list --json'* ]]; then cat list.json; exit; fi
+[[ $* == *' --re '* && $* == *' --timeout-multiplier 2'* ]]
+printf '%s\n' "$@" > args
+jq --argjson ids "$IDS" '{outcomes: ([{scenario:"Baseline",summary:"Success"}] +
+    [.[$ids[]] | {scenario:{Mutant:del(.diff)},summary:"CaughtMutant"}])}' \
+    list.json > mutants.out/outcomes.json
+CARGO
+    export IDS='[0,2,4,6,8,10,12,14]'
+    bash -euo pipefail mutate
+    grep -Fq 'f\[0\]::f\(14\)' args
+    if grep -Fq 'f\[0\]::f\(16\)' args; then exit 1; fi
+    for wrong in '[0,2]' '[0,2,4,6,8,10,12,12]' '[0,2,4,6,8,10,12,16]'; do
+        if IDS="$wrong" bash -euo pipefail mutate 2>error; then exit 1; fi
+        grep -Fq 'Completed mutants differ' error
+    done
+    sed -i 's/hermes-agent/hermes-unmeasured/' list.json
+    if bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'inventory changed' error
+    [[ $(plan) == round-robin ]]
+)
+echo 'Mutation partition checks passed'

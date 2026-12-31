@@ -58,6 +58,7 @@ jobs:
       base_sha: ${{ steps.diff.outputs.base_sha }}
       head_sha: ${{ steps.diff.outputs.head_sha }}
       shards: ${{ steps.plan.outputs.shards || '[]' }}
+      assignment: ${{ steps.plan.outputs.assignment }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       desktop: ${{ steps.diff.outputs.desktop }}
       empty: ${{ steps.diff.outputs.empty }}
@@ -215,9 +216,76 @@ jobs:
           echo "shards=${shards}" >> "$GITHUB_OUTPUT"
           echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
 
+          # Pass only indices and a digest between jobs, never code from the diff.
+          if (( n < 2 )); then
+            echo "assignment=round-robin" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          jq -ceS 'map(del(.diff))' <<< "$list_json" > "$RUNNER_TEMP/inventory.json"
+          python3 - "$n" "$RUNNER_TEMP/inventory.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import hashlib, json, pathlib, sys
+
+          # 103 shards from runs 52871152438 through 52923537835, in seconds.
+          # First build + test and a baseline test allowance, then repeat cost.
+          # Use rounded medians. Fewer than 30 repeats means no moves for that crate.
+          costs = {
+              "hermes-agent": (200, 100), "hermes-tools": (150, 55),
+              "hermes-cli": (275, 95), "hermes-gateway": (195, 55),
+              "hermes-environments": (70, 0), "hermes-cron": (60, 0),
+              "hermes-desktop-gateway": (215, 0), "hermes-http": (115, 0),
+              "hermes-app-runtime": (60, 0),
+          }
+          n = int(sys.argv[1])
+          raw = pathlib.Path(sys.argv[2]).read_bytes()
+          cases = json.loads(raw)
+          buckets = [list(range(i, len(cases), n)) for i in range(n)]
+          names = {m["name"] for m in cases}
+          if len(names) != len(cases) or any(m["package"] not in costs for m in cases):
+              print("assignment=round-robin")
+              sys.exit()
+
+          def estimate(bucket):
+              seen = set()
+              seconds = 0
+              for i in bucket:
+                  package = cases[i]["package"]
+                  first, repeat = costs[package]
+                  seconds += repeat if package in seen and repeat else first
+                  seen.add(package)
+              return seconds
+
+          loads = list(map(estimate, buckets))
+          original = max(loads)
+          # Keep every file's first case in place. Consider each repeat once.
+          first = [{cases[i]["file"]: i for i in reversed(bucket)} for bucket in buckets]
+          for src in sorted(range(n), key=loads.__getitem__, reverse=True):
+              for i in reversed(range(src, len(cases), n)):
+                  price = costs[cases[i]["package"]][1]
+                  file = cases[i]["file"]
+                  if not price or first[src][file] == i:
+                      continue
+                  for dst in sorted(range(n), key=loads.__getitem__):
+                      if loads[src] - loads[dst] <= 2 * price:
+                          break
+                      if len(buckets[dst]) >= 64 or first[dst].get(file, i) >= i:
+                          continue
+                      buckets[src].remove(i)
+                      buckets[dst].append(i)
+                      loads[src] -= price
+                      loads[dst] += price
+                      break
+          if max(loads) >= original:
+              print("assignment=round-robin")
+          else:
+              if sorted(i for b in buckets for i in b) != list(range(len(cases))):
+                  sys.exit("Mutation assignment is not a partition")
+              order = json.dumps(list(map(sorted, buckets)), separators=(",", ":"))
+              print(f"assignment={hashlib.sha256(raw).hexdigest()}:{order}")
+          PY
+
   # At worst, 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
   # leave about 30 minutes for a timeout inside the 340-minute soft limit.
-  # Keep the same round-robin denominator across all batches.
+  # Keep the same plan across all batches.
   shard:
     needs: diff
     if: needs.diff.outputs.shards != '[]'
@@ -232,6 +300,7 @@ jobs:
       BASE_SHA: ${{ needs.diff.outputs.base_sha }}
       HEAD_SHA: ${{ needs.diff.outputs.head_sha }}
       SHARD: ${{ matrix.shard }}/${{ needs.diff.outputs.shard_count }}
+      ASSIGNMENT: ${{ needs.diff.outputs.assignment }}
       # Below the job limit, leaving time for setup, the summary and the upload.
       SOFT_LIMIT_MINUTES: 340
       # As in the other Rust jobs. Mutants are built to fail tests, so debug
@@ -306,10 +375,25 @@ jobs:
           # this job saves none. Every mutant rebuilds one package in the same
           # target directory, which is the case incremental builds are for.
           export CARGO_INCREMENTAL=1
+          selection=(--shard "$SHARD" --sharding round-robin)
+          if [[ $ASSIGNMENT != round-robin ]]; then
+            inventory="$RUNNER_TEMP/inventory.json"
+            expected="$RUNNER_TEMP/expected.json"
+            cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --list --json | jq -ceS 'map(del(.diff))' > "$inventory"
+            [[ $(sha256sum < "$inventory" | cut -c1-64) == "${ASSIGNMENT%%:*}" ]] || {
+              echo 'Mutation inventory changed after planning' >&2
+              exit 1
+            }
+            jq -ceS --argjson buckets "${ASSIGNMENT#*:}" --argjson shard "${SHARD%/*}" \
+              '[.[$buckets[$shard][]]] | select(length > 0 and length <= 64)' "$inventory" > "$expected"
+            pattern=$(python3 -c 'import json, re, sys
+          print(r"\A(?:" + "|".join(re.escape(m["name"]) for m in json.load(sys.stdin)) + r")\z")' < "$expected")
+            selection=(--re "$pattern")
+          fi
           set +e
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
             cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool=nextest --cargo-arg=--locked --no-times \
-              --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \
+              "${selection[@]}" --timeout-multiplier 2 \
             2>&1 | tee "${RUNNER_TEMP}/mutants.log"
           code=${PIPESTATUS[0]}
           # 137: still running after the grace period, so `timeout` killed it.
@@ -351,6 +435,13 @@ jobs:
             124) echo "incomplete: stopped at the ${SOFT_LIMIT_MINUTES}-minute limit before testing every mutant" >&2; exit 1 ;;
             *) echo "cargo-mutants failed with exit code ${code}" >&2; exit 1 ;;
           esac
+          if [[ $ASSIGNMENT != round-robin ]]; then
+            jq -ceS 'select(.outcomes[0].scenario == "Baseline" and .outcomes[0].summary == "Success")
+              | [.outcomes[1:][].scenario.Mutant]' mutants.out/outcomes.json | cmp -s "$expected" - || {
+              echo "Completed mutants differ from the plan for shard $SHARD" >&2
+              exit 1
+            }
+          fi
       - name: Keep the mutants output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
