@@ -29,10 +29,11 @@ test("preview leaves native commands inactive but supports local navigation", as
 
 test("boot subscribes before reading native state and signals the first frame", async (t) => {
   const { get, log, calls } = await openDesktop(t);
-  assert.deepEqual(log.slice(0, 3).map(([name]) => name), Array(3).fill("plugin:event|listen"));
+  assert.deepEqual(log.slice(0, 4).map(([name]) => name), Array(4).fill("plugin:event|listen"));
   assert.deepEqual(calls("plugin:event|listen").map((args) => args.event), [
-    "desktop://chat-stream", "desktop://gateway-status", "desktop://gateway-connected",
+    "desktop://chat-stream", "desktop://gateway-status", "desktop://gateway-connected", "tauri://close-requested",
   ]);
+  assert.deepEqual(calls("plugin:event|listen").at(-1).target, { kind: "Window", label: "main" });
   assert.deepEqual(log.at(-1), ["first_frame_ready", {}]);
   assert.equal(get("header-status").textContent, "Not connected");
   assert.equal(get("chat-send-btn").disabled, true);
