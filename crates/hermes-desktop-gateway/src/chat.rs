@@ -1619,15 +1619,29 @@ impl Turn {
             .map_err(|e| e.to_string())
     }
 
-    // Keep the prompt and any reply already streamed, even on failure. The
+    // Keep the prompt, completed tools and any reply already streamed. The
     // caller holds the publication lock until the terminal event is recorded.
     async fn save_failed_turn(
         &self,
         mut transcript: Arc<Vec<Message>>,
         model: String,
-        partial: String,
+        tools: Vec<Message>,
+        mut partial: &str,
         error: String,
     ) -> String {
+        // The stream includes each call's preamble. Between rounds the
+        // driver adds one break, even across several calls without text.
+        for (index, row) in tools.into_iter().enumerate() {
+            if row.role == MessageRole::Assistant {
+                let text = row.content.as_deref().unwrap_or_default();
+                if index == 0 || !text.is_empty() {
+                    if let Some(rest) = partial.strip_prefix(text) {
+                        partial = rest.strip_prefix("\n\n").unwrap_or(rest);
+                    }
+                }
+            }
+            Arc::make_mut(&mut transcript).push(row);
+        }
         if !partial.is_empty() {
             Arc::make_mut(&mut transcript).push(Message::assistant(partial));
         }
@@ -1686,10 +1700,11 @@ impl Turn {
         } else {
             self.mark_unsaved_prompt(Arc::clone(&transcript)).await
         };
+        let mut completed = Vec::new();
         let answered = match prompt_recovery::model_content(ready, text, images).await {
             Ok(content) => {
                 messages.push(Message::user(content));
-                let run = self.run_agent(&model, messages, session);
+                let run = self.run_agent(&model, messages, session, &mut completed);
                 match markers {
                     Some(suffix) => AgentLoop::with_staged_image_markers(suffix, run).await,
                     None => run.await,
@@ -1713,7 +1728,7 @@ impl Turn {
             Err(error) => {
                 let partial = session.streamed_text();
                 return Err(self
-                    .save_failed_turn(transcript, model, partial, error)
+                    .save_failed_turn(transcript, model, completed, &partial, error)
                     .await);
             }
         };
@@ -1747,10 +1762,12 @@ impl Turn {
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
+        completed: &mut Vec<Message>,
     ) -> Result<AgentResult, String> {
         let (agent, offered, unfinished, code_index) = self.prepare(model, session).await?;
-        let run = self.answer(&agent, messages, offered, session);
-        let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
+        let run = Box::pin(self.answer(&agent, messages, offered, session));
+        let turn = interrupt::unless_stopped(session, &agent.interrupt, run);
+        let answered = agent.with_tool_recovery(turn, completed).await;
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
         });

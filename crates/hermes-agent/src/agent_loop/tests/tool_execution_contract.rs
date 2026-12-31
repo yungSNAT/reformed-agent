@@ -1105,3 +1105,400 @@ fn inline_reasoning_that_reaches_the_cost_cap_is_not_asked_again() {
         );
     });
 }
+
+struct FixedToolProvider(Mutex<Option<Message>>);
+
+#[async_trait::async_trait]
+impl LlmProvider for FixedToolProvider {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        let message = self.0.lock().unwrap().take().expect("one tool turn");
+        Ok(hermes_core::LlmResponse {
+            message,
+            usage: None,
+            model: "dummy".into(),
+            finish_reason: Some("tool_calls".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&Value>,
+    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+        futures::stream::empty().boxed()
+    }
+}
+
+fn abandoned_stop_registry(
+    interrupt: &crate::interrupt::InterruptController,
+    release: std::sync::mpsc::Receiver<()>,
+) -> (ToolRegistry, Arc<tokio::sync::Notify>) {
+    let rx = Mutex::new(release);
+    let mut registry = ToolRegistry::new();
+    let (stop_fast, entered) = (interrupt.clone(), Arc::new(tokio::sync::Notify::new()));
+    let entered_slow = entered.clone();
+    let obj = |n, d| ToolSchema::new(n, d, JsonSchema::new("object"));
+    registry.register(
+        "fixture_fast",
+        obj("fixture_fast", "Fast"),
+        Arc::new(move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            stop_fast.interrupt(None);
+            Ok("fast-ok".into())
+        }),
+    );
+    registry.register(
+        "fixture_slow",
+        obj("fixture_slow", "Slow"),
+        Arc::new(move |_| {
+            entered_slow.notify_one();
+            tokio::task::block_in_place(|| {
+                let _ = rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5));
+            });
+            Ok("late".into())
+        }),
+    );
+    (registry, entered)
+}
+
+fn build_abandoned_stop_agent(
+    interrupt: crate::interrupt::InterruptController,
+    release: std::sync::mpsc::Receiver<()>,
+    outcomes: Arc<Mutex<Vec<(String, bool)>>>,
+    calls: Vec<ToolCall>,
+    content: Option<&str>,
+    blocks: Option<Vec<Value>>,
+) -> (AgentLoop, Arc<tokio::sync::Notify>, tempfile::TempDir) {
+    let mut msg = Message::assistant_with_tool_calls(content.map(str::to_string), calls);
+    msg.anthropic_content_blocks = blocks;
+    let (registry, entered) = abandoned_stop_registry(&interrupt, release);
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        code_index_enabled: false,
+        ..Default::default()
+    };
+    let home = isolate_route_learning_home(&mut config);
+    let provider = Arc::new(FixedToolProvider(Mutex::new(Some(msg))));
+    let cb = AgentCallbacks {
+        on_tool_outcome: Some(Box::new(move |n, _, e| {
+            outcomes.lock().unwrap().push((n.into(), e));
+        })),
+        on_tool_call_outcome: Some(Box::new(|id, n, _, e| {
+            assert!(!id.is_empty() && !n.is_empty() && !e);
+        })),
+        ..Default::default()
+    };
+    let agent = AgentLoop::with_interrupt(config, Arc::new(registry), provider, interrupt)
+        .with_callbacks(cb);
+    (agent, entered, home)
+}
+
+fn fixture_call(id: &str, name: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: name.into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    }
+}
+
+fn assert_kept_single_call(messages: &[Message], expected_id: &str, expected_body: &str) {
+    let assistant = messages
+        .iter()
+        .find(|m| m.role == MessageRole::Assistant)
+        .expect("assistant message kept");
+    let kept: Vec<_> = assistant
+        .tool_calls
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|tc| tc.id.as_str())
+        .collect();
+    assert_eq!(kept, [expected_id]);
+    let blocks: Vec<_> = assistant
+        .anthropic_content_blocks
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(|b| b["id"].as_str())
+        .collect();
+    assert_eq!(blocks, [expected_id]);
+    let tools: Vec<_> = messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Tool)
+        .collect();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].tool_call_id.as_deref(), Some(expected_id));
+    assert_eq!(tools[0].content.as_deref(), Some(expected_body));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_abandons_a_slow_tool_keeps_only_completed_calls_and_blocks() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let calls = vec![
+        fixture_call("call_slow", "fixture_slow"),
+        fixture_call("call_fast", "fixture_fast"),
+    ];
+    let blocks = vec![
+        serde_json::json!({"type": "text", "text": "Checking."}),
+        serde_json::json!({"type": "tool_use", "id": "call_slow", "name": "fixture_slow", "input": {}}),
+        serde_json::json!({"type": "tool_use", "id": "call_fast", "name": "fixture_fast", "input": {}}),
+    ];
+    let (agent, _, _home) =
+        build_abandoned_stop_agent(interrupt, rx, outcomes.clone(), calls, None, Some(blocks));
+    let started = std::time::Instant::now();
+    let result = agent
+        .run(vec![Message::user("Run tools")], None)
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    let _ = tx.send(());
+
+    assert!(result.interrupted);
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    assert_kept_single_call(&result.messages, "call_fast", "fast-ok");
+    assert_eq!(
+        *outcomes.lock().unwrap(),
+        [("fixture_fast".to_string(), false)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_at_concurrency_limit_abandons_slow_call_without_skip_entries() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let calls = vec![
+        fixture_call("call_slow", "fixture_slow"),
+        fixture_call("call_fast", "fixture_fast"),
+        fixture_call("call_unstarted", "fixture_fast"),
+    ];
+    let (agent, _, _home) =
+        build_abandoned_stop_agent(interrupt, rx, outcomes, calls.clone(), None, None);
+    let mut errors = Vec::new();
+    let started = std::time::Instant::now();
+    let results = agent
+        .execute_tool_calls(
+            &calls,
+            1,
+            2,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    let elapsed = started.elapsed();
+    let _ = tx.send(());
+
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    let ids: Vec<_> = results.iter().map(|r| r.tool_call_id.as_str()).collect();
+    assert_eq!(ids, ["call_fast"]);
+    assert!(errors.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_abandons_a_single_tool_removes_empty_assistant_message() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let calls = vec![fixture_call("call_slow", "fixture_slow")];
+    let (agent, entered, _home) =
+        build_abandoned_stop_agent(interrupt.clone(), rx, outcomes.clone(), calls, None, None);
+    let stop = interrupt.clone();
+    tokio::spawn(async move {
+        entered.notified().await;
+        stop.interrupt(None);
+    });
+    let started = std::time::Instant::now();
+    let result = agent
+        .run(vec![Message::user("Run slow tool")], None)
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    let _ = tx.send(());
+
+    assert!(result.interrupted);
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    assert!(result
+        .messages
+        .iter()
+        .all(|m| m.role != MessageRole::Assistant));
+    assert!(result.messages.iter().all(|m| m.role != MessageRole::Tool));
+    assert!(outcomes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_does_not_duplicate_skip_for_an_orchestrated_delegate() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let calls = [
+        fixture_call("first", "fixture_fast"),
+        fixture_call("last", "fixture_fast"),
+        fixture_call("delegate", "delegate_task"),
+    ];
+    let (agent, _, _home) =
+        build_abandoned_stop_agent(interrupt, rx, Arc::default(), calls.to_vec(), None, None);
+    let home = tempfile::tempdir().unwrap();
+    let orch = crate::sub_agent_orchestrator::SubAgentOrchestrator::from_parent(
+        &agent,
+        home.path().into(),
+    );
+    let agent = agent.with_sub_agent_orchestrator(Arc::new(orch));
+    let mut errors = Vec::new();
+    let results = agent
+        .execute_tool_calls(
+            &calls,
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert_eq!(results.len(), 3, "{results:?}");
+    let find = |id: &str| {
+        results
+            .iter()
+            .find(|r| r.tool_call_id == id)
+            .unwrap_or_else(|| panic!("missing {id}: {results:?}"))
+    };
+    assert!(!find("first").is_error && find("first").content == "fast-ok");
+    let skipped = "Not run: this turn was stopped first.";
+    assert!(find("last").is_error && find("last").content == skipped);
+    assert_ne!(find("delegate").content, skipped);
+}
+
+fn cooperative_stop_agent() -> (AgentLoop, tempfile::TempDir) {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let stop = interrupt.clone();
+    let mut registry = ToolRegistry::new();
+    let schema = ToolSchema::new("coop", "Stops then returns", JsonSchema::new("object"));
+    registry.register(
+        "coop",
+        schema,
+        Arc::new(move |_| {
+            tokio::task::block_in_place(|| {
+                stop.interrupt(None);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            });
+            Ok("coop".into())
+        }),
+    );
+    let mut config = AgentConfig {
+        isolated: true,
+        skip_memory: true,
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::with_interrupt(
+        config,
+        Arc::new(registry),
+        Arc::new(DummyProvider),
+        interrupt,
+    );
+    (agent, home)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cooperative_stop_mid_wait_marks_unstarted_calls_skipped() {
+    let (agent, _home) = cooperative_stop_agent();
+    let calls = [
+        fixture_call("first", "coop"),
+        fixture_call("second", "coop"),
+    ];
+    let mut errors = Vec::new();
+    let results = agent
+        .execute_tool_calls(
+            &calls,
+            1,
+            1,
+            &[],
+            false,
+            None,
+            None,
+            usize::MAX,
+            &mut errors,
+        )
+        .await;
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].tool_call_id, "first");
+    assert_eq!(results[0].content, "coop");
+    assert_eq!(results[1].tool_call_id, "second");
+    assert_eq!(results[1].content, "Not run: this turn was stopped first.");
+    assert!(errors.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_abandons_all_calls_keeps_assistant_text_and_strips_blocks() {
+    let interrupt = crate::interrupt::InterruptController::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let text = serde_json::json!({"type": "text", "text": "Checking now."});
+    let tool = serde_json::json!({"type": "tool_use", "id": "call_slow", "name": "fixture_slow", "input": {}});
+    let (agent, entered, _home) = build_abandoned_stop_agent(
+        interrupt.clone(),
+        rx,
+        outcomes.clone(),
+        vec![fixture_call("call_slow", "fixture_slow")],
+        Some("Checking now."),
+        Some(vec![text.clone(), tool]),
+    );
+    let stop = interrupt.clone();
+    tokio::spawn(async move {
+        entered.notified().await;
+        stop.interrupt(None);
+    });
+    let started = std::time::Instant::now();
+    let result = agent
+        .run(vec![Message::user("Run slow")], None)
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    let _ = tx.send(());
+    assert!(
+        result.interrupted && elapsed < std::time::Duration::from_secs(1),
+        "{elapsed:?}"
+    );
+    let assistant = result
+        .messages
+        .iter()
+        .find(|m| m.role == MessageRole::Assistant)
+        .unwrap();
+    assert_eq!(assistant.content.as_deref(), Some("Checking now."));
+    assert!(assistant.tool_calls.is_none());
+    assert_eq!(
+        assistant.anthropic_content_blocks.as_deref(),
+        Some(&[text][..])
+    );
+    assert!(result.messages.iter().all(|m| m.role != MessageRole::Tool));
+    assert!(outcomes.lock().unwrap().is_empty());
+}

@@ -6,6 +6,49 @@ use std::os::windows::io::OwnedHandle;
 
 use super::*;
 
+#[tokio::test]
+async fn profile_sync_does_not_require_app_data() {
+    const CHILD: &str = "REFORMED_TEST_SKILLS_PROFILE";
+    if std::env::var_os(CHILD).is_some() {
+        let user = directories::UserDirs::new().unwrap();
+        let home = tokio::fs::canonicalize(user.home_dir()).await.unwrap();
+        assert!(sync_profile_ancestors(&home).unwrap());
+        return;
+    }
+
+    let empty = tempfile::tempdir().unwrap();
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "proposals::fs_ops::platform::win_error_path_tests::profile_sync_does_not_require_app_data",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(CHILD, "1")
+        .env("USERPROFILE", empty.path())
+        .env("APPDATA", empty.path().join("Roaming"))
+        .env("LOCALAPPDATA", empty.path().join("Local"))
+        .env("TEMP", empty.path())
+        .env("TMP", empty.path())
+        .kill_on_drop(true);
+    for key in ["SystemRoot", "LLVM_PROFILE_FILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            child.env(key, value);
+        }
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.output())
+        .await
+        .expect("profile check timed out")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
 #[test]
 fn profile_sync_retries_failed_parents_and_stops_at_the_windows_profile() {
     let home = Path::new(r"C:\Users\Fixture");

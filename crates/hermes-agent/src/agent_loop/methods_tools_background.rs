@@ -788,6 +788,102 @@ impl AgentLoop {
         }
     }
 
+    /// Grace period after Stop for in-flight tool tasks to finish cooperatively
+    /// before unfinished tasks are aborted. Sized above Unix foreground child
+    /// cleanup (~150 ms plus process-tree teardown) and well inside desktop's
+    /// 1 s stop grace window.
+    const STOP_TOOL_DRAIN: Duration = Duration::from_millis(400);
+
+    /// Record one completed tool task outcome and capture any tool error.
+    fn record_tool_join(
+        result: Result<ToolResult, tokio::task::JoinError>,
+        tool_calls: &[ToolCall],
+        turn: u32,
+        results: &mut Vec<ToolResult>,
+        tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
+    ) {
+        match result {
+            Ok(tool_result) => {
+                if tool_result.is_error {
+                    if let Some(tc) = tool_calls
+                        .iter()
+                        .find(|tc| tc.id == tool_result.tool_call_id)
+                    {
+                        tool_errors.push(hermes_core::ToolErrorRecord {
+                            tool_name: tc.function.name.clone(),
+                            error: tool_result.content.clone(),
+                            turn,
+                        });
+                    }
+                }
+                results.push(tool_result);
+            }
+            Err(e) => {
+                tracing::error!("Task join error: {}", e);
+            }
+        }
+    }
+
+    /// Drain running tool tasks, switching to a bounded grace window on Stop.
+    /// Returns `true` if unfinished tasks had to be aborted at the deadline.
+    async fn drain_tool_join_set(
+        &self,
+        join_set: &mut JoinSet<ToolResult>,
+        tool_calls: &[ToolCall],
+        turn: u32,
+        results: &mut Vec<ToolResult>,
+        tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
+    ) -> bool {
+        while !join_set.is_empty() {
+            if self.interrupt.is_interrupted() {
+                return Self::drain_interrupted_tool_join_set(
+                    join_set,
+                    tool_calls,
+                    turn,
+                    results,
+                    tool_errors,
+                )
+                .await;
+            }
+            tokio::select! {
+                biased;
+                result = join_set.join_next() => {
+                    if let Some(result) = result {
+                        Self::record_tool_join(result, tool_calls, turn, results, tool_errors);
+                    }
+                }
+                () = self.interrupt.interrupted() => {}
+            }
+        }
+        false
+    }
+
+    async fn drain_interrupted_tool_join_set(
+        join_set: &mut JoinSet<ToolResult>,
+        tool_calls: &[ToolCall],
+        turn: u32,
+        results: &mut Vec<ToolResult>,
+        tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
+    ) -> bool {
+        let deadline = tokio::time::sleep(Self::STOP_TOOL_DRAIN);
+        tokio::pin!(deadline);
+        while !join_set.is_empty() {
+            tokio::select! {
+                biased;
+                result = join_set.join_next() => {
+                    if let Some(result) = result {
+                        Self::record_tool_join(result, tool_calls, turn, results, tool_errors);
+                    }
+                }
+                () = &mut deadline => {
+                    join_set.abort_all();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Execute a batch of tool calls in parallel using a JoinSet.
     // Each argument is separate per-turn state from the run loops; a one-use
     // parameter struct would add a type without making the calls clearer.
@@ -918,42 +1014,17 @@ impl AgentLoop {
             );
         }
 
-        let record_join =
-            |result: Result<ToolResult, tokio::task::JoinError>,
-             results: &mut Vec<ToolResult>,
-             tool_errors: &mut Vec<hermes_core::ToolErrorRecord>| {
-                match result {
-                    Ok(tool_result) => {
-                        if tool_result.is_error {
-                            if let Some(tc) = tool_calls
-                                .iter()
-                                .find(|tc| tc.id == tool_result.tool_call_id)
-                            {
-                                tool_errors.push(hermes_core::ToolErrorRecord {
-                                    tool_name: tc.function.name.clone(),
-                                    error: tool_result.content.clone(),
-                                    turn,
-                                });
-                            }
-                        }
-                        results.push(tool_result);
-                    }
-                    Err(e) => {
-                        tracing::error!("Task join error: {}", e);
-                    }
-                }
-            };
-
         let cloud_forbidden =
             CloudEscalationPolicy::effective(self.config.cloud_escalation).is_never();
-        for tc in tool_calls {
+        let mut stopped_early_at: Option<usize> = None;
+        for (idx, tc) in tool_calls.iter().enumerate() {
             // Skip `delegate_task` when an orchestrator already handled it.
             if orchestrator.is_some() && tc.function.name == "delegate_task" {
                 continue;
             }
             if self.interrupt.is_interrupted() {
-                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
-                continue;
+                stopped_early_at = Some(idx);
+                break;
             }
             if contextlattice_connect_intent
                 && tc.function.name == "terminal"
@@ -1048,8 +1119,23 @@ impl AgentLoop {
                 tool_span,
             ));
             if join_set.len() >= tool_concurrency {
-                if let Some(result) = join_set.join_next().await {
-                    record_join(result, &mut results, tool_errors);
+                tokio::select! {
+                    biased;
+                    result = join_set.join_next() => {
+                        if let Some(result) = result {
+                            Self::record_tool_join(
+                                result,
+                                tool_calls,
+                                turn,
+                                &mut results,
+                                tool_errors,
+                            );
+                        }
+                    }
+                    () = self.interrupt.interrupted() => {
+                        stopped_early_at = Some(idx + 1);
+                        break;
+                    }
                 }
             }
         }
@@ -1069,8 +1155,19 @@ impl AgentLoop {
             }
             results.push(tool_result);
         }
-        while let Some(result) = join_set.join_next().await {
-            record_join(result, &mut results, tool_errors);
+        let abandoned = self
+            .drain_tool_join_set(&mut join_set, tool_calls, turn, &mut results, tool_errors)
+            .await;
+        if abandoned {
+            return results;
+        }
+        if let Some(start) = stopped_early_at {
+            for tc in &tool_calls[start..] {
+                if orchestrator.is_some() && tc.function.name == "delegate_task" {
+                    continue;
+                }
+                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
+            }
         }
 
         // A tool task that panicked returns nothing, but its call still needs

@@ -199,7 +199,11 @@ fn fail_closed_unknown_home_and_relative_paths() {
         )
     );
     let root_only = fold_parts(&home_dir);
-    let clamped = fold_parts(&home_dir.join("../../../../../../../../shot.png"));
+    let mut above_root = home_dir.clone();
+    for _ in home_dir.ancestors() {
+        above_root.push("..");
+    }
+    let clamped = fold_parts(&above_root.join("shot.png"));
     assert_eq!(clamped.2, root_only.2);
     assert_eq!(&clamped.1[..clamped.2], &root_only.1[..root_only.2]);
     assert_eq!(&clamped.1[clamped.2..], &["shot.png"]);
