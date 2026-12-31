@@ -392,15 +392,17 @@ pub fn resolve_cli_chat_provider_model_for_config_with<S: AsRef<str>>(
         current_model = config.keep_settings_provider(config.model.as_deref(), &current_model);
     }
     if let Some(provider) = provider_override.as_deref() {
-        if let Some((_, model_name)) = hermes_core::providers::split_qualified_provider_model(
+        let qualified = hermes_core::providers::split_qualified_provider_model(
             &current_model,
             configured_providers,
             Some(provider),
-        ) {
-            current_model = format!("{provider}:{model_name}");
-        } else {
-            current_model = format!("{provider}:{}", current_model.trim());
-        }
+        );
+        current_model = match qualified {
+            Some((alias, name)) if !hermes_core::providers::is_known_provider(alias) => {
+                format!("{provider}:{name}")
+            }
+            _ => config.replace_provider(provider, &current_model),
+        };
     }
     if hermes_core::providers::split_qualified_provider_model(
         &current_model,

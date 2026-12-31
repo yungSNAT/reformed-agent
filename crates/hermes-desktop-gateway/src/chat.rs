@@ -1591,10 +1591,18 @@ impl Turn {
         allow_ctx: bool,
     ) -> Result<(), String> {
         let id = self.id.clone();
+        let personality = self.chat.config.personality.clone();
         self.chat
             .write_store(move |store| {
                 if allow_ctx {
-                    store.persist_agent_result(&id, &result, Some(&model), Some("desktop"))
+                    store.persist_desktop_result(
+                        &id,
+                        &result,
+                        hermes_agent::session_persistence::PromptSettings {
+                            model: &model,
+                            personality: personality.as_deref(),
+                        },
+                    )
                 } else {
                     // Restricted turns must not overwrite a session's pinned privileged system prompt.
                     store.persist_session_after_compression(
@@ -1645,11 +1653,13 @@ impl Turn {
             .or_else(|| self.chat.model().map(str::to_string))
             .ok_or("no model is configured: run `reformed model`")?;
         let sent_images = !images.is_empty();
+        let marker_start = text.len();
         let text = if sent_images {
             with_markers(text, &images)
         } else {
             text
         };
+        let markers = sent_images.then(|| text[marker_start..].to_owned());
         let id = self.id.clone();
         let mut transcript = self
             .chat
@@ -1679,7 +1689,11 @@ impl Turn {
         let answered = match prompt_recovery::model_content(ready, text, images).await {
             Ok(content) => {
                 messages.push(Message::user(content));
-                self.run_agent(&model, messages, session).await
+                let run = self.run_agent(&model, messages, session);
+                match markers {
+                    Some(suffix) => AgentLoop::with_staged_image_markers(suffix, run).await,
+                    None => run.await,
+                }
             }
             Err(error) => Err(error),
         };
@@ -1781,7 +1795,7 @@ impl Turn {
             agent_config.workspace_dir = chat.workspace_dir.clone();
             let home = chat.home.clone();
             tokio::task::spawn_blocking(move || {
-                AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
+                AgentLoop::hydrate_chat_system_prompt(&mut agent_config, &home, None)
                     .map(|()| agent_config)
             })
             .await

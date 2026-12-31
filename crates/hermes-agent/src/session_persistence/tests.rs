@@ -848,6 +848,154 @@ fn gateway_runs_keep_compressed_turns_searchable_and_the_system_prompt() {
 }
 
 #[test]
+fn saving_a_desktop_question_with_a_new_model_does_not_relabel_the_previous_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let result = chat_run(vec![
+        Message::system("first prompt"),
+        Message::user("first"),
+    ]);
+    store
+        .persist_desktop_result("desktop", &result, "first".into())
+        .unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        model: "first".into(),
+        ..Default::default()
+    };
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert_eq!(config.stored_system_prompt.as_deref(), Some("first prompt"));
+
+    store
+        .persist_session(
+            "desktop",
+            &[Message::user("second")],
+            Some("second"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    config.model = "second".into();
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert!(config.stored_system_prompt.is_none());
+}
+
+#[test]
+fn restricted_desktop_compression_keeps_the_original_prompt_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let pinned = chat_run(vec![Message::system("pinned"), Message::user("first")]);
+    let settings = (String::from("original"), Some(String::from("coder")));
+    store
+        .persist_desktop_result("desktop", &pinned, (&settings).into())
+        .unwrap();
+    store
+        .persist_session_after_compression(
+            "desktop",
+            &[pinned.messages, vec![Message::user("second")]],
+            &[Message::user("restricted")],
+            Some("restricted"),
+            Some("desktop"),
+            None,
+        )
+        .unwrap();
+
+    for (model, personality, expected) in [
+        ("original", Some("coder"), Some("pinned")),
+        ("original", None, None),
+        ("restricted", Some("coder"), None),
+    ] {
+        let prompt = store
+            .chat_system_prompt("desktop", None, PromptSettings { model, personality })
+            .unwrap();
+        assert_eq!(prompt.as_deref(), expected);
+    }
+}
+
+#[test]
+fn compressed_prompts_keep_their_conversation_model_and_personality() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let mut result = chat_run(vec![Message::system("cached"), Message::user("next")]);
+    result.compressed_transcripts = vec![vec![Message::user("first")]];
+    let settings = (String::from("m"), Some(String::from("coder")));
+    persist_gateway_result(
+        home.path().to_str(),
+        CHAT,
+        Some("c"),
+        &result,
+        &settings,
+        "telegram",
+    );
+    let mut config = crate::AgentConfig {
+        session_id: Some(CHAT.into()),
+        model: "m".into(),
+        personality: Some("coder".into()),
+        ..Default::default()
+    };
+    for (conversation, model, personality, expected) in [
+        (Some("c"), "m", Some("coder"), Some("cached")),
+        (Some("c"), "m", None, None),
+        (Some("c"), "m", Some("other"), None),
+        (Some("c"), "other", Some("coder"), None),
+        (Some("d"), "m", Some("coder"), None),
+        (None, "m", Some("coder"), None),
+    ] {
+        config.model = model.into();
+        config.personality = personality.map(String::from);
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), conversation)
+            .unwrap();
+        assert_eq!(config.stored_system_prompt.as_deref(), expected);
+    }
+    result.messages = vec![Message::user("no new prompt")];
+    result.compressed_transcripts.clear();
+    persist_gateway_result(
+        home.path().to_str(),
+        CHAT,
+        Some("c"),
+        &result,
+        &settings.0,
+        "telegram",
+    );
+    config.personality = None;
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), Some("c")).unwrap();
+    assert!(config.stored_system_prompt.is_none());
+    for metadata in ["bad json", r#"{"_conversation":"c"}"#] {
+        set_session_model_config(&store, CHAT, metadata);
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), Some("c")).unwrap();
+        assert!(config.stored_system_prompt.is_none());
+    }
+}
+
+#[test]
+fn a_turn_without_a_session_clears_the_previous_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    for session_id in [None, Some(" ".into())] {
+        let mut config = crate::AgentConfig {
+            session_id,
+            stored_system_prompt: Some("earlier".into()),
+            ..Default::default()
+        };
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+        assert!(config.stored_system_prompt.is_none());
+    }
+}
+
+#[test]
+fn a_failed_lookup_clears_the_previous_prompt_and_reports_the_error() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        stored_system_prompt: Some("earlier".into()),
+        ..Default::default()
+    };
+    let result = crate::AgentLoop::hydrate_chat_system_prompt(&mut config, file.path(), None);
+    assert!(result.is_err());
+    assert!(config.stored_system_prompt.is_none());
+}
+
+#[test]
 fn gateway_results_save_only_under_a_session_key() {
     let tmp = tempfile::tempdir().unwrap();
     let home = format!(" {} ", tmp.path().display());

@@ -168,7 +168,11 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                     continue;
                 }
                 let mut final_model = normalized.clone();
-                let catalog = provider_model_ids(&provider).await;
+                let catalog = if App::quorum_uses_catalog(&provider) {
+                    provider_model_ids(&provider).await
+                } else {
+                    Vec::new()
+                };
                 if !catalog.is_empty() {
                     if let Some(candidate) = resolve_catalog_model_candidate(model_id, &catalog) {
                         final_model = format!("{}:{}", provider, candidate.trim());

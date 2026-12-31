@@ -3,7 +3,7 @@
 
 /// Extract the last user and assistant content from a message slice for memory sync.
 fn extract_last_user_assistant(messages: &[Message]) -> (String, String) {
-    let user = latest_user_content(messages)
+    let user = latest_prompt_text(messages, ImageMarkers::Keep)
         .map(std::borrow::Cow::into_owned)
         .unwrap_or_default();
     let assistant = messages
@@ -15,25 +15,57 @@ fn extract_last_user_assistant(messages: &[Message]) -> (String, String) {
     (user, assistant)
 }
 
-/// The latest user message's words. A message an ACP client sent with an
-/// image holds its parts as prefixed JSON; only their text is the user's.
+/// Guards should judge the request without asking the reply to name staged images.
 fn latest_user_content(messages: &[Message]) -> Option<std::borrow::Cow<'_, str>> {
+    latest_prompt_text(messages, ImageMarkers::Omit)
+}
+
+enum ImageMarkers {
+    Keep,
+    Omit,
+}
+
+fn latest_prompt_text(
+    messages: &[Message],
+    markers: ImageMarkers,
+) -> Option<std::borrow::Cow<'_, str>> {
     let content = messages
         .iter()
         .rev()
         .find(|m| matches!(m.role, hermes_core::MessageRole::User))
         .and_then(|m| m.content.as_deref())?;
-    Some(match crate::provider::parse_acp_multimodal_parts(content) {
-        Some(parts) => std::borrow::Cow::Owned(
-            parts
-                .iter()
-                .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        None => std::borrow::Cow::Borrowed(content),
-    })
+    let Some(parts) = crate::provider::parse_acp_multimodal_parts(content) else {
+        return Some(std::borrow::Cow::Borrowed(content));
+    };
+    let mut words = parts
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if matches!(markers, ImageMarkers::Omit) {
+        let _ = STAGED_IMAGE_MARKERS.try_with(|suffix| {
+            if let Some(end) = words.strip_suffix(suffix.as_str()).map(str::len) {
+                crate::budget::truncate_utf8(&mut words, end);
+            }
+        });
+    }
+    Some(std::borrow::Cow::Owned(words))
+}
+
+tokio::task_local! {
+    static STAGED_IMAGE_MARKERS: String;
+}
+
+impl AgentLoop {
+    /// Exclude the exact suffix the desktop added to this turn from intent checks.
+    /// The model, transcript and memory still receive the full prompt.
+    pub async fn with_staged_image_markers<F: std::future::Future>(
+        markers: String,
+        turn: F,
+    ) -> F::Output {
+        STAGED_IMAGE_MARKERS.scope(markers, turn).await
+    }
 }
 
 fn extract_session_objective(messages: &[Message]) -> Option<String> {

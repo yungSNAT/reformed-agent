@@ -30,7 +30,8 @@ use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
 
 const CHATBOT_TOPIC: &str = "/v1.0/im/bot/messages/get";
-const SESSION_WEBHOOK_RE: &str = r"^https://api\.dingtalk\.com/";
+const SESSION_WEBHOOK_PREFIXES: [&str; 2] =
+    ["https://api.dingtalk.com/", "https://oapi.dingtalk.com/"];
 const MAX_MARKDOWN: usize = 20_000;
 const DEDUP_WINDOW: Duration = Duration::from_secs(300);
 const DEDUP_MAX: usize = 1000;
@@ -337,8 +338,11 @@ impl DingTalkAdapter {
         }
 
         if let Some(ref wh) = parsed.session_webhook {
-            let re = regex::Regex::new(SESSION_WEBHOOK_RE).expect("valid regex");
-            if re.is_match(wh) && !parsed.conversation_id.is_empty() {
+            if !parsed.conversation_id.is_empty()
+                && SESSION_WEBHOOK_PREFIXES
+                    .into_iter()
+                    .any(|prefix| wh.starts_with(prefix))
+            {
                 let mut m = inner.session_webhooks.write().await;
                 if m.len() >= SESSION_WEBHOOKS_MAX {
                     if let Some(k) = m.keys().next().cloned() {
@@ -659,6 +663,39 @@ mod dingtalk_ack_tests {
             v2.pointer("/headers/messageId").and_then(|x| x.as_str()),
             Some("")
         );
+    }
+
+    #[tokio::test]
+    async fn dingtalk_keeps_reply_addresses_only_on_its_two_https_hosts() {
+        for (address, accepted) in [
+            ("https://api.dingtalk.com/v1.0/robot/oapi/inbound/abc", true),
+            (
+                "https://oapi.dingtalk.com/robot/sendBySession?session=fixture",
+                true,
+            ),
+            ("http://oapi.dingtalk.com/robot/sendBySession", false),
+            ("http://api.dingtalk.com/hook", false),
+            ("https://oapi.dingtalk.com.example.invalid/hook", false),
+            ("https://example.api.dingtalk.com/hook", false),
+            ("https://api.dingtalk.com@example.invalid/hook", false),
+            ("https://oapi-dingtalk.com/hook", false),
+        ] {
+            let adapter = DingTalkAdapter::new(sample_cfg()).unwrap();
+            let inner = adapter.test_inner();
+            let frame = callback_frame_json("mid", "msg", "hello").replace(
+                "https://api.dingtalk.com/v1.0/robot/oapi/inbound/xxx",
+                address,
+            );
+            DingTalkAdapter::handle_ws_message(&inner, &frame)
+                .await
+                .unwrap();
+            let saved = inner.session_webhooks.read().await;
+            assert_eq!(
+                saved.get("conv-1").map(String::as_str),
+                accepted.then_some(address),
+                "{address}"
+            );
+        }
     }
 
     #[tokio::test]
