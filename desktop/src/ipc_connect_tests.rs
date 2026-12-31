@@ -12,9 +12,11 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 
 use crate::gateway::GatewayStatus;
+use crate::ipc::recovery_tests::SEEDED_SESSION;
 use crate::ipc::recovery_tests::SHARED_RECORD;
 use crate::ipc::recovery_tests::attached_app;
 use crate::ipc::recovery_tests::wait_until_absent;
+use crate::ipc::recovery_tests::write_record;
 use crate::ipc::tests::invoke_ok;
 use crate::ipc::tests::invoke_raw;
 use crate::ipc::tests::listen_stream;
@@ -217,4 +219,61 @@ fn a_new_turn_survives_checks_made_before_its_record_was_written() {
     let stopped: CancelTurnAck = invoke_ok(&webview, "cancel_turn", chat);
     assert!(stopped.cancelled);
     wait_until_absent(&path);
+}
+
+#[test]
+fn a_chat_whose_reply_ends_during_the_switch_still_opens() {
+    let home = TempDir::new().expect("tempdir");
+    write_record(home.path(), SEEDED_SESSION);
+    let faults = MockFaults {
+        submitted: Some("started"),
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    let state = webview.state::<AppState>();
+    let app = webview.app_handle();
+    let opened = tauri::async_runtime::block_on(async {
+        let (url, client, _events, _) = super::dial_candidate(&state, None, None)
+            .await
+            .expect("dials");
+        let mut hydrated = super::hydrate_candidate(app, &client).await.expect("asks");
+        // The previous connection sees the reply end and clears the record.
+        fs::remove_file(home.path().join(SHARED_RECORD)).expect("retired");
+        super::commit_connected_client(app, &state, client, url, None, &mut hydrated)
+            .await
+            .expect("switches");
+        hydrated.active_session
+    });
+    let chat = opened.expect("the window opens without a chat");
+    assert_eq!(chat.session_id, SEEDED_SESSION);
+    assert!(webview.state::<TurnLedger>().view(true).lines.is_empty());
+    assert!(!home.path().join(SHARED_RECORD).exists());
+}
+
+#[test]
+fn a_missing_record_cannot_displace_a_reply_still_held_by_the_window() {
+    let home = TempDir::new().expect("tempdir");
+    write_record(home.path(), SEEDED_SESSION);
+    let faults = MockFaults {
+        submitted: Some("started"),
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+    let state = webview.state::<AppState>();
+    let ledger = webview.state::<TurnLedger>();
+    let check = tauri::async_runtime::block_on(async {
+        let client = state.active_client().await.expect("connected");
+        ledger
+            .check_recovery(&state, &client)
+            .await
+            .expect("record")
+    });
+    assert!(check.history.is_some());
+    let target = ledger.stop_target(SEEDED_SESSION).expect("still running");
+    fs::remove_file(home.path().join(SHARED_RECORD)).expect("record removed");
+    assert!(ledger.apply_recovery(check).is_none());
+    assert_eq!(ledger.stop_target(SEEDED_SESSION), Some(target));
 }

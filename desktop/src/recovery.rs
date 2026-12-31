@@ -526,8 +526,12 @@ impl TurnLedger {
                 .as_deref()
                 .is_some_and(|saved| record_matches(&target.path, saved))
         {
-            if held.is_some() || is_absent(&target.path) {
+            if held.is_some() {
                 return None;
+            }
+            if is_absent(&target.path) {
+                // The previous connection retired the turn. Keep its chat without reviving it.
+                return history;
             }
             // Another writer replaced the record. Never act on the old reply
             // or let an unverified turn be bypassed by a shared connection.
