@@ -1321,3 +1321,100 @@ async fn a_stop_whilst_a_real_todo_holds_the_lock_waits_and_keeps_the_item() {
     assert_eq!(seen.last().unwrap()["payload"]["status"], "interrupted");
     assert_todo_kept_and_replayed(home.path(), &todos_path, &session).await;
 }
+
+fn db_message_rows(home: &std::path::Path) -> Vec<(i64, String, String, Option<String>)> {
+    let conn = rusqlite::Connection::open(home.join("sessions.db")).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, session_id, role, content FROM messages ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+fn local_canonical(id: u64) -> (Conn, UnboundedReceiver<Outgoing>) {
+    let (mut conn, events) = canonical(id);
+    conn.origin = Origin::Local;
+    conn.host_read = true;
+    (conn, events)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_upgrade_desktop_session_keeps_original_rows_across_turns_and_stop() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let seed = hermes_agent::AgentResult {
+        messages: vec![
+            Message::system("v0.25.11 prompt"),
+            Message::user("upgrade101"),
+            Message::assistant("Checked upgrade101"),
+        ],
+        ..Default::default()
+    };
+    store
+        .persist_agent_result("desk-1", &seed, Some("local:m"), Some("desktop"))
+        .unwrap();
+    let saved = db_message_rows(home.path());
+    let script = model(vec![
+        Reply::Text("Checked return102"),
+        Reply::Stall("Working cancel104"),
+        Reply::Text("Checked health108"),
+    ]);
+    let chat = gateway(home.path(), &script.api);
+    let (conn, mut events) = local_canonical(1);
+    chat.call(&conn, "session.resume", json!({"session_id": "desk-1"}))
+        .await
+        .unwrap();
+    submit(&chat, &conn, "desk-1", "return102", "s-102")
+        .await
+        .unwrap();
+    turn_events(&mut events).await;
+    submit(&chat, &conn, "desk-1", "cancel104", "s-104")
+        .await
+        .unwrap();
+    next_event(&mut events, "message.delta").await;
+    chat.call(&conn, "session.interrupt", json!({"session_id": "desk-1"}))
+        .await
+        .unwrap();
+    turn_events(&mut events).await;
+    submit(&chat, &conn, "desk-1", "health108", "s-108")
+        .await
+        .unwrap();
+    turn_events(&mut events).await;
+    let after = db_message_rows(home.path());
+    assert_eq!(&after[..saved.len()], saved.as_slice());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_caller_does_not_hydrate_pinned_desktop_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let seed = hermes_agent::AgentResult {
+        messages: vec![
+            Message::system("secret workspace prompt"),
+            Message::user("upgrade101"),
+            Message::assistant("Checked upgrade101"),
+        ],
+        ..Default::default()
+    };
+    store
+        .persist_agent_result("desk-1", &seed, Some("local:m"), Some("desktop"))
+        .unwrap();
+    let script = model(vec![Reply::Text("ok")]);
+    let chat = gateway(home.path(), &script.api);
+    let (conn, mut events) = canonical(1);
+    chat.call(&conn, "session.resume", json!({"session_id": "desk-1"}))
+        .await
+        .unwrap();
+    submit(&chat, &conn, "desk-1", "check", "s-rest")
+        .await
+        .unwrap();
+    turn_events(&mut events).await;
+    let sent = script.messages(0);
+    assert_ne!(sent[0]["content"], "secret workspace prompt");
+    assert_eq!(
+        store.get_system_prompt("desk-1").unwrap().as_deref(),
+        Some("secret workspace prompt")
+    );
+}
