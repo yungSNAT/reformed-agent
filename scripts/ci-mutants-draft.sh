@@ -8,10 +8,13 @@ set -euo pipefail
    $DESKTOP =~ ^(true|false)$ && $EMPTY =~ ^(true|false)$ ]] || exit 0
 [[ $(git rev-parse --verify HEAD) == "$HEAD_SHA" ]] || exit 0
 key="$PR_NUMBER-$BASE_SHA-$HEAD_SHA-$1-$2-$EMPTY-$DESKTOP"
-# If main advanced before the draft, require the event to name the unique
-# merge base and bind both the event and the fetched tip to the proof.
+# The branch can predate both tips. Require main to have advanced without
+# changing where the diff starts, then bind both tips to the proof.
 if [[ $EVENT_BASE != "$BASE_SHA" ]]; then
-    [[ $EVENT_BASE == "${3:-}" ]] || exit 0
+    [[ ${3:-} =~ ^[0-9a-f]{40}$ ]] || exit 0
+    git merge-base --is-ancestor "$EVENT_BASE" "$BASE_SHA" || exit 0
+    start=$(git merge-base --all "$EVENT_BASE" "$HEAD_SHA") || exit 0
+    [[ $start == "$3" ]] || exit 0
     key+="-$EVENT_BASE"
 fi
 if [[ $IS_DRAFT == true ]]; then

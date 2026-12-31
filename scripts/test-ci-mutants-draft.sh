@@ -15,6 +15,8 @@ export TIP="$HEAD_SHA"
 git() {
     case "$*" in
         'rev-parse --verify HEAD') echo "$TIP" ;;
+        "merge-base --is-ancestor $EVENT_BASE $BASE_SHA") [[ ${ADVANCED:-} == true ]] ;;
+        "merge-base --all $EVENT_BASE $HEAD_SHA") echo "${EVENT_START-$EVENT_BASE}" ;;
         'merge-base --all '*) echo "${MERGE_BASE-$BASE_SHA}" ;;
         'rev-parse --verify '*:scripts/ci-install-build-deps.sh) echo "$INSTALLER_BLOB" ;;
         "cat-file -t $INSTALLER_BLOB") echo blob ;;
@@ -108,7 +110,7 @@ reuse "$want" prefer-draft
 # Both runs fetched the same newer main. The event still names the merge base.
 (
     export EVENT_BASE=9999999988888888777777776666666655555555
-    export MERGE_BASE="$EVENT_BASE"
+    export MERGE_BASE="$EVENT_BASE" ADVANCED=true
     IS_DRAFT=true reuse "draft_key=$key-$EVENT_BASE" exact-bases
     RUNS=$(jq '.workflow_runs[0].pull_requests[0].base.sha=env.EVENT_BASE' <<< "$RUNS")
     reuse '' missing-live-proof
@@ -121,6 +123,14 @@ reuse "$want" prefer-draft
     RUNS='{}' reuse '' no-manual-fallback
     RUNS=$(jq '.workflow_runs[0].pull_requests[0].base.sha=env.BASE_SHA' <<< "$RUNS") reuse '' changed-event
     JOBS=$(jq '.jobs[4].conclusion="failure"' <<< "$JOBS") reuse '' failed-shard
+    # The branch can predate both tips. Both comparisons must start at the same commit.
+    export MERGE_BASE="$blob" EVENT_START="$blob"
+    IS_DRAFT=true reuse "draft_key=$key-$EVENT_BASE" older-fork-point
+    reuse "$want" same-fork-point
+    ADVANCED=false reuse '' unrelated-main
+    EVENT_START="$installer" reuse '' changed-fork-point
+    EVENT_START="$blob"$'\n'"$installer" reuse '' ambiguous-event-base
+    EVENT_START='' reuse '' missing-event-base
 )
 JOBS='{}' reuse "url=$manual_url" manual
 RUNS='{}' IS_DRAFT=true reuse "draft_key=$key"$'\n'"url=$manual_url" early
