@@ -225,15 +225,17 @@ jobs:
           jq -ceS 'map(del(.diff))' <<< "$list_json" > "$RUNNER_TEMP/inventory.json"
           python3 - "$n" "$RUNNER_TEMP/inventory.json" >> "$GITHUB_OUTPUT" <<'PY'
           import hashlib, json, pathlib, sys
+          from collections import Counter
 
           # 103 shards from runs 52871152438 through 52923537835, in seconds.
+          # Desktop repeats use 343 cases in 52554607299, 52595392080 and 52620361528.
           # First build + test and a baseline test allowance, then repeat cost.
           # Use rounded medians. Fewer than 30 repeats means no moves for that crate.
           costs = {
               "hermes-agent": (200, 100), "hermes-tools": (150, 55),
               "hermes-cli": (275, 95), "hermes-gateway": (195, 55),
               "hermes-environments": (70, 0), "hermes-cron": (60, 0),
-              "hermes-desktop-gateway": (215, 0), "hermes-http": (115, 0),
+              "hermes-desktop-gateway": (215, 35), "hermes-http": (115, 0),
               "hermes-app-runtime": (60, 0),
           }
           n = int(sys.argv[1])
@@ -241,9 +243,16 @@ jobs:
           cases = json.loads(raw)
           buckets = [list(range(i, len(cases), n)) for i in range(n)]
           names = {m["name"] for m in cases}
-          if len(names) != len(cases) or any(m["package"] not in costs for m in cases):
+          counts = Counter(m["package"] for m in cases)
+          if len(names) != len(cases) or counts.keys() - costs.keys():
               print("assignment=round-robin")
               sys.exit()
+
+          # A handful of repeats can cost almost nothing if they fail to compile.
+          # Use repeat timings only for crates averaging two cases per shard.
+          for package, count in counts.items():
+              if count < 2 * n:
+                  costs[package] = (costs[package][0], 0)
 
           def estimate(bucket):
               seen = set()
@@ -282,7 +291,7 @@ jobs:
                   sys.exit("Mutation assignment is not a partition")
               order = json.dumps(list(map(sorted, buckets)), separators=(",", ":"))
               print(f"assignment={hashlib.sha256(raw).hexdigest()}:{order}")
-              print("packages=" + " ".join(sorted({m["package"] for m in cases})))
+              print("packages=" + " ".join(sorted(counts)))
           PY
 
   # At worst, 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations

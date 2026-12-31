@@ -201,6 +201,19 @@ sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/muta
     [[ $MUTANT_PACKAGES == 'hermes-agent hermes-tools' ]]
     jq -e 'sort_by(length) | .[0] == [0,2,4,6,8,10,12,14] and
         .[1] == [1,3,5,7,9,11,13,15,16,17]' <<< "${result#*:}" >/dev/null
+    # Repeats across both shards have a measured cost. Three desktop cases
+    # split over two shards are too few to justify a move.
+    cp list.json original.json
+    sed 's/hermes-tools/hermes-desktop-gateway/g' original.json > list.json
+    dense=$(plan)
+    [[ $dense =~ ^[a-f0-9]{64}: ]]
+    jq -e '.[0] == [0,2,4,6,8,10,12] and .[1] == [1,3,5,7,9,11,13,14,15,16,17]' \
+        <<< "${dense#*:}" >/dev/null
+    jq 'to_entries | map(if (.key == 1 or .key == 2 or .key == 4)
+        then .value + {package:"hermes-desktop-gateway",file:"chat.rs"}
+        else .value + {file:(.key | tostring)} end)' original.json > list.json
+    [[ $(plan) == round-robin ]]
+    cp original.json list.json
     export SHARD=0/2 ASSIGNMENT="$result" SOFT_LIMIT_MINUTES=1
     export PATH="$tmp:$PATH"
     mkdir mutants.out
