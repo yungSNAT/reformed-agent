@@ -45,6 +45,20 @@ async fn select(
     panic!("setup exited before offering {label_prefix}");
 }
 
+fn start_local_setup(home: &Path, catalogue_url: &str) -> tokio::process::Child {
+    isolated_hermes::isolated_hermes(home)
+        .env("OLLAMA_BASE_URL", catalogue_url)
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "127.0.0.1")
+        .arg("setup")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("start setup CLI")
+}
+
 async fn run_setup(
     home: &Path,
     catalogue_url: &str,
@@ -54,16 +68,7 @@ async fn run_setup(
     tools_to_toggle: &[&str],
 ) -> String {
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut child = isolated_hermes::isolated_hermes(home)
-            .env("OLLAMA_BASE_URL", catalogue_url)
-            .env("HTTP_PROXY", "http://127.0.0.1:1")
-            .env("HTTPS_PROXY", "http://127.0.0.1:1")
-            .env("NO_PROXY", "127.0.0.1")
-            .arg("setup")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start setup CLI");
+        let mut child = start_local_setup(home, catalogue_url);
         let mut menu = BufReader::new(child.stdout.take().expect("setup stdout")).lines();
         let mut input = child.stdin.take().expect("setup stdin");
 
@@ -954,6 +959,49 @@ async fn setup_at_a_terminal_offers_to_test_the_key_before_saving_it() {
     let config =
         hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml")).unwrap();
     assert!(config.llm_providers["openai"].api_key.as_deref() == Some("fixture-second-key"));
+}
+
+#[tokio::test]
+async fn cancelling_setup_at_each_menu_leaves_the_profile_unconfigured() {
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "fixture-model"}]
+        })))
+        .expect(1)
+        .mount(&catalogue)
+        .await;
+
+    for (steps, prompt) in [
+        (2, "Select Ollama Local model"),
+        (1, "Select provider"),
+        (0, "Choose setup mode"),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let home = sandbox.path().join("hermes");
+        let mut child = start_local_setup(sandbox.path(), &format!("{}/v1", catalogue.uri()));
+        let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut input = child.stdin.take().unwrap();
+        let mut stdout = String::new();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            for label in ["Quick setup", "Ollama Local"].into_iter().take(steps) {
+                select(&mut menu, &mut input, label).await;
+            }
+            // The numbered menu returns the same unconfirmed selection as Esc.
+            input.write_all(b"q\n").await.unwrap();
+            menu.into_inner().read_to_string(&mut stdout).await.unwrap();
+            assert!(child.wait().await.unwrap().success());
+        })
+        .await
+        .expect("setup must stop without asking another question");
+        assert!(stdout.contains(prompt), "{stdout}");
+        assert!(stdout.contains("Setup cancelled."), "{stdout}");
+        assert!(stdout.contains("reformed setup"), "{stdout}");
+        assert!(!stdout.contains("Setup complete"), "{stdout}");
+        assert!(!home.join("config.yaml").exists());
+        assert!(!home.join("profiles/default.yaml").exists());
+    }
 }
 
 #[tokio::test]

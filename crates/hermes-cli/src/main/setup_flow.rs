@@ -1076,7 +1076,14 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         "Full setup — quick + personality + optional sections".to_string(),
     ];
     let mode_pick = hermes_cli::curses_select("Choose setup mode", &mode_labels, 0);
-    let full_setup = mode_pick.confirmed && mode_pick.index == 1;
+    let cancelled = || {
+        println!("Setup cancelled. Run `reformed setup` to try again.");
+        Ok(())
+    };
+    if !mode_pick.confirmed {
+        return cancelled();
+    }
+    let full_setup = mode_pick.index == 1;
 
     // 4. Prompt for provider first (upstream parity: provider before model).
     let provider_defaults = setup_provider_defaults();
@@ -1114,6 +1121,9 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     println!("\nSetup order: provider -> auth -> model.");
     let selected =
         hermes_cli::curses_select("Select provider", &provider_labels, default_provider_index);
+    if !selected.confirmed {
+        return cancelled();
+    }
     let selected_option = provider_defaults
         .get(selected.index)
         .unwrap_or(&provider_defaults[default_provider_index]);
@@ -1459,12 +1469,12 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             setup_default_model_pick_index(&selected_provider, &model, &displayed_suggested_models);
         let suggested_pick =
             hermes_cli::curses_select(&model_title, &suggested_labels, default_model_index);
-        if suggested_pick.confirmed && suggested_pick.index < displayed_suggested_models.len() {
-            model = qualify_setup_catalog_model(
-                &selected_provider,
-                &displayed_suggested_models[suggested_pick.index],
-            );
-        } else if suggested_pick.confirmed {
+        if !suggested_pick.confirmed {
+            return cancelled();
+        }
+        if let Some(candidate) = displayed_suggested_models.get(suggested_pick.index) {
+            model = qualify_setup_catalog_model(&selected_provider, candidate);
+        } else {
             print!(
                 "Custom model ID for {} (provider prefix optional) [{}]: ",
                 selected_provider_label, model

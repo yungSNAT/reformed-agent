@@ -90,6 +90,31 @@ fn a_key_release_is_not_a_key_press() {
 }
 
 #[test]
+fn ctrl_c_cancels_menus_only_on_key_down() {
+    let key = |ch, modifiers, kind| {
+        pressed_key(Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char(ch),
+            modifiers,
+            kind,
+        )))
+    };
+    for (ch, modifiers) in [
+        ('c', KeyModifiers::CONTROL),
+        ('C', KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+        ('\u{3}', KeyModifiers::NONE),
+    ] {
+        assert_eq!(key(ch, modifiers, KeyEventKind::Press), Some(KeyCode::Esc));
+        assert_eq!(key(ch, modifiers, KeyEventKind::Release), None);
+    }
+    for (ch, modifiers) in [('c', KeyModifiers::NONE), ('d', KeyModifiers::CONTROL)] {
+        assert_eq!(
+            key(ch, modifiers, KeyEventKind::Press),
+            Some(KeyCode::Char(ch))
+        );
+    }
+}
+
+#[test]
 fn an_enter_from_before_the_list_was_there_chooses_nothing() {
     let now = Instant::now();
     let hour = std::time::Duration::from_secs(3600);
