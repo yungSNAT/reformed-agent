@@ -59,6 +59,7 @@ jobs:
       head_sha: ${{ steps.diff.outputs.head_sha }}
       shards: ${{ steps.plan.outputs.shards || '[]' }}
       assignment: ${{ steps.plan.outputs.assignment }}
+      packages: ${{ steps.plan.outputs.packages }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       desktop: ${{ steps.diff.outputs.desktop }}
       empty: ${{ steps.diff.outputs.empty }}
@@ -216,7 +217,7 @@ jobs:
           echo "shards=${shards}" >> "$GITHUB_OUTPUT"
           echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
 
-          # Pass only indices and a digest between jobs, never code from the diff.
+          # Pass indices, a digest and known package names, never code from the diff.
           if (( n < 2 )); then
             echo "assignment=round-robin" >> "$GITHUB_OUTPUT"
             exit 0
@@ -281,6 +282,7 @@ jobs:
                   sys.exit("Mutation assignment is not a partition")
               order = json.dumps(list(map(sorted, buckets)), separators=(",", ":"))
               print(f"assignment={hashlib.sha256(raw).hexdigest()}:{order}")
+              print("packages=" + " ".join(sorted({m["package"] for m in cases})))
           PY
 
   # At worst, 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
@@ -301,6 +303,7 @@ jobs:
       HEAD_SHA: ${{ needs.diff.outputs.head_sha }}
       SHARD: ${{ matrix.shard }}/${{ needs.diff.outputs.shard_count }}
       ASSIGNMENT: ${{ needs.diff.outputs.assignment }}
+      MUTANT_PACKAGES: ${{ needs.diff.outputs.packages }}
       # Below the job limit, leaving time for setup, the summary and the upload.
       SOFT_LIMIT_MINUTES: 340
       # As in the other Rust jobs. Mutants are built to fail tests, so debug
@@ -379,7 +382,11 @@ jobs:
           if [[ $ASSIGNMENT != round-robin ]]; then
             inventory="$RUNNER_TEMP/inventory.json"
             expected="$RUNNER_TEMP/expected.json"
-            cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --list --json | jq -ceS 'map(del(.diff))' > "$inventory"
+            # Skip parsing unrelated crates. Require the same ordered inventory as the full scan.
+            read -ra names <<< "${MUTANT_PACKAGES:?Missing discovery packages}"
+            packages=("${names[@]/#/--package=}")
+            cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --list --json "${packages[@]}" |
+              jq -ceS 'map(del(.diff))' > "$inventory"
             [[ $(sha256sum < "$inventory" | cut -c1-64) == "${ASSIGNMENT%%:*}" ]] || {
               echo 'Mutation inventory changed after planning' >&2
               exit 1
@@ -388,7 +395,7 @@ jobs:
               '[.[$buckets[$shard][]]] | select(length > 0 and length <= 64)' "$inventory" > "$expected"
             pattern=$(python3 -c 'import json, re, sys
           print(r"\A(?:" + "|".join(re.escape(m["name"]) for m in json.load(sys.stdin)) + r")\z")' < "$expected")
-            selection=(--re "$pattern")
+            selection=(--re "$pattern" "${packages[@]}")
           fi
           set +e
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \

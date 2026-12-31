@@ -189,13 +189,16 @@ sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/muta
     export -f git cargo
     plan() {
         : > "$GITHUB_OUTPUT"
-        bash -euo pipefail plan
+        bash -euo pipefail plan || return 1
         sed -n 's/^assignment=//p' "$GITHUB_OUTPUT"
     }
     jq -cn '[range(18) | (if . == 0 then "agent" else "tools" end) as $p |
         {package:("hermes-"+$p),file:($p+".rs"),name:("f[0]::f("+tostring+")"),diff:"sample"}]' > list.json
     result=$(plan)
     [[ $result =~ ^[a-f0-9]{64}: ]]
+    export MUTANT_PACKAGES
+    MUTANT_PACKAGES=$(sed -n 's/^packages=//p' "$GITHUB_OUTPUT")
+    [[ $MUTANT_PACKAGES == 'hermes-agent hermes-tools' ]]
     jq -e 'sort_by(length) | .[0] == [0,2,4,6,8,10,12,14] and
         .[1] == [1,3,5,7,9,11,13,15,16,17]' <<< "${result#*:}" >/dev/null
     export SHARD=0/2 ASSIGNMENT="$result" SOFT_LIMIT_MINUTES=1
@@ -205,8 +208,17 @@ sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/muta
     cat > cargo <<'CARGO'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $* == *' --list --json'* ]]; then cat list.json; exit; fi
+if [[ $* == *' --list --json'* ]]; then
+    if [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]]; then
+        [[ $* == *' --package=hermes-agent --package=hermes-tools'* ]]
+    else
+        [[ $* != *' --package='* ]]
+    fi
+    if [[ -n ${DROP_CASE:-} ]]; then jq '.[1:]' list.json; else cat list.json; fi
+    exit
+fi
 [[ $* == *' --re '* && $* == *' --timeout-multiplier 2'* ]]
+[[ $* == *' --package=hermes-agent --package=hermes-tools'* ]]
 if [[ -z ${IDS:-} ]]; then
     IDS=$(python3 - "$@" <<'PY'
 import json, re, sys
@@ -232,6 +244,8 @@ CARGO
         if IDS="$wrong" bash -euo pipefail mutate 2>error; then exit 1; fi
         grep -Fq 'Completed mutants differ' error
     done
+    if DROP_CASE=1 bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'inventory changed' error
     sed -i 's/hermes-agent/hermes-unmeasured/' list.json
     if bash -euo pipefail mutate 2>error; then exit 1; fi
     grep -Fq 'inventory changed' error
