@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 workflow=.github/workflows/codeql.yml
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp"/{paths,output,classify,rust-load,rust-stop,stat,meminfo}; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/{paths,output,classify,rust-load,rust-stop,stat,meminfo,cpuinfo,hardware}; rmdir "$tmp"' EXIT
 
 # The scheduler applies these rules even if the path classifier fails.
 routing=$(tr -d '\r' < "$workflow")
@@ -109,11 +109,13 @@ export RUNNER_TEMP="$tmp"
 missing=$(bash -euc "$report")
 grep -q '^::warning::' <<< "$missing"
 rm -f "$tmp/rust-stop"
+printf 'processor\t: 0\nmodel name\t: Example CPU\nprocessor\t: 1\nmodel name\t: Example CPU\n' > "$tmp/cpuinfo"
 printf 'cpu 20 3 22 40 5 2 3 5 2 1\n' > "$tmp/stat"
 printf 'MemTotal: 16777216 kB\nMemAvailable: 11264000 kB\n' > "$tmp/meminfo"
 sample=${sample//\/proc\//"\$RUNNER_TEMP/"}
 sample=${sample/'sleep 5'/break}
-bash -euc "$sample"$'\nwait'
+bash -euc "$sample"$'\nwait' > "$tmp/hardware"
+grep -Fxq 'rust-runner cpus=2 model=Example CPU' "$tmp/hardware"
 grep -Eq '^[0-9]+ 50 100 16384 11000$' "$tmp/rust-load"
 printf '105 150 300 16384 10240\n' >> "$tmp/rust-load"
 grep -Fxq 'rust-usage 105 cpu=50.0% memory=6144/16384 MiB' <<< "$(bash -euc "$report")"
