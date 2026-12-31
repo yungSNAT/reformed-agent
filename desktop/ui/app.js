@@ -90,7 +90,9 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
 
 /**
  * @typedef {{
- *   providers: Array<{ slug: string; source: string; models: string[] }>;
+ *   providers: Array<{ slug: string; source: string; models: string[]; suggestions?: string[] }>;
+ *   picker_scope?: string;
+ *   pendingModel?: string;
  *   provider: string;
  *   model: string;
  *   session: {
@@ -941,6 +943,261 @@ function qualifiedModel(provider, model) {
   return model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
 }
 
+function validModelId(id) {
+  return Boolean(id) && !/^:|:$|\s/.test(id);
+}
+
+// The profile key arrives with the catalogue. Wait before the first send only on devices
+// where a choice might need restoring. Until then, never read another profile's choice.
+function hasModelChoice() {
+  try {
+    return Object.keys(localStorage).some((key) => key.startsWith("model-choice:"));
+  } catch {
+    return false;
+  }
+}
+
+// Only restore choices the current profile can still offer. An empty list permits a typed ID.
+function lastModel({ picker_scope: scope, providers }) {
+  if (!scope) return "";
+  try {
+    const value = localStorage.getItem(`model-choice:${scope}`);
+    if (!value) return "";
+    return providers.some(({ slug, models }) =>
+      value.startsWith(`${slug}:`) && validModelId(value.slice(slug.length + 1)) &&
+      (!models.length || models.some((id) => qualifiedModel(slug, id) === value))
+    ) ? value : "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberModel({ picker_scope: scope }, model) {
+  if (!scope) return "";
+  try {
+    const key = `model-choice:${scope}`;
+    if (model) localStorage.setItem(key, model);
+    else localStorage.removeItem(key);
+    return "";
+  } catch {
+    return "The model changed in this chat, but this device could not save the choice for new chats.";
+  }
+}
+
+function favouriteKey() {
+  const scope = appState.chatSettings?.picker_scope;
+  return scope && `model-favourites:${scope}`;
+}
+
+function savedFavourites() {
+  const key = favouriteKey();
+  if (!key) return new Set();
+  try {
+    const values = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(values.filter((id) => typeof id === "string" && id.includes(":")));
+  } catch {
+    return new Set();
+  }
+}
+
+function modelChoices(query = "") {
+  const settings = appState.chatSettings;
+  const favourites = savedFavourites();
+  const choices = new Map();
+  for (const { slug, models, suggestions = [] } of settings?.providers ?? []) {
+    for (const name of models) choices.set(qualifiedModel(slug, name), slug);
+    for (const name of suggestions) choices.set(qualifiedModel(slug, name), `${slug} suggestions`);
+    // Keep a starred custom ID as long as its provider is still listed.
+    for (const id of favourites) {
+      if (id.startsWith(`${slug}:`) && !choices.has(id)) choices.set(id, slug);
+    }
+  }
+  const own = settings?.session?.override.model || settings?.pendingModel;
+  if (own && !choices.has(own)) choices.set(own, "This chat");
+  const terms = query.toLowerCase().split(/\s+/);
+  const ordered = query ? choices.keys() : new Set([...favourites, "", ...choices.keys()]);
+  const groups = new Map();
+  for (const value of ordered) {
+    if (value && !choices.has(value)) continue;
+    const name = value.toLowerCase();
+    if (!terms.every((term) => name.includes(term))) continue;
+    const starred = favourites.has(value);
+    const group = !query && starred ? "Favourites" : choices.get(value) || "";
+    if (!groups.has(group)) groups.set(group, []);
+    const label = value || (settings?.model
+      ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default");
+    groups.get(group).push({ value, label, starred });
+  }
+  return groups;
+}
+
+function fillModelSelect() {
+  const select = document.getElementById("chat-model");
+  select.replaceChildren();
+  for (const [name, models] of modelChoices()) {
+    if (!name) {
+      select.prepend(new Option(models[0].label, ""));
+      continue;
+    }
+    const group = document.createElement("optgroup");
+    group.label = name;
+    for (const { label, value } of models) group.append(new Option(label, value));
+    select.append(group);
+  }
+  const settings = appState.chatSettings;
+  select.value = settings?.session?.override.model || settings?.pendingModel || "";
+  select.title = select.selectedOptions[0].textContent;
+}
+
+function modelRow({ value, label, starred }, current) {
+  const row = document.createElement("div");
+  row.className = "model-row";
+  const choice = document.createElement("button");
+  choice.className = "model-choice";
+  choice.value = value;
+  choice.textContent = label;
+  if (value === current) {
+    choice.setAttribute("aria-current", "true");
+    choice.append(" (current)");
+  }
+  row.append(choice);
+  if (value && favouriteKey()) {
+    const star = document.createElement("button");
+    star.textContent = starred ? "★" : "☆";
+    star.setAttribute("aria-label", `Favourite ${value}`);
+    star.setAttribute("aria-pressed", String(starred));
+    star.value = value;
+    row.append(star);
+  }
+  return row;
+}
+
+function wireModelPicker() {
+  const launch = document.getElementById("find-model");
+  const dialog = document.getElementById("model-picker");
+  const search = document.getElementById("model-filter");
+  const results = document.getElementById("model-results");
+  const count = document.getElementById("model-count");
+  const provider = document.getElementById("model-provider");
+  const modelId = document.getElementById("model-id");
+  const storageError = document.getElementById("model-storage-error");
+  const select = document.getElementById("chat-model");
+
+  function choose(value) {
+    if (!dialog.open) return;
+    dialog.close();
+    if (value !== select.value) void changeChatSetting("model", value, select.id);
+    else renderChatSettings(rememberModel(appState.chatSettings, value));
+  }
+
+  function toggle(value) {
+    const key = favouriteKey();
+    if (!key) return;
+    const favourites = savedFavourites();
+    if (!favourites.delete(value)) favourites.add(value);
+    try {
+      localStorage.setItem(key, JSON.stringify([...favourites]));
+    } catch {
+      storageError.textContent = "Could not save favourites on this device.";
+      storageError.hidden = false;
+      return;
+    }
+    storageError.hidden = true;
+    fillModelSelect();
+    draw();
+  }
+
+  function draw() {
+    const list = document.createDocumentFragment();
+    let matches = 0;
+    for (const [name, models] of modelChoices(search.value.trim())) {
+      if (name) {
+        const heading = document.createElement("h3");
+        heading.textContent = name;
+        list.append(heading);
+      }
+      for (const model of models) list.append(modelRow(model, select.value));
+      matches += models.length;
+    }
+    results.replaceChildren(list);
+    count.textContent = matches
+      ? `${matches} ${matches === 1 ? "choice" : "choices"}`
+      : "No models match. Try another name.";
+  }
+
+  launch.addEventListener("click", () => {
+    if (savingChatSetting()) return;
+    search.value = "";
+    storageError.hidden = true;
+    document.getElementById("model-keys").textContent = favouriteKey()
+      ? "Enter selects the first match. Shift+Enter stars it. New chats remember your choice on this device."
+      : "Enter selects the first match for this chat.";
+    const { providers, provider: defaultProvider } = appState.chatSettings;
+    const current = select.value.split(":", 1)[0] || defaultProvider;
+    provider.replaceChildren(...providers.map(({ slug }) => new Option(slug, slug, false, slug === current)));
+    const custom = document.getElementById("model-custom");
+    custom.hidden = providers.length === 0;
+    custom.open = !providers.some(({ models, suggestions }) => models.length || suggestions?.length);
+    modelId.value = "";
+    modelId.setCustomValidity("");
+    draw();
+    dialog.showModal();
+    results.scrollTop = 0;
+    search.focus();
+  });
+  search.addEventListener("input", draw);
+  document.getElementById("model-cancel").addEventListener("click", () => dialog.close());
+  modelId.addEventListener("input", () => modelId.setCustomValidity(""));
+  provider.addEventListener("change", () => modelId.setCustomValidity(""));
+  document.getElementById("model-by-id").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = qualifiedModel(provider.value, modelId.value.trim());
+    if (!validModelId(value.slice(provider.value.length + 1))) {
+      modelId.setCustomValidity("Enter a model ID without spaces, such as llama3:8b.");
+      modelId.reportValidity();
+      return;
+    }
+    choose(value);
+  });
+  results.addEventListener("click", (event) => {
+    if (!dialog.open) return;
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.hasAttribute("aria-pressed") || (button.value && event.shiftKey)) {
+      toggle(button.value);
+      search.focus();
+    } else {
+      choose(button.value);
+    }
+  });
+  dialog.addEventListener("keydown", (event) => {
+    if (!dialog.open || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter" && event.repeat) {
+      event.preventDefault();
+      return;
+    }
+    if (event.target !== search && !results.contains(event.target)) return;
+    const choices = Array.from(results.querySelectorAll(".model-choice"));
+    if (event.key === "Enter" && (event.target === search || event.shiftKey)) {
+      event.preventDefault();
+      const option = event.target === search ? choices[0] : event.target;
+      if (event.shiftKey) {
+        if (option?.value) toggle(option.value);
+        search.focus();
+      } else {
+        option?.click();
+      }
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      const row = event.target.closest(".model-row");
+      const index = choices.indexOf(row?.firstElementChild) + step;
+      (choices[index] ?? search).focus();
+    }
+  });
+}
+
 function fillChatSelect(select, defaultLabel, values, chosen) {
   const options = [["", defaultLabel]];
   for (const value of new Set(chosen ? [...values, chosen] : values)) {
@@ -964,12 +1221,7 @@ function renderChatSettings(error = "") {
   const settings = appState.chatSettings;
   const own = settings?.session?.override;
   const providers = settings?.providers ?? [];
-  fillChatSelect(
-    document.getElementById("chat-model"),
-    settings?.model ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default",
-    providers.flatMap(({ slug, models }) => models.map((model) => qualifiedModel(slug, model))),
-    own?.model
-  );
+  fillModelSelect();
   fillChatSelect(
     document.getElementById("chat-effort"),
     "Automatic",
@@ -977,8 +1229,13 @@ function renderChatSettings(error = "") {
     own?.reasoning_effort
   );
   const hints = [];
-  if (settings && !providers.some(({ models }) => models.length)) {
+  if (settings && !providers.length) {
     hints.push("To use another model in this chat, name it under Model provider in Gateway.");
+  } else if (settings && !providers.some(({ models, suggestions }) => models.length || suggestions?.length)) {
+    hints.push("Choose Find to enter a model ID for your provider.");
+  }
+  if (settings?.pendingModel) {
+    hints.push("Using your last choice on this device. Choose Default to clear it.");
   }
   if (settings?.session?.supported_efforts.length === 0 && (own.model || settings.model)) {
     hints.push("This model reports no effort levels.");
@@ -1017,6 +1274,11 @@ function syncChatSettings() {
   const effort = document.getElementById("chat-effort");
   // A list stays on during its own save, or the next key press would miss it.
   model.disabled = off || !["", model.id].includes(busy);
+  const find = document.getElementById("find-model");
+  find.disabled = model.disabled;
+  find.setAttribute("aria-disabled", String(model.disabled || Boolean(busy)));
+  const picker = document.getElementById("model-picker");
+  if (find.disabled && picker.open) picker.close();
   effort.disabled = off || !["", effort.id].includes(busy) || effort.options.length === 1;
   document.getElementById("chat-send-btn").disabled = !gatewayConnected || sendingIsOff();
   // What kept a waiting message back may be over.
@@ -1029,6 +1291,9 @@ async function loadChatSettings(error = "") {
   const generation = ++appState.chatSettingsGen;
   appState.chatSettings = null;
   appState.chatSettingsBusy = appState.gatewayConnected ? "loading" : "";
+  if (appState.gatewayConnected && appState.activeSessionId === null && hasModelChoice()) {
+    appState.chatSettingsBusy = "restoring";
+  }
   // The last chat's choices must not show whilst this chat's load.
   renderChatSettings(error);
   syncChatSettings();
@@ -1038,6 +1303,9 @@ async function loadChatSettings(error = "") {
         sessionId: appState.activeSessionId,
       });
       if (generation !== appState.chatSettingsGen) return null;
+      if (!settings.session && appState.activeSessionId === null) {
+        settings.pendingModel = lastModel(settings);
+      }
       appState.chatSettings = settings;
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
@@ -1056,6 +1324,11 @@ async function loadChatSettings(error = "") {
 // Resolves to the error shown, empty when the gateway applied the change, or to null when
 // another chat is on screen by then. `source` is the id of the list that made the choice.
 async function changeChatSetting(setting, value, source = "saving") {
+  // An effort change creates a session too. Its supported levels depend on the model.
+  if (setting === "reasoning_effort" && appState.chatSettings?.pendingModel) {
+    const result = await changeChatSetting("model", appState.chatSettings.pendingModel);
+    if (result !== "") return result;
+  }
   appState.nextChoice = value;
   if (savingChatSetting()) return null;
   const generation = ++appState.chatSettingsGen;
@@ -1083,6 +1356,14 @@ async function changeChatSetting(setting, value, source = "saving") {
       if (generation !== appState.chatSettingsGen) return null;
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
+      const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
+      appState.chatSettings.pendingModel = "";
+      if (restoring && update.session.override.model !== choice) {
+        error = "The gateway did not select your saved model. Choose a model before sending.";
+      }
+      if (!update.error && source === "chat-model") {
+        error = rememberModel(appState.chatSettings, update.session.override.model);
+      }
       if (update.error) {
         error = `Could not change this setting: ${sentence(update.error)}`;
         if (setting === "model" && update.session.override.reasoning_effort) {
@@ -1323,8 +1604,11 @@ function waitingActions(msg) {
   if (msg.status === "unsent") {
     const send = transcriptButton("Send message");
     send.disabled = !appState.gatewayConnected;
-    send.addEventListener("click", () => {
+    send.addEventListener("click", async () => {
       if (sendingIsOff()) return;
+      const model = appState.chatSettings?.pendingModel;
+      if (model && (await changeChatSetting("model", model)) !== "") return;
+      if (!appState.messages.includes(msg)) return;
       document.getElementById("chat-input").focus();
       void deliverMessage(msg, appState.activeSessionId, true);
     });
@@ -2327,6 +2611,11 @@ async function handleSendMessage(event) {
     }
     return;
   }
+
+  // Do not create empty sessions just to show a preference. Keep the draft until it is accepted.
+  const model = appState.chatSettings?.pendingModel;
+  if (model && ((await changeChatSetting("model", model)) !== "" ||
+      sendingIsOff() || inputEl.value.trim() !== text)) return;
 
   if (inputEl) {
     inputEl.value = "";
@@ -3359,6 +3648,7 @@ function wireEvents() {
     applyTranscriptScroll();
   }).observe(transcriptEl);
 
+  wireModelPicker();
   document.getElementById("chat-model").addEventListener("change", (event) => {
     void changeChatSetting("model", event.target.value, event.target.id);
   });

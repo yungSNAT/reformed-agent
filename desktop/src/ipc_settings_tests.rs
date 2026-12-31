@@ -7,6 +7,7 @@ use serde_json::Value;
 use serde_json::json;
 use tauri::WebviewWindow;
 use tauri::test::MockRuntime;
+use tempfile::TempDir;
 
 use crate::ipc::tests::build_mock_webview;
 use crate::ipc::tests::invoke_ok;
@@ -82,6 +83,77 @@ fn settings_list_models_and_the_default_without_a_chat() {
             "session": null
         })
     );
+}
+
+#[test]
+fn picker_preferences_survive_a_restart_only_for_the_same_home() {
+    fn scope(home: &TempDir, attached: bool, shared: bool) -> Option<String> {
+        let server =
+            BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+        let state = AppState::with_home(
+            attached,
+            false,
+            Some(server.url.clone()),
+            Some(home.path().to_path_buf()),
+        );
+        if shared {
+            state.join_shared();
+        }
+        let webview = build_mock_webview(state);
+        let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+        let value: Value = invoke_ok(&webview, "session_settings", json!({ "sessionId": null }));
+        value.get("picker_scope").map(|key| {
+            let key = key.as_str().expect("profile scope");
+            assert_eq!(key.len(), 64);
+            assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+            key.to_owned()
+        })
+    }
+
+    let first = TempDir::new().expect("profile");
+    let other = TempDir::new().expect("second profile");
+    let saved = scope(&first, false, false);
+    assert!(saved.is_some());
+    assert_eq!(scope(&first, false, false), saved);
+    assert_eq!(scope(&first, false, true), saved);
+    assert_ne!(scope(&other, false, false), saved);
+    assert_eq!(scope(&first, true, false), None);
+}
+
+#[test]
+fn only_authenticated_env_providers_without_a_list_get_offline_suggestions() {
+    let preview = |slug: &str, source: &str, authenticated: bool, models: Value| {
+        let mut provider: super::ProviderModels = serde_json::from_value(json!({
+            "slug": slug,
+            "source": source,
+            "authenticated": authenticated,
+            "models": models,
+            "suggestions": ["unverified"],
+        }))
+        .expect("provider");
+        provider.suggest_models();
+        serde_json::to_value(provider).expect("preview")
+    };
+    for held in [
+        preview("openai", "configured", true, json!([])),
+        preview("openai", "env", false, json!([])),
+        preview("unlisted", "env", true, json!([])),
+        preview("openai", "env", true, json!(["mine"])),
+    ] {
+        assert!(held.get("suggestions").is_none());
+    }
+    for preset in [
+        super::GEMINI_SETUP_DEFAULT_MODEL,
+        super::VERTEX_SETUP_DEFAULT_MODEL,
+    ] {
+        let (slug, model) = preset.split_once(':').expect("qualified model");
+        let row = preview(slug, "env", true, json!([]));
+        assert_eq!(row["suggestions"][0], model);
+        assert_eq!(row["models"], json!([]));
+    }
+    let cloud = preview("openai", "env", true, json!([]));
+    assert!(cloud["suggestions"].as_array().expect("choices").len() > 1);
+    assert!(cloud.get("authenticated").is_none());
 }
 
 #[test]
