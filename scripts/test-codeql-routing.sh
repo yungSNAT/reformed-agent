@@ -106,6 +106,9 @@ sample=$(sed -n '/^      - name: Sample Rust runner usage$/,/^      - name: Perf
 report=$(sed -n '/^      - name: Report Rust runner usage$/,/^  [a-z]/s/^          //p' <<< "$routing")
 [[ -n $sample && -n $report ]]
 export RUNNER_TEMP="$tmp"
+missing=$(bash -euc "$report")
+grep -q '^::warning::' <<< "$missing"
+rm -f "$tmp/rust-stop"
 printf 'cpu 20 3 22 40 5 2 3 5 2 1\n' > "$tmp/stat"
 printf 'MemTotal: 16777216 kB\nMemAvailable: 11264000 kB\n' > "$tmp/meminfo"
 sample=${sample//\/proc\//"\$RUNNER_TEMP/"}

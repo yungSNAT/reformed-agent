@@ -207,15 +207,27 @@ sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/muta
 set -euo pipefail
 if [[ $* == *' --list --json'* ]]; then cat list.json; exit; fi
 [[ $* == *' --re '* && $* == *' --timeout-multiplier 2'* ]]
-printf '%s\n' "$@" > args
+if [[ -z ${IDS:-} ]]; then
+    IDS=$(python3 - "$@" <<'PY'
+import json, re, sys
+
+pattern = sys.argv[sys.argv.index("--re") + 1]
+assert pattern.startswith(r"\A(?:") and pattern.endswith(r")\z")
+with open("list.json", encoding="utf-8") as f:
+    print(json.dumps([i for i, m in enumerate(json.load(f)) if re.fullmatch(pattern[:-2], m["name"])]))
+PY
+    )
+fi
 jq --argjson ids "$IDS" '{outcomes: ([{scenario:"Baseline",summary:"Success"}] +
     [.[$ids[]] | {scenario:{Mutant:del(.diff)},summary:"CaughtMutant"}])}' \
     list.json > mutants.out/outcomes.json
 CARGO
-    export IDS='[0,2,4,6,8,10,12,14]'
-    bash -euo pipefail mutate
-    grep -Fq 'f\[0\]::f\(14\)' args
-    if grep -Fq 'f\[0\]::f\(16\)' args; then exit 1; fi
+    for shard in 0 1; do
+        SHARD="$shard/2" bash -euo pipefail mutate
+        jq -ce --argjson plan "${result#*:}" --argjson shard "$shard" \
+            '.outcomes[1:] | map(.scenario.Mutant.name) == ($plan[$shard] | map("f[0]::f(\(.))"))' \
+            mutants.out/outcomes.json >/dev/null
+    done
     for wrong in '[0,2]' '[0,2,4,6,8,10,12,12]' '[0,2,4,6,8,10,12,16]'; do
         if IDS="$wrong" bash -euo pipefail mutate 2>error; then exit 1; fi
         grep -Fq 'Completed mutants differ' error
