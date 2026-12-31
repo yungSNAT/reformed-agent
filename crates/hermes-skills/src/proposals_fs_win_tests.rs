@@ -90,6 +90,7 @@ fn profile_sync_never_treats_another_profile_or_a_drive_root_as_its_base() {
     assert!(!sync_from_profile(home, None, unexpected).unwrap());
     assert!(!sync_from_profile(other, Some(home.into()), unexpected).unwrap());
     assert!(!sync_from_profile(other, Some(PathBuf::from(r"C:\")), unexpected).unwrap());
+    assert!(!sync_profile_ancestors(Path::new(r"C:\")).unwrap());
     assert!(sync_from_profile(home, Some(home.into()), unexpected).unwrap());
 }
 

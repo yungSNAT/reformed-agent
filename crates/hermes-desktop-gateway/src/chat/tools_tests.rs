@@ -818,12 +818,8 @@ async fn assert_active_search_persisted(
 }
 
 #[cfg(unix)]
-async fn assert_active_search_follow_up(
-    home: &std::path::Path,
-    session: &str,
-    marker: &std::path::Path,
-) {
-    let follow_up = model(vec![Reply::Text("after-restart")]);
+async fn replay_follow_up(home: &std::path::Path, session: &str, reply: &'static str) -> Model {
+    let follow_up = model(vec![Reply::Text(reply)]);
     let restarted = gateway(home, &follow_up.api);
     let (conn, mut events) = canonical(2);
     restarted
@@ -834,14 +830,28 @@ async fn assert_active_search_follow_up(
         .await
         .unwrap();
     turn_events(&mut events).await;
-    let sent_calls: Vec<_> = follow_up
+    follow_up
+}
+
+#[cfg(unix)]
+fn sent_tool_call_ids(follow_up: &Model) -> Vec<String> {
+    follow_up
         .messages(0)
         .into_iter()
         .filter_map(|m| m["tool_calls"].as_array().cloned())
         .flatten()
-        .collect();
-    assert_eq!(sent_calls.len(), 1, "{sent_calls:?}");
-    assert_eq!(sent_calls[0]["id"], "call_0_1");
+        .filter_map(|c| c["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[cfg(unix)]
+async fn assert_active_search_follow_up(
+    home: &std::path::Path,
+    session: &str,
+    marker: &std::path::Path,
+) {
+    let follow_up = replay_follow_up(home, session, "after-restart").await;
+    assert_eq!(sent_tool_call_ids(&follow_up), ["call_0_1"]);
     let results = follow_up.tool_results(0);
     assert_eq!(results.len(), 1, "{results:?}");
     assert!(results[0].contains("[exit code: 0]"), "{results:?}");
@@ -881,17 +891,7 @@ async fn assert_both_approval_rows_replayed(home: &std::path::Path, session: &st
                 || *c == super::tools::STOPPED_COMMAND),
         "{contents:?}"
     );
-    let follow_up = model(vec![Reply::Text("after-stop")]);
-    let restarted = gateway(home, &follow_up.api);
-    let (conn, mut events) = canonical(2);
-    restarted
-        .call(&conn, "session.resume", json!({"session_id": session}))
-        .await
-        .unwrap();
-    submit(&restarted, &conn, session, "U2", "s-2")
-        .await
-        .unwrap();
-    turn_events(&mut events).await;
+    let follow_up = replay_follow_up(home, session, "after-stop").await;
     assert_eq!(follow_up.tool_results(0).len(), 2);
 }
 
@@ -1082,25 +1082,8 @@ async fn assert_mixed_search_follow_up(
     session: &str,
     marker: &std::path::Path,
 ) {
-    let follow_up = model(vec![Reply::Text("after-mixed-stop")]);
-    let restarted = gateway(home, &follow_up.api);
-    let (conn, mut events) = canonical(2);
-    restarted
-        .call(&conn, "session.resume", json!({"session_id": session}))
-        .await
-        .unwrap();
-    submit(&restarted, &conn, session, "U2", "s-2")
-        .await
-        .unwrap();
-    turn_events(&mut events).await;
-    let sent_calls: Vec<_> = follow_up
-        .messages(0)
-        .into_iter()
-        .filter_map(|m| m["tool_calls"].as_array().cloned())
-        .flatten()
-        .filter_map(|c| c["id"].as_str().map(str::to_string))
-        .collect();
-    assert_eq!(sent_calls, ["call_0_1", "call_0_3"], "{sent_calls:?}");
+    let follow_up = replay_follow_up(home, session, "after-mixed-stop").await;
+    assert_eq!(sent_tool_call_ids(&follow_up), ["call_0_1", "call_0_3"]);
     assert_eq!(follow_up.tool_results(0).len(), 2);
     assert_eq!(
         tokio::fs::read_to_string(marker)
