@@ -153,8 +153,9 @@ jobs:
           blob=$(gh api "$workflow?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || exit 0
           [[ $blob =~ ^[0-9a-f]{40}$ ]] || exit 0
           if [[ $PARALLEL == true ]]; then
+            bash scripts/ci-mutants-draft.sh "$blob" "$installer_blob" "$merge_base" || exit 0
+            # A manual run has no draft stamp binding both bases.
             [[ $EVENT_BASE == "$BASE_SHA" ]] || exit 0
-            bash scripts/ci-mutants-draft.sh "$blob" "$installer_blob" || exit 0
             if grep -q '^url=' "$GITHUB_OUTPUT"; then exit 0; fi
           fi
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?event=workflow_dispatch&status=success&per_page=100") || exit 0

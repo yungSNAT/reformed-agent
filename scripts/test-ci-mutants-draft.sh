@@ -15,7 +15,7 @@ export TIP="$HEAD_SHA"
 git() {
     case "$*" in
         'rev-parse --verify HEAD') echo "$TIP" ;;
-        'merge-base --all '*) echo "$BASE_SHA" ;;
+        'merge-base --all '*) echo "${MERGE_BASE-$BASE_SHA}" ;;
         'rev-parse --verify '*:scripts/ci-install-build-deps.sh) echo "$INSTALLER_BLOB" ;;
         "cat-file -t $INSTALLER_BLOB") echo blob ;;
         *) return 1 ;;
@@ -105,6 +105,23 @@ name="Mutants $BASE_SHA...$HEAD_SHA"
 MANUAL=$(manual "$name PR $PR_NUMBER")
 export MANUAL
 reuse "$want" prefer-draft
+# Both runs fetched the same newer main. The event still names the merge base.
+(
+    export EVENT_BASE=9999999988888888777777776666666655555555
+    export MERGE_BASE="$EVENT_BASE"
+    IS_DRAFT=true reuse "draft_key=$key-$EVENT_BASE" exact-bases
+    RUNS=$(jq '.workflow_runs[0].pull_requests[0].base.sha=env.EVENT_BASE' <<< "$RUNS")
+    reuse '' missing-live-proof
+    JOBS=$(jq --arg stamp "Verified draft $key-$EVENT_BASE 2" '.jobs[1].steps[1].name=$stamp' <<< "$JOBS")
+    reuse "$want" same-live-base
+    BASE_SHA="$installer" reuse '' changed-live-base
+    MERGE_BASE="$installer" reuse '' unrelated-event
+    MERGE_BASE="$EVENT_BASE"$'\n'"$BASE_SHA" reuse '' ambiguous-ancestry
+    MERGE_BASE='' reuse '' no-ancestry
+    RUNS='{}' reuse '' no-manual-fallback
+    RUNS=$(jq '.workflow_runs[0].pull_requests[0].base.sha=env.BASE_SHA' <<< "$RUNS") reuse '' changed-event
+    JOBS=$(jq '.jobs[4].conclusion="failure"' <<< "$JOBS") reuse '' failed-shard
+)
 JOBS='{}' reuse "url=$manual_url" manual
 RUNS='{}' IS_DRAFT=true reuse "draft_key=$key"$'\n'"url=$manual_url" early
 RUNS='{}' EVENT_BASE="$blob" reuse '' stale-base
