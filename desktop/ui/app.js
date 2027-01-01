@@ -953,6 +953,7 @@ function validModelId(id) {
 // The profile key arrives with the catalogue. Wait before the first send only on devices
 // where a choice might need restoring. Until then, never read another profile's choice.
 function hasModelChoice() {
+  if (appState.manualGateway) return false;
   try {
     return Object.keys(localStorage).some((key) => key.startsWith("model-choice:"));
   } catch {
@@ -1336,15 +1337,26 @@ function syncChatSettings() {
   settleAllWaiting();
 }
 
+function chatSettingsLoadState(needsModel) {
+  if (!appState.gatewayConnected) return "";
+  return needsModel ? "restoring" : "loading";
+}
+
+function applyPendingModel(settings, retryModel) {
+  if (!settings.session && appState.activeSessionId === null) {
+    settings.pendingModel = lastModel(settings);
+  } else if (retryModel && settings.session?.override.model !== retryModel) {
+    settings.pendingModel = retryModel;
+  }
+}
+
 // Shows `error` from an earlier step until the next load. Resolves to the text shown,
 // or to null when a later load or save took over.
-async function loadChatSettings(error = "") {
+async function loadChatSettings(error = "", retryModel = "") {
   const generation = ++appState.chatSettingsGen;
   appState.chatSettings = null;
-  appState.chatSettingsBusy = appState.gatewayConnected ? "loading" : "";
-  if (appState.gatewayConnected && appState.activeSessionId === null && hasModelChoice()) {
-    appState.chatSettingsBusy = "restoring";
-  }
+  const needsModel = Boolean(retryModel) || (appState.activeSessionId === null && hasModelChoice());
+  appState.chatSettingsBusy = chatSettingsLoadState(needsModel);
   // The last chat's choices must not show whilst this chat's load.
   renderChatSettings(error);
   syncChatSettings();
@@ -1354,9 +1366,7 @@ async function loadChatSettings(error = "") {
         sessionId: appState.activeSessionId,
       });
       if (generation !== appState.chatSettingsGen) return null;
-      if (!settings.session && appState.activeSessionId === null) {
-        settings.pendingModel = lastModel(settings);
-      }
+      applyPendingModel(settings, retryModel);
       appState.chatSettings = settings;
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
@@ -1364,6 +1374,11 @@ async function loadChatSettings(error = "") {
         (error && " ") +
         `Could not load the model settings: ${sentence(String(err))} ` +
         "Open the chat again or choose New chat to retry.";
+      if (needsModel) {
+        renderChatSettings(error);
+        syncChatSettings();
+        return error;
+      }
     }
   }
   appState.chatSettingsBusy = "";
@@ -1376,7 +1391,7 @@ function chatSettingOutcome(setting, source, choice, restoring, update) {
   let error = "";
   if (restoring && update.session.override.model !== choice) {
     error = "The gateway did not select your saved model. Try again or choose another model.";
-  } else {
+  } else if (!update.error) {
     appState.chatSettings.pendingModel = "";
   }
   if (!update.error && source === "chat-model") {
@@ -1430,8 +1445,9 @@ async function changeChatSetting(setting, value, source = "saving") {
       error = chatSettingOutcome(setting, source, choice, restoring, update);
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
+      const keep = appState.chatSettings?.pendingModel || "";
       // The gateway may hold the change even so. Show what it holds.
-      error = await loadChatSettings(`Could not change this setting: ${sentence(String(err))}`);
+      error = await loadChatSettings(`Could not change this setting: ${sentence(String(err))}`, keep);
       if (document.activeElement === document.body) focused.focus();
       return error;
     }

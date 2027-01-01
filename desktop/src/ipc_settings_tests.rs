@@ -85,39 +85,73 @@ fn settings_list_models_and_the_default_without_a_chat() {
     );
 }
 
+fn read_picker_scope(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> Option<String> {
+    let value: Value = invoke_ok(webview, "session_settings", json!({ "sessionId": null }));
+    value.get("picker_scope").map(|key| {
+        let key = key.as_str().expect("profile scope");
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+        key.to_owned()
+    })
+}
+
+fn managed_picker_scope(home: &TempDir, shared: bool) -> Option<String> {
+    use tauri::Manager;
+
+    use crate::ipc::connect_owned_gateway;
+    use crate::owned::record_active_run;
+    use crate::rpc::GatewayToken;
+
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let state = AppState::with_home(false, false, None, Some(home.path().to_path_buf()));
+    if shared {
+        state.join_shared();
+    }
+    let webview = build_mock_webview(state);
+    record_active_run(webview.app_handle(), 1);
+    let token =
+        GatewayToken::bearer("0123456789abcdef0123456789abcdef".to_owned()).expect("valid token");
+    tauri::async_runtime::block_on(connect_owned_gateway(
+        webview.app_handle().clone(),
+        server.url.clone(),
+        token,
+        1,
+    ))
+    .expect("managed connect succeeds")
+    .expect("active run installs");
+    let managed = read_picker_scope(&webview);
+    // Switching to an explicit gateway URL retires the profile scope.
+    let other = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({ "url": other.url }));
+    assert_eq!(read_picker_scope(&webview), None);
+    managed
+}
+
+fn explicit_picker_scope(home: &TempDir, attached: bool) -> Option<String> {
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let state = AppState::with_home(
+        attached,
+        false,
+        Some(server.url.clone()),
+        Some(home.path().to_path_buf()),
+    );
+    let webview = build_mock_webview(state);
+    let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    read_picker_scope(&webview)
+}
+
 #[test]
 fn picker_preferences_survive_a_restart_only_for_the_same_home() {
-    fn scope(home: &TempDir, attached: bool, shared: bool) -> Option<String> {
-        let server =
-            BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
-        let state = AppState::with_home(
-            attached,
-            false,
-            Some(server.url.clone()),
-            Some(home.path().to_path_buf()),
-        );
-        if shared {
-            state.join_shared();
-        }
-        let webview = build_mock_webview(state);
-        let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
-        let value: Value = invoke_ok(&webview, "session_settings", json!({ "sessionId": null }));
-        value.get("picker_scope").map(|key| {
-            let key = key.as_str().expect("profile scope");
-            assert_eq!(key.len(), 64);
-            assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
-            key.to_owned()
-        })
-    }
-
     let first = TempDir::new().expect("profile");
     let other = TempDir::new().expect("second profile");
-    let saved = scope(&first, false, false);
+    let saved = managed_picker_scope(&first, false);
     assert!(saved.is_some());
-    assert_eq!(scope(&first, false, false), saved);
-    assert_eq!(scope(&first, false, true), saved);
-    assert_ne!(scope(&other, false, false), saved);
-    assert_eq!(scope(&first, true, false), None);
+    assert_eq!(managed_picker_scope(&first, false), saved);
+    assert_eq!(managed_picker_scope(&first, true), saved);
+    assert_ne!(managed_picker_scope(&other, false), saved);
+    // Launch-time --gateway-url omits the profile scope even without --attach-gateway.
+    assert_eq!(explicit_picker_scope(&first, false), None);
+    assert_eq!(explicit_picker_scope(&first, true), None);
 }
 
 #[test]

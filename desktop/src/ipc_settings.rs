@@ -166,8 +166,8 @@ async fn session_settings<R: Runtime>(
         .request("model.options", json!({}))
         .await
         .map_err(reason)?;
-    // A manually attached gateway need not serve this profile.
-    if state.is_owned_mode() || state.gateway_status().can_reattach {
+    // Only the profile's own managed gateway shares local picker preferences.
+    if state.is_profile_gateway() {
         settings.picker_scope = state.home_dir().map(|home| {
             let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
             format!("{digest:x}")

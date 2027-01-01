@@ -212,6 +212,7 @@ async fn commit_connected_client<R: Runtime>(
                     None => retired_supervisor = crate::owned::retire_for_explicit_connect(app),
                     Some(_) => {}
                 }
+                state.set_profile_gateway(owned_run.is_some());
                 if let Some(check) = hydrated.recovery.take() {
                     let had_history = check.history.is_some();
                     if let Some(history) = app.state::<TurnLedger>().apply_recovery(check) {

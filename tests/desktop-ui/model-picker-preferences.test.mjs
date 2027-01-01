@@ -17,17 +17,17 @@ const sessionState = (model = null) => ({
   supported_efforts: ["low", "high"],
 });
 
-async function openPrefs(t, { before, change, scope = "first" } = {}) {
+async function openPrefs(t, { before, change, load, scope = "first" } = {}) {
   const desktop = await openDesktop(t, {
     list_sessions: () => ({ sessions: [], next_offset: null }),
     send_message: () => ({ session_id: "work", submission_id: "sub", admission_id: "reply" }),
-    session_settings: ({ sessionId }) => settings({
+    session_settings: load ?? (({ sessionId }) => settings({
       providers: catalogue,
       provider: "local",
       model: "swift:2b",
       session: sessionId ? sessionState(null) : null,
       picker_scope: scope,
-    }),
+    })),
     update_session_settings: change ?? (({ value }) => ({ session: sessionState(value), error: null })),
   }, { before });
   desktop.emit("desktop://gateway-connected", outcome({ active_session: history("work") }));
@@ -182,4 +182,91 @@ test("a different model in the save response cannot receive the draft", async (t
   assert.deepEqual(calls("send_message"), []);
   assert.equal(get("chat-input").value, "Only for the intended model");
   assert.equal(calls("update_session_settings").length, 2);
+});
+
+test("a refused picker choice in a new chat keeps the saved model pending", async (t) => {
+  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", savedModel("cloud:swift:8b"));
+  let allow = false;
+  const change = ({ value }) => allow
+    ? { session: sessionState(value), error: null }
+    : { session: sessionState(), error: "model unavailable" };
+  const { get, show, choices, calls } = await openPrefs(t, { before, change });
+  get("new-chat-btn").click();
+  await settle();
+  show();
+  choices().find((button) => button.value === "local:swift:8b").click();
+  await settle();
+  assert.match(get("chat-settings-error").textContent, /model unavailable/);
+  allow = true;
+  get("chat-input").value = "send on saved";
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.deepEqual(calls("update_session_settings"), [
+    { sessionId: null, setting: "model", value: "local:swift:8b" },
+    { sessionId: "work", setting: "model", value: "cloud:swift:8b" },
+  ]);
+  assert.equal(calls("send_message").length, 1);
+});
+
+test("an RPC error while retrying a saved model preserves it across reload until applied", async (t) => {
+  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", savedModel("cloud:swift:8b"));
+  let attempt = 0;
+  let heldModel = null;
+  const load = ({ sessionId }) => settings({
+    providers: catalogue,
+    provider: "local",
+    model: "swift:2b",
+    session: sessionId ? sessionState(heldModel) : null,
+    picker_scope: "first",
+  });
+  const change = ({ value }) => {
+    attempt += 1;
+    if (attempt === 1) return { session: sessionState(), error: "busy" };
+    if (attempt === 2) return Promise.reject(new Error("transport reset"));
+    heldModel = value;
+    return { session: sessionState(value), error: null };
+  };
+  const { get, calls } = await openPrefs(t, { before, load, change });
+  get("new-chat-btn").click();
+  await settle();
+  get("chat-input").value = "Keep intended";
+  get("chat-form").requestSubmit();
+  await settle();
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.deepEqual(calls("send_message"), []);
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.equal(calls("update_session_settings").length, 3);
+  assert.equal(calls("send_message").length, 1);
+});
+
+test("a settings load failure blocks sending when a saved model is waiting", async (t) => {
+  const before = ({ localStorage }) => localStorage.setItem("model-choice:first", savedModel("cloud:swift:8b"));
+  let failNext = false;
+  const load = ({ sessionId }) => {
+    if (failNext) return Promise.reject(new Error("timed out"));
+    return settings({
+      providers: catalogue,
+      provider: "local",
+      model: "swift:2b",
+      session: sessionId ? sessionState(null) : null,
+      picker_scope: "first",
+    });
+  };
+  const { get, calls } = await openPrefs(t, { before, load });
+  failNext = true;
+  get("new-chat-btn").click();
+  await settle();
+  assert.equal(get("chat-send-btn").disabled, true);
+  assert.match(get("chat-settings-error").textContent, /timed out/);
+  get("chat-input").value = "Do not send on default";
+  get("chat-form").requestSubmit();
+  await settle();
+  assert.deepEqual(calls("send_message"), []);
+  failNext = false;
+  get("new-chat-btn").click();
+  await settle();
+  assert.equal(get("chat-send-btn").disabled, false);
+  assert.equal(get("chat-model").value, "cloud:swift:8b");
 });
