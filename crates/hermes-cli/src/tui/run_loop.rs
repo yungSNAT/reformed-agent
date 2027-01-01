@@ -611,9 +611,7 @@ pub(super) async fn stop_running_turn(
         app.push_ui_assistant(INTERRUPTED_NOTICE);
         state.finish_processing_cycle(INTERRUPTED_ACTIVITY);
         state.status_message.clear();
-        state.stream_buffer.clear();
-        state.stream_muted = false;
-        state.stream_needs_break = false;
+        state.reset_stream_buffer();
         state.active_tools.clear();
     }
     queued_messages::reply_stopped(app, state, redirect_requeued);

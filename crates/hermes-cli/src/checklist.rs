@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crossterm::{cursor, execute, terminal};
 use ratatui::backend::IntoCrossterm;
@@ -630,7 +630,17 @@ fn numbered_select_fallback(title: &str, items: &[String], initial_index: usize)
 /// key's release, which must not move the cursor a second time.
 fn pressed_key(event: Event) -> Option<KeyCode> {
     match event {
-        Event::Key(KeyEvent { code, kind, .. }) if kind != KeyEventKind::Release => Some(code),
+        Event::Key(KeyEvent {
+            kind: KeyEventKind::Release,
+            ..
+        }) => None,
+        Event::Key(key) => Some(match key.code {
+            KeyCode::Char('\u{3}') => KeyCode::Esc,
+            KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Esc
+            }
+            code => code,
+        }),
         _ => None,
     }
 }
