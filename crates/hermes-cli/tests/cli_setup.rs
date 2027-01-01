@@ -1337,6 +1337,9 @@ fn apply_mid_setup_change(
 ) {
     match change {
         "config" => std::fs::write(config, "model: ollama-local:other\n").unwrap(),
+        "comment" => {
+            std::fs::write(config, format!("{OLD_SETTINGS}# concurrent comment\n")).unwrap()
+        }
         "profile" | "created" => std::fs::write(profile, "model: personal\n").unwrap(),
         "removed" => std::fs::remove_file(profile).unwrap(),
         "alternate" => std::fs::write(profile.with_extension("yml"), "name: other\n").unwrap(),
@@ -1356,19 +1359,21 @@ fn assert_mid_setup_outcome(
     change: &str,
     status: std::process::ExitStatus,
     home: &Path,
-    config: &Path,
-    profile: &Path,
     generated: &str,
 ) {
-    if change == "config" {
+    let config = home.join("config.yaml");
+    let profile = home.join("profiles/default.yaml");
+    if matches!(change, "config" | "comment") {
+        let expected_config = if change == "config" {
+            "model: ollama-local:other\n".to_string()
+        } else {
+            format!("{OLD_SETTINGS}# concurrent comment\n")
+        };
         assert!(!status.success() && !home.join(".env").exists());
-        assert_eq!(
-            std::fs::read_to_string(config).unwrap(),
-            "model: ollama-local:other\n"
-        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), expected_config);
     } else {
         assert!(status.success(), "{change}");
-        let saved = hermes_config::load_user_config_file(config).unwrap();
+        let saved = hermes_config::load_user_config_file(&config).unwrap();
         assert_eq!(saved.model.as_deref(), Some("ollama-local:new"));
     }
     match change {
@@ -1388,6 +1393,7 @@ async fn setup_preserves_edits_made_during_the_prompts() {
     let generated = format!("{PROFILE_HEADER}{OLD_SETTINGS}");
     for change in [
         "config",
+        "comment",
         "profile",
         "removed",
         "replaced",
@@ -1408,7 +1414,65 @@ async fn setup_preserves_edits_made_during_the_prompts() {
             apply_mid_setup_change(change, &home, &config, &profile, &generated);
         })
         .await;
-        assert_mid_setup_outcome(change, status, &home, &config, &profile, &generated);
+        assert_mid_setup_outcome(change, status, &home, &generated);
+    }
+}
+
+async fn run_cancelled_openai_oauth_setup(root: &Path, fixture: &Path, proxy_uri: &str) -> String {
+    let mut cmd = isolated_hermes::isolated_hermes(root);
+    cmd.envs([
+        ("HERMES_CODEX_AUTH_FILE", fixture.to_string_lossy().as_ref()),
+        ("HTTP_PROXY", proxy_uri),
+        ("HTTPS_PROXY", proxy_uri),
+        ("NO_PROXY", ""),
+    ])
+    .arg("setup")
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped());
+    let mut child = cmd.spawn().expect("start OAuth setup");
+    let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut input = child.stdin.take().unwrap();
+    select(&mut menu, &mut input, "Quick setup").await;
+    select(&mut menu, &mut input, "OpenAI (OAuth/API key)").await;
+    input.write_all(b"y\nq\n").await.unwrap();
+    drop(input);
+    let mut out = String::new();
+    menu.into_inner().read_to_string(&mut out).await.unwrap();
+    assert!(child.wait().await.unwrap().success(), "{out}");
+    out
+}
+
+#[tokio::test]
+async fn cancelling_oauth_model_selection_leaves_credentials_unwritten() {
+    let proxy = MockServer::start().await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let fixture = sandbox.path().join("fixture-import.json");
+    tokio::fs::write(
+        &fixture,
+        r#"{"tokens":{"access_token":"local-oauth-cancel-fixture"}}"#,
+    )
+    .await
+    .unwrap();
+    let stdout = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_cancelled_openai_oauth_setup(sandbox.path(), &fixture, &proxy.uri()),
+    )
+    .await
+    .expect("OAuth cancel setup timed out");
+    for expected in [
+        "Detected existing OpenAI OAuth session",
+        "Select OpenAI model",
+        "Setup cancelled.",
+    ] {
+        assert!(stdout.contains(expected), "{stdout}");
+    }
+    assert!(!stdout.contains("Saved OpenAI OAuth state"), "{stdout}");
+    let home = sandbox.path().join("hermes");
+    for rel in ["auth.json", "auth/tokens.json", "config.yaml", ".env"] {
+        assert!(
+            !tokio::fs::try_exists(home.join(rel)).await.unwrap(),
+            "{rel}"
+        );
     }
 }
 
