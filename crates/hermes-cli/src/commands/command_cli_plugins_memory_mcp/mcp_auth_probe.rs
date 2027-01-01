@@ -64,11 +64,12 @@ fn build_probe_header_map(
     configured: &BTreeMap<String, String>,
     bound_token: Option<&str>,
 ) -> Result<HeaderMap, AgentError> {
+    const PROTOCOL_VERSION: &str = "mcp-protocol-version";
     let invalid = || AgentError::Config("Invalid configured MCP HTTP header".into());
     let mut headers = HeaderMap::new();
     for (raw_name, raw_value) in configured {
         let name = HeaderName::from_bytes(raw_name.as_bytes()).map_err(|_| invalid())?;
-        if is_reserved_probe_header(&name) {
+        if name != PROTOCOL_VERSION && is_reserved_probe_header(&name) {
             return Err(AgentError::Config(
                 "Configured header is reserved by MCP HTTP".into(),
             ));
@@ -81,6 +82,8 @@ fn build_probe_header_map(
             ));
         }
     }
+    // Check values and duplicates first. Only the transport negotiates the protocol version.
+    headers.remove(PROTOCOL_VERSION);
     if let Some(token) = bound_token {
         let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?;
         value.set_sensitive(true);

@@ -234,6 +234,22 @@ async fn probe_withholds_headers_for_disabled_and_url_mismatch() {
 }
 
 #[tokio::test]
+async fn probe_withholds_headers_for_another_name_at_the_same_url() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
+    let (addr, server) = spawn_capture().await;
+    let url = format!("http://{addr}/mcp");
+    let hdr = "      x-tenant: other-tenant\n";
+    write_server_yaml(dir.path(), "config.yaml", "other", &url, hdr).await;
+
+    probe_api(dir.path(), &auth_path, &url)
+        .await
+        .expect("name mismatch probe");
+    let seen = server.await.expect("server");
+    assert!(!seen.contains("x-tenant:") && !seen.contains("other-tenant"));
+}
+
+#[tokio::test]
 async fn probe_withholds_headers_for_non_loopback_plain_http() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
@@ -264,13 +280,18 @@ async fn probe_oauth_token_overrides_configured_authorization_without_duplicate(
 
     let (addr1, srv1) = spawn_capture().await;
     let url1 = format!("http://{addr1}/mcp");
-    let hdr1 = "      authorization: \"Bearer cfg-tok-1\"\n      x-consumer-api-key: \"ck-1\"\n";
+    let hdr1 = concat!(
+        "      authorization: \"Bearer cfg-tok-1\"\n",
+        "      McP-Protocol-Version: ignored-override\n",
+        "      x-consumer-api-key: \"ck-1\"\n",
+    );
     write_server_yaml(dir.path(), "config.yaml", "api", &url1, hdr1).await;
     store_mcp_auth_token(&auth_path, "api", "oauth-tok-1", Some(&url1)).expect("bind");
     probe_api(dir.path(), &auth_path, &url1)
         .await
         .expect("oauth wins");
     let head1 = srv1.await.expect("srv1");
+    assert!(!head1.contains("mcp-protocol-version:") && !head1.contains("ignored-override"));
     assert_eq!(head1.matches("\r\nauthorization:").count(), 1, "{head1}");
     assert!(
         head1.contains("\r\nauthorization: bearer oauth-tok-1\r\n"),
@@ -307,7 +328,9 @@ async fn probe_rejects_invalid_reserved_and_duplicate_headers_without_connecting
         format!("      x-key: \"{secret}\\r\\nx-evil: 1\"\n"),
         format!("      host: \"{secret}\"\n"),
         format!("      mcp-session-id: \"{secret}\"\n"),
+        format!("      MCP-Protocol-Version: \"{secret}\\r\\nx-evil: 1\"\n"),
         format!("      X-Key: \"{secret}\"\n      x-key: \"other\"\n"),
+        format!("      MCP-Protocol-Version: \"{secret}\"\n      mcp-protocol-version: other\n"),
     ];
     for hdr in cases {
         write_server_yaml(dir.path(), "config.yaml", "api", &url, &hdr).await;
