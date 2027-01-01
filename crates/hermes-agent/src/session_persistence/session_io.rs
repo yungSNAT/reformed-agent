@@ -62,16 +62,19 @@ impl SessionPersistence {
         title: Option<&str>,
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
-        self.write_session(|tx| {
-            Self::upsert_session(
+        self.write_session_with_watermarks(|tx, watermarks, pending| {
+            let watermark = Self::upsert_session_cached(
                 tx,
+                watermarks.get(session_id),
                 session_id,
                 messages,
                 model,
                 platform,
                 title,
                 system_prompt,
-            )
+            )?;
+            pending.push((session_id.to_string(), watermark));
+            Ok(())
         })
     }
 
@@ -119,9 +122,10 @@ impl SessionPersistence {
         system_prompt: Option<&str>,
         capture: impl FnOnce(&rusqlite::Transaction<'_>, &str) -> Result<(), AgentError>,
     ) -> Result<(), AgentError> {
-        self.write_session(|tx| {
-            Self::upsert_session(
+        self.write_session_with_watermarks(|tx, watermarks, pending| {
+            let watermark = Self::upsert_session_cached(
                 tx,
+                watermarks.get(session_id),
                 session_id,
                 messages,
                 model,
@@ -132,7 +136,9 @@ impl SessionPersistence {
             for transcript in compressed {
                 Self::insert_compressed_parent(tx, session_id, transcript)?;
             }
-            capture(tx, session_id)
+            capture(tx, session_id)?;
+            pending.push((session_id.to_string(), watermark));
+            Ok(())
         })
     }
 
@@ -167,6 +173,31 @@ impl SessionPersistence {
         self.persist_conversation_result(session_id, None, result, settings, "desktop")
     }
 
+    fn patch_prompt_settings(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: &str,
+        has_system_prompt: bool,
+        settings: PromptSettings<'_>,
+        conversation: Option<&str>,
+    ) -> Result<(), AgentError> {
+        let mut patch = serde_json::json!({
+            "_legacy_prompt_model": null,
+            "_prompt_model": has_system_prompt.then_some(settings.model),
+            "_prompt_personality": settings.personality,
+        });
+        if let Some(id) = conversation {
+            patch["_conversation"] = id.into();
+        }
+        tx.execute(
+            "UPDATE sessions SET model_config = json_patch(
+                 CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END, ?2)
+             WHERE id = ?1",
+            rusqlite::params![session_id, patch.to_string()],
+        )
+        .map_err(|e| AgentError::Io(format!("Failed to save prompt settings: {e}")))?;
+        Ok(())
+    }
+
     /// Move a previous conversation out of the live row before saving the new
     /// one. Late replies go to the row already moved for that conversation.
     fn persist_conversation_result(
@@ -181,13 +212,18 @@ impl SessionPersistence {
         let failed = |e: rusqlite::Error| {
             AgentError::Io(format!("Failed to keep the earlier conversation: {e}"))
         };
-        self.write_session(|tx| {
-            let session_id = match conversation {
+        self.write_session_with_watermarks(|tx, watermarks, pending| {
+            let (session_id, moved_id) = match conversation {
                 Some(id) => Self::conversation_row(tx, session_key, id).map_err(failed)?,
-                None => session_key,
+                None => (session_key, None),
             };
-            Self::upsert_session(
+            let existing_watermark = moved_id
+                .is_none()
+                .then(|| watermarks.get(session_id))
+                .flatten();
+            let watermark = Self::upsert_session_cached(
                 tx,
+                existing_watermark,
                 session_id,
                 &result.messages,
                 Some(settings.model),
@@ -200,21 +236,17 @@ impl SessionPersistence {
             }
             // A desktop question can change sessions.model before the next
             // prompt loads. Record which settings actually built this prompt.
-            let mut patch = serde_json::json!({
-                "_legacy_prompt_model": null,
-                "_prompt_model": system_prompt.as_ref().map(|_| settings.model),
-                "_prompt_personality": settings.personality,
-            });
-            if let Some(id) = conversation {
-                patch["_conversation"] = id.into();
+            Self::patch_prompt_settings(
+                tx,
+                session_id,
+                system_prompt.is_some(),
+                settings,
+                conversation,
+            )?;
+            if let Some(moved) = moved_id {
+                pending.push((moved, WatermarkUpdate::Remove));
             }
-            tx.execute(
-                "UPDATE sessions SET model_config = json_patch(
-                     CASE WHEN json_valid(model_config) THEN model_config ELSE '{}' END, ?2)
-                 WHERE id = ?1",
-                rusqlite::params![session_id, patch.to_string()],
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to save prompt settings: {e}")))?;
+            pending.push((session_id.to_string(), watermark));
             Ok(())
         })
     }
@@ -225,10 +257,10 @@ impl SessionPersistence {
         tx: &rusqlite::Transaction<'_>,
         session_key: &'a str,
         conversation: &'a str,
-    ) -> rusqlite::Result<&'a str> {
+    ) -> rusqlite::Result<(&'a str, Option<String>)> {
         use rusqlite::OptionalExtension;
         if conversation != session_key && Self::holds_session(tx, conversation)? {
-            return Ok(conversation);
+            return Ok((conversation, None));
         }
         let live = tx
             .query_row(
@@ -240,7 +272,7 @@ impl SessionPersistence {
             )
             .optional()?;
         let Some(earlier) = live.filter(|id| id.as_deref() != Some(conversation)) else {
-            return Ok(session_key);
+            return Ok((session_key, None));
         };
         // A row an older version saved names no conversation.
         let mut moved = earlier.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -258,7 +290,40 @@ impl SessionPersistence {
         ] {
             tx.execute(sql, [moved.as_str(), session_key])?;
         }
-        Ok(session_key)
+        Ok((session_key, Some(moved)))
+    }
+
+    /// Run `write` in one transaction with pooled connection and watermark tracking.
+    /// Watermarks are validated against `PRAGMA data_version` inside the write lock
+    /// and applied only after `tx.commit()` succeeds.
+    fn write_session_with_watermarks(
+        &self,
+        write: impl FnOnce(
+            &rusqlite::Transaction<'_>,
+            &HashMap<String, PrefixWatermark>,
+            &mut WatermarkUpdates,
+        ) -> Result<(), AgentError>,
+    ) -> Result<(), AgentError> {
+        self.with_ensured_db(|pooled| {
+            let tx = pooled
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| AgentError::Io(format!("Failed to begin session write: {e}")))?;
+            let tx_dv = Self::data_version(&tx).ok();
+            if tx_dv.is_none() || pooled.watermark_data_version != tx_dv {
+                pooled.watermarks.clear();
+                pooled.total_watermark_bytes = 0;
+            }
+            let mut pending: WatermarkUpdates = Vec::new();
+            write(&tx, &pooled.watermarks, &mut pending)?;
+            tx.commit()
+                .map_err(|e| AgentError::Io(format!("Failed to commit session write: {e}")))?;
+            pooled.watermark_data_version = tx_dv;
+            for (sid, update) in pending {
+                pooled.apply_watermark_update(sid, update);
+            }
+            Ok(())
+        })
     }
 
     /// Run `write` in one transaction: readers never see a half-written
@@ -267,15 +332,60 @@ impl SessionPersistence {
         &self,
         write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), AgentError>,
     ) -> Result<(), AgentError> {
-        self.ensure_db()?;
-        let mut conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| AgentError::Io(format!("Failed to begin session write: {e}")))?;
-        write(&tx)?;
-        tx.commit()
-            .map_err(|e| AgentError::Io(format!("Failed to commit session write: {e}")))
+        self.with_ensured_db(|pooled| {
+            pooled.clear_watermarks();
+            let tx = pooled
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| AgentError::Io(format!("Failed to begin session write: {e}")))?;
+            write(&tx)?;
+            tx.commit()
+                .map_err(|e| AgentError::Io(format!("Failed to commit session write: {e}")))
+        })
+    }
+
+    fn upsert_session_row(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        message_count: usize,
+        model: Option<&str>,
+        platform: Option<&str>,
+        title: Option<&str>,
+        system_prompt: Option<&str>,
+    ) -> Result<(), AgentError> {
+        let now = hermes_core::time::now_rfc3339();
+        let mut stmt = conn
+            .prepare_cached(
+                "INSERT INTO sessions (id, model, platform, created_at, updated_at, title, message_count, system_prompt)
+                 VALUES (?1, COALESCE(?2, 'unknown'), COALESCE(?3, 'cli'), ?4, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                    updated_at = ?4,
+                    model_config = CASE
+                        WHEN sessions.model_config IS NULL
+                            AND sessions.platform = 'desktop'
+                            AND sessions.system_prompt IS NOT NULL
+                            AND ?7 IS NULL
+                        THEN json_object('_legacy_prompt_model', sessions.model)
+                        ELSE sessions.model_config
+                    END,
+                    model = COALESCE(?2, sessions.model),
+                    platform = COALESCE(?3, sessions.platform),
+                    message_count = ?6,
+                    title = COALESCE(?5, sessions.title),
+                    system_prompt = COALESCE(?7, sessions.system_prompt)",
+            )
+            .map_err(|e| AgentError::Io(format!("Failed to upsert session: {e}")))?;
+        stmt.execute(rusqlite::params![
+            session_id,
+            model,
+            platform,
+            now,
+            title,
+            message_count as i64,
+            system_prompt,
+        ])
+        .map_err(|e| AgentError::Io(format!("Failed to upsert session: {e}")))?;
+        Ok(())
     }
 
     /// Upsert a session row and replace its active transcript.
@@ -288,37 +398,39 @@ impl SessionPersistence {
         title: Option<&str>,
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
-        let now = hermes_core::time::now_rfc3339();
-        conn.execute(
-            "INSERT INTO sessions (id, model, platform, created_at, updated_at, title, message_count, system_prompt)
-             VALUES (?1, COALESCE(?2, 'unknown'), COALESCE(?3, 'cli'), ?4, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-                updated_at = ?4,
-                model_config = CASE
-                    WHEN sessions.model_config IS NULL
-                        AND sessions.platform = 'desktop'
-                        AND sessions.system_prompt IS NOT NULL
-                        AND ?7 IS NULL
-                    THEN json_object('_legacy_prompt_model', sessions.model)
-                    ELSE sessions.model_config
-                END,
-                model = COALESCE(?2, sessions.model),
-                platform = COALESCE(?3, sessions.platform),
-                message_count = ?6,
-                title = COALESCE(?5, sessions.title),
-                system_prompt = COALESCE(?7, sessions.system_prompt)",
-            rusqlite::params![
-                session_id,
-                model,
-                platform,
-                now,
-                title,
-                messages.len() as i64,
-                system_prompt,
-            ],
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to upsert session: {e}")))?;
+        Self::upsert_session_row(
+            conn,
+            session_id,
+            messages.len(),
+            model,
+            platform,
+            title,
+            system_prompt,
+        )?;
         Self::flush_messages_to_session_db(conn, session_id, messages)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upsert_session_cached(
+        conn: &rusqlite::Connection,
+        existing_watermark: Option<&PrefixWatermark>,
+        session_id: &str,
+        messages: &[Message],
+        model: Option<&str>,
+        platform: Option<&str>,
+        title: Option<&str>,
+        system_prompt: Option<&str>,
+    ) -> Result<WatermarkUpdate, AgentError> {
+        Self::upsert_session_row(
+            conn,
+            session_id,
+            messages.len(),
+            model,
+            platform,
+            title,
+            system_prompt,
+        )?;
+        Self::flush_messages_to_session_db_cached(conn, session_id, messages, existing_watermark)
     }
 
     /// Store `transcript` as a new row that ended with compression, between
@@ -369,16 +481,49 @@ impl SessionPersistence {
         &self,
         write: impl FnOnce(&SessionImport<'_>) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
-        self.ensure_db()?;
-        let mut conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| AgentError::Io(format!("Failed to open import transaction: {e}")))?;
-        let written = write(&SessionImport { conn: &tx })?;
-        tx.commit()
-            .map_err(|e| AgentError::Io(format!("Failed to commit import transaction: {e}")))?;
-        Ok(written)
+        let result = self.with_ensured_db(|pooled| {
+            let tx = pooled
+                .conn
+                .transaction()
+                .map_err(|e| AgentError::Io(format!("Failed to open import transaction: {e}")))?;
+            let written = write(&SessionImport { conn: &tx })?;
+            tx.commit()
+                .map_err(|e| AgentError::Io(format!("Failed to commit import transaction: {e}")))?;
+            Ok(written)
+        });
+        // Release the pooled file handle so Windows callers can rename or publish `db_path()`.
+        *self.lock_pool() = None;
+        result
+    }
+
+    fn prepare_update_session_model(
+        conn: &rusqlite::Connection,
+    ) -> rusqlite::Result<rusqlite::Statement<'_>> {
+        match conn.prepare(
+            "UPDATE sessions SET
+                model_config = CASE
+                    WHEN model_config IS NULL AND platform = 'desktop'
+                        AND system_prompt IS NOT NULL AND model IS NOT ?1
+                    THEN json_object('_legacy_prompt_model', model)
+                    ELSE model_config
+                END,
+                model = ?1, updated_at = ?2
+             WHERE id = ?3",
+        ) {
+            Err(_)
+                if matches!(
+                    Self::has_columns(
+                        conn,
+                        "sessions",
+                        &["platform", "system_prompt", "model_config"],
+                    ),
+                    Ok(false)
+                ) =>
+            {
+                conn.prepare("UPDATE sessions SET model = ?1, updated_at = ?2 WHERE id = ?3")
+            }
+            prepared => prepared,
+        }
     }
 
     /// Update the persisted model for an existing session after a mid-session switch.
@@ -388,28 +533,29 @@ impl SessionPersistence {
     /// already been persisted.
     pub fn update_session_model(&self, session_id: &str, model: &str) -> Result<bool, AgentError> {
         let model = model.trim();
-        if session_id.trim().is_empty() || model.is_empty() {
+        if session_id.trim().is_empty() || model.is_empty() || !self.db_path.exists() {
             return Ok(false);
         }
-        if !self.db_path.exists() {
-            return Ok(false);
-        }
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        match conn.execute(
-            "UPDATE sessions SET model = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![model, hermes_core::time::now_rfc3339(), session_id],
-        ) {
-            Ok(changed) => Ok(changed > 0),
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table") =>
-            {
-                Ok(false)
+        self.with_existing_conn("Failed to open sessions db", |conn| {
+            let result = Self::prepare_update_session_model(conn).and_then(|mut stmt| {
+                stmt.execute(rusqlite::params![
+                    model,
+                    hermes_core::time::now_rfc3339(),
+                    session_id
+                ])
+            });
+            match result {
+                Ok(changed) => Ok(changed > 0),
+                Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+                    if message.contains("no such table") =>
+                {
+                    Ok(false)
+                }
+                Err(e) => Err(AgentError::Io(format!(
+                    "Failed to update session model: {e}"
+                ))),
             }
-            Err(e) => Err(AgentError::Io(format!(
-                "Failed to update session model: {e}"
-            ))),
-        }
+        })
     }
 
     /// Update lineage/end-state metadata for an existing session row.
@@ -425,27 +571,27 @@ impl SessionPersistence {
         if session_id.is_empty() || !self.db_path.exists() {
             return Ok(false);
         }
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let changed = conn
-            .execute(
-                "UPDATE sessions
-                 SET parent_session_id = ?1,
-                     end_reason = ?2,
-                     created_at = COALESCE(?3, created_at),
-                     updated_at = COALESCE(?3, updated_at),
-                     ended_at = ?4
-                 WHERE id = ?5",
-                rusqlite::params![
-                    parent_session_id,
-                    end_reason,
-                    created_at,
-                    ended_at,
-                    session_id
-                ],
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to update session lineage: {e}")))?;
-        Ok(changed > 0)
+        self.with_existing_conn("Failed to open sessions db", |conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE sessions
+                     SET parent_session_id = ?1,
+                         end_reason = ?2,
+                         created_at = COALESCE(?3, created_at),
+                         updated_at = COALESCE(?3, updated_at),
+                         ended_at = ?4
+                     WHERE id = ?5",
+                    rusqlite::params![
+                        parent_session_id,
+                        end_reason,
+                        created_at,
+                        ended_at,
+                        session_id
+                    ],
+                )
+                .map_err(|e| AgentError::Io(format!("Failed to update session lineage: {e}")))?;
+            Ok(changed > 0)
+        })
     }
 
     /// Set a stored session's title; false when no row has `session_id`.
@@ -453,22 +599,22 @@ impl SessionPersistence {
         if session_id.trim().is_empty() || !self.db_path.exists() {
             return Ok(false);
         }
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        match conn.execute(
-            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![title, hermes_core::time::now_rfc3339(), session_id],
-        ) {
-            Ok(changed) => Ok(changed > 0),
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table") =>
-            {
-                Ok(false)
+        self.with_existing_conn("Failed to open sessions db", |conn| {
+            match conn.execute(
+                "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![title, hermes_core::time::now_rfc3339(), session_id],
+            ) {
+                Ok(changed) => Ok(changed > 0),
+                Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+                    if message.contains("no such table") =>
+                {
+                    Ok(false)
+                }
+                Err(e) => Err(AgentError::Io(format!(
+                    "Failed to update session title: {e}"
+                ))),
             }
-            Err(e) => Err(AgentError::Io(format!(
-                "Failed to update session title: {e}"
-            ))),
-        }
+        })
     }
 
     /// Read a stored session's title without creating a database; `None` when the session has
@@ -477,22 +623,22 @@ impl SessionPersistence {
         if session_id.trim().is_empty() || !self.db_path.exists() {
             return Ok(None);
         }
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        match conn.query_row(
-            "SELECT title FROM sessions WHERE id = ?1",
-            rusqlite::params![session_id],
-            |r| r.get::<_, Option<String>>(0),
-        ) {
-            Ok(title) => Ok(title.filter(|value| !value.trim().is_empty())),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table") =>
-            {
-                Ok(None)
+        self.with_existing_conn("Failed to open sessions db", |conn| {
+            match conn.query_row(
+                "SELECT title FROM sessions WHERE id = ?1",
+                rusqlite::params![session_id],
+                |r| r.get::<_, Option<String>>(0),
+            ) {
+                Ok(title) => Ok(title.filter(|value| !value.trim().is_empty())),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+                    if message.contains("no such table") =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(AgentError::Io(format!("Failed to read session title: {e}"))),
             }
-            Err(e) => Err(AgentError::Io(format!("Failed to read session title: {e}"))),
-        }
+        })
     }
 
     /// Read the persisted model metadata for a session without creating a database.
@@ -500,28 +646,28 @@ impl SessionPersistence {
         if session_id.trim().is_empty() || !self.db_path.exists() {
             return Ok(None);
         }
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let mut stmt = match conn.prepare("SELECT model FROM sessions WHERE id = ?1") {
-            Ok(stmt) => stmt,
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table") =>
-            {
-                return Ok(None);
+        self.with_existing_conn("Failed to open sessions db", |conn| {
+            let mut stmt = match conn.prepare("SELECT model FROM sessions WHERE id = ?1") {
+                Ok(stmt) => stmt,
+                Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+                    if message.contains("no such table") =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => {
+                    return Err(AgentError::Io(format!(
+                        "Failed to prepare session model query: {e}"
+                    )));
+                }
+            };
+            match stmt.query_row(rusqlite::params![session_id], |r| {
+                r.get::<_, Option<String>>(0)
+            }) {
+                Ok(model) => Ok(model.filter(|value| !value.trim().is_empty())),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(AgentError::Io(format!("Failed to read session model: {e}"))),
             }
-            Err(e) => {
-                return Err(AgentError::Io(format!(
-                    "Failed to prepare session model query: {e}"
-                )));
-            }
-        };
-        match stmt.query_row(rusqlite::params![session_id], |r| {
-            r.get::<_, Option<String>>(0)
-        }) {
-            Ok(model) => Ok(model.filter(|value| !value.trim().is_empty())),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(AgentError::Io(format!("Failed to read session model: {e}"))),
-        }
+        })
     }
 
     /// Follow compression-continuation children to the live resume tip.
@@ -534,14 +680,8 @@ impl SessionPersistence {
         if current.is_empty() || !self.db_path.exists() {
             return Ok(current);
         }
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..128 {
-            if !seen.insert(current.clone()) {
-                break;
-            }
-            let mut stmt = match conn.prepare(
+        self.with_existing_conn("Failed to open sessions db", |conn| {
+            let mut stmt = match conn.prepare_cached(
                 "SELECT c.id, c.model_config, c.platform
                  FROM sessions c
                  JOIN sessions p ON p.id = c.parent_session_id
@@ -574,38 +714,44 @@ impl SessionPersistence {
                     )));
                 }
             };
-            let candidates = stmt
-                .query_map(rusqlite::params![current.as_str()], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                })
-                .map_err(|e| AgentError::Io(format!("Failed to resolve compression tip: {e}")))?;
-            let mut next = None;
-            for candidate in candidates {
-                let (child_id, model_config, platform) = candidate.map_err(|e| {
-                    AgentError::Io(format!("Failed to read compression-tip candidate: {e}"))
-                })?;
-                let child_id = child_id.trim().to_string();
-                if child_id.is_empty()
-                    || Self::is_explicit_non_compression_child(
-                        model_config.as_deref(),
-                        platform.as_deref(),
-                    )
-                {
-                    continue;
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..128 {
+                if !seen.insert(current.clone()) {
+                    break;
                 }
-                next = Some(child_id);
-                break;
+                let candidates = stmt
+                    .query_map(rusqlite::params![current.as_str()], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    })
+                    .map_err(Self::sql_io_err("Failed to resolve compression tip"))?;
+                let mut next = None;
+                for candidate in candidates {
+                    let (child_id, model_config, platform) = candidate.map_err(|e| {
+                        AgentError::Io(format!("Failed to read compression-tip candidate: {e}"))
+                    })?;
+                    let child_id = child_id.trim().to_string();
+                    if child_id.is_empty()
+                        || Self::is_explicit_non_compression_child(
+                            model_config.as_deref(),
+                            platform.as_deref(),
+                        )
+                    {
+                        continue;
+                    }
+                    next = Some(child_id);
+                    break;
+                }
+                let Some(next) = next else {
+                    break;
+                };
+                current = next;
             }
-            let Some(next) = next else {
-                break;
-            };
-            current = next;
-        }
-        Ok(current)
+            Ok(current)
+        })
     }
 
     /// Resolve a resume target through compression continuations when present.
@@ -656,18 +802,20 @@ impl SessionPersistence {
         if session_id.is_empty() || !self.db_path.exists() {
             return Ok(None);
         }
-        self.ensure_db()?;
-        let mut conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-
-        Self::rewind_active_user_turns_on_conn(
-            &mut conn,
-            session_id,
-            expected_active_user_turns,
-            expected_target_content,
-            user_turns_back,
-            record,
-        )
+        self.with_ensured_db(|pooled| {
+            let outcome = Self::rewind_active_user_turns_on_conn(
+                &mut pooled.conn,
+                session_id,
+                expected_active_user_turns,
+                expected_target_content,
+                user_turns_back,
+                record,
+            )?;
+            if outcome.is_some() {
+                pooled.clear_watermarks();
+            }
+            Ok(outcome)
+        })
     }
 
     pub(super) fn rewind_active_user_turns_on_conn(
@@ -782,34 +930,32 @@ impl SessionPersistence {
         if session_id.is_empty() || limit == 0 || !self.db_path.exists() {
             return Ok(Vec::new());
         }
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, content FROM messages
-                 WHERE session_id = ?1 AND role = 'user' AND active = 1
-                 ORDER BY id DESC
-                 LIMIT ?2",
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to prepare recent user query: {e}")))?;
-        let rows = stmt
-            .query_map(rusqlite::params![session_id, limit as i64], |row| {
-                Ok(UserMessageRef {
-                    id: row.get(0)?,
-                    content: row.get(1)?,
+        self.with_ensured_db(|pooled| {
+            let mut stmt = pooled
+                .conn
+                .prepare(
+                    "SELECT id, content FROM messages
+                     WHERE session_id = ?1 AND role = 'user' AND active = 1
+                     ORDER BY id DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| AgentError::Io(format!("Failed to prepare recent user query: {e}")))?;
+            let rows = stmt
+                .query_map(rusqlite::params![session_id, limit as i64], |row| {
+                    Ok(UserMessageRef {
+                        id: row.get(0)?,
+                        content: row.get(1)?,
+                    })
                 })
-            })
-            .map_err(|e| AgentError::Io(format!("Failed to query recent user messages: {e}")))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(
-                row.map_err(|e| {
+                .map_err(Self::sql_io_err("Failed to query recent user messages"))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| {
                     AgentError::Io(format!("Failed to read recent user message: {e}"))
-                })?,
-            );
-        }
-        Ok(out)
+                })?);
+            }
+            Ok(out)
+        })
     }
 
     /// Restore inactive rows at or after a message id.
@@ -822,31 +968,37 @@ impl SessionPersistence {
         if session_id.is_empty() || since_message_id <= 0 || !self.db_path.exists() {
             return Ok(0);
         }
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let restored = conn
-            .execute(
-                "UPDATE messages
-                 SET active = 1
-                 WHERE session_id = ?1 AND active = 0 AND id >= ?2",
-                rusqlite::params![session_id, since_message_id],
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to restore rewound rows: {e}")))?
-            as u64;
-        let active_count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND active = 1",
-                rusqlite::params![session_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        conn.execute(
-            "UPDATE sessions SET message_count = ?1, updated_at = ?2 WHERE id = ?3",
-            rusqlite::params![active_count, hermes_core::time::now_rfc3339(), session_id],
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to update restored session row: {e}")))?;
-        Ok(restored)
+        self.with_ensured_db(|pooled| {
+            let restored = pooled
+                .conn
+                .execute(
+                    "UPDATE messages
+                     SET active = 1
+                     WHERE session_id = ?1 AND active = 0 AND id >= ?2",
+                    rusqlite::params![session_id, since_message_id],
+                )
+                .map_err(|e| AgentError::Io(format!("Failed to restore rewound rows: {e}")))?
+                as u64;
+            let active_count: i64 = pooled
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND active = 1",
+                    rusqlite::params![session_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            pooled
+                .conn
+                .execute(
+                    "UPDATE sessions SET message_count = ?1, updated_at = ?2 WHERE id = ?3",
+                    rusqlite::params![active_count, hermes_core::time::now_rfc3339(), session_id],
+                )
+                .map_err(Self::sql_io_err("Failed to update restored session row"))?;
+            if restored > 0 {
+                pooled.remove_watermark(session_id);
+            }
+            Ok(restored)
+        })
     }
 
     /// Incrementally sync active session messages, preserving any matching prefix.
@@ -855,34 +1007,137 @@ impl SessionPersistence {
         session_id: &str,
         messages: &[Message],
     ) -> Result<(), AgentError> {
-        // Replace only the diverged active tail while preserving inactive rewind audit rows.
-        let matched = Self::trim_diverged_active_messages(conn, session_id, messages)
-            .map_err(|e| AgentError::Io(format!("Failed to sync session messages: {e}")))?;
-        if matched == messages.len() {
-            return Ok(());
-        }
-
-        let now = hermes_core::time::now_rfc3339();
-        Self::insert_messages(
-            conn,
-            session_id,
-            messages[matched..].iter().map(|msg| (msg, now.as_str())),
-        )
+        let _ = Self::flush_messages_to_session_db_cached(conn, session_id, messages, None)?;
+        Ok(())
     }
 
-    fn trim_diverged_active_messages(
+    fn active_message_count_and_max_id(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+    ) -> Result<(i64, i64), AgentError> {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0)
+                 FROM messages
+                 WHERE session_id = ?1 AND active = 1",
+            )
+            .map_err(Self::sql_io_err("Failed to sync session messages"))?;
+        stmt.query_row(rusqlite::params![session_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(Self::sql_io_err("Failed to sync session messages"))
+    }
+
+    fn try_append_with_watermark(
         conn: &rusqlite::Connection,
         session_id: &str,
         messages: &[Message],
-    ) -> rusqlite::Result<usize> {
-        let (matched, delete_from_id) = Self::active_message_prefix(conn, session_id, messages)?;
+        wm: &PrefixWatermark,
+    ) -> Result<Option<WatermarkUpdate>, AgentError> {
+        let prefix_len = wm.messages.len();
+        if messages.len() < prefix_len
+            || !wm
+                .messages
+                .iter()
+                .zip(messages.iter())
+                .all(|(expected, msg)| expected.matches(msg))
+        {
+            return Ok(None);
+        }
+        let (db_count, db_max_id) = Self::active_message_count_and_max_id(conn, session_id)?;
+        if db_count != prefix_len as i64 || db_max_id != wm.max_id {
+            return Ok(None);
+        }
+        if messages.len() == prefix_len {
+            return Ok(Some(WatermarkUpdate::Unchanged));
+        }
+        let tail = &messages[prefix_len..];
+        let now = hermes_core::time::now_rfc3339();
+        let last_id = Self::insert_messages_returning_last_id(
+            conn,
+            session_id,
+            tail.iter().map(|msg| (msg, now.as_str())),
+        )?;
+        let added_bytes = tail
+            .iter()
+            .map(PersistedMessage::message_approx_bytes)
+            .fold(0usize, usize::saturating_add);
+        if wm.approx_bytes.saturating_add(added_bytes) > MAX_WATERMARK_BYTES {
+            return Ok(Some(WatermarkUpdate::Remove));
+        }
+        let added = tail.iter().map(PersistedMessage::from_message).collect();
+        Ok(Some(WatermarkUpdate::Append {
+            added,
+            added_bytes,
+            max_id: last_id.unwrap_or(wm.max_id),
+        }))
+    }
+
+    /// Incrementally sync active session messages using an exact in-memory prefix
+    /// cache when available, falling back to full SQLite prefix comparison on
+    /// any divergence, truncation, or DB state mismatch.
+    fn flush_messages_to_session_db_cached(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        messages: &[Message],
+        existing_watermark: Option<&PrefixWatermark>,
+    ) -> Result<WatermarkUpdate, AgentError> {
+        if let Some(wm) = existing_watermark {
+            if let Some(update) = Self::try_append_with_watermark(conn, session_id, messages, wm)? {
+                return Ok(update);
+            }
+        }
+
+        // Replace only the diverged active tail while preserving inactive rewind audit rows.
+        let (matched, last_matched_id) =
+            Self::trim_diverged_active_messages_with_last_id(conn, session_id, messages)
+                .map_err(Self::sql_io_err("Failed to sync session messages"))?;
+        let max_id = if matched != messages.len() {
+            let now = hermes_core::time::now_rfc3339();
+            Self::insert_messages_returning_last_id(
+                conn,
+                session_id,
+                messages[matched..].iter().map(|msg| (msg, now.as_str())),
+            )?
+            .unwrap_or(last_matched_id)
+        } else {
+            last_matched_id
+        };
+        Ok(WatermarkUpdate::Replace(PrefixWatermark::from_messages(
+            messages,
+            max_id,
+            MAX_WATERMARK_BYTES,
+        )))
+    }
+
+    fn trim_diverged_active_messages_with_last_id(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        messages: &[Message],
+    ) -> rusqlite::Result<(usize, i64)> {
+        let (mut matched, mut delete_from_id, mut last_matched_id) =
+            Self::active_message_prefix_with_last_id(conn, session_id, messages)?;
+        // A prompt edit must not give retained turns new IDs and timestamps.
+        // Recheck the full prefix so other changes still replace the divergent tail.
+        if let (0, Some(id), [prompt, ..]) = (matched, delete_from_id, messages) {
+            if prompt.role == MessageRole::System
+                && conn.execute(
+                    "UPDATE messages SET content = ?1
+                     WHERE id = ?2 AND role = 'system' AND content IS NOT ?1",
+                    rusqlite::params![prompt.content, id],
+                )? == 1
+            {
+                (matched, delete_from_id, last_matched_id) =
+                    Self::active_message_prefix_with_last_id(conn, session_id, messages)?;
+            }
+        }
         if let Some(first_diverged_id) = delete_from_id {
             conn.execute(
                 "DELETE FROM messages WHERE session_id = ?1 AND active = 1 AND id >= ?2",
                 rusqlite::params![session_id, first_diverged_id],
             )?;
         }
-        Ok(matched)
+        Ok((matched, last_matched_id))
     }
 
     fn stored_role(role: MessageRole) -> &'static str {
@@ -953,6 +1208,17 @@ impl SessionPersistence {
         session_id: &str,
         messages: &[Message],
     ) -> rusqlite::Result<(usize, Option<i64>)> {
+        let (matched, diverged, _) =
+            Self::active_message_prefix_with_last_id(conn, session_id, messages)?;
+        Ok((matched, diverged))
+    }
+
+    /// Return `(matched_prefix_len, first_diverged_active_row_id, last_matched_row_id)` in `id` order.
+    fn active_message_prefix_with_last_id(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        messages: &[Message],
+    ) -> rusqlite::Result<(usize, Option<i64>, i64)> {
         let mut stmt = conn.prepare(
             "SELECT id, role, content, tool_call_id, name, tool_calls, reasoning_content, created_at
              FROM messages WHERE session_id = ?1 AND active = 1 ORDER BY id",
@@ -960,15 +1226,17 @@ impl SessionPersistence {
         let mut rows = stmt.query([session_id])?;
         let mut matched = 0;
         let mut diverged = None;
+        let mut last_matched_id = 0i64;
         while let Some(row) = rows.next()? {
             let message = messages.get(matched).filter(|_| diverged.is_none());
             if Self::row_matches_message(row, message)? {
+                last_matched_id = row.get(0)?;
                 matched += 1;
             } else if diverged.is_none() {
                 diverged = Some(row.get(0)?);
             }
         }
-        Ok((matched, diverged))
+        Ok((matched, diverged, last_matched_id))
     }
 
     /// Compare every persisted field in the same transaction that archives the rows.
@@ -987,13 +1255,24 @@ impl SessionPersistence {
         session_id: &str,
         messages: impl IntoIterator<Item = (&'m Message, &'m str)>,
     ) -> Result<(), AgentError> {
+        let _ = Self::insert_messages_returning_last_id(conn, session_id, messages)?;
+        Ok(())
+    }
+
+    /// Insert active messages and return the rowid of the last inserted message, if any.
+    fn insert_messages_returning_last_id<'m>(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        messages: impl IntoIterator<Item = (&'m Message, &'m str)>,
+    ) -> Result<Option<i64>, AgentError> {
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "INSERT INTO messages (session_id, role, content, tool_call_id, name, tool_calls, reasoning_content, created_at, active)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
             )
             .map_err(|e| AgentError::Io(format!("Failed to prepare insert: {e}")))?;
 
+        let mut last_id = None;
         for (msg, created_at) in messages {
             let role = Self::stored_role(msg.role);
             let tool_calls_json = Self::serialize_tool_calls(msg)?;
@@ -1009,9 +1288,10 @@ impl SessionPersistence {
                 created_at,
             ])
             .map_err(|e| AgentError::Io(format!("Failed to insert message: {e}")))?;
+            last_id = Some(conn.last_insert_rowid());
         }
 
-        Ok(())
+        Ok(last_id)
     }
 
     /// Save a human-readable session log as markdown.
@@ -1156,14 +1436,11 @@ impl SessionPersistence {
         params: impl rusqlite::Params,
         read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<Option<String>>,
     ) -> Result<Option<String>, AgentError> {
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        match conn.query_row(sql, params, read) {
+        self.with_ensured_db(|pooled| match pooled.conn.query_row(sql, params, read) {
             Ok(s) => Ok(s.filter(|t| !t.trim().is_empty())),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AgentError::Io(format!("Failed to read system_prompt: {e}"))),
-        }
+        })
     }
 
     /// Load a previous session from SQLite.

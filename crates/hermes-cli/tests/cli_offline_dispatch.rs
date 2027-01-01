@@ -1003,6 +1003,13 @@ async fn offline_pairing_approves_masks_and_revokes_a_disposable_device() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Missing --device-id"));
     assert_eq!(store.list().unwrap()[0].status, PairingStatus::Pending);
 
+    for action in ["approve", "revoke"] {
+        let rejected = run_pairing(&[action, "--device-id", "unknown"]).await;
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("Device 'unknown' not found"));
+        assert_eq!(store.list().unwrap()[0].status, PairingStatus::Pending);
+    }
+
     let approved = run_pairing(&["approve", "--device-id", "fixture-device"]).await;
     assert!(approved.status.success());
     let saved = store.list().unwrap();

@@ -236,7 +236,54 @@ pub(in crate::tui) async fn load_token_store_providers() -> HashSet<String> {
         .collect()
 }
 
-fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>) -> String {
+fn push_unique(sources: &mut Vec<String>, label: String) {
+    if !sources.contains(&label) {
+        sources.push(label);
+    }
+}
+
+fn configured_provider_auth<'a>(
+    config: &'a hermes_config::GatewayConfig,
+    normalized: &str,
+    sources: &mut Vec<String>,
+) -> Option<&'a str> {
+    let entry = config
+        .llm_providers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(normalized))
+        .map(|(_, entry)| entry)?;
+    let env_hint = entry
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|var| !var.is_empty());
+    if let Some(var) =
+        env_hint.filter(|var| std::env::var(var).is_ok_and(|value| !value.trim().is_empty()))
+    {
+        push_unique(sources, format!("env:{var}"));
+    }
+    if entry
+        .api_key
+        .as_deref()
+        .and_then(hermes_agent::provider_profiles::resolve_api_key_literal_or_env_ref)
+        .is_some()
+    {
+        let label = entry
+            .api_key_env_source
+            .as_deref()
+            .map(str::trim)
+            .filter(|var| !var.is_empty())
+            .map_or_else(|| "config".to_string(), |var| format!("env:{var}"));
+        push_unique(sources, label);
+    }
+    env_hint
+}
+
+fn provider_auth_detail(
+    provider: &str,
+    config: &hermes_config::GatewayConfig,
+    token_store_providers: &HashSet<String>,
+) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
     let mut sources: Vec<String> = Vec::new();
     for key in provider_env_key_hints(&normalized) {
@@ -249,6 +296,7 @@ fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>)
             break;
         }
     }
+    let configured_hint = configured_provider_auth(config, &normalized, &mut sources);
     if token_store_providers.contains(&normalized) {
         sources.push("vault".to_string());
     }
@@ -261,9 +309,8 @@ fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>)
     }
 
     if sources.is_empty() {
-        let setup_hint = provider_env_key_hints(&normalized)
-            .first()
-            .copied()
+        let setup_hint = configured_hint
+            .or_else(|| provider_env_key_hints(&normalized).first().copied())
             .unwrap_or("API_KEY");
         format!("auth:missing (setup: /auth {normalized} or {setup_hint})")
     } else {
@@ -309,12 +356,12 @@ pub(in crate::tui) fn format_provider_modal_detail(
 }
 
 /// The lines of the provider picker. `entries` is `None` until the model lists are here.
-async fn provider_items(entries: Option<&[ProviderCatalogEntry]>) -> Vec<PickerItem> {
+async fn provider_items(app: &App, entries: Option<&[ProviderCatalogEntry]>) -> Vec<PickerItem> {
     let token_store_providers = load_token_store_providers().await;
-    crate::model_switch::curated_provider_slugs()
-        .into_iter()
+    crate::model_switch::provider_slugs_for_config(&app.config)
+        .iter()
         .map(|provider| {
-            let auth_detail = provider_auth_detail(provider, &token_store_providers);
+            let auth_detail = provider_auth_detail(provider, &app.config, &token_store_providers);
             let description = crate::model_switch::provider_picker_description(provider);
             let detail = match entries {
                 None => format!("{description} • {auth_detail}"),
@@ -352,12 +399,12 @@ fn select_value(modal: &mut PickerModal, value: &str) {
 /// `show_provider_lists` adds them later.
 pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
     state.provider_lists.get_or_insert_with(|| {
-        tokio::spawn(async {
-            let providers = crate::model_switch::curated_provider_slugs();
-            crate::model_switch::provider_catalog_entries(&providers).await
+        let config = app.config.clone();
+        tokio::spawn(async move {
+            crate::model_switch::provider_catalog_entries_for_config(&config).await
         })
     });
-    let items = provider_items(None).await;
+    let items = provider_items(app, None).await;
     // In the title, as a filter can hide every line.
     let title = "Select Provider (loading model lists)";
     let mut modal = PickerModal::new(PickerKind::ModelProvider, title, items);
@@ -370,7 +417,7 @@ pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app:
 }
 
 /// Adds the model lists to an open provider picker once they are here, and says whether it did.
-pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
+pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState, app: &App) -> bool {
     let Some(lists) = state.provider_lists.take_if(|lists| lists.is_finished()) else {
         return false;
     };
@@ -384,7 +431,7 @@ pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
     };
     modal.title = "Select Provider".to_string();
     let selected = modal.selected_item().map(|item| item.value.clone());
-    modal.items = provider_items(Some(&entries)).await;
+    modal.items = provider_items(app, Some(&entries)).await;
     modal.refresh_filter();
     select_value(modal, &selected.unwrap_or_default());
     true
@@ -392,7 +439,8 @@ pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
 
 /// Opens the model picker of `provider` at once. `show_provider_models` adds the models later.
 /// Opening or closing a picker drops the lookup.
-pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, provider: &str) {
+pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, app: &App, provider: &str) {
+    let config = app.config.clone();
     let name = provider.to_string();
     let kind = PickerKind::ModelForProvider {
         provider: name.clone(),
@@ -401,7 +449,9 @@ pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, provider: 
     state.open_modal(PickerModal::new(kind, title, Vec::new()));
     state.provider_models = Some((
         provider.to_string(),
-        tokio::spawn(async move { crate::model_switch::provider_model_ids(&name).await }),
+        tokio::spawn(async move {
+            crate::model_switch::provider_model_ids_for_config(&name, &config).await
+        }),
     ));
 }
 
@@ -548,7 +598,7 @@ pub(in crate::tui) async fn process_modal_confirm(
     };
     match modal.kind {
         PickerKind::ModelProvider => {
-            open_provider_model_modal(state, &item.value);
+            open_provider_model_modal(state, app, &item.value);
             state.status_message = format!("Provider selected: {}", item.value);
         }
         PickerKind::ModelForProvider { provider } => {
@@ -622,6 +672,70 @@ pub(in crate::tui) const INTERRUPTED_NOTICE: &str = "[Agent execution interrupte
 /// What the activity list says of a stopped turn, before its duration.
 pub(in crate::tui) const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
 
+fn run_error_message(error: String) -> String {
+    let detail = error.trim_start_matches("LLM API error: ");
+    let Some(response) = detail
+        .strip_prefix("API error ")
+        .or_else(|| detail.strip_prefix("Bedrock API error "))
+    else {
+        if detail.starts_with("Authentication failed: Bedrock authorization failed:") {
+            return "Bedrock denied access. Check your credentials and model permissions.".into();
+        }
+        if detail.starts_with("HTTP request failed") {
+            if detail.contains("Refused cross-origin redirect") {
+                return "The model provider redirected to another site. Check its address.".into();
+            }
+            return "Could not reach the model provider. Check its address and your connection."
+                .into();
+        }
+        let includes_body = [
+            "response failed:",
+            "No choices in response (",
+            "Empty choices array (",
+            "Invalid Bedrock response shape:",
+            "Invalid Bedrock ConverseStream shape:",
+            "Bedrock model overloaded:",
+        ]
+        .into_iter()
+        .any(|prefix| detail.starts_with(prefix));
+        if includes_body || detail.contains(" | failover attempts failed:") {
+            return "The model provider could not finish the response. Try again.".into();
+        }
+        return error;
+    };
+
+    // The status is useful, but the response body can contain a whole page or private data.
+    let code = response.split([' ', ':']).next().unwrap_or_default();
+    let Ok(status) = reqwest::StatusCode::from_bytes(code.as_bytes()) else {
+        return "The model provider rejected the request. Check your provider settings.".into();
+    };
+    let hint = match status.as_u16() {
+        401 | 403 => "Check your sign-in and access to this model.",
+        429 => "Wait a moment before trying again.",
+        500..=599 => "Try again shortly.",
+        _ => "Check the model name and provider settings.",
+    };
+    format!("Model provider returned HTTP {code}. {hint}")
+}
+
+fn status_activity_message(message: &str) -> String {
+    message
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Response:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn finish_failed_run(app: &mut App, state: &mut TuiState, error: String) {
+    let message = run_error_message(error);
+    state.finish_processing_cycle("✖ failed after");
+    state.status_message = format!("Error: {message}");
+    state.push_activity(format!("✖ {message}"));
+    app.push_ui_assistant(state.status_message.clone());
+}
+
 fn handle_agent_run_complete(
     app: &mut App,
     state: &mut TuiState,
@@ -658,12 +772,7 @@ fn handle_agent_run_complete(
                 }
             }
         }
-        Err(err) => {
-            state.finish_processing_cycle("✖ failed after");
-            state.status_message = format!("Error: {}", err);
-            state.push_activity(format!("✖ {}", err));
-            app.push_ui_assistant(format!("Error: {}", err));
-        }
+        Err(err) => finish_failed_run(app, state, err),
     }
     state.stream_buffer.clear();
     state.stream_muted = false;
@@ -692,10 +801,7 @@ fn handle_managed_app_run_complete(
         }
         Err(err) => {
             keep_managed_prompt(app, state);
-            state.finish_processing_cycle("✖ failed after");
-            state.status_message = format!("Error: {}", err);
-            state.push_activity(format!("✖ {}", err));
-            app.push_ui_assistant(format!("Error: {}", err));
+            finish_failed_run(app, state, err);
         }
     }
     state.stream_buffer.clear();
@@ -889,11 +995,9 @@ pub(in crate::tui) fn process_stream_lane_event(
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("status")
                                     .trim();
-                                let message = extra
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let message = status_activity_message(
+                                    extra.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                                );
                                 if !message.is_empty() {
                                     state.push_activity(format!("[{}] {}", event_type, message));
                                 }
@@ -912,11 +1016,9 @@ pub(in crate::tui) fn process_stream_lane_event(
                                 state.update_processing_phase(phase, label, progress_pct);
                             }
                             "lifecycle" => {
-                                let message = extra
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let message = status_activity_message(
+                                    extra.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                                );
                                 if !message.is_empty() {
                                     state.push_activity(format!("⟡ {}", message));
                                     let lower = message.to_ascii_lowercase();
@@ -927,7 +1029,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                                         || lower.contains("fallback")
                                     {
                                         state.processing_degraded = true;
-                                        state.degraded_notes.push(truncate_chars(message, 120));
+                                        state.degraded_notes.push(truncate_chars(&message, 120));
                                         if state.degraded_notes.len() > 4 {
                                             let drop_count = state.degraded_notes.len() - 4;
                                             state.degraded_notes.drain(0..drop_count);
@@ -1054,3 +1156,7 @@ pub(in crate::tui) fn process_stream_lane_event(
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "modal_runtime_tests.rs"]
+mod tests;

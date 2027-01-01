@@ -459,3 +459,44 @@ for (const [how, data] of [
     assert.equal(calls("send_message").length, 3);
   });
 }
+
+// This window's message is still in the gateway's queue, behind another program's.
+const behindTheirs = (id) => ({
+  ...history(id), ...(id === "current" && { running: true, recovered_admission_id: "r1" }),
+});
+const connects = ({ emit }) => emit(attached, outcome({ ...chats(), active_session: behindTheirs("current") }));
+for (const [route, reopen] of [
+  ["the app connects", connects],
+  ["a lost connection", ({ emit }) => {
+    emit(stream, { kind: "gateway_disconnected", reason: "closed" });
+    connects({ emit });
+  }],
+  ["its chat opens again", async ({ open }) => {
+    await open("other");
+    await open("current");
+  }],
+]) {
+  for (const [how, data, sent, status] of [
+    ["ends", {}, ["Two"], ""],
+    ["fails", { status: "failed", error: "It broke" }, [], "Not sent"],
+  ]) {
+    test(`after ${route}, a message waits for this window's reply, which ${how}`, async (t) => {
+      const desktop = await openChat(t, { load_session_history: ({ sessionId }) => behindTheirs(sessionId) });
+      const { calls, emit, end, gateway, rows, send } = desktop;
+      Object.assign(gateway, { replies: "current", next: 1 });
+      await reopen(desktop);
+      await settle();
+      await send("Two");
+      const two = () => rows().find(([text]) => text === "Two");
+      for (const theirs of [{ status: "failed", error: "It broke" }, {}]) {
+        emit(stream, ended(`theirs-${theirs.status}`, theirs));
+        await settle();
+        assert.deepEqual(two(), ["Two", WAITS]);
+        assert.equal(calls("send_message").length, 1);
+      }
+      await end(data);
+      assert.deepEqual(gateway.sent, sent);
+      assert.deepEqual(two(), ["Two", status]);
+    });
+  }
+}

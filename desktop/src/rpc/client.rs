@@ -174,6 +174,10 @@ impl RpcClient {
             .map_err(|_| RpcError::Protocol("it is not in the expected form"))
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.commands.is_closed()
+    }
+
     /// Requests a graceful WebSocket close and stops the background I/O loop.
     pub fn close(&self) {
         let _ = self.commands.send(ClientCommand::Close);
@@ -200,6 +204,8 @@ async fn io_loop(
     )
     .await;
 
+    // Wake pending callers only after they can see that the socket has closed.
+    drop(commands);
     let end_error = outcome.err().unwrap_or(RpcError::Closed);
     for (_, reply) in pending {
         let _ = reply.send(Err(end_error.clone()));

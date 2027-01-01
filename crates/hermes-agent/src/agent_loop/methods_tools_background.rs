@@ -6,19 +6,11 @@ impl AgentLoop {
     // Internal helpers
     // -----------------------------------------------------------------------
 
-    /// Remove duplicate tool calls that share the same function name and arguments.
+    /// Deduplicate exact tool-call retries and settle missing or reused IDs.
     fn deduplicate_tool_calls(calls: &[ToolCall]) -> Vec<ToolCall> {
-        let mut seen = HashSet::new();
-        let mut deduped = Vec::new();
-        for tc in calls {
-            let key = format!("{}:{}", tc.function.name, tc.function.arguments);
-            if seen.insert(key) {
-                deduped.push(tc.clone());
-            } else {
-                tracing::warn!("Deduplicated tool call: {}", tc.function.name);
-            }
-        }
-        deduped
+        let mut settled = calls.to_vec();
+        crate::provider::settle_tool_call_ids(&mut settled);
+        settled
     }
 
     fn prepare_turn_tool_calls(
@@ -89,19 +81,7 @@ impl AgentLoop {
         }
         msg.tool_calls = (!calls.is_empty()).then(|| calls.to_vec());
         if let Some(blocks) = msg.anthropic_content_blocks.as_mut() {
-            blocks.retain_mut(|block| {
-                if block.get("type").and_then(Value::as_str) != Some("tool_use") {
-                    return true;
-                }
-                let id = block.get("id").and_then(Value::as_str);
-                let Some(call) = calls.iter().find(|c| Some(c.id.as_str()) == id) else {
-                    return false;
-                };
-                block["name"] = json!(call.function.name);
-                block["input"] =
-                    serde_json::from_str(&call.function.arguments).unwrap_or_else(|_| json!({}));
-                true
-            });
+            crate::provider::sync_anthropic_tool_use_blocks(blocks, calls);
         }
     }
 
@@ -829,30 +809,26 @@ impl AgentLoop {
     /// Record one completed tool task outcome and capture any tool error.
     /// Returns `true` when the tool stopped cooperatively before finishing.
     fn record_tool_join(
-        result: Result<Option<ToolResult>, tokio::task::JoinError>,
+        result: Result<(usize, Option<ToolResult>), tokio::task::JoinError>,
         tool_calls: &[ToolCall],
         turn: u32,
-        results: &mut Vec<ToolResult>,
+        results: &mut [Option<ToolResult>],
         tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
     ) -> bool {
         match result {
-            Ok(Some(tool_result)) => {
+            Ok((index, Some(tool_result))) => {
                 if tool_result.is_error {
-                    if let Some(tc) = tool_calls
-                        .iter()
-                        .find(|tc| tc.id == tool_result.tool_call_id)
-                    {
-                        tool_errors.push(hermes_core::ToolErrorRecord {
-                            tool_name: tc.function.name.clone(),
-                            error: tool_result.content.clone(),
-                            turn,
-                        });
-                    }
+                    let tc = &tool_calls[index];
+                    tool_errors.push(hermes_core::ToolErrorRecord {
+                        tool_name: tc.function.name.clone(),
+                        error: tool_result.content.clone(),
+                        turn,
+                    });
                 }
-                results.push(tool_result);
+                results[index] = Some(tool_result);
                 false
             }
-            Ok(None) => true,
+            Ok((_, None)) => true,
             Err(e) => {
                 tracing::error!("Task join error: {}", e);
                 false
@@ -863,10 +839,10 @@ impl AgentLoop {
     /// Drain every started tool task to completion so no command is orphaned.
     /// Returns `true` if any task stopped cooperatively before finishing.
     async fn drain_tool_join_set(
-        join_set: &mut JoinSet<Option<ToolResult>>,
+        join_set: &mut JoinSet<(usize, Option<ToolResult>)>,
         tool_calls: &[ToolCall],
         turn: u32,
-        results: &mut Vec<ToolResult>,
+        results: &mut [Option<ToolResult>],
         tool_errors: &mut Vec<hermes_core::ToolErrorRecord>,
     ) -> bool {
         let mut stopped_any = false;
@@ -894,7 +870,7 @@ impl AgentLoop {
     ) -> Vec<ToolResult> {
         let mut join_set = JoinSet::new();
         let tool_concurrency = tool_concurrency.max(1);
-        let mut results = Vec::with_capacity(tool_calls.len());
+        let mut results: Vec<Option<ToolResult>> = vec![None; tool_calls.len()];
         let max_delegate_depth = self.resolve_max_delegate_depth();
         let current_delegate_depth = self.delegate_depth;
         let orchestrator = self.sub_agent_orchestrator.clone();
@@ -906,12 +882,12 @@ impl AgentLoop {
         // applied upstream via `cap_delegates`.
         let mut orchestrated: Vec<ToolResult> = Vec::new();
         if let Some(orch) = orchestrator.as_ref() {
-            for tc in tool_calls {
+            for (index, tc) in tool_calls.iter().enumerate() {
                 if tc.function.name != "delegate_task" {
                     continue;
                 }
                 if self.interrupt.is_interrupted() {
-                    results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
+                    results[index] = Some(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
                     continue;
                 }
                 let orch_span = otel_genai::start_tool_span(
@@ -1035,7 +1011,7 @@ impl AgentLoop {
                     error: msg.clone(),
                     turn,
                 });
-                results.push(ToolResult::err(&tc.id, msg));
+                results[idx] = Some(ToolResult::err(&tc.id, msg));
                 continue;
             }
             let tool_call_id = tc.id.clone();
@@ -1115,7 +1091,7 @@ impl AgentLoop {
                     if let Some(ref tool_result) = res {
                         otel_genai::record_tool_outcome(&tool_span_done, tool_result.is_error);
                     }
-                    res
+                    (idx, res)
                 },
                 tool_span,
             ));
@@ -1141,50 +1117,50 @@ impl AgentLoop {
             }
         }
 
+        // Place budgeted delegate results into their original slots in call order.
+        let mut slot = 0usize;
         for tool_result in orchestrated {
-            if tool_result.is_error {
-                let tc = tool_calls
-                    .iter()
-                    .find(|tc| tc.id == tool_result.tool_call_id);
-                if let Some(tc) = tc {
-                    tool_errors.push(hermes_core::ToolErrorRecord {
-                        tool_name: tc.function.name.clone(),
-                        error: tool_result.content.clone(),
-                        turn,
-                    });
-                }
+            while tool_calls[slot].function.name != "delegate_task" || results[slot].is_some() {
+                slot += 1;
             }
-            results.push(tool_result);
+            if tool_result.is_error {
+                tool_errors.push(hermes_core::ToolErrorRecord {
+                    tool_name: tool_calls[slot].function.name.clone(),
+                    error: tool_result.content.clone(),
+                    turn,
+                });
+            }
+            results[slot] = Some(tool_result);
         }
         stopped_any |=
             Self::drain_tool_join_set(&mut join_set, tool_calls, turn, &mut results, tool_errors)
                 .await;
         if stopped_any {
-            return results;
+            return results.into_iter().flatten().collect();
         }
         if let Some(start) = stopped_early_at {
-            for tc in &tool_calls[start..] {
+            for (index, tc) in tool_calls.iter().enumerate().skip(start) {
                 if orchestrator.is_some() && tc.function.name == "delegate_task" {
                     continue;
                 }
-                results.push(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
+                results[index] = Some(ToolResult::err(&tc.id, SKIPPED_BY_STOP));
             }
         }
 
         // A tool task that panicked returns nothing, but its call still needs
         // a result.
-        for tc in tool_calls {
-            if !results.iter().any(|r| r.tool_call_id == tc.id) {
+        for (index, tc) in tool_calls.iter().enumerate() {
+            if results[index].is_none() {
                 let error = "Error: the tool stopped without returning a result.";
                 tool_errors.push(hermes_core::ToolErrorRecord {
                     tool_name: tc.function.name.clone(),
                     error: error.to_string(),
                     turn,
                 });
-                results.push(ToolResult::err(&tc.id, error));
+                results[index] = Some(ToolResult::err(&tc.id, error));
             }
         }
-        results
+        results.into_iter().flatten().collect()
     }
 
     fn resolve_max_delegate_depth(&self) -> u32 {

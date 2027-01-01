@@ -1436,6 +1436,7 @@ impl AgentLoop {
                 let (normalized, _) = repair_tool_call_arguments(&tc.function.arguments);
                 tc.function.arguments = normalized;
             }
+            crate::provider::settle_tool_call_ids(&mut tool_calls);
 
             let has_truncated_tool_args = tool_calls.iter().any(|tc| {
                 let trimmed = tc.function.arguments.trim();

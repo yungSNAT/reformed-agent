@@ -231,7 +231,11 @@ pub async fn restore_session<R: Runtime>(
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
     let page = connect::fetch_sessions_page(&client, None, None).await?;
-    connect::load_latest_session(&state, &client, &page.sessions).await
+    let mut chat = connect::load_latest_session(&state, &client, &page.sessions).await?;
+    if let Some(chat) = &mut chat {
+        chat.recovered_admission_id = app.state::<TurnLedger>().own_reply(&chat.session_id);
+    }
+    Ok(chat)
 }
 
 /// Resumes a saved or live session and returns its full Rust-sanitised transcript.
@@ -250,7 +254,8 @@ pub async fn load_session_history<R: Runtime>(
     let reply = so_far::open_chat(&client, trimmed)
         .await
         .map_err(|err| err.to_string())?;
-    let history = sessions::parse_session_history(trimmed, reply)?;
+    let mut history = sessions::parse_session_history(trimmed, reply)?;
+    history.recovered_admission_id = ledger.own_reply(&history.session_id);
     ledger.confirm_selection(&state, &client, selection, trimmed);
     Ok(history)
 }
@@ -394,12 +399,16 @@ async fn resolve_or_create_session(
 fn spawn_stream_forwarder<R: Runtime>(
     app: AppHandle<R>,
     generation: u64,
+    pending: Vec<RpcEvent>,
     mut events: mpsc::Receiver<RpcEvent>,
     replay_epoch: String,
     so_far: RepliesSoFar,
 ) {
     tokio::spawn(async move {
         let mut accumulator = StreamAccumulator::for_connection(replay_epoch, so_far);
+        for event in pending {
+            forward_rpc_event(&app, generation, &mut accumulator, event).await;
+        }
         while let Some(event) = events.recv().await {
             forward_rpc_event(&app, generation, &mut accumulator, event).await;
         }
