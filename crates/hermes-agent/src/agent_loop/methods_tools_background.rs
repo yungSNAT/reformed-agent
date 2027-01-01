@@ -85,7 +85,8 @@ impl AgentLoop {
         }
     }
 
-    /// Try to repair an unknown tool name via case-insensitive or substring matching.
+    /// Try to repair an unknown tool name via case-insensitive or substring matching. A name that
+    /// several tools contain is left alone, as the registry lists its names in no fixed order.
     /// Returns `true` if the tool call was repaired.
     fn repair_tool_call(&self, tc: &mut ToolCall) -> bool {
         if self.tool_registry.get(&tc.function.name).is_some() {
@@ -110,10 +111,11 @@ impl AgentLoop {
             return true;
         }
 
-        if let Some(name) = names
-            .iter()
-            .find(|n| n.to_lowercase().contains(&target) || target.contains(&n.to_lowercase()))
-        {
+        let mut similar = names.iter().filter(|n| {
+            let name = n.to_lowercase();
+            name.contains(&target) || target.contains(&name)
+        });
+        if let (Some(name), None) = (similar.next(), similar.next()) {
             tracing::info!(
                 "Repaired tool call (fuzzy): '{}' → '{}'",
                 tc.function.name,

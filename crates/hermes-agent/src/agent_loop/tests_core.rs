@@ -146,6 +146,24 @@ fn v1_tool_names_resolve_exactly_before_fuzzy_repair() {
 }
 
 #[test]
+fn a_tool_name_that_matches_several_tools_is_not_repaired() {
+    let mut registry = ToolRegistry::new();
+    for name in ["read_file", "write_file"] {
+        registry.register(
+            name,
+            ToolSchema::new(name, "fixture", JsonSchema::new("object")),
+            Arc::new(|_| panic!("resolving a name must not run the tool")),
+        );
+    }
+    let mut config = AgentConfig::default();
+    let _home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(DummyProvider));
+
+    assert_repaired_to(&agent, "file", "file", false);
+    assert_repaired_to(&agent, "read_file_now", "read_file", true);
+}
+
+#[test]
 fn test_agent_config_default() {
     let config = AgentConfig::default();
     assert_eq!(config.max_turns, 250);
