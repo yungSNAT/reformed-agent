@@ -37,6 +37,8 @@ mod cli_local_diagnostics;
 mod cli_local_diff;
 #[path = "cli_offline_dispatch.rs"]
 mod cli_offline_dispatch;
+#[path = "cli_pair_alias.rs"]
+mod cli_pair_alias;
 #[path = "cli_policy.rs"]
 mod cli_policy;
 #[path = "cli_profile_and_diagnostics.rs"]
