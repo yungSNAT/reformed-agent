@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+mod skills_prompt_cache;
+#[cfg(test)]
+mod skills_prompt_cache_tests;
+
 tokio::task_local! {
     static ENDING_MEMORY_FLUSH: std::cell::RefCell<Vec<tokio::task::JoinHandle<()>>>;
 }
@@ -513,36 +517,19 @@ impl AgentLoop {
         }
     }
 
-    fn skills_system_prompt(
-        &self,
-        tool_names: &HashSet<&str>,
+    fn filter_skills_for_prompt<'a>(
+        commands: &'a [(String, crate::skill_orchestrator::SkillCommandInfo)],
+        skills_dir: &Path,
         hidden_categories: &[&str],
-    ) -> Option<String> {
-        let has_skills_tools = ["skills_list", "skill_view", "skill_manage"]
-            .iter()
-            .any(|t| tool_names.contains(*t));
-        if !has_skills_tools {
-            return None;
-        }
-        let skills_dir =
-            crate::context::resolve_hermes_home(self.config.hermes_home.as_deref()).join("skills");
-        let mut orch = SkillOrchestrator::new(skills_dir.clone());
-        orch.set_enabled_disabled(&self.config.enabled_skills, &self.config.disabled_skills);
-        let commands = orch.scan_skill_commands();
-        if commands.is_empty() {
-            return Some(
-                "## Skills (mandatory)\nSkills tools are enabled. Use `skills_list` to discover available skills and `skill_view` before applying one."
-                    .to_string(),
-            );
-        }
-        let tier = Self::runtime_skills_tier();
-        let bypass = Self::runtime_skills_tier_bypass_enabled();
-        let mut rows: Vec<_> = commands
+        tier: &str,
+        bypass: bool,
+    ) -> Vec<&'a (String, crate::skill_orchestrator::SkillCommandInfo)> {
+        commands
             .iter()
             .filter(|(cmd, info)| {
                 let is_hidden = info
                     .skill_dir
-                    .strip_prefix(&skills_dir)
+                    .strip_prefix(skills_dir)
                     .ok()
                     .and_then(|relative| relative.components().next())
                     .and_then(|component| component.as_os_str().to_str())
@@ -560,15 +547,67 @@ impl AgentLoop {
                 let score = Self::skill_trust_score(cmd, &info.name, &info.description);
                 Self::skill_allowed_for_tier(tier, score)
             })
+            .collect()
+    }
+
+    fn scan_skills_uncached(
+        skills_dir: &Path,
+        enabled: &[String],
+        disabled: &[String],
+    ) -> Vec<(String, crate::skill_orchestrator::SkillCommandInfo)> {
+        let mut orch = SkillOrchestrator::new(skills_dir.to_path_buf());
+        orch.set_enabled_disabled(enabled, disabled);
+        let mut rows: Vec<_> = orch
+            .scan_skill_commands()
+            .iter()
+            .map(|(cmd, info)| (cmd.clone(), info.clone()))
             .collect();
-        rows.sort_by(|a, b| a.0.cmp(b.0));
-        let filtered = commands.len().saturating_sub(rows.len());
-        if rows.is_empty() {
-            return Some(format!(
-                "## Skills (mandatory)\nSkills tools are enabled but current skills tier '{}' filtered all candidates. Use `/ops skills-tier balanced` or `/ops skills-tier open` for broader access.",
-                tier
-            ));
+        rows.sort_by(|left, right| left.0.cmp(&right.0));
+        rows
+    }
+
+    fn resolve_cached_skill_rows(
+        &self,
+        top_rows: &[&(String, crate::skill_orchestrator::SkillCommandInfo)],
+    ) -> Vec<(String, String)> {
+        let desc_limit =
+            hermes_skills::effective_index_desc_limit(self.config.skills_index_desc_limit);
+        let mut fingerprint = String::new();
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(top_rows.len());
+        for (cmd, info) in top_rows {
+            fingerprint.push_str(cmd);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&info.name);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&info.description);
+            fingerprint.push('\x1e');
+            entries.push((&info.name, &info.description));
         }
+        if let Ok(mut cache) = self.skill_index_cache.lock() {
+            cache
+                .get_or_build(&fingerprint, desc_limit, &entries)
+                .to_vec()
+        } else {
+            top_rows
+                .iter()
+                .map(|(_, info)| {
+                    (
+                        info.name.clone(),
+                        hermes_skills::truncate_skill_description(&info.description, desc_limit),
+                    )
+                })
+                .collect()
+        }
+    }
+
+    fn format_skills_prompt_body(
+        &self,
+        top_rows: &[&(String, crate::skill_orchestrator::SkillCommandInfo)],
+        tier: &str,
+        bypass: bool,
+        filtered: usize,
+        hidden_categories: &[&str],
+    ) -> String {
         let mut body = String::from(
             "## Skills (mandatory)\nBefore replying, check whether an existing skill applies. If yes, inspect it with `skill_view` and follow it.\n<available_skills>\n",
         );
@@ -584,40 +623,52 @@ impl AgentLoop {
                 hidden_categories.join(",")
             ));
         }
-        let desc_limit =
-            hermes_skills::effective_index_desc_limit(self.config.skills_index_desc_limit);
-        let top_rows: Vec<_> = rows.into_iter().take(80).collect();
-        let mut fingerprint = String::new();
-        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(top_rows.len());
-        for (cmd, info) in &top_rows {
-            fingerprint.push_str(cmd);
-            fingerprint.push('\x1f');
-            fingerprint.push_str(&info.name);
-            fingerprint.push('\x1f');
-            fingerprint.push_str(&info.description);
-            fingerprint.push('\x1e');
-            entries.push((&info.name, &info.description));
-        }
-        let cached_rows = if let Ok(mut cache) = self.skill_index_cache.lock() {
-            cache
-                .get_or_build(&fingerprint, desc_limit, &entries)
-                .to_vec()
-        } else {
-            top_rows
-                .iter()
-                .map(|(_, info)| {
-                    (
-                        info.name.clone(),
-                        hermes_skills::truncate_skill_description(&info.description, desc_limit),
-                    )
-                })
-                .collect()
-        };
+        let cached_rows = self.resolve_cached_skill_rows(top_rows);
         for ((cmd, _), (name, desc)) in top_rows.iter().zip(cached_rows.iter()) {
             body.push_str(&format!("- {}: {} ({})\n", cmd, name, desc));
         }
         body.push_str("</available_skills>");
-        Some(body)
+        body
+    }
+
+    fn skills_system_prompt(
+        &self,
+        tool_names: &HashSet<&str>,
+        hidden_categories: &[&str],
+    ) -> Option<String> {
+        let has_skills_tools = ["skills_list", "skill_view", "skill_manage"]
+            .iter()
+            .any(|t| tool_names.contains(*t));
+        if !has_skills_tools {
+            return None;
+        }
+        let skills_dir =
+            crate::context::resolve_hermes_home(self.config.hermes_home.as_deref()).join("skills");
+        let commands = skills_prompt_cache::cached_scan_skill_commands(
+            &skills_dir,
+            &self.config.enabled_skills,
+            &self.config.disabled_skills,
+            Self::scan_skills_uncached,
+        );
+        if commands.is_empty() {
+            return Some(
+                "## Skills (mandatory)\nSkills tools are enabled. Use `skills_list` to discover available skills and `skill_view` before applying one."
+                    .to_string(),
+            );
+        }
+        let tier = Self::runtime_skills_tier();
+        let bypass = Self::runtime_skills_tier_bypass_enabled();
+        let rows =
+            Self::filter_skills_for_prompt(&commands, &skills_dir, hidden_categories, tier, bypass);
+        let filtered = commands.len().saturating_sub(rows.len());
+        if rows.is_empty() {
+            return Some(format!(
+                "## Skills (mandatory)\nSkills tools are enabled but current skills tier '{}' filtered all candidates. Use `/ops skills-tier balanced` or `/ops skills-tier open` for broader access.",
+                tier
+            ));
+        }
+        let top_rows: Vec<_> = rows.into_iter().take(80).collect();
+        Some(self.format_skills_prompt_body(&top_rows, tier, bypass, filtered, hidden_categories))
     }
 
     fn google_workspace_paths(&self) -> (PathBuf, PathBuf, PathBuf) {

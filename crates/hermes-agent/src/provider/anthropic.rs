@@ -194,7 +194,7 @@ pub struct AnthropicProvider {
     client: Arc<Mutex<Client>>,
     /// Optional total request timeout applied to newly-built clients.
     request_timeout: Option<Duration>,
-    /// Last time we rebuilt the client transport.
+    /// Last time the client transport was rebuilt or observed a live response.
     client_refreshed_at: Arc<Mutex<Instant>>,
     /// Cooldown preventing immediate reconnect-retry amplification across outer retries.
     last_reconnect_retry_at: Arc<Mutex<Option<Instant>>>,
@@ -350,6 +350,11 @@ impl AnthropicProvider {
             .clone()
     }
 
+    fn touch_client_activity(&self) {
+        *hermes_core::sync::MutexExt::lock_or_recover(self.client_refreshed_at.as_ref()) =
+            Instant::now();
+    }
+
     fn refresh_client(&self, reason: &str) {
         tracing::warn!("rebuilding anthropic HTTP client: {}", reason);
         if let (Ok(new_client), Ok(mut c)) = (
@@ -358,19 +363,16 @@ impl AnthropicProvider {
         ) {
             *c = new_client;
         }
-        if let Ok(mut t) = self.client_refreshed_at.lock() {
-            *t = Instant::now();
-        }
+        self.touch_client_activity();
     }
 
     async fn maybe_refresh_stale_client(&self, probe_url: &str) {
         const STALE_CLIENT_REFRESH_SECS: u64 = 300;
         let stale_after = Duration::from_secs(STALE_CLIENT_REFRESH_SECS);
-        let should_refresh = self
-            .client_refreshed_at
-            .lock()
-            .map(|t| t.elapsed() >= stale_after)
-            .unwrap_or(false);
+        let should_refresh =
+            hermes_core::sync::MutexExt::lock_or_recover(self.client_refreshed_at.as_ref())
+                .elapsed()
+                >= stale_after;
         if !should_refresh {
             return;
         }
@@ -381,27 +383,23 @@ impl AnthropicProvider {
             .send()
             .await
         {
-            Ok(_) => {
-                if let Ok(mut t) = self.client_refreshed_at.lock() {
-                    *t = Instant::now();
-                }
-            }
+            Ok(_) => self.touch_client_activity(),
             Err(e) => {
                 if GenericProvider::is_connection_recoverable(&e) {
                     self.refresh_client(&format!("stale connection probe failed: {e}"));
-                } else if let Ok(mut t) = self.client_refreshed_at.lock() {
-                    *t = Instant::now();
+                } else {
+                    self.touch_client_activity();
                 }
             }
         }
     }
 
-    fn build_request(
+    fn build_request_with_bytes(
         &self,
         client: &Client,
         url: &str,
         api_key: &str,
-        body: &Value,
+        body_bytes: Vec<u8>,
     ) -> reqwest::RequestBuilder {
         let base_url = self.base_url.as_str();
         let native_oauth = !is_third_party_endpoint(Some(base_url)) && is_oauth_token(api_key);
@@ -413,7 +411,7 @@ impl AnthropicProvider {
             .header("anthropic-version", &self.api_version)
             .header("Content-Type", "application/json")
             .header("anthropic-beta", beta_header)
-            .json(body);
+            .body(body_bytes);
 
         if bearer_auth {
             request = request.header("Authorization", format!("Bearer {api_key}"));
@@ -429,6 +427,18 @@ impl AnthropicProvider {
             request = request.header(key.as_str(), value.as_str());
         }
         request
+    }
+
+    #[cfg(test)]
+    fn build_request(
+        &self,
+        client: &Client,
+        url: &str,
+        api_key: &str,
+        body: &Value,
+    ) -> reqwest::RequestBuilder {
+        let bytes = tool_schema_cache::serialize_body_with_optional_tools(body, None);
+        self.build_request_with_bytes(client, url, api_key, bytes)
     }
 
     fn messages_url(&self) -> String {
@@ -475,44 +485,75 @@ impl AnthropicProvider {
         }
     }
 
-    async fn send_with_dead_connection_recovery(
+    async fn send_with_dead_connection_recovery_tools(
         &self,
         url: &str,
         api_key: &str,
         body: &Value,
+        tools_json: Option<&[u8]>,
     ) -> Result<reqwest::Response, AgentError> {
         refuse_ollama_cloud_model(self.transport_policy, body)?;
         self.maybe_refresh_stale_client(url).await;
         let client = self.current_client();
-        match self.build_request(&client, url, api_key, body).send().await {
+        let bytes = tool_schema_cache::serialize_body_with_optional_tools(body, tools_json);
+        let first = self
+            .build_request_with_bytes(&client, url, api_key, bytes)
+            .send()
+            .await;
+        match first {
             Ok(resp) => {
+                self.touch_client_activity();
                 if resp.status().is_success() {
                     clear_reconnect_retry_cooldown(&self.last_reconnect_retry_at);
                 }
                 Ok(resp)
             }
             Err(e) => {
-                if !GenericProvider::is_connection_recoverable(&e)
-                    || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
-                {
-                    return Err(AgentError::LlmApi(format!(
-                        "HTTP request failed: {}",
-                        format_reqwest_error(&e)
-                    )));
-                }
-                self.refresh_client(&format!("recoverable transport error: {e}"));
-                let retry_client = self.current_client();
-                self.build_request(&retry_client, url, api_key, body)
-                    .send()
+                self.retry_dead_connection(url, api_key, body, tools_json, e)
                     .await
-                    .map_err(|e2| {
-                        AgentError::LlmApi(format!(
-                            "HTTP request failed after reconnect retry: {}",
-                            format_reqwest_error(&e2)
-                        ))
-                    })
             }
         }
+    }
+
+    async fn retry_dead_connection(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: &Value,
+        tools_json: Option<&[u8]>,
+        err: reqwest::Error,
+    ) -> Result<reqwest::Response, AgentError> {
+        if !GenericProvider::is_connection_recoverable(&err)
+            || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
+        {
+            return Err(AgentError::LlmApi(format!(
+                "HTTP request failed: {}",
+                format_reqwest_error(&err)
+            )));
+        }
+        self.refresh_client(&format!("recoverable transport error: {err}"));
+        let retry_client = self.current_client();
+        let retry_bytes = tool_schema_cache::serialize_body_with_optional_tools(body, tools_json);
+        self.build_request_with_bytes(&retry_client, url, api_key, retry_bytes)
+            .send()
+            .await
+            .map_err(|e2| {
+                AgentError::LlmApi(format!(
+                    "HTTP request failed after reconnect retry: {}",
+                    format_reqwest_error(&e2)
+                ))
+            })
+    }
+
+    #[cfg(test)]
+    async fn send_with_dead_connection_recovery(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: &Value,
+    ) -> Result<reqwest::Response, AgentError> {
+        self.send_with_dead_connection_recovery_tools(url, api_key, body, None)
+            .await
     }
 
     fn is_kimi_coding_endpoint(base_url: Option<&str>) -> bool {
@@ -662,17 +703,59 @@ impl AnthropicProvider {
     }
 
     /// Convert tool schemas to Anthropic tool format.
+    #[cfg(test)]
     fn convert_tools(tools: &[ToolSchema]) -> Vec<Value> {
-        tools
-            .iter()
-            .map(|t| {
-                serde_json::json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.parameters,
-                })
-            })
-            .collect()
+        tool_schema_cache::cached_anthropic_tools(tools)
+            .value
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn build_messages_request_body(
+        &self,
+        messages: &[Message],
+        max_tokens: Option<u32>,
+        temperature: Option<f64>,
+        effective_model: &str,
+        extra_body: Option<&Value>,
+        stream: bool,
+    ) -> Value {
+        let (system_text, anthropic_messages) =
+            Self::convert_messages(messages, Some(self.base_url.as_str()));
+        let resolved_max_tokens = Self::resolve_messages_max_tokens(max_tokens, effective_model);
+
+        let mut body = serde_json::json!({
+            "model": effective_model,
+            "messages": anthropic_messages,
+            "max_tokens": resolved_max_tokens,
+        });
+        if stream {
+            body["stream"] = Value::Bool(true);
+        }
+
+        let cache = effective_model.starts_with("claude-")
+            && !AnthropicProvider::is_kimi_coding_endpoint(Some(self.base_url.as_str()));
+        if let Some(ref sys) = system_text {
+            body["system"] = anthropic_system_param(messages, sys, cache);
+        }
+        if let Some(temp) = temperature {
+            body["temperature"] = serde_json::json!(temp);
+        }
+        GenericProvider::merge_extra_body_fields(&mut body, extra_body);
+        if self.minimax {
+            provider_profiles::apply_minimax_messages_reasoning(
+                &mut body,
+                effective_model,
+                extra_body,
+            );
+        }
+        if cache {
+            add_anthropic_cache_breakpoints(&mut body, messages, extra_body);
+            apply_anthropic_cache_ttl(&mut body, extra_body);
+        }
+        Self::strip_unsupported_anthropic_controls(&mut body, effective_model);
+        body
     }
 
     /// Parse an Anthropic Messages API response into LlmResponse.
@@ -799,6 +882,28 @@ impl AnthropicProvider {
             blocks
         })
     }
+    async fn finish_completion_response(
+        &self,
+        resp: reqwest::Response,
+        api_key: &str,
+    ) -> Result<LlmResponse, AgentError> {
+        self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            api_key,
+            resp.status(),
+            resp.headers(),
+        );
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            return Err(AgentError::LlmApi(format!(
+                "API error {status}: {}",
+                mask_with(&body_text, api_key)
+            )));
+        }
+        Self::parse_response(&read_json_reply(resp).await?)
+    }
 }
 
 #[async_trait]
@@ -827,69 +932,28 @@ impl LlmProvider for AnthropicProvider {
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
         self.check_rate_limit().await;
-
         let effective_model = model.unwrap_or(&self.model);
         let api_key = self.effective_api_key();
-        let (system_text, anthropic_messages) =
-            Self::convert_messages(messages, Some(self.base_url.as_str()));
-        let resolved_max_tokens = Self::resolve_messages_max_tokens(max_tokens, effective_model);
-
-        let mut body = serde_json::json!({
-            "model": effective_model,
-            "messages": anthropic_messages,
-            "max_tokens": resolved_max_tokens,
-        });
-
-        let cache = effective_model.starts_with("claude-")
-            && !AnthropicProvider::is_kimi_coding_endpoint(Some(self.base_url.as_str()));
-        if let Some(ref sys) = system_text {
-            body["system"] = anthropic_system_param(messages, sys, cache);
-        }
-        if let Some(temp) = temperature {
-            body["temperature"] = serde_json::json!(temp);
-        }
-        if !tools.is_empty() {
-            body["tools"] = serde_json::json!(Self::convert_tools(tools));
-        }
-        GenericProvider::merge_extra_body_fields(&mut body, extra_body);
-        if self.minimax {
-            provider_profiles::apply_minimax_messages_reasoning(
-                &mut body,
-                effective_model,
-                extra_body,
-            );
-        }
-        if cache {
-            add_anthropic_cache_breakpoints(&mut body, messages, extra_body);
-            apply_anthropic_cache_ttl(&mut body, extra_body);
-        }
-        Self::strip_unsupported_anthropic_controls(&mut body, effective_model);
-
+        let body = self.build_messages_request_body(
+            messages,
+            max_tokens,
+            temperature,
+            effective_model,
+            extra_body,
+            false,
+        );
+        let cached_tools = (!tools.is_empty() && body.get("tools").is_none())
+            .then(|| tool_schema_cache::cached_anthropic_tools(tools));
         let url = self.messages_url();
         let resp = self
-            .send_with_dead_connection_recovery(&url, &api_key, &body)
+            .send_with_dead_connection_recovery_tools(
+                &url,
+                &api_key,
+                &body,
+                cached_tools.as_deref().map(|c| c.json_bytes.as_ref()),
+            )
             .await?;
-
-        self.update_rate_limit(resp.headers());
-        mark_if_rate_limited(
-            self.credential_pool.as_deref(),
-            &api_key,
-            resp.status(),
-            resp.headers(),
-        );
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
-            let body_text = mask_with(&body_text, &api_key);
-            return Err(AgentError::LlmApi(format!(
-                "API error {status}: {body_text}"
-            )));
-        }
-
-        let resp_json = read_json_reply(resp).await?;
-
-        Self::parse_response(&resp_json)
+        self.finish_completion_response(resp, &api_key).await
     }
 
     fn chat_completion_stream(
@@ -903,7 +967,8 @@ impl LlmProvider for AnthropicProvider {
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
         let provider = self.clone();
         let messages = messages.to_vec();
-        let tools = tools.to_vec();
+        let cached_tools =
+            (!tools.is_empty()).then(|| tool_schema_cache::cached_anthropic_tools(tools));
         let model = model.map(|s| s.to_string());
         let extra_body = extra_body.cloned();
 
@@ -912,48 +977,25 @@ impl LlmProvider for AnthropicProvider {
 
             let effective_model = model.as_deref().unwrap_or(&provider.model);
             let api_key = provider.effective_api_key();
-            let (system_text, anthropic_messages) = AnthropicProvider::convert_messages(
+            let body = provider.build_messages_request_body(
                 &messages,
-                Some(provider.base_url.as_str()),
+                max_tokens,
+                temperature,
+                effective_model,
+                extra_body.as_ref(),
+                true,
             );
-            let resolved_max_tokens =
-                AnthropicProvider::resolve_messages_max_tokens(max_tokens, effective_model);
-
-            let mut body = serde_json::json!({
-                "model": effective_model,
-                "messages": anthropic_messages,
-                "max_tokens": resolved_max_tokens,
-                "stream": true,
-            });
-
-            let cache = effective_model.starts_with("claude-")
-                && !AnthropicProvider::is_kimi_coding_endpoint(Some(provider.base_url.as_str()));
-            if let Some(ref sys) = system_text {
-                body["system"] = anthropic_system_param(&messages, sys, cache);
-            }
-            if let Some(temp) = temperature {
-                body["temperature"] = serde_json::json!(temp);
-            }
-            if !tools.is_empty() {
-                body["tools"] = serde_json::json!(AnthropicProvider::convert_tools(&tools));
-            }
-            GenericProvider::merge_extra_body_fields(&mut body, extra_body.as_ref());
-            if provider.minimax {
-                provider_profiles::apply_minimax_messages_reasoning(
-                    &mut body,
-                    effective_model,
-                    extra_body.as_ref(),
-                );
-            }
-            if cache {
-                add_anthropic_cache_breakpoints(&mut body, &messages, extra_body.as_ref());
-                apply_anthropic_cache_ttl(&mut body, extra_body.as_ref());
-            }
-            AnthropicProvider::strip_unsupported_anthropic_controls(&mut body, effective_model);
+            let tools_json = cached_tools
+                .as_deref()
+                .filter(|_| body.get("tools").is_none())
+                .map(|c| c.json_bytes.as_ref());
 
             let url = provider.messages_url();
 
-            let resp = match provider.send_with_dead_connection_recovery(&url, &api_key, &body).await {
+            let resp = match provider
+                .send_with_dead_connection_recovery_tools(&url, &api_key, &body, tools_json)
+                .await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     yield Err(e);

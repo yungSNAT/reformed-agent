@@ -20,7 +20,7 @@ pub struct GenericProvider {
     transport_policy: HttpTransportPolicy,
     direct_endpoint: bool,
     completion_response_limit: Option<usize>,
-    /// Last time we rebuilt the client transport.
+    /// Last time the client transport was rebuilt or observed a live response.
     client_refreshed_at: Arc<Mutex<Instant>>,
     /// Cooldown preventing immediate reconnect-retry amplification across outer retries.
     last_reconnect_retry_at: Arc<Mutex<Option<Instant>>>,
@@ -267,24 +267,26 @@ impl GenericProvider {
         )
     }
 
+    fn touch_client_activity(&self) {
+        *hermes_core::sync::MutexExt::lock_or_recover(self.client_refreshed_at.as_ref()) =
+            Instant::now();
+    }
+
     fn refresh_client(&self, reason: &str) {
         tracing::warn!("rebuilding primary HTTP client: {}", reason);
         if let (Ok(client), Ok(mut cached)) = (self.build_client(), self.client.lock()) {
             *cached = Some(client);
         }
-        if let Ok(mut t) = self.client_refreshed_at.lock() {
-            *t = Instant::now();
-        }
+        self.touch_client_activity();
     }
 
     async fn maybe_refresh_stale_client(&self, probe_url: &str) {
         const STALE_CLIENT_REFRESH_SECS: u64 = 300;
         let stale_after = Duration::from_secs(STALE_CLIENT_REFRESH_SECS);
-        let should_refresh = self
-            .client_refreshed_at
-            .lock()
-            .map(|t| t.elapsed() >= stale_after)
-            .unwrap_or(false);
+        let should_refresh =
+            hermes_core::sync::MutexExt::lock_or_recover(self.client_refreshed_at.as_ref())
+                .elapsed()
+                >= stale_after;
         if !should_refresh {
             return;
         }
@@ -295,16 +297,12 @@ impl GenericProvider {
             .send()
             .await
         {
-            Ok(_) => {
-                if let Ok(mut t) = self.client_refreshed_at.lock() {
-                    *t = Instant::now();
-                }
-            }
+            Ok(_) => self.touch_client_activity(),
             Err(e) => {
                 if Self::is_connection_recoverable(&e) {
                     self.refresh_client(&format!("stale connection probe failed: {e}"));
-                } else if let Ok(mut t) = self.client_refreshed_at.lock() {
-                    *t = Instant::now();
+                } else {
+                    self.touch_client_activity();
                 }
             }
         }
@@ -443,23 +441,12 @@ impl GenericProvider {
         profile.is_some_and(provider_profiles::supports_vision) || supports_vision(effective_model)
     }
 
+    #[cfg(test)]
     fn format_tools_for_openai_api(tools: &[ToolSchema]) -> Value {
-        let formatted = Value::Array(
-            tools
-                .iter()
-                .map(|tool| {
-                    serde_json::json!({
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.parameters,
-                        }
-                    })
-                })
-                .collect(),
-        );
-        hermes_core::sanitize_tool_schemas(Some(&formatted)).unwrap_or(formatted)
+        tool_schema_cache::cached_openai_tools(tools, false, false)
+            .value
+            .as_ref()
+            .clone()
     }
 
     fn request_extra_body(
@@ -474,64 +461,158 @@ impl GenericProvider {
         }
     }
 
-    fn chat_request_body(&self, request: ChatRequestParams<'_>) -> Value {
-        let ChatRequestParams {
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            effective_model,
-            extra_body,
-            stream,
-        } = request;
-        let profile = self.profile_for_extra_body(extra_body);
-        let native_gemini = provider_profiles::is_native_gemini_base_url(&self.base_url);
-        let strict_tool_sanitize = Self::should_sanitize_tool_calls(extra_body);
-        let mut request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
-        if let Some(extra) = request_extra_body.as_mut() {
-            Self::restore_model_over_dynamic_alias(extra, effective_model);
-        }
-        let model_override = request_extra_body
-            .as_ref()
-            .and_then(|extra| extra.get("model"))
-            .and_then(Value::as_str);
-        let wire_model = model_override.unwrap_or(effective_model);
+    fn build_api_messages(
+        &self,
+        request: &ChatRequestParams<'_>,
+        profile: Option<&str>,
+        model_override: Option<&str>,
+    ) -> Value {
+        let strict_tool_sanitize = Self::should_sanitize_tool_calls(request.extra_body);
         let mut api_messages = Self::sanitize_messages_for_api(
-            messages,
+            request.messages,
             strict_tool_sanitize,
-            effective_model,
+            request.effective_model,
             profile,
-            extra_body,
+            request.extra_body,
             model_override,
         );
         think_scrubber::drop_refused_reasoning(&self.base_url, &mut api_messages);
         let mut api_messages = Value::Array(api_messages);
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
-        let mut body = serde_json::json!({
-            "model": effective_model,
-            "messages": api_messages,
-        });
-        if stream {
-            body["stream"] = Value::Bool(true);
-        }
-        Self::apply_sampling_fields(&mut body, profile, max_tokens, temperature);
-        if !tools.is_empty() {
-            body["tools"] =
-                format_tools_for_openai_api_with_model(tools, wire_model, &self.base_url);
-        }
-        Self::merge_extra_body_fields(&mut body, request_extra_body.as_ref());
-        self.apply_runtime_hints(&mut body, request_extra_body.as_ref());
+        api_messages
+    }
+
+    fn apply_body_post_processing(
+        &self,
+        body: &mut Value,
+        profile: Option<&str>,
+        native_gemini: bool,
+        wire_model: &str,
+        request_extra_body: Option<&Value>,
+        raw_extra_body: Option<&Value>,
+    ) {
+        Self::merge_extra_body_fields(body, request_extra_body);
+        self.apply_runtime_hints(body, request_extra_body);
         if !native_gemini {
             provider_profiles::apply_profile_to_body(
                 profile,
-                &mut body,
+                body,
                 wire_model,
                 &self.base_url,
-                extra_body,
+                raw_extra_body,
             );
         }
-        self.apply_opencode_go_reasoning_controls(&mut body, wire_model);
+        self.apply_opencode_go_reasoning_controls(body, wire_model);
+    }
+
+    fn prepare_request_extra_body(
+        native_gemini: bool,
+        profile: Option<&str>,
+        effective_model: &str,
+        extra_body: Option<&Value>,
+    ) -> Option<Value> {
+        let mut request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
+        if let Some(extra) = request_extra_body.as_mut() {
+            Self::restore_model_over_dynamic_alias(extra, effective_model);
+        }
+        request_extra_body
+    }
+
+    fn attach_or_defer_tools(
+        &self,
+        body: &mut Value,
+        tools: &[ToolSchema],
+        wire_model: &str,
+        caller_tools: bool,
+        defer_tools: bool,
+    ) -> bool {
+        let defer_this = defer_tools && !tools.is_empty() && !caller_tools;
+        if defer_this {
+            body["tools"] = Value::Array(vec![Value::Null]);
+        } else if !tools.is_empty() {
+            body["tools"] =
+                format_tools_for_openai_api_with_model(tools, wire_model, &self.base_url);
+        }
+        defer_this
+    }
+
+    fn init_chat_body(
+        &self,
+        request: &ChatRequestParams<'_>,
+        profile: Option<&str>,
+        model_override: Option<&str>,
+    ) -> Value {
+        let api_messages = self.build_api_messages(request, profile, model_override);
+        let mut body = serde_json::json!({
+            "model": request.effective_model,
+            "messages": api_messages,
+        });
+        if request.stream {
+            body["stream"] = Value::Bool(true);
+        }
+        Self::apply_sampling_fields(&mut body, profile, request.max_tokens, request.temperature);
         body
+    }
+
+    fn resolve_deferred_tools(
+        &self,
+        body: &mut Value,
+        defer_this: bool,
+        tools: &[ToolSchema],
+        wire_model: &str,
+    ) -> Option<Arc<tool_schema_cache::CachedTools>> {
+        defer_this.then(|| {
+            if let Some(map) = body.as_object_mut() {
+                map.remove("tools");
+            }
+            tool_schema_cache::cached_openai_tools_for_model(tools, wire_model, &self.base_url)
+        })
+    }
+
+    fn chat_request_body_parts(
+        &self,
+        request: ChatRequestParams<'_>,
+        defer_tools: bool,
+    ) -> (Value, Option<Arc<tool_schema_cache::CachedTools>>) {
+        let profile = self.profile_for_extra_body(request.extra_body);
+        let native_gemini = provider_profiles::is_native_gemini_base_url(&self.base_url);
+        let request_extra_body = Self::prepare_request_extra_body(
+            native_gemini,
+            profile,
+            request.effective_model,
+            request.extra_body,
+        );
+        let model_override = request_extra_body
+            .as_ref()
+            .and_then(|extra| extra.get("model"))
+            .and_then(Value::as_str);
+        let wire_model = model_override.unwrap_or(request.effective_model);
+        let mut body = self.init_chat_body(&request, profile, model_override);
+        let caller_tools = request_extra_body
+            .as_ref()
+            .is_some_and(|extra| extra.get("tools").is_some());
+        let defer_this = self.attach_or_defer_tools(
+            &mut body,
+            request.tools,
+            wire_model,
+            caller_tools,
+            defer_tools,
+        );
+        self.apply_body_post_processing(
+            &mut body,
+            profile,
+            native_gemini,
+            wire_model,
+            request_extra_body.as_ref(),
+            request.extra_body,
+        );
+        let deferred =
+            self.resolve_deferred_tools(&mut body, defer_this, request.tools, wire_model);
+        (body, deferred)
+    }
+
+    fn chat_request_body(&self, request: ChatRequestParams<'_>) -> Value {
+        self.chat_request_body_parts(request, false).0
     }
 
     fn apply_sampling_fields(
@@ -563,25 +644,14 @@ impl GenericProvider {
         }
     }
 
-    fn build_request(
+    fn apply_provider_profile_headers(
         &self,
-        client: &Client,
-        url: &str,
-        api_key: &str,
-        body: &Value,
+        mut req: reqwest::RequestBuilder,
     ) -> reqwest::RequestBuilder {
-        let mut req = client
-            .post(url)
-            .header("Content-Type", "application/json")
-            .json(body);
-        if api_key.trim() != "local-no-key" {
-            req = req.header("Authorization", format!("Bearer {}", api_key));
-        }
         if provider_profiles::is_kimi_code_base_url(&self.base_url) {
             req = req.header("User-Agent", provider_profiles::KIMI_CODE_USER_AGENT);
         }
         if self.provider_profile.as_deref() == Some("fireworks") {
-            // Upstream's Fireworks profile sends Hermes's attribution headers.
             req = req
                 .header("HTTP-Referer", "https://hermes-agent.nousresearch.com")
                 .header("X-Title", "Hermes Agent")
@@ -590,7 +660,6 @@ impl GenericProvider {
                     concat!("HermesAgent/", env!("CARGO_PKG_VERSION")),
                 );
         }
-        // Upstream's GMI and xAI profiles name Hermes in the User-Agent, each in its own form.
         match self.provider_profile.as_deref() {
             Some("gmi") => {
                 req = req.header(
@@ -604,20 +673,48 @@ impl GenericProvider {
                     concat!("Hermes-Agent/", env!("CARGO_PKG_VERSION")),
                 );
             }
-            // The Together provider plugin's profile sends its own User-Agent.
             Some("together") => {
                 req = req.header("User-Agent", provider_profiles::TOGETHER_USER_AGENT);
             }
-            // App attribution: the name TrustedRouter shows this app under.
             Some("trustedrouter") => {
                 req = req.header("X-Title", "Reformed Agent");
             }
             _ => {}
         }
+        req
+    }
+
+    fn build_request_with_bytes(
+        &self,
+        client: &Client,
+        url: &str,
+        api_key: &str,
+        body_bytes: Vec<u8>,
+    ) -> reqwest::RequestBuilder {
+        let mut req = client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .body(body_bytes);
+        if api_key.trim() != "local-no-key" {
+            req = req.header("Authorization", format!("Bearer {}", api_key));
+        }
+        req = self.apply_provider_profile_headers(req);
         for (key, value) in &self.extra_headers {
             req = req.header(key.as_str(), value.as_str());
         }
         req
+    }
+
+    #[cfg(test)]
+    fn build_request(
+        &self,
+        client: &Client,
+        url: &str,
+        api_key: &str,
+        body: &Value,
+    ) -> reqwest::RequestBuilder {
+        let bytes = tool_schema_cache::serialize_body_with_optional_tools(body, None);
+        self.build_request_with_bytes(client, url, api_key, bytes)
     }
 
     fn capture_nous_credits_headers(&self, headers: &reqwest::header::HeaderMap) {
@@ -631,44 +728,74 @@ impl GenericProvider {
         ));
     }
 
+    async fn retry_dead_connection(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: &Value,
+        tools_json: Option<&[u8]>,
+        err: reqwest::Error,
+    ) -> Result<reqwest::Response, AgentError> {
+        if !Self::is_connection_recoverable(&err)
+            || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
+        {
+            return Err(AgentError::LlmApi(format!(
+                "HTTP request failed: {}",
+                format_reqwest_error(&err)
+            )));
+        }
+        self.refresh_client(&format!("recoverable transport error: {err}"));
+        let retry_client = self.current_client();
+        let retry_bytes = tool_schema_cache::serialize_body_with_optional_tools(body, tools_json);
+        self.build_request_with_bytes(&retry_client, url, api_key, retry_bytes)
+            .send()
+            .await
+            .map_err(|e2| {
+                AgentError::LlmApi(format!(
+                    "HTTP request failed after reconnect retry: {}",
+                    format_reqwest_error(&e2)
+                ))
+            })
+    }
+
+    async fn send_with_dead_connection_recovery_tools(
+        &self,
+        url: &str,
+        api_key: &str,
+        body: &Value,
+        tools_json: Option<&[u8]>,
+    ) -> Result<reqwest::Response, AgentError> {
+        refuse_ollama_cloud_model(self.transport_policy, body)?;
+        self.maybe_refresh_stale_client(url).await;
+        let client = self.current_client();
+        let bytes = tool_schema_cache::serialize_body_with_optional_tools(body, tools_json);
+        match self
+            .build_request_with_bytes(&client, url, api_key, bytes)
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                self.touch_client_activity();
+                if resp.status().is_success() {
+                    clear_reconnect_retry_cooldown(&self.last_reconnect_retry_at);
+                }
+                Ok(resp)
+            }
+            Err(err) => {
+                self.retry_dead_connection(url, api_key, body, tools_json, err)
+                    .await
+            }
+        }
+    }
+
     async fn send_with_dead_connection_recovery(
         &self,
         url: &str,
         api_key: &str,
         body: &Value,
     ) -> Result<reqwest::Response, AgentError> {
-        refuse_ollama_cloud_model(self.transport_policy, body)?;
-        self.maybe_refresh_stale_client(url).await;
-        let client = self.current_client();
-        match self.build_request(&client, url, api_key, body).send().await {
-            Ok(resp) => {
-                if resp.status().is_success() {
-                    clear_reconnect_retry_cooldown(&self.last_reconnect_retry_at);
-                }
-                Ok(resp)
-            }
-            Err(e) => {
-                if !Self::is_connection_recoverable(&e)
-                    || !should_attempt_reconnect_retry(&self.last_reconnect_retry_at)
-                {
-                    return Err(AgentError::LlmApi(format!(
-                        "HTTP request failed: {}",
-                        format_reqwest_error(&e)
-                    )));
-                }
-                self.refresh_client(&format!("recoverable transport error: {e}"));
-                let retry_client = self.current_client();
-                self.build_request(&retry_client, url, api_key, body)
-                    .send()
-                    .await
-                    .map_err(|e2| {
-                        AgentError::LlmApi(format!(
-                            "HTTP request failed after reconnect retry: {}",
-                            format_reqwest_error(&e2)
-                        ))
-                    })
-            }
-        }
+        self.send_with_dead_connection_recovery_tools(url, api_key, body, None)
+            .await
     }
 }
 
@@ -718,18 +845,13 @@ fn format_tools_for_openai_api_with_model(
     effective_model: &str,
     base_url: &str,
 ) -> Value {
-    let mut formatted = GenericProvider::format_tools_for_openai_api(tools);
-    if is_moonshot_model(effective_model)
-        || AnthropicProvider::is_kimi_coding_endpoint(Some(base_url))
-    {
-        sanitize_moonshot_tools_value(&mut formatted);
-    }
-    if provider_profiles::is_native_gemini_base_url(base_url) {
-        sanitize_gemini_tools_value(&mut formatted);
-    }
-    formatted
+    tool_schema_cache::cached_openai_tools_for_model(tools, effective_model, base_url)
+        .value
+        .as_ref()
+        .clone()
 }
 
+#[cfg(test)]
 fn sanitize_gemini_tools_value(tools: &mut Value) {
     let Some(items) = tools.as_array_mut() else {
         return;
@@ -746,6 +868,7 @@ fn sanitize_gemini_tools_value(tools: &mut Value) {
     }
 }
 
+#[cfg(test)]
 fn sanitize_moonshot_tools_value(tools: &mut Value) {
     let Some(items) = tools.as_array_mut() else {
         return;
@@ -925,6 +1048,41 @@ async fn bounded_completion_response(
         .map_err(|_| AgentError::LlmApi("Completion response was not valid JSON.".into()))
 }
 
+impl GenericProvider {
+    async fn finish_completion_response(
+        &self,
+        resp: reqwest::Response,
+        api_key: &str,
+        messages: &[Message],
+    ) -> Result<LlmResponse, AgentError> {
+        self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            api_key,
+            resp.status(),
+            resp.headers(),
+        );
+        self.capture_nous_credits_headers(resp.headers());
+        let joins = asks_for_rest(messages);
+        if let Some(limit) = self.completion_response_limit {
+            return bounded_completion_response(resp, limit)
+                .await
+                .and_then(|json| parse_openai_response(&json, joins))
+                .map_err(|error| mask_key_in_error(error, api_key));
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            return Err(AgentError::LlmApi(format!(
+                "API error {status}: {}",
+                mask_with(&body_text, api_key)
+            )));
+        }
+        let resp_json = read_json_reply(resp).await?;
+        parse_openai_response(&resp_json, joins).map_err(|error| mask_key_in_error(error, api_key))
+    }
+}
+
 #[async_trait]
 impl LlmProvider for GenericProvider {
     async fn chat_completion(
@@ -937,53 +1095,31 @@ impl LlmProvider for GenericProvider {
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
         self.check_rate_limit().await;
-
         let api_key = self.effective_api_key();
         let effective_model = self.wire_model(model, &api_key);
-        let body = self.chat_request_body(ChatRequestParams {
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            effective_model: effective_model.as_str(),
-            extra_body,
-            stream: false,
-        });
-
-        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
-
-        let resp = self
-            .send_with_dead_connection_recovery(&url, &api_key, &body)
-            .await?;
-
-        self.update_rate_limit(resp.headers());
-        mark_if_rate_limited(
-            self.credential_pool.as_deref(),
-            &api_key,
-            resp.status(),
-            resp.headers(),
+        let (body, cached_tools) = self.chat_request_body_parts(
+            ChatRequestParams {
+                messages,
+                tools,
+                max_tokens,
+                temperature,
+                effective_model: effective_model.as_str(),
+                extra_body,
+                stream: false,
+            },
+            true,
         );
-        self.capture_nous_credits_headers(resp.headers());
-
-        let joins = asks_for_rest(messages);
-        if let Some(limit) = self.completion_response_limit {
-            return bounded_completion_response(resp, limit)
-                .await
-                .and_then(|json| parse_openai_response(&json, joins))
-                .map_err(|error| mask_key_in_error(error, &api_key));
-        }
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body_text = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
-            let body_text = mask_with(&body_text, &api_key);
-            return Err(AgentError::LlmApi(format!(
-                "API error {status}: {body_text}"
-            )));
-        }
-
-        let resp_json = read_json_reply(resp).await?;
-
-        parse_openai_response(&resp_json, joins).map_err(|error| mask_key_in_error(error, &api_key))
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let resp = self
+            .send_with_dead_connection_recovery_tools(
+                &url,
+                &api_key,
+                &body,
+                cached_tools.as_deref().map(|c| c.json_bytes.as_ref()),
+            )
+            .await?;
+        self.finish_completion_response(resp, &api_key, messages)
+            .await
     }
 
     fn chat_completion_stream(
@@ -1010,3 +1146,8 @@ impl LlmProvider for GenericProvider {
 }
 
 mod generic_sse;
+#[cfg(test)]
+mod stale_probe_tests;
+mod tool_schema_cache;
+#[cfg(test)]
+mod tool_schema_cache_tests;

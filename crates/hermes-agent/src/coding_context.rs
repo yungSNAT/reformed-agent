@@ -11,13 +11,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hermes_core::git::{
-    lazy_fetch_guard, output_within_timeout, workspace_git, GitRead, LazyFetchGuard,
-    GIT_SNAPSHOT_TIMEOUT,
-};
+#[cfg(all(test, unix))]
+use hermes_core::git::lazy_fetch_guard;
+use hermes_core::git::LazyFetchGuard;
+#[cfg(test)]
+use hermes_core::git::{output_within_timeout, workspace_git, GitRead, GIT_SNAPSHOT_TIMEOUT};
 use serde::{Deserialize, Serialize};
 
 mod homes;
+mod snapshot_cache;
+#[cfg(test)]
+mod snapshot_cache_tests;
+mod snapshot_fingerprint;
 
 pub const CODING_TOOLSET: &str = "coding";
 
@@ -299,7 +304,7 @@ pub fn build_coding_workspace_block(root: &Path) -> Option<String> {
     }
 
     if git_root(&root).as_deref() == Some(root.as_path()) {
-        if let Some(guard) = lazy_fetch_guard() {
+        if let Some(guard) = snapshot_cache::cached_lazy_fetch_guard() {
             append_git_snapshot(&root, guard, &mut lines);
         }
     }
@@ -547,69 +552,20 @@ fn dedup_truncate(commands: Vec<String>) -> Vec<String> {
 }
 
 fn append_git_snapshot(root: &Path, guard: LazyFetchGuard, lines: &mut Vec<String>) {
-    let Some(git) = workspace_git(root, guard) else {
-        return;
-    };
-    let status = output_within_timeout(
-        git.command(GitRead::Status).args(["--short", "--branch"]),
-        GIT_SNAPSHOT_TIMEOUT,
-    );
-    let Some(output) = status.filter(|output| output.status.success()) else {
-        return;
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut status_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for line in stdout.lines() {
-        if let Some(branch) = line.strip_prefix("## ") {
-            if !branch.trim().is_empty() {
-                lines.push(format!("Branch: {}", branch.trim()));
-            }
-            continue;
-        }
-        let code = line.get(..2).unwrap_or(line);
-        let key = if line.starts_with("??") {
-            "untracked"
-        } else if code == "UU" || code == "AA" || code == "DD" {
-            "conflicts"
-        } else if code.chars().next().is_some_and(|c| c != ' ') {
-            "staged"
-        } else {
-            "modified"
-        };
-        *status_counts.entry(key).or_default() += 1;
-    }
-    if status_counts.is_empty() {
-        lines.push("Status: clean".to_string());
-    } else {
-        let rendered = status_counts
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!("Status: {rendered}"));
-    }
-    if let Some(commit) = git_last_commit(root, guard) {
-        lines.push(format!("Last commit: {commit}"));
+    if let Some(git_lines) = snapshot_cache::cached_git_snapshot_lines(root, guard) {
+        lines.extend(git_lines);
     }
 }
 
+#[cfg(test)]
 fn git_last_commit(root: &Path, guard: LazyFetchGuard) -> Option<String> {
     let output = output_within_timeout(
         workspace_git(root, guard)?
             .command(GitRead::Log)
             .args(["-1", "--oneline"]),
         GIT_SNAPSHOT_TIMEOUT,
-    )?;
-    if !output.status.success() {
-        return None;
-    }
-    let line = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    (!line.is_empty()).then_some(line)
+    );
+    snapshot_cache::parse_last_commit_output(output)
 }
 
 #[cfg(test)]
