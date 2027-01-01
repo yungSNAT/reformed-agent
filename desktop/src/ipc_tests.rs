@@ -265,6 +265,58 @@ fn mock_builder_connects_and_loads_imported_history() {
 }
 
 #[test]
+fn images_go_with_their_message_or_leave_the_chat_again() {
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
+    let webview = build_mock_webview(AppState::new(true, false, Some(server.url.clone())));
+    let _: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let send = |session: Value, text: &str, images: Value| {
+        let args = json!({ "sessionId": session, "text": text, "images": images });
+        invoke_raw(&webview, "send_message", args)
+    };
+    let calls = || -> Vec<(String, Value)> {
+        let mut calls = server.key_calls();
+        calls
+            .iter_mut()
+            .map(|(method, params)| {
+                let what = if method == "image.detach" {
+                    "path"
+                } else {
+                    "content_base64"
+                };
+                (method.clone(), params[what].take())
+            })
+            .collect()
+    };
+    let attach = |image: &str| ("image.attach_bytes".to_owned(), json!(image));
+    let detach = |image: &str| ("image.detach".to_owned(), json!(format!("/images/{image}")));
+
+    let sent: SendMessageAck = invoke_ok(
+        &webview,
+        "send_message",
+        json!({ "sessionId": null, "text": "look", "images": ["a", "b"] }),
+    );
+    assert_eq!(sent.status, "started");
+    let mut expected = vec![attach("a"), attach("b")];
+    assert_eq!(calls(), expected);
+    assert_eq!(server.key_calls()[0].1["session_id"], sent.session_id);
+
+    // The second image is refused, so the first goes too and the message stays here.
+    let refused = send(Value::Null, "look", json!(["c", "bad", "d"])).expect_err("refused image");
+    assert_eq!(refused, "unsupported image");
+    expected.extend([attach("c"), attach("bad"), detach("c")]);
+    assert_eq!(calls(), expected);
+
+    // The gateway keeps the images of a message that it refuses for the next one.
+    send(Value::Null, "__fail_submit__", json!(["e"])).expect_err("refused message");
+    expected.extend([attach("e"), detach("e")]);
+    assert_eq!(calls(), expected);
+
+    // Neither failure left the app waiting for a reply.
+    send(Value::Null, "again", json!([])).expect("the next message goes");
+    assert_eq!(calls(), expected);
+}
+
+#[test]
 fn mock_builder_streams_deltas_cancels_turn_and_emits_disconnect() {
     let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), false);
     let webview = build_mock_webview(AppState::new(true, false, Some(server.url.clone())));

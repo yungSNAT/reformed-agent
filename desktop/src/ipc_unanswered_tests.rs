@@ -78,6 +78,7 @@ fn send_unanswered_with_mode(
             waited: false,
             message_id: None,
             unsent_revision: 0,
+            images: Vec::new(),
         };
         send_message(webview.app_handle().clone(), msg).await
     });

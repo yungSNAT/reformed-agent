@@ -211,8 +211,16 @@ pub fn clamp_session_limit(limit: Option<u32>) -> u32 {
 
 /// Parses a `session.list` JSON-RPC result into a typed page.
 pub fn parse_session_list(value: Value) -> Result<SessionListPage, String> {
-    serde_json::from_value(value)
-        .map_err(|err| format!("The gateway sent a list of chats that this app cannot read: {err}"))
+    let mut page: SessionListPage = serde_json::from_value(value).map_err(|err| {
+        format!("The gateway sent a list of chats that this app cannot read: {err}")
+    })?;
+    for session in &mut page.sessions {
+        // A preview is 1 short line, which can end in the middle of the path.
+        if let Some(end) = session.preview.find(&format!(" {IMAGE_PATH}")) {
+            session.preview.truncate(end);
+        }
+    }
+    Ok(page)
 }
 
 /// Parses a `session.resume` or `session.create` JSON-RPC result and renders every message but
@@ -277,10 +285,10 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
         .unwrap_or_default();
     let bounded = bound_utf8(raw_text, MAX_INPUT_BYTES);
     // A person's own message shows as it was typed, so the page gets only its text.
-    let blocks = if role == MessageRole::User {
-        Vec::new()
+    let (content, blocks) = if role == MessageRole::User {
+        (shown_prompt(bounded), Vec::new())
     } else {
-        markdown::parse_blocks(bounded)
+        (bounded.to_owned(), markdown::parse_blocks(bounded))
     };
     let id = row["id"]
         .as_str()
@@ -290,7 +298,7 @@ fn parse_message_row(idx: usize, row: &Value) -> ChatMessageView {
     ChatMessageView {
         id,
         role,
-        content: bounded.to_owned(),
+        content,
         blocks,
         status: MessageStatus::Complete,
         admission_id: None,
@@ -312,11 +320,40 @@ fn parse_pending_row(row: &Value) -> Option<ChatMessageView> {
     Some(ChatMessageView {
         id: format!("user-{id}"),
         role: MessageRole::User,
-        content: bound_utf8(row["text"].as_str()?, MAX_INPUT_BYTES).to_owned(),
+        content: shown_prompt(bound_utf8(row["text"].as_str()?, MAX_INPUT_BYTES)),
         blocks: Vec::new(),
         status: waiting.map_or(MessageStatus::Complete, |_| MessageStatus::Queued),
         admission_id: waiting.map(str::to_owned),
     })
+}
+
+/// How the gateway starts the line that names an image of a prompt.
+const IMAGE_PATH: &str = "[Image attached at: ";
+
+/// A person's own words. The gateway ends a prompt that has images with the path of each one, which
+/// says nothing to a person, so their number stands in for them.
+fn shown_prompt(text: &str) -> String {
+    let Some((words, last)) = text.rsplit_once("\n\n") else {
+        return text.to_owned();
+    };
+    if last.is_empty() || !last.lines().all(is_image_path) {
+        return text.to_owned();
+    }
+    match last.lines().count() {
+        1 => format!("{words}\n\nAttached: 1 image"),
+        count => format!("{words}\n\nAttached: {count} images"),
+    }
+}
+
+/// Whether the gateway wrote `line`. A person can write a similar one about a file of their own, so
+/// the file must have the name that the gateway makes up.
+fn is_image_path(line: &str) -> bool {
+    line.strip_prefix(IMAGE_PATH)
+        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(|path| path.rsplit(['/', '\\']).next())
+        .and_then(|name| name.strip_prefix("upload_"))
+        .and_then(|name| name.split_once('.'))
+        .is_some_and(|(id, _)| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn parse_role(raw: &str) -> MessageRole {

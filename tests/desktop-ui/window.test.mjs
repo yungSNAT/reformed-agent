@@ -19,6 +19,11 @@ test("the zoom keys are on, and only macOS and Linux need a permission for them"
   assert.deepEqual(read("capabilities/default.json").permissions, ["core:default"]);
 });
 
+test("the page, not Tauri, gets the files that a person drops", () => {
+  // On Windows, Tauri's own handler keeps the page's drop events from firing.
+  assert.equal(read("tauri.conf.json").app.windows[0].dragDropEnabled, false);
+});
+
 test("the page can reach the app's own commands and no other address", () => {
   const { csp } = read("tauri.conf.json").app.security;
   // Without these 2, each start logs errors and every command takes the slower fallback.

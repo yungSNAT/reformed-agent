@@ -37,6 +37,13 @@ const PRESS_GAP = 500;
 const SAVE_PAUSE = 300;
 // How often, in milliseconds, a save that keeps failing is tried again.
 const SAVE_RETRY = 5000;
+// What the gateway takes with one message.
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"];
+const MAX_IMAGES = 16;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_IMAGES_BYTES = 64 * 1024 * 1024;
+// In pixels: sharp at the size of a preview on a dense screen.
+const PREVIEW_SIDE = 132;
 // Offered until a chat exists and the gateway can say which levels its model supports.
 const NEW_CHAT_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", error: "Error" };
@@ -62,6 +69,11 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  */
 
 /**
+ * One that was sent keeps only its name.
+ * @typedef {{ name: string; size?: number; url?: string; preview?: string }} AttachedImage
+ */
+
+/**
  * @typedef {{
  *   id: string;
  *   role: string;
@@ -74,6 +86,7 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   drawn?: unknown[];
  *   drawnCalls?: unknown[];
  *   order?: number;
+ *   images?: AttachedImage[];
  * }} ChatMessage
  */
 
@@ -156,6 +169,8 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
  *   nextChoice: string | null;
  *   chatSettingsGen: number;
  *   linkDialogGen: number;
+ *   images: AttachedImage[];
+ *   readingImages: boolean;
  * }} AppState
  */
 
@@ -243,6 +258,9 @@ const appState = {
   nextChoice: null,
   chatSettingsGen: 0,
   linkDialogGen: 0,
+  // The images that go with the next message, and whether the page still reads some.
+  images: [],
+  readingImages: false,
   // The plan on screen for a copy from Hermes Agent. A new one, or another folder, replaces it.
   migrationPlan: null,
   migrationGen: 0,
@@ -261,6 +279,7 @@ let closing = false;
 const nameSaves = new Map();
 let retryTimer = null;
 let retryPause = SAVE_PAUSE;
+let lastImages = Promise.resolve();
 
 function hasTauriIpc() {
   return (
@@ -1344,6 +1363,7 @@ function takeBackMessage(message) {
   appState.messages = appState.messages.filter((msg) => msg !== message);
   const input = document.getElementById("chat-input");
   input.value = [message.content, input.value].filter(Boolean).join("\n\n");
+  returnImages(message);
   renderTranscript();
   input.focus();
   announce("The message is back in the message box.");
@@ -1410,6 +1430,9 @@ function renderTranscript(toEnd = false) {
         const p = document.createElement("p");
         p.textContent = msg.content || "";
         body.appendChild(p);
+      }
+      if (msg.images) {
+        body.appendChild(attachedLine(msg.images));
       }
       // A screen reader reads the reply once it has ended, not again with each piece, and a
       // person's own message once, not again when it stops waiting.
@@ -2187,7 +2210,7 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   const row = document.createElement("div");
   row.className = "action-row";
   row.append(copyButton("Copy message", text), dismissBtn);
-  box.append(reasonEl, textEl, row);
+  box.append(reasonEl, textEl, ...(message.images ? [attachedLine(message.images)] : []), row);
   document.getElementById("unsent-messages").append(box);
   announceUnsent(reasonEl.textContent);
   if (stayed) appState.unsentBelow.push({ sessionId, message, box, describe });
@@ -2348,8 +2371,160 @@ const UNCONFIRMED = "The gateway did not confirm that it arrived.";
 // A message sent whilst the first one still makes its chat has no chat to wait in. Whilst a chat
 // opens, it would go to the one still on screen, and text that came back would go to a new one.
 function sendingIsOff() {
-  const { pendingSend, restoredText } = appState;
-  return Boolean(restoredText) || pendingSend?.targetSessionId === null || savingChatSetting() || openingChat();
+  const { pendingSend, readingImages, restoredText } = appState;
+  const startsChat = pendingSend?.targetSessionId === null;
+  return readingImages || Boolean(restoredText) || startsChat || savingChatSetting() || openingChat();
+}
+
+// The gateway checks the bytes. These checks only spare the person a send that it would refuse.
+async function addImages(files) {
+  const errorEl = document.getElementById("chat-error");
+  const taken = [];
+  let refused = "";
+  let bytes = appState.images.reduce((sum, { size }) => sum + size, 0);
+  for (const file of files) {
+    if (!IMAGE_TYPES.includes(file.type)) {
+      refused = `\u2018${file.name}\u2019 is not a PNG, JPEG, GIF, WebP or BMP image.`;
+    } else if (file.size > MAX_IMAGE_BYTES) {
+      refused = `\u2018${file.name}\u2019 is larger than 25 MB.`;
+    } else if (appState.images.length + taken.length >= MAX_IMAGES || bytes + file.size > MAX_IMAGES_BYTES) {
+      refused = `A message takes up to ${MAX_IMAGES} images and 64 MB in all.`;
+    } else {
+      taken.push(file);
+      bytes += file.size;
+    }
+  }
+  appState.readingImages = true;
+  syncChatSettings();
+  const images = [];
+  // One at a time, so that no 2 pictures are held decoded at once.
+  for (const file of taken) {
+    try {
+      images.push(await readImage(file));
+    } catch {
+      refused = `\u2018${file.name}\u2019 could not be read. Attach it again.`;
+    }
+  }
+  appState.readingImages = false;
+  appState.images.push(...images);
+  renderImages();
+  syncChatSettings();
+  if (images.length > 0) announce(`Attached ${images.map(({ name }) => name).join(", ")}.`);
+  errorEl.textContent = refused;
+  errorEl.hidden = !refused;
+}
+
+// Images added whilst others are still being read come after those.
+function attachImages(files) {
+  if (files.length > 0) lastImages = lastImages.then(() => addImages(files));
+}
+
+async function readImage(file) {
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(reader.result));
+    reader.addEventListener("error", reject);
+    reader.readAsDataURL(file);
+  });
+  return { name: file.name, size: file.size, url, preview: await previewOf(file) };
+}
+
+// A small copy, because the window would keep a large picture decoded for as long as it shows it.
+// The gateway decides whether the picture is sound, so one that cannot be drawn has no preview.
+async function previewOf(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, PREVIEW_SIDE / Math.min(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(PREVIEW_SIDE, bitmap.width);
+    canvas.height = Math.min(PREVIEW_SIDE, bitmap.height);
+    const [width, height] = [bitmap.width * scale, bitmap.height * scale];
+    const [left, top] = [(canvas.width - width) / 2, (canvas.height - height) / 2];
+    canvas.getContext("2d").drawImage(bitmap, left, top, width, height);
+    bitmap.close();
+    return canvas.toDataURL();
+  } catch {
+    return "";
+  }
+}
+
+function renderImages() {
+  const { images } = appState;
+  const listEl = document.getElementById("chat-images");
+  const rows = images.map((image) => {
+    const row = document.createElement("li");
+    if (image.preview) {
+      const preview = document.createElement("img");
+      preview.src = image.preview;
+      preview.alt = "";
+      row.append(preview);
+    }
+    const name = document.createElement("span");
+    name.textContent = image.name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn-secondary";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${image.name}`);
+    remove.addEventListener("click", () => {
+      appState.images = appState.images.filter((other) => other !== image);
+      renderImages();
+      document.getElementById("chat-attach-btn").focus();
+      announce(`Removed ${image.name}.`);
+    });
+    row.append(name, remove);
+    return row;
+  });
+  listEl.replaceChildren(...rows);
+  listEl.hidden = images.length === 0;
+  document.getElementById("chat-images-hint").hidden = images.length === 0;
+}
+
+function attachedLine(images) {
+  const line = document.createElement("p");
+  line.className = "field-hint";
+  line.textContent = `Attached: ${images.map(({ name }) => name).join(", ")}`;
+  return line;
+}
+
+// Lets a person drop or paste images anywhere in the window whilst the chat is on screen. Without
+// a handler, the window would leave the app and open a dropped file.
+function wireImages() {
+  const form = document.getElementById("chat-form");
+  const holdsFiles = ({ dataTransfer }) => dataTransfer.types.includes("Files");
+  const takesImages = () => appState.view === "workspace" && !document.querySelector("dialog[open]");
+  window.addEventListener("dragover", (event) => {
+    if (!holdsFiles(event)) return;
+    event.preventDefault();
+    const takes = takesImages();
+    event.dataTransfer.dropEffect = takes ? "copy" : "none";
+    form.classList.toggle("drop-target", takes);
+  });
+  window.addEventListener("dragleave", (event) => {
+    // Moving from one element to another also leaves the first.
+    if (!event.relatedTarget) form.classList.remove("drop-target");
+  });
+  window.addEventListener("drop", (event) => {
+    if (!holdsFiles(event)) return;
+    event.preventDefault();
+    form.classList.remove("drop-target");
+    if (takesImages()) attachImages([...event.dataTransfer.files]);
+  });
+  window.addEventListener("paste", (event) => {
+    const input = document.getElementById("chat-input");
+    const field = event.target.closest("input, textarea");
+    const files = [...event.clipboardData.files];
+    if (files.length === 0 || !takesImages() || (field && field !== input)) return;
+    // The browser still pastes any text that came with them.
+    input.focus();
+    attachImages(files);
+  });
+}
+
+// Gives the images of a message that did not go back to the message box.
+function returnImages({ images = [] }) {
+  appState.images = [...images, ...appState.images];
+  renderImages();
 }
 
 async function handleSendMessage(event) {
@@ -2382,7 +2557,11 @@ async function handleSendMessage(event) {
     // In a new chat, Send turns off until the gateway answers, which would drop its focus.
     inputEl.focus();
   }
-  await deliverMessage(userMessage(text), appState.activeSessionId, true);
+  const message = userMessage(text);
+  if (appState.images.length > 0) message.images = appState.images;
+  appState.images = [];
+  renderImages();
+  await deliverMessage(message, appState.activeSessionId, true);
 }
 
 // Keeps a message until the reply that it waits for ends. One that `waited` before stays where it is.
@@ -2509,6 +2688,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       messageId: going.message.id,
       // The save above is the first that lists this message, so an older one must not follow it.
       unsentRevision,
+      // The app wants the base64 text alone.
+      ...(optimisticMsg.images && { images: optimisticMsg.images.map(({ url }) => url.split(",")[1]) }),
       // The app opens the last chat that the person used, which may be another one by now.
       ...(!typed && (!shown || openingChat()) && { waited: true }),
     });
@@ -2549,6 +2730,8 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
       throw new Error(UNCONFIRMED);
     }
     optimisticMsg.id = `user-${ack.submission_id}`;
+    // The page would otherwise hold every image of the chat in memory.
+    if (optimisticMsg.images) optimisticMsg.images = optimisticMsg.images.map(({ name }) => ({ name }));
     const buffered = sendContext.bufferedBySession.get(ack.session_id) || [];
     const finishedBeforeAck =
       ack.status === "terminal" ||
@@ -2641,11 +2824,14 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
     if (targetSessionId) stopWaiting(targetSessionId);
     if (stillHere) {
-      if (!alreadySent && (waited || inputEl.value)) {
+      if (!alreadySent && (waited || inputEl.value || appState.images.length > 0)) {
         optimisticMsg.status = "unsent";
       } else {
         appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
-        if (!alreadySent) inputEl.value = text;
+        if (!alreadySent) {
+          inputEl.value = text;
+          returnImages(optimisticMsg);
+        }
       }
       renderTranscript();
       if (errorEl) {
@@ -3378,6 +3564,15 @@ function wireEvents() {
       void handleSendMessage(event);
     });
   }
+  wireImages();
+  const imageFiles = document.getElementById("chat-image-files");
+  document.getElementById("chat-attach-btn").addEventListener("click", () => imageFiles.click());
+  imageFiles.addEventListener("change", () => {
+    const files = [...imageFiles.files];
+    // The same file can then be chosen again.
+    imageFiles.value = "";
+    attachImages(files);
+  });
   const chatInput = document.getElementById("chat-input");
   if (chatInput) {
     chatInput.addEventListener("input", () => {

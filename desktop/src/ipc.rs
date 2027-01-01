@@ -105,6 +105,9 @@ pub(crate) struct SendMessageArgs {
     /// The first save of the unsent text that lists the message by its ID.
     #[serde(default)]
     unsent_revision: u64,
+    /// The images that go with the message, each as base64.
+    #[serde(default)]
+    images: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +271,37 @@ fn check_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Attaches `images` to the chat's next prompt and returns where the gateway keeps them. After an
+/// error none stays, or it would go with a later message, and message `id` can be sent again.
+async fn attach_images(
+    client: &RpcClient,
+    state: &AppState,
+    sid: &str,
+    id: Option<&str>,
+    images: Vec<String>,
+) -> Result<Vec<Value>, String> {
+    let mut attached = Vec::new();
+    for image in images {
+        let params = json!({ "session_id": sid, "content_base64": image });
+        match client.request::<Value>("image.attach_bytes", params).await {
+            Ok(mut reply) => attached.push(reply["path"].take()),
+            Err(err) => {
+                detach_images(client, sid, attached).await;
+                unsent::give_back(state, id).await;
+                return Err(settings::reason(err));
+            }
+        }
+    }
+    Ok(attached)
+}
+
+async fn detach_images(client: &RpcClient, sid: &str, attached: Vec<Value>) {
+    for path in attached {
+        let params = json!({ "session_id": sid, "path": path });
+        let _ = client.request::<Value>("image.detach", params).await;
+    }
+}
+
 /// Submits a user prompt to an existing session or creates a new canonical session first. One that
 /// has `waited` goes by itself, so its chat does not become the last one that the person used. Only
 /// 1 message with the same `message_id` goes. An error always means that this call sent nothing.
@@ -289,11 +323,14 @@ pub(crate) async fn send_message<R: Runtime>(
     }
     // After the ledger, so that a message that has to wait never leaves the file.
     let id = msg.message_id;
-    let taken = unsent::before_send(&app, id.clone(), &msg.text, msg.unsent_revision);
-    if let Err(refused) = taken.await {
+    let taken = unsent::before_send(&app, id.clone(), &msg.text, msg.unsent_revision).await;
+    let ready = match taken {
+        Ok(()) => attach_images(&client, &state, &sid, id.as_deref(), msg.images).await,
+        Err(refused) => Err(refused),
+    };
+    let attached = ready.inspect_err(|_| {
         ledger.settle_submit(&submission_id, &Ok(json!({ "status": "terminal" })));
-        return Err(refused);
-    }
+    })?;
     let mut params = json!({ "session_id": sid, "text": msg.text });
     if canonical {
         params["submission_id"] = json!(submission_id);
@@ -309,6 +346,7 @@ pub(crate) async fn send_message<R: Runtime>(
         }
     }
     if let Err(refused @ RpcError::Rpc { .. }) = &reply {
+        detach_images(&client, &sid, attached).await;
         unsent::give_back(&state, id.as_deref()).await;
         return Err(refused.to_string());
     }

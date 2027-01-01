@@ -47,9 +47,34 @@ pub(super) async fn handle_rpc_call(
         "provider.verify_key" | "model.save_key" => {
             reply_provider_key(ws, state, id, method, params).await;
         }
+        "image.attach_bytes" | "image.detach" => reply_image(ws, state, id, method, params).await,
         _ => return handle_special_test_method(ws, id, method).await,
     }
     false
+}
+
+/// Records both image methods, and refuses the image `bad`.
+async fn reply_image(
+    ws: &mut WebSocketStream<TcpStream>,
+    state: &ServerState,
+    id: u64,
+    method: &str,
+    params: &Value,
+) {
+    let call = (method.to_owned(), params.clone());
+    state
+        .key_calls
+        .lock()
+        .expect("key calls should lock")
+        .push(call);
+    let image = params["content_base64"].as_str().unwrap_or_default();
+    let mut reply = json!({ "jsonrpc": "2.0", "id": id });
+    if image == "bad" {
+        reply["error"] = json!({ "code": 4016, "message": "unsupported image" });
+    } else {
+        reply["result"] = json!({ "path": format!("/images/{image}") });
+    }
+    let _ = ws.send(Message::text(reply.to_string())).await;
 }
 
 async fn reply_approval(ws: &mut WebSocketStream<TcpStream>, id: u64, params: &Value) {

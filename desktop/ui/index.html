@@ -262,6 +262,10 @@
                   To send, choose Send or press Enter. Shift+Enter starts a new line.
                 </p>
                 <p id="chat-error" class="field-error" role="alert" hidden></p>
+                <ul id="chat-images" class="chat-images" aria-label="Attached images" hidden></ul>
+                <p id="chat-images-hint" class="field-hint" hidden>
+                  Images go with your next message. They are not kept if you close the app before it is sent.
+                </p>
               </div>
 
               <div class="action-row">
@@ -271,6 +275,17 @@
                 <button type="button" id="chat-stop-btn" class="btn-secondary" disabled>
                   Stop
                 </button>
+                <button type="button" id="chat-attach-btn" class="btn-secondary">
+                  Attach images
+                </button>
+                <input
+                  type="file"
+                  id="chat-image-files"
+                  accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"
+                  aria-label="Images to attach"
+                  multiple
+                  hidden
+                />
               </div>
 
               <div class="chat-settings">

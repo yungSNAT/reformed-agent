@@ -24,6 +24,74 @@ use super::parse_setup_status;
 use super::parse_submit_ack;
 
 #[test]
+fn a_prompt_shows_how_many_images_it_had_and_not_their_paths() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let unix = format!("[Image attached at: /home/heron/images/upload_{id}.png]");
+    let windows = format!("[Image attached at: C:\\My files\\images\\upload_{id}.jpg]");
+    let own = "see\n\n[Image attached at: src/upload_notes.rs]";
+    let short = "see\n\n[Image attached at: /images/upload_0123.png]";
+    let odd = format!(
+        "see\n\n[Image attached at: /images/upload_{}.png]",
+        "z".repeat(32)
+    );
+    let mixed = format!("see\n\n{unix}\nmore");
+    let cases = [
+        (format!("look\n\n{unix}"), "look\n\nAttached: 1 image"),
+        (
+            format!("a\n\nb\n\n{unix}\n{windows}"),
+            "a\n\nb\n\nAttached: 2 images",
+        ),
+        // The person's own words stay as they are.
+        (own.to_owned(), own),
+        (short.to_owned(), short),
+        (odd.clone(), &odd),
+        (mixed.clone(), &mixed),
+        (unix.clone(), &unix),
+        ("ends\n\n".to_owned(), "ends\n\n"),
+    ];
+    for (text, shown) in &cases {
+        let history = parse_session_history(
+            "s1",
+            json!({
+                "session_id": "s1",
+                "messages": [
+                    { "role": "user", "content": text },
+                    { "role": "assistant", "content": text },
+                ],
+                "pending": [{ "status": "started", "input_id": "p1", "text": text }],
+            }),
+        )
+        .expect("history should parse");
+        let contents: Vec<&str> = history
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(contents, [*shown, text, *shown]);
+    }
+}
+
+#[test]
+fn the_list_names_a_chat_by_its_words_and_not_by_the_path_of_an_image() {
+    let row = |preview: &str| {
+        json!({
+            "id": preview, "title": "", "preview": preview, "started_at": 1, "updated_at": 1,
+            "message_count": 1, "source": "desktop"
+        })
+    };
+    let page = parse_session_list(json!({
+        "sessions": [
+            row("look [Image attached at: C:\\Users\\heron\\images\\upload_0123"),
+            row("an [Image of a heron]"),
+        ],
+        "next_offset": null
+    }))
+    .expect("the list should parse");
+    let previews: Vec<&str> = page.sessions.iter().map(|s| s.preview.as_str()).collect();
+    assert_eq!(previews, ["look", "an [Image of a heron]"]);
+}
+
+#[test]
 fn clamps_session_limits_and_parses_session_lists() {
     assert_eq!(clamp_session_limit(None), DEFAULT_SESSION_LIMIT);
     assert_eq!(clamp_session_limit(Some(0)), 1);
