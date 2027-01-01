@@ -1016,20 +1016,36 @@ function savedFavourites() {
   }
 }
 
-function modelChoices(query = "") {
-  const settings = appState.chatSettings;
-  const favourites = savedFavourites();
+function addProviderModelChoices(choices, { slug, models, suggestions = [] }, favourites) {
+  for (const name of models) choices.set(qualifiedModel(slug, name), slug);
+  for (const name of suggestions) choices.set(qualifiedModel(slug, name), `${slug} suggestions`);
+  // Keep a starred custom ID as long as its provider is still listed.
+  for (const id of favourites) {
+    if (id.startsWith(`${slug}:`) && !choices.has(id)) choices.set(id, slug);
+  }
+}
+
+function collectModelChoices(settings, favourites) {
   const choices = new Map();
-  for (const { slug, models, suggestions = [] } of settings?.providers ?? []) {
-    for (const name of models) choices.set(qualifiedModel(slug, name), slug);
-    for (const name of suggestions) choices.set(qualifiedModel(slug, name), `${slug} suggestions`);
-    // Keep a starred custom ID as long as its provider is still listed.
-    for (const id of favourites) {
-      if (id.startsWith(`${slug}:`) && !choices.has(id)) choices.set(id, slug);
-    }
+  for (const provider of settings?.providers ?? []) {
+    addProviderModelChoices(choices, provider, favourites);
   }
   const own = settings?.pendingModel || settings?.session?.override.model;
   if (own && !choices.has(own)) choices.set(own, "This chat");
+  return choices;
+}
+
+function modelChoiceLabel(settings, value) {
+  if (value) return value;
+  return settings?.model
+    ? `Default (${qualifiedModel(settings.provider, settings.model)})`
+    : "Default";
+}
+
+function modelChoices(query = "") {
+  const settings = appState.chatSettings;
+  const favourites = savedFavourites();
+  const choices = collectModelChoices(settings, favourites);
   const terms = query.toLowerCase().split(/\s+/);
   const ordered = query ? choices.keys() : new Set([...favourites, "", ...choices.keys()]);
   const groups = new Map();
@@ -1040,9 +1056,7 @@ function modelChoices(query = "") {
     const starred = favourites.has(value);
     const group = !query && starred ? "Favourites" : choices.get(value) || "";
     if (!groups.has(group)) groups.set(group, []);
-    const label = value || (settings?.model
-      ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default");
-    groups.get(group).push({ value, label, starred });
+    groups.get(group).push({ value, label: modelChoiceLabel(settings, value), starred });
   }
   return groups;
 }
@@ -1159,27 +1173,40 @@ function openModelPicker(picker) {
   picker.search.focus();
 }
 
-function handleModelPickerKey(picker, event) {
-  if (!picker.dialog.open || event.isComposing || event.keyCode === 229) return;
+function ignoreModelPickerKey(picker, event) {
+  if (!picker.dialog.open || event.isComposing || event.keyCode === 229) return true;
   if (event.key === "Enter" && event.repeat) {
     event.preventDefault();
+    return true;
+  }
+  return event.target !== picker.search && !picker.results.contains(event.target);
+}
+
+function handleModelPickerEnter(picker, event) {
+  event.preventDefault();
+  const option = event.target === picker.search ? picker.results.querySelector(".model-choice") : event.target;
+  if (!event.shiftKey) {
+    option?.click();
     return;
   }
-  if (event.target !== picker.search && !picker.results.contains(event.target)) return;
+  if (option?.value) toggleModelFavourite(picker, option.value);
+  picker.search.focus();
+}
+
+function moveModelPickerFocus(picker, event) {
+  event.preventDefault();
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  const choices = Array.from(picker.results.querySelectorAll(".model-choice"));
+  const index = choices.indexOf(event.target.closest(".model-row")?.firstElementChild) + step;
+  (choices[index] ?? picker.search).focus();
+}
+
+function handleModelPickerKey(picker, event) {
+  if (ignoreModelPickerKey(picker, event)) return;
   if (event.key === "Enter" && (event.target === picker.search || event.shiftKey)) {
-    event.preventDefault();
-    const option = event.target === picker.search ? picker.results.querySelector(".model-choice") : event.target;
-    if (event.shiftKey) {
-      if (option?.value) toggleModelFavourite(picker, option.value);
-      picker.search.focus();
-    } else option?.click();
-  }
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const choices = Array.from(picker.results.querySelectorAll(".model-choice"));
-    const index = choices.indexOf(event.target.closest(".model-row")?.firstElementChild) + step;
-    (choices[index] ?? picker.search).focus();
+    handleModelPickerEnter(picker, event);
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    moveModelPickerFocus(picker, event);
   }
 }
 
