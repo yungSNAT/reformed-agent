@@ -136,13 +136,22 @@ fn a_refused_message_leaves_no_image_for_the_next_one() {
 #[test]
 fn an_image_that_stays_behind_goes_with_no_other_message() {
     // One whose path never arrived, and one that the gateway cannot remove.
-    for images in [&["a", "nameless"][..], &["stuck", "text"]] {
+    for (images, error) in [
+        (
+            &["a", "nameless"][..],
+            "image 2 could not be added, so nothing was sent",
+        ),
+        (
+            &["stuck", "text"],
+            "image 2 is not a PNG, JPEG, GIF, WebP or BMP image, so nothing was sent",
+        ),
+    ] {
         let home = TempDir::new().expect("profile");
         let server = gateway(MockFaults::default());
         let window = window(&home, &server);
         let first = send(&window, &Value::Null, "First", &[]).expect("sent");
         let chat = &first["session_id"];
-        send(&window, chat, "One", images).expect_err("not sent");
+        assert_eq!(send(&window, chat, "One", images), refused(error));
         assert_eq!(send(&window, chat, "Two", &[]), refused(LEFT_BEHIND));
         assert_eq!(received(&window, chat), ["First"]);
 

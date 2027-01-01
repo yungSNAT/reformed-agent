@@ -51,6 +51,7 @@ async fn stage(
     images: Vec<String>,
 ) -> Result<(), RpcError> {
     for (index, image) in images.into_iter().enumerate() {
+        let number = index + 1;
         // Listed first, because a lost answer names no path.
         let paths = staged.entry(chat.to_owned()).or_default();
         let mut params = json!({ "session_id": chat });
@@ -59,9 +60,9 @@ async fn stage(
         let path = reply.map(|reply| reply["path"].as_str().map(str::to_owned));
         match path {
             Ok(Some(path)) => paths.push(path),
-            Ok(None) => return Err(refusal(index + 1, 0)),
-            Err(RpcError::Rpc { code, .. }) => return Err(refusal(index + 1, code)),
-            Err(_) => return Err(refusal(index + 1, 0)),
+            Ok(None) => return Err(refusal(number, 0)),
+            Err(RpcError::Rpc { code, .. }) => return Err(refusal(number, code)),
+            Err(_) => return Err(refusal(number, 0)),
         }
     }
     Ok(())

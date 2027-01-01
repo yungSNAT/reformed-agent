@@ -1648,6 +1648,10 @@ function chatSettingOutcome(setting, source, choice, restoring, update) {
   return error;
 }
 
+function movePendingImages(sessionId) {
+  if (appState.activeSessionId === null) imageBox.move(null, sessionId);
+}
+
 // Resolves to the error shown, empty when the gateway applied the change, or to null when
 // another chat is on screen by then. `source` is the id of the list that made the choice.
 async function changeChatSetting(setting, value, source = "saving") {
@@ -1681,7 +1685,7 @@ async function changeChatSetting(setting, value, source = "saving") {
         value: choice,
       });
       if (generation !== appState.chatSettingsGen) return null;
-      if (appState.activeSessionId === null) imageBox.move(null, update.session.session_id);
+      movePendingImages(update.session.session_id);
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
       const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
