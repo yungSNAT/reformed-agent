@@ -309,3 +309,196 @@ fn write_deny_follows_a_dangling_link_at_a_top_level_store() {
         Some(&hermes_home)
     ));
 }
+
+#[test]
+fn profile_names_and_windows_device_form_boundaries() {
+    for valid in ["a", "0", "a1", "work_1", "work-1", &"a".repeat(64)] {
+        assert!(is_profile_name(valid), "{valid}");
+    }
+    for invalid in ["", "_a", "-a", "a.b", "A", &"a".repeat(65)] {
+        assert!(!is_profile_name(invalid), "{invalid}");
+    }
+    assert!(!is_windows_device_form(Path::new(r"\\?\C:")));
+    assert!(is_windows_device_form(Path::new(r"\\?\C:foo")));
+    assert!(is_windows_device_form(Path::new(r"\\?\AB\foo")));
+    assert!(is_windows_device_form(Path::new(r"\\?\AB")));
+}
+
+#[test]
+fn strip_windows_disk_prefix_handles_disk_verbatim_and_non_disk_forms() {
+    for (input, expected) in [
+        (r"C:\etc\passwd", r"\etc\passwd"),
+        ("C:", ""),
+        (r"\\?\C:\etc\passwd", r"\etc\passwd"),
+        (r"\\?\C:", ""),
+    ] {
+        assert_eq!(
+            strip_windows_disk_prefix(Path::new(input)),
+            Path::new(expected),
+            "{input}"
+        );
+    }
+    for unchanged in [
+        r"\\?\C:foo",
+        r"\\?\1:\foo",
+        r"\\?\AB\foo",
+        r"\\?\A",
+        r"\\?\UNC\server\share\etc\passwd",
+        r"\\server\share\etc\passwd",
+        "1:foo",
+        "ab",
+        "a",
+    ] {
+        assert_eq!(
+            strip_windows_disk_prefix(Path::new(unchanged)),
+            Path::new(unchanged),
+            "{unchanged}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = PathBuf::from(std::ffi::OsString::from_vec(b"C:\\etc\\\xff".to_vec()));
+        assert_eq!(strip_windows_disk_prefix(&non_utf8), non_utf8.as_path());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        // C:\boot\<unpaired surrogate> must still strip C: so prefix rules deny it.
+        let wide: Vec<u16> = "C:\\boot\\".encode_utf16().chain([0xD800]).collect();
+        let expected_wide: Vec<u16> = "\\boot\\".encode_utf16().chain([0xD800]).collect();
+        let wtf8 = PathBuf::from(std::ffi::OsString::from_wide(&wide));
+        let expected = PathBuf::from(std::ffi::OsString::from_wide(&expected_wide));
+        assert_eq!(strip_windows_disk_prefix(&wtf8), expected.as_path());
+    }
+}
+
+#[test]
+fn decode_mountinfo_path_covers_octal_boundaries() {
+    for (raw, expected) in [
+        (r"/mnt/a\040b", "/mnt/a b"),
+        (r"/mnt/a\041b", "/mnt/a!b"),
+        ("/mnt/a040b", "/mnt/a040b"),
+        (r"/mnt/\04", r"/mnt/\04"),
+        (r"/mnt/\400", r"/mnt/\400"),
+        (r"/mnt/\089", r"/mnt/\089"),
+    ] {
+        assert_eq!(decode_mountinfo_path(raw), PathBuf::from(expected), "{raw}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        assert_eq!(
+            decode_mountinfo_path(r"/mnt/\377"),
+            PathBuf::from(std::ffi::OsString::from_vec(b"/mnt/\xff".to_vec()))
+        );
+    }
+}
+
+#[test]
+fn unix_single_link_alias_helpers_cover_boundaries() {
+    assert!(macos_single_link_alias(Path::new("/System/Volumes/Data/x")));
+    assert!(macos_single_link_alias(Path::new("/Volumes/Ext/x")));
+    assert!(macos_single_link_alias(Path::new("/dev/fd/3")));
+    assert!(!macos_single_link_alias(Path::new("/Users/a/x")));
+    let root = [PathBuf::from("/")];
+    assert!(linux_single_link_alias(
+        Path::new("/proc/self/fd/1"),
+        Path::new("/"),
+        Some(&root)
+    ));
+    assert!(linux_single_link_alias(
+        Path::new("/dev/fd/1"),
+        Path::new("/"),
+        Some(&root)
+    ));
+    assert!(linux_single_link_alias(
+        Path::new("/tmp/x"),
+        Path::new("/"),
+        None
+    ));
+    assert!(linux_single_link_alias(
+        Path::new("/mnt/x"),
+        Path::new("/store"),
+        Some(&[PathBuf::from("/mnt"), PathBuf::from("/")])
+    ));
+    assert!(!linux_single_link_alias(
+        Path::new("/tmp/x"),
+        Path::new("/"),
+        Some(&root)
+    ));
+    assert!(linux_single_link_alias(
+        Path::new("/tmp/x"),
+        Path::new("/store"),
+        Some(&[PathBuf::from("/store/sub"), PathBuf::from("/")])
+    ));
+}
+
+#[test]
+fn windows_single_link_alias_covers_disk_verbatim_and_non_disk_forms() {
+    assert!(!windows_single_link_alias(
+        Path::new(r"C:\a"),
+        Path::new(r"c:\b"),
+        Path::new(r"\\?\C:\c")
+    ));
+    assert!(!windows_single_link_alias(
+        Path::new(r"\\?\C:"),
+        Path::new("C:"),
+        Path::new(r"C:\c")
+    ));
+    assert!(windows_single_link_alias(
+        Path::new(r"C:\a"),
+        Path::new(r"C:\b"),
+        Path::new(r"D:\c")
+    ));
+    assert!(windows_single_link_alias(
+        Path::new(r"C:\a"),
+        Path::new(r"D:\b"),
+        Path::new(r"C:\c")
+    ));
+    for non_disk in [r"\\127.0.0.1\c$\a", r"\\?\C:foo", r"1:\a", "ab", "a"] {
+        assert!(
+            windows_single_link_alias(Path::new(non_disk), Path::new(r"C:\b"), Path::new(r"C:\c")),
+            "{non_disk}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = PathBuf::from(std::ffi::OsString::from_vec(vec![0xff]));
+        assert!(windows_single_link_alias(
+            &non_utf8,
+            Path::new(r"C:\b"),
+            Path::new(r"C:\c")
+        ));
+    }
+}
+
+#[test]
+fn two_link_hard_link_into_protected_directory_is_denied() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = tmp.path().join("profile");
+    let ssh_dir = home.join(".ssh");
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&ssh_dir).expect("ssh");
+    std::fs::create_dir_all(&hermes_home).expect("profile");
+    std::fs::create_dir_all(&elsewhere).expect("elsewhere");
+
+    let nested = ssh_dir.join("nested_key");
+    std::fs::write(&nested, "secret").expect("write");
+    let alias = elsewhere.join("two-link-alias.txt");
+    std::fs::hard_link(&nested, &alias).expect("hard link");
+    assert!(is_write_denied_with_roots(
+        &alias,
+        Some(&home),
+        Some(&hermes_home)
+    ));
+    let third = elsewhere.join("three-link-alias.txt");
+    std::fs::hard_link(&nested, &third).expect("third hard link");
+    assert!(is_write_denied_with_roots(
+        &third,
+        Some(&home),
+        Some(&hermes_home)
+    ));
+}

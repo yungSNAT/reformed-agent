@@ -34,12 +34,15 @@ use write_deny::{is_expanded_write_denied, judge_write};
 use file_identity::TEST_LINUX_MOUNTINFO;
 #[cfg(test)]
 use file_identity::{
-    decode_mountinfo_path, may_have_single_link_alias, parse_linux_mounts, SUBTREE_DIRS_READ,
+    decode_mountinfo_path, linux_single_link_alias, macos_single_link_alias,
+    may_have_single_link_alias, parse_linux_mounts, windows_single_link_alias, SUBTREE_DIRS_READ,
 };
 #[cfg(test)]
 use path_rules::{fold_dots, is_windows_device_form, resolve_components};
 #[cfg(test)]
-use stores::{collect_profile_homes, credential_stores};
+use stores::{collect_profile_homes, credential_stores, is_profile_name};
+#[cfg(test)]
+use write_deny::strip_windows_disk_prefix;
 
 // ---------------------------------------------------------------------------
 // CredentialGuard

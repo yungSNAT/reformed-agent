@@ -53,18 +53,41 @@ pub(super) fn judge_write(path: &Path, safe_root: Option<&Path>, scope: StoreSco
     )
 }
 
-#[cfg(windows)]
-fn strip_windows_disk_prefix(form: &Path) -> &Path {
-    use std::path::{Component, Prefix};
-    let mut parts = form.components();
-    match parts.next() {
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+#[cfg(any(windows, test))]
+fn windows_disk_prefix_len(bytes: &[u8]) -> usize {
+    if let Some(rest) = bytes.strip_prefix(br"\\?\") {
+        if rest.len() >= 2
+            && rest[0].is_ascii_alphabetic()
+            && rest[1] == b':'
+            && (rest.len() == 2 || rest[2] == b'\\')
         {
-            parts.as_path()
+            return 6;
         }
-        _ => form,
+        return 0;
     }
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return 2;
+    }
+    0
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn strip_windows_disk_prefix(form: &Path) -> &Path {
+    let len = windows_disk_prefix_len(form.as_os_str().as_encoded_bytes());
+    if len == 0 {
+        return form;
+    }
+    if let Some(raw) = form.to_str() {
+        return Path::new(&raw[len..]);
+    }
+    #[cfg(windows)]
+    {
+        let mut parts = form.components();
+        let _ = parts.next();
+        parts.as_path()
+    }
+    #[cfg(not(windows))]
+    form
 }
 
 fn is_system_write_denied(forms: &[PathBuf; 2]) -> bool {

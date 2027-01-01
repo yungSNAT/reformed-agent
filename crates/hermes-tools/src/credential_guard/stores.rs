@@ -73,7 +73,7 @@ pub(super) fn collect_profile_homes(
 
 /// A name `--profile` accepts (upstream's `PROFILE_ID_RE`,
 /// `^[a-z0-9][a-z0-9_-]{0,63}$`), after it folds the name to lower case.
-fn is_profile_name(name: &str) -> bool {
+pub(super) fn is_profile_name(name: &str) -> bool {
     name.len() <= 64
         && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
         && name

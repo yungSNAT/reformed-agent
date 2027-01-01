@@ -8,61 +8,39 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+const SECRET_PATTERN_SPECS: &[(&str, &str)] = &[
+    (
+        "Private key",
+        r"(?i)-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----",
+    ),
+    ("API key (sk-)", r"\bsk-[a-zA-Z0-9]{20,}\b"),
+    ("API key (sk_live)", r"\bsk_live_[a-zA-Z0-9]{20,}\b"),
+    ("GitHub token", r"\bgh[ps]_[a-zA-Z0-9]{36,}\b"),
+    ("AWS access key", r"\bAKIA[0-9A-Z]{16}\b"),
+    ("AWS secret key", r"(?i)aws_secret_access_key\s*=\s*\S+"),
+    ("Google API key", r"\bAIza[0-9A-Za-z\-_]{35}\b"),
+    ("Slack token", r"\bxox[bpras]-[0-9a-zA-Z\-]{10,}\b"),
+    ("Telegram bot token", r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"),
+    ("Stripe key", r"\b[rk]k_live_[0-9a-zA-Z]{24,}\b"),
+    (
+        "JWT token",
+        r"\beyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\b",
+    ),
+    (
+        "Password assignment",
+        r"(?i)(?:password|passwd|pwd)\s*[:=]\s*\S+",
+    ),
+    (
+        "Generic secret assignment",
+        r"(?i)(?:secret|token|api_key|apikey|access_key)\s*[:=]\s*\S{8,}",
+    ),
+];
+
 static SECRET_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    vec![
-        (
-            "Private key",
-            Regex::new(r"(?i)-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----").unwrap(),
-        ),
-        (
-            "API key (sk-)",
-            Regex::new(r"\bsk-[a-zA-Z0-9]{20,}\b").unwrap(),
-        ),
-        (
-            "API key (sk_live)",
-            Regex::new(r"\bsk_live_[a-zA-Z0-9]{20,}\b").unwrap(),
-        ),
-        (
-            "GitHub token",
-            Regex::new(r"\bgh[ps]_[a-zA-Z0-9]{36,}\b").unwrap(),
-        ),
-        (
-            "AWS access key",
-            Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
-        ),
-        (
-            "AWS secret key",
-            Regex::new(r"(?i)aws_secret_access_key\s*=\s*\S+").unwrap(),
-        ),
-        (
-            "Google API key",
-            Regex::new(r"\bAIza[0-9A-Za-z\-_]{35}\b").unwrap(),
-        ),
-        (
-            "Slack token",
-            Regex::new(r"\bxox[bpras]-[0-9a-zA-Z\-]{10,}\b").unwrap(),
-        ),
-        (
-            "Telegram bot token",
-            Regex::new(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b").unwrap(),
-        ),
-        (
-            "Stripe key",
-            Regex::new(r"\b[rk]k_live_[0-9a-zA-Z]{24,}\b").unwrap(),
-        ),
-        (
-            "JWT token",
-            Regex::new(r"\beyJ[A-Za-z0-9-_]+\.eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\b").unwrap(),
-        ),
-        (
-            "Password assignment",
-            Regex::new(r"(?i)(?:password|passwd|pwd)\s*[:=]\s*\S+").unwrap(),
-        ),
-        (
-            "Generic secret assignment",
-            Regex::new(r"(?i)(?:secret|token|api_key|apikey|access_key)\s*[:=]\s*\S{8,}").unwrap(),
-        ),
-    ]
+    SECRET_PATTERN_SPECS
+        .iter()
+        .map(|&(name, pattern)| (name, Regex::new(pattern).unwrap()))
+        .collect()
 });
 
 /// Detect secrets in content. Returns the name of the first detected pattern, or None.
