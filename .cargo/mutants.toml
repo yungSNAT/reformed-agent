@@ -93,9 +93,4 @@ exclude_re = [
     "auth_coverage_gen\\.rs:.*replace check_(openai_discovery|anthropic_discovery|nous_discovery_and_resolution) with \\(\\)$",
     # Another helper in a file of that kind: CONTROL and ALT share no bits, so `^` equals `|`.
     "run_loop_coverage_gen\\.rs:.*replace \\| with \\^ in windows_keys$",
-    # Hanging mutants: dropping stdio writes leaves real child-process tests waiting for
-    # the 60s MCP connect timeout past cargo-mutants's 2x run limit. All framing and
-    # error-handling mutants in StdioTransport::send and write_framed_message stay in the gate.
-    "transport/stdio\\.rs:.*replace <impl McpTransport for StdioTransport>::send -> .* with Ok\\(\\(\\)\\)$",
-    "transport/stdio\\.rs:.*replace write_framed_message -> .* with Ok\\(\\(\\)\\)$",
 ]
