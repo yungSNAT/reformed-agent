@@ -33,184 +33,156 @@ pub(super) enum CatalogStrategy {
     CuratedOnly,
 }
 
-const fn local(
-    slug: &'static str,
-    default_base_url: &'static str,
-    base_url_env: &'static str,
-    api_key_envs: &'static [&'static str],
-) -> LocalServerMeta {
-    LocalServerMeta {
-        slug,
-        default_base_url,
-        base_url_env,
-        api_key_envs,
-    }
-}
-
-const fn direct(
-    slug: &'static str,
-    base_url_env: Option<&'static str>,
-    default_base_url: &'static str,
-    api_key_envs: &'static [&'static str],
-) -> DirectCatalogMeta {
-    DirectCatalogMeta {
-        slug,
-        base_url_env,
-        default_base_url,
-        api_key_envs,
-    }
-}
-
 pub(super) const LOCAL_SERVERS: &[LocalServerMeta] = &[
-    local(
-        "ollama-local",
-        "http://127.0.0.1:11434/v1",
-        "OLLAMA_BASE_URL",
-        &["OLLAMA_LOCAL_API_KEY", "OLLAMA_API_KEY"],
-    ),
-    local(
-        "llama-cpp",
-        "http://127.0.0.1:8080/v1",
-        "LLAMA_CPP_BASE_URL",
-        &["LLAMA_CPP_API_KEY"],
-    ),
-    local(
-        "vllm",
-        "http://127.0.0.1:8000/v1",
-        "VLLM_BASE_URL",
-        &["VLLM_API_KEY"],
-    ),
-    local(
-        "mlx",
-        "http://127.0.0.1:8080/v1",
-        "MLX_BASE_URL",
-        &["MLX_API_KEY"],
-    ),
-    local(
-        "apple-ane",
-        "http://127.0.0.1:8081/v1",
-        "APPLE_ANE_BASE_URL",
-        &["APPLE_ANE_API_KEY"],
-    ),
-    local(
-        "sglang",
-        "http://127.0.0.1:30000/v1",
-        "SGLANG_BASE_URL",
-        &["SGLANG_API_KEY"],
-    ),
-    local(
-        "tgi",
-        "http://127.0.0.1:8082/v1",
-        "TGI_BASE_URL",
-        &["TGI_API_KEY"],
-    ),
-    local(
-        "lmstudio",
-        "http://127.0.0.1:1234/v1",
-        "LMSTUDIO_BASE_URL",
-        &["LMSTUDIO_API_KEY"],
-    ),
-    local(
-        "lmdeploy",
-        "http://127.0.0.1:23333/v1",
-        "LMDEPLOY_BASE_URL",
-        &["LMDEPLOY_API_KEY"],
-    ),
-    local(
-        "localai",
-        "http://127.0.0.1:8080/v1",
-        "LOCALAI_BASE_URL",
-        &["LOCALAI_API_KEY"],
-    ),
-    local(
-        "koboldcpp",
-        "http://127.0.0.1:5001/v1",
-        "KOBOLDCPP_BASE_URL",
-        &["KOBOLDCPP_API_KEY"],
-    ),
-    local(
-        "text-generation-webui",
-        "http://127.0.0.1:5000/v1",
-        "TEXT_GENERATION_WEBUI_BASE_URL",
-        &["TEXT_GENERATION_WEBUI_API_KEY"],
-    ),
-    local(
-        "tabbyapi",
-        "http://127.0.0.1:5000/v1",
-        "TABBYAPI_BASE_URL",
-        &["TABBYAPI_API_KEY"],
-    ),
+    LocalServerMeta {
+        slug: "ollama-local",
+        default_base_url: "http://127.0.0.1:11434/v1",
+        base_url_env: "OLLAMA_BASE_URL",
+        api_key_envs: &["OLLAMA_LOCAL_API_KEY", "OLLAMA_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "llama-cpp",
+        default_base_url: "http://127.0.0.1:8080/v1",
+        base_url_env: "LLAMA_CPP_BASE_URL",
+        api_key_envs: &["LLAMA_CPP_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "vllm",
+        default_base_url: "http://127.0.0.1:8000/v1",
+        base_url_env: "VLLM_BASE_URL",
+        api_key_envs: &["VLLM_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "mlx",
+        default_base_url: "http://127.0.0.1:8080/v1",
+        base_url_env: "MLX_BASE_URL",
+        api_key_envs: &["MLX_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "apple-ane",
+        default_base_url: "http://127.0.0.1:8081/v1",
+        base_url_env: "APPLE_ANE_BASE_URL",
+        api_key_envs: &["APPLE_ANE_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "sglang",
+        default_base_url: "http://127.0.0.1:30000/v1",
+        base_url_env: "SGLANG_BASE_URL",
+        api_key_envs: &["SGLANG_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "tgi",
+        default_base_url: "http://127.0.0.1:8082/v1",
+        base_url_env: "TGI_BASE_URL",
+        api_key_envs: &["TGI_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "lmstudio",
+        default_base_url: "http://127.0.0.1:1234/v1",
+        base_url_env: "LMSTUDIO_BASE_URL",
+        api_key_envs: &["LMSTUDIO_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "lmdeploy",
+        default_base_url: "http://127.0.0.1:23333/v1",
+        base_url_env: "LMDEPLOY_BASE_URL",
+        api_key_envs: &["LMDEPLOY_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "localai",
+        default_base_url: "http://127.0.0.1:8080/v1",
+        base_url_env: "LOCALAI_BASE_URL",
+        api_key_envs: &["LOCALAI_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "koboldcpp",
+        default_base_url: "http://127.0.0.1:5001/v1",
+        base_url_env: "KOBOLDCPP_BASE_URL",
+        api_key_envs: &["KOBOLDCPP_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "text-generation-webui",
+        default_base_url: "http://127.0.0.1:5000/v1",
+        base_url_env: "TEXT_GENERATION_WEBUI_BASE_URL",
+        api_key_envs: &["TEXT_GENERATION_WEBUI_API_KEY"],
+    },
+    LocalServerMeta {
+        slug: "tabbyapi",
+        default_base_url: "http://127.0.0.1:5000/v1",
+        base_url_env: "TABBYAPI_BASE_URL",
+        api_key_envs: &["TABBYAPI_API_KEY"],
+    },
 ];
 
 /// Direct OpenAI-compatible provider catalogue endpoints. Upstream's CoreWeave
 /// profile declares no base URL variable.
 pub(super) const DIRECT_CATALOGS: &[DirectCatalogMeta] = &[
-    direct(
-        "gmi",
-        Some("GMI_BASE_URL"),
-        "https://api.gmi-serving.com/v1",
-        &["GMI_API_KEY"],
-    ),
-    direct(
-        "arcee",
-        Some("ARCEE_BASE_URL"),
-        "https://api.arcee.ai/api/v1",
-        &["ARCEEAI_API_KEY", "ARCEE_API_KEY"],
-    ),
-    direct(
-        "deepinfra",
-        Some("DEEPINFRA_BASE_URL"),
-        "https://api.deepinfra.com/v1/openai",
-        &["DEEPINFRA_API_KEY"],
-    ),
-    direct(
-        "upstage",
-        Some("UPSTAGE_BASE_URL"),
-        "https://api.upstage.ai/v1",
-        &["UPSTAGE_API_KEY"],
-    ),
-    direct(
-        "coreweave",
-        None,
-        "https://api.inference.wandb.ai/v1",
-        &["COREWEAVE_API_KEY"],
-    ),
-    direct(
-        "together",
-        Some("TOGETHER_BASE_URL"),
-        "https://api.together.ai/v1",
-        &["TOGETHER_API_KEY"],
-    ),
-    direct(
-        "reka",
-        Some("REKA_BASE_URL"),
-        "https://api.reka.ai/v1",
-        &["REKA_API_KEY"],
-    ),
-    direct(
-        "bf16",
-        Some("BF16_BASE_URL"),
-        "https://api.bf16.ai/v1",
-        &["BF16_API_KEY"],
-    ),
-    direct(
-        "trustedrouter",
-        Some("TRUSTEDROUTER_BASE_URL"),
-        hermes_agent::provider_profiles::TRUSTEDROUTER_BASE_URL,
-        &["TRUSTEDROUTER_API_KEY"],
-    ),
-    direct(
-        "xiaomi",
-        Some("XIAOMI_BASE_URL"),
-        "https://api.xiaomimimo.com/v1",
-        &["XIAOMI_API_KEY"],
-    ),
-    direct(
-        "tencent-tokenhub",
-        Some("TOKENHUB_BASE_URL"),
-        "https://tokenhub.tencentmaas.com/v1",
-        &["TOKENHUB_API_KEY"],
-    ),
+    DirectCatalogMeta {
+        slug: "gmi",
+        base_url_env: Some("GMI_BASE_URL"),
+        default_base_url: "https://api.gmi-serving.com/v1",
+        api_key_envs: &["GMI_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "arcee",
+        base_url_env: Some("ARCEE_BASE_URL"),
+        default_base_url: "https://api.arcee.ai/api/v1",
+        api_key_envs: &["ARCEEAI_API_KEY", "ARCEE_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "deepinfra",
+        base_url_env: Some("DEEPINFRA_BASE_URL"),
+        default_base_url: "https://api.deepinfra.com/v1/openai",
+        api_key_envs: &["DEEPINFRA_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "upstage",
+        base_url_env: Some("UPSTAGE_BASE_URL"),
+        default_base_url: "https://api.upstage.ai/v1",
+        api_key_envs: &["UPSTAGE_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "coreweave",
+        base_url_env: None,
+        default_base_url: "https://api.inference.wandb.ai/v1",
+        api_key_envs: &["COREWEAVE_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "together",
+        base_url_env: Some("TOGETHER_BASE_URL"),
+        default_base_url: "https://api.together.ai/v1",
+        api_key_envs: &["TOGETHER_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "reka",
+        base_url_env: Some("REKA_BASE_URL"),
+        default_base_url: "https://api.reka.ai/v1",
+        api_key_envs: &["REKA_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "bf16",
+        base_url_env: Some("BF16_BASE_URL"),
+        default_base_url: "https://api.bf16.ai/v1",
+        api_key_envs: &["BF16_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "trustedrouter",
+        base_url_env: Some("TRUSTEDROUTER_BASE_URL"),
+        default_base_url: hermes_agent::provider_profiles::TRUSTEDROUTER_BASE_URL,
+        api_key_envs: &["TRUSTEDROUTER_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "xiaomi",
+        base_url_env: Some("XIAOMI_BASE_URL"),
+        default_base_url: "https://api.xiaomimimo.com/v1",
+        api_key_envs: &["XIAOMI_API_KEY"],
+    },
+    DirectCatalogMeta {
+        slug: "tencent-tokenhub",
+        base_url_env: Some("TOKENHUB_BASE_URL"),
+        default_base_url: "https://tokenhub.tencentmaas.com/v1",
+        api_key_envs: &["TOKENHUB_API_KEY"],
+    },
 ];
 
 pub(super) fn local_server_meta(provider: &str) -> Option<&'static LocalServerMeta> {

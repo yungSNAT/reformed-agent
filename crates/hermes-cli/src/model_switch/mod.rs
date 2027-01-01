@@ -277,23 +277,21 @@ where
         .map(|(_, cfg)| cfg);
     if let Some(provider_cfg) = configured {
         let configured_models = dedup_model_ids(provider_cfg.models.clone());
-        if !provider_cfg.discover_models && !configured_models.is_empty() {
-            return configured_models;
-        }
-        if let Some(base_url) = provider_cfg.base_url.as_deref().filter(|v| !v.is_empty()) {
-            let api_key = resolve_configured_api_key(provider_cfg);
-            let should_probe = provider_cfg.discover_models
-                && (api_key.is_some() || configured_models.is_empty())
-                && is_safe_configured_catalog_base_url(&catalog_provider, base_url);
-            if should_probe {
-                let live = probe(catalog_provider.clone(), base_url.to_string(), api_key).await;
-                if !live.is_empty() {
-                    let curated = provider_curated_models(&catalog_provider);
-                    return if curated.is_empty() {
-                        live
-                    } else {
-                        merge_provider_live_models(&catalog_provider, live, curated)
-                    };
+        if provider_cfg.discover_models {
+            if let Some(base_url) = provider_cfg.base_url.as_deref().filter(|v| !v.is_empty()) {
+                let api_key = resolve_configured_api_key(provider_cfg);
+                let should_probe = (api_key.is_some() || configured_models.is_empty())
+                    && is_safe_configured_catalog_base_url(&catalog_provider, base_url);
+                if should_probe {
+                    let live = probe(catalog_provider.clone(), base_url.to_string(), api_key).await;
+                    if !live.is_empty() {
+                        let curated = provider_curated_models(&catalog_provider);
+                        return if curated.is_empty() {
+                            live
+                        } else {
+                            merge_provider_live_models(&catalog_provider, live, curated)
+                        };
+                    }
                 }
             }
         }

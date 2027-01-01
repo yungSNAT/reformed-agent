@@ -30,7 +30,7 @@ pub(super) fn is_local_openai_compatible_provider(provider: &str) -> bool {
     local_server_meta(provider).is_some()
 }
 
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+#[cfg(test)]
 fn local_provider_default_base_url(provider: &str) -> Option<&'static str> {
     local_server_meta(provider).map(|meta| meta.default_base_url)
 }
@@ -406,7 +406,9 @@ pub(super) async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String,
     let token = first_nonempty_env(&["NOUS_API_KEY"])
         .or_else(|| auth_state_nonempty(auth_state.as_ref(), "agent_key"))
         .or_else(|| auth_state_nonempty(auth_state.as_ref(), "access_token"))?;
-    let base_url = first_nonempty_env(&["NOUS_INFERENCE_BASE_URL"])
+    let base_url = std::env::var("NOUS_INFERENCE_BASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
         .or_else(|| {
             auth_state
                 .as_ref()?
@@ -434,6 +436,10 @@ pub(super) async fn fetch_nous_live_models() -> Vec<String> {
 #[cfg(test)]
 #[path = "live_catalog_tests.rs"]
 mod live_catalog_tests;
+
+#[cfg(test)]
+#[path = "live_catalog_config_tests.rs"]
+mod live_catalog_config_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "live_catalog_coverage_gen.rs"]

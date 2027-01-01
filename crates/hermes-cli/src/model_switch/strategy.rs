@@ -94,6 +94,19 @@ async fn fetch_huggingface_catalog_models(
     merged
 }
 
+async fn fetch_local_catalog_models(catalog_provider: &str, curated: &[&str]) -> Vec<String> {
+    let Some(base_url) = local_provider_resolved_base_url(catalog_provider) else {
+        return curated.iter().map(|model| (*model).to_string()).collect();
+    };
+    let live = fetch_local_override_live_models(
+        catalog_provider,
+        &base_url,
+        local_provider_api_key(catalog_provider).as_deref(),
+    )
+    .await;
+    merge_unique_models(live, curated)
+}
+
 pub(super) async fn compute_provider_catalog(
     catalog_provider: &str,
     curated: &[&str],
@@ -116,18 +129,7 @@ pub(super) async fn compute_provider_catalog(
             };
             merge_provider_live_models(catalog_provider, live, curated)
         }
-        CatalogStrategy::LocalServer => {
-            let mut live = Vec::new();
-            if let Some(base_url) = local_provider_resolved_base_url(catalog_provider) {
-                live = fetch_local_override_live_models(
-                    catalog_provider,
-                    &base_url,
-                    local_provider_api_key(catalog_provider).as_deref(),
-                )
-                .await;
-            }
-            merge_unique_models(live, curated)
-        }
+        CatalogStrategy::LocalServer => fetch_local_catalog_models(catalog_provider, curated).await,
         CatalogStrategy::ModelsDev => {
             client.fetch(false).await;
             let models_dev = client.list_agentic_models(catalog_provider);

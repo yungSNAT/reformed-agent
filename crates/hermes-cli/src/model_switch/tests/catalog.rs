@@ -418,10 +418,9 @@ async fn gmi_live_fallback_bypasses_empty_cache_and_keeps_curated_models() {
     let _guard = test_env_lock::lock_async().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let _env = ScopedCatalogEnv::new(tmp.path());
-    let server = wiremock::MockServer::start().await;
     persist_provider_catalog_cache("gmi", &[]);
     let _gmi = test_env_lock::EnvGuard::capture(&["GMI_BASE_URL", "GMI_API_KEY"]);
-    std::env::set_var("GMI_BASE_URL", format!("{}/gmi", server.uri()));
+    std::env::remove_var("GMI_BASE_URL");
     std::env::set_var("GMI_API_KEY", "gmi-secret");
     assert!(provider_model_ids("gmi")
         .await
