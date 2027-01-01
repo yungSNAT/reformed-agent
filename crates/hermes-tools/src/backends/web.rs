@@ -25,6 +25,7 @@ use super::web_search_guard::{extract_search_result_objects, read_success_body};
 
 mod keenable;
 mod perplexity;
+mod search_rows;
 
 use self::keenable::KeenableSearchBackend;
 use self::perplexity::PerplexitySearchBackend;
