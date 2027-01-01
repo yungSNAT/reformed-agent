@@ -4,7 +4,43 @@
 #[async_trait::async_trait]
 impl AcpHandler for HermesAcpHandler {
     async fn handle_request(&self, request: AcpRequest) -> AcpResponse {
+        let id = request.id.clone();
+        if !self.session_manager.checkpoint_failed()
+            || matches!(
+                AcpMethod::from(request.method.as_str()),
+                AcpMethod::Cancel | AcpMethod::CloseSession
+            )
+        {
+            let response = self.dispatch_request(request).await;
+            if !self.session_manager.checkpoint_failed() {
+                return response;
+            }
+        }
+        AcpResponse::error(
+            id,
+            -32603,
+            "Session storage failed. Restart before continuing.",
+        )
+    }
+}
+
+impl HermesAcpHandler {
+    async fn dispatch_request(&self, request: AcpRequest) -> AcpResponse {
         let method = AcpMethod::from(request.method.as_str());
+        if self.session_manager.editor_permissions()
+            && params_obj(&request.params).is_some_and(|p| {
+                ["mcpServers", "mcp_servers"]
+                    .iter()
+                    .filter_map(|key| p.get(*key))
+                    .any(|servers| !servers.as_array().is_some_and(Vec::is_empty))
+            })
+        {
+            return AcpResponse::error(
+                request.id,
+                -32602,
+                "This profile does not accept client MCP servers",
+            );
+        }
         match method {
             // -- Lifecycle --------------------------------------------------
             AcpMethod::Initialize => {
@@ -70,65 +106,53 @@ impl AcpHandler for HermesAcpHandler {
                 AcpResponse::success(request.id, session_id_response(&state.session_id))
             }
 
-            AcpMethod::LoadSession => {
+            AcpMethod::LoadSession | AcpMethod::ResumeSession => {
                 let Some(p) = params_obj(&request.params) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
-                let cwd = param_str(p, "cwd").unwrap_or(".");
                 let mcp_servers = acp_mcp_servers_from_params(Some(p));
                 let mut meta = match session_meta_from_params(p) {
                     Ok(meta) => meta,
                     Err(err) => return AcpResponse::error(request.id, -32602, err),
                 };
-                meta.cwd = Some(cwd.to_string());
+                let resume = method == AcpMethod::ResumeSession;
+                let recovery = self.session_manager.editor_permissions();
+                let cwd = param_str(p, "cwd");
+                meta.cwd = if recovery {
+                    cwd.map(str::to_owned)
+                } else {
+                    Some(cwd.unwrap_or(".").to_owned())
+                };
 
-                match self.session_manager.update_session_meta(session_id, meta) {
-                    Some(state) => {
+                match self.session_manager.reconnect(session_id, meta.clone()) {
+                    Ok(Some(state)) => {
                         self.register_session_mcp_servers(&state, mcp_servers).await;
-                        self.replay_session_history(&state);
+                        if resume {
+                            self.emit_session_info_update(session_id);
+                        }
+                        if !resume || !recovery {
+                            self.replay_session_history(&state);
+                        }
                         self.advertise_available_commands(session_id);
                         self.emit_usage_update(session_id);
                         AcpResponse::success(request.id, json!({}))
                     }
-                    None => AcpResponse::error(
+                    Ok(None) if resume && !recovery => {
+                        let state = self
+                            .session_manager
+                            .create_session_with_meta(cwd.unwrap_or("."), meta);
+                        self.register_session_mcp_servers(&state, mcp_servers).await;
+                        self.advertise_available_commands(&state.session_id);
+                        self.emit_usage_update(&state.session_id);
+                        AcpResponse::success(request.id, session_id_response(&state.session_id))
+                    }
+                    Ok(None) => AcpResponse::error(
                         request.id,
                         -32602,
                         format!("Session not found: {}", session_id),
                     ),
-                }
-            }
-
-            AcpMethod::ResumeSession => {
-                let Some(p) = params_obj(&request.params) else {
-                    return AcpResponse::error(request.id, -32602, "Missing params");
-                };
-                let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
-                let cwd = param_str(p, "cwd").unwrap_or(".");
-                let mcp_servers = acp_mcp_servers_from_params(Some(p));
-                let mut meta = match session_meta_from_params(p) {
-                    Ok(meta) => meta,
-                    Err(err) => return AcpResponse::error(request.id, -32602, err),
-                };
-                meta.cwd = Some(cwd.to_string());
-
-                if let Some(state) = self.session_manager.update_session_meta(session_id, meta) {
-                    self.register_session_mcp_servers(&state, mcp_servers).await;
-                    self.emit_session_info_update(&state.session_id);
-                    self.replay_session_history(&state);
-                    self.advertise_available_commands(&state.session_id);
-                    self.emit_usage_update(&state.session_id);
-                    AcpResponse::success(request.id, json!({}))
-                } else {
-                    let meta = match session_meta_from_params(p) {
-                        Ok(meta) => meta,
-                        Err(err) => return AcpResponse::error(request.id, -32602, err),
-                    };
-                    let state = self.session_manager.create_session_with_meta(cwd, meta);
-                    self.register_session_mcp_servers(&state, mcp_servers).await;
-                    self.advertise_available_commands(&state.session_id);
-                    self.emit_usage_update(&state.session_id);
-                    AcpResponse::success(request.id, session_id_response(&state.session_id))
+                    Err(_) => AcpResponse::error(request.id, -32603, "Cannot read saved session"),
                 }
             }
 
@@ -174,7 +198,9 @@ impl AcpHandler for HermesAcpHandler {
                     .and_then(|p| param_str(p, "profile"))
                     .map(str::trim)
                     .filter(|profile| !profile.is_empty());
-                let mut sessions = self.session_manager.list_session_states();
+                let Ok(mut sessions) = self.session_manager.available_sessions() else {
+                    return AcpResponse::error(request.id, -32603, "Cannot read saved sessions");
+                };
                 if let Some(cwd) = cwd_filter {
                     sessions.retain(|s| s.cwd == cwd);
                 }
@@ -580,14 +606,15 @@ impl AcpHandler for HermesAcpHandler {
                     .unwrap_or("");
                 let msg_id = uuid::Uuid::new_v4().to_string();
 
-                if let Some(state) = self.session_manager.get_session(conv_id) {
-                    let mut history = state.history.clone();
-                    history.push(json!({
+                let appended = self.session_manager.append_message(
+                    conv_id,
+                    json!({
                         "id": msg_id,
                         "role": "user",
                         "content": text,
-                    }));
-                    self.session_manager.set_history(conv_id, history);
+                    }),
+                );
+                if appended.is_some() {
                     AcpResponse::success(
                         request.id,
                         json!({"message_id": msg_id, "conversation_id": conv_id}),
