@@ -27,7 +27,11 @@ fn trimmed_str(value: Option<&Value>) -> Option<&str> {
 }
 
 fn as_u64(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| v.as_i64().map(|i| i as u64))
+    // Reject negative integers instead of wrapping them through `as u64`
+    // (e.g. -5 would become 18446744073709551611); callers fall back to
+    // their defaults.
+    v.as_u64()
+        .or_else(|| v.as_i64().and_then(|i| u64::try_from(i).ok()))
 }
 
 fn scalar_to_string(v: &Value) -> Option<String> {
@@ -1197,6 +1201,51 @@ session_reset:
             assert_eq!(config.session.reset_policy, expected, "legacy {reset}");
             assert_eq!(config.session.max_context_messages, Some(40));
             assert!(config.session.compression_enabled);
+        }
+    }
+
+    #[test]
+    fn session_reset_negative_integers_fall_back_to_defaults() {
+        // Negative YAML integers used to wrap through `as u64` (e.g. -5 ->
+        // 18446744073709551611), producing huge policy values instead of
+        // the documented defaults.
+        use crate::session::SessionResetPolicy;
+
+        let cases = [
+            (
+                "{mode: idle, idle_minutes: -5}",
+                SessionResetPolicy::Idle {
+                    timeout_minutes: 30,
+                },
+            ),
+            (
+                "{mode: daily, at_hour: -1}",
+                SessionResetPolicy::Daily { at_hour: 0 },
+            ),
+            (
+                "{mode: both, idle_minutes: -5, at_hour: -1}",
+                SessionResetPolicy::Both {
+                    daily: crate::session::DailyReset { at_hour: 0 },
+                    idle: crate::session::IdleReset {
+                        timeout_minutes: 30,
+                    },
+                },
+            ),
+            // Controls: positive values normalize as before.
+            (
+                "{mode: idle, idle_minutes: 45}",
+                SessionResetPolicy::Idle {
+                    timeout_minutes: 45,
+                },
+            ),
+            (
+                "{mode: daily, at_hour: 10}",
+                SessionResetPolicy::Daily { at_hour: 10 },
+            ),
+        ];
+        for (reset, expected) in cases {
+            let cfg = parse_fixture(&format!("session_reset: {reset}\n"));
+            assert_eq!(cfg.session.reset_policy, expected, "reset: {reset}");
         }
     }
 

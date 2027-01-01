@@ -141,7 +141,9 @@ fn configured_agent_max_tokens(provider_config: Option<&LlmProviderConfig>) -> O
 }
 
 pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
-    build_agent_config_with_reasoning(config, model, None)
+    let mut agent = build_agent_config_with_reasoning(config, model, None);
+    agent.platform = Some("cli".to_string());
+    agent
 }
 
 /// Builds an [`AgentConfig`] for `model`, optionally merging a validated per-turn
@@ -262,8 +264,8 @@ pub fn build_agent_config_with_reasoning(
             .map(str::to_string),
         skip_memory,
         skip_context_files,
+        // Leave platform unset (default None) so non-CLI callers do not inherit the CLI hint.
         coding_context: config.agent.coding_context.clone(),
-        platform: Some("cli".to_string()),
         enabled_skills: config.skills.enabled.clone(),
         disabled_skills: config.skills.disabled.clone(),
         skills_index_desc_limit: config.skills.index_desc_limit,
