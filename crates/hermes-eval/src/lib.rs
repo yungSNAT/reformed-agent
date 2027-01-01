@@ -74,7 +74,7 @@ pub use runner::{Runner, RunnerConfig, TaskRollout};
 #[cfg(feature = "agent-loop")]
 pub use session_bench::{
     format_table, parse_session_counts, run_session_bench, LatencySummary, SessionBenchConfig,
-    SessionBenchReport, SessionScaleResult,
+    SessionBenchReport, SessionScaleResult, SUMMARY_KEY_VARS,
 };
 pub use tblite::SmokeRollout;
 pub use verifier::{VerificationOutcome, Verifier};

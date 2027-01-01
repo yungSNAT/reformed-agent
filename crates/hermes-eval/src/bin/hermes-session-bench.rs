@@ -71,9 +71,27 @@ mod bench {
     }
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    match run().await {
+/// Clear session-search summary credentials before any Tokio worker thread exists.
+fn clear_summary_keys() {
+    #[cfg(feature = "agent-loop")]
+    for name in hermes_eval::SUMMARY_KEY_VARS {
+        std::env::remove_var(name);
+    }
+}
+
+fn main() -> ExitCode {
+    clear_summary_keys();
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("hermes-session-bench error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("hermes-session-bench error: {error}");

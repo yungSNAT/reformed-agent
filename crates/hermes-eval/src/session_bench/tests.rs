@@ -3,7 +3,6 @@
 
 //! Unit tests for the synthetic session-scaling benchmark.
 
-use std::ffi::OsString;
 use std::time::Duration;
 
 use hermes_core::{AgentError, MessageRole, ToolError};
@@ -46,10 +45,6 @@ fn summary(samples: usize, min_us: u64, p50_us: u64, p95_us: u64, max_us: u64) -
 
 fn assert_config_error(error: EvalError, expected: &str) {
     assert_eq!(error.to_string(), format!("{CONFIG_PREFIX}{expected}"));
-}
-
-fn live_bench_dirs() -> usize {
-    LIVE_BENCH_DIRS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[test]
@@ -139,6 +134,32 @@ fn search_payloads_map_to_session_ids() {
 }
 
 #[test]
+fn degraded_search_payloads_are_rejected() {
+    for marker in ["fts5_corrupt", "fts5_unavailable"] {
+        let raw = format!(r#"{{"results":[],"search_degraded":"{marker}"}}"#);
+        let error = search_hit_ids(&raw).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("session search degraded: {marker}")),
+            "{error}"
+        );
+    }
+    for allowed in [
+        r#"{"results":[],"search_degraded":null}"#,
+        r#"{"results":[],"search_degraded":false}"#,
+        r#"{"results":[{"session_id":"a"}],"search_degraded":null}"#,
+    ] {
+        assert!(search_hit_ids(allowed).is_ok(), "{allowed}");
+    }
+    let error = search_hit_ids(r#"{"results":[],"search_degraded":true}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("session search degraded: unexpected marker"),
+        "{error}"
+    );
+}
+
+#[test]
 fn verification_helpers_report_exact_counts_and_errors() {
     assert_eq!(verify_count(2, 2, "hits").unwrap(), 2);
     assert_eq!(
@@ -213,9 +234,7 @@ fn synthetic_messages_alternate_roles_and_plant_one_needle() {
 #[test]
 fn temp_bench_dir_removes_itself_when_dropped() {
     let _guard = serial_blocking();
-    let before = live_bench_dirs();
     let dir = TempBenchDir::new();
-    assert_eq!(live_bench_dirs(), before + 1);
     let path = dir.path.clone();
     assert!(path.starts_with(std::env::temp_dir()));
     let name = path.file_name().unwrap().to_str().unwrap();
@@ -223,12 +242,10 @@ fn temp_bench_dir_removes_itself_when_dropped() {
     std::fs::create_dir_all(&path).unwrap();
     std::fs::write(path.join("sessions.db"), b"synthetic").unwrap();
     drop(dir);
-    assert_eq!(live_bench_dirs(), before);
     assert!(!path.exists());
     let absent = TempBenchDir::new();
     let absent_path = absent.path.clone();
     drop(absent);
-    assert_eq!(live_bench_dirs(), before);
     assert!(!absent_path.exists());
 }
 
@@ -261,81 +278,104 @@ fn elapsed_helpers_measure_elapsed_time() {
 }
 
 #[test]
-fn model_free_env_hides_and_restores_credentials() {
-    let _guard = serial_blocking();
-    let originals: Vec<(&str, Option<OsString>)> = SUMMARY_KEY_VARS
-        .iter()
-        .map(|name| (*name, std::env::var_os(name)))
-        .collect();
-    std::env::set_var(SUMMARY_KEY_VARS[0], "dummy-hermes");
-    std::env::set_var(SUMMARY_KEY_VARS[2], "dummy-openai");
-    std::env::remove_var(SUMMARY_KEY_VARS[1]);
-    std::env::remove_var(SUMMARY_KEY_VARS[3]);
-    let cleared = ModelFreeSearchEnv::clear();
-    for name in SUMMARY_KEY_VARS {
-        assert!(std::env::var_os(name).is_none(), "{name} must stay hidden");
-    }
-    drop(cleared);
-    assert_eq!(
-        std::env::var_os(SUMMARY_KEY_VARS[0]),
-        Some(OsString::from("dummy-hermes"))
-    );
-    assert_eq!(std::env::var_os(SUMMARY_KEY_VARS[1]), None);
-    assert_eq!(
-        std::env::var_os(SUMMARY_KEY_VARS[2]),
-        Some(OsString::from("dummy-openai"))
-    );
-    assert_eq!(std::env::var_os(SUMMARY_KEY_VARS[3]), None);
-    for (name, value) in originals {
-        match value {
-            Some(value) => std::env::set_var(name, value),
-            None => std::env::remove_var(name),
+fn summary_key_detection_uses_lookup_without_touching_the_environment() {
+    assert_eq!(find_configured_summary_key_with(|_| None), None);
+    for var in SUMMARY_KEY_VARS {
+        for blank in ["", " ", "\t\n"] {
+            let lookup = |name: &str| (name == var).then(|| blank.to_string());
+            assert_eq!(find_configured_summary_key_with(lookup), None);
         }
+        let lookup = |name: &str| (name == var).then(|| "sk-synthetic".to_string());
+        assert_eq!(find_configured_summary_key_with(lookup), Some(var));
     }
+    let all = |_: &str| Some("sk-synthetic".to_string());
+    assert_eq!(
+        find_configured_summary_key_with(all),
+        Some(SUMMARY_KEY_VARS[0])
+    );
+    assert_eq!(ensure_model_free_env_with(|_| None).unwrap(), ());
+    let error = ensure_model_free_env_with(|name| {
+        (name == SUMMARY_KEY_VARS[2]).then(|| "sk-synthetic".to_string())
+    })
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "session benchmark must stay model-free: unset OPENAI_API_KEY"
+    );
 }
 
 #[test]
-fn verify_observations_checks_every_surface() {
-    let good = Observations {
-        listed_first: 10,
-        listed_deep: 5,
-        keyword_ids: vec!["bench-00005".to_string()],
-        recent_ids: vec!["s".to_string(); 5],
-        transcript_messages: 6,
-    };
-    assert_eq!(
-        verify_observations(10, 6, "bench-00005", &good).unwrap(),
-        (10, 1, 6)
+fn validate_ids_rejects_wrong_counts_blank_and_duplicate_ids() {
+    let ok = vec!["bench-00001".to_string(), "bench-00002".to_string()];
+    assert_eq!(validate_ids(ok.clone(), 2, "recent search").unwrap(), ok);
+    let error = validate_ids(vec!["only".to_string()], 2, "recent search")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("recent search: observed 1 ids, expected 2"),
+        "{error}"
     );
-    type SurfaceBreak = (&'static str, fn(&mut Observations));
-    let breaks: [SurfaceBreak; 6] = [
-        ("list first", |o| o.listed_first = 9),
-        ("list deep", |o| o.listed_deep = 4),
-        ("keyword search missed planted session bench-00005", |o| {
-            o.keyword_ids = vec!["other".to_string()]
-        }),
-        ("keyword hits: observed 2, expected 1", |o| {
-            o.keyword_ids.push("bench-00005".to_string());
-        }),
-        ("recent hits", |o| o.recent_ids.clear()),
-        ("load: observed 5, expected 6", |o| {
-            o.transcript_messages = 5;
-        }),
-    ];
-    for (expected, break_surface) in breaks {
-        let mut observed = Observations {
-            listed_first: good.listed_first,
-            listed_deep: good.listed_deep,
-            keyword_ids: good.keyword_ids.clone(),
-            recent_ids: good.recent_ids.clone(),
-            transcript_messages: good.transcript_messages,
-        };
-        break_surface(&mut observed);
-        let error = verify_observations(10, 6, "bench-00005", &observed)
+    let error = validate_ids(vec![String::new()], 1, "list page at offset 0")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("list page at offset 0: blank session id"),
+        "{error}"
+    );
+    for surface in ["recent search", "list page at offset 0"] {
+        let dup = vec!["bench-00001".to_string(), "bench-00001".to_string()];
+        let error = validate_ids(dup, 2, surface).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("{surface}: duplicate session ids")),
+            "{error}"
+        );
+    }
+    let raw = r#"{"results":[{"session_id":"a"},{"session_id":"a"}]}"#;
+    let dup_ids = search_hit_ids(raw).unwrap();
+    let error = validate_ids(dup_ids, 2, "recent search")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("recent search: duplicate session ids"),
+        "{error}"
+    );
+}
+
+#[test]
+fn page_separation_accepts_shifted_pages_and_rejects_repeated_or_overlapping_ones() {
+    let ids = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    let first = ids(&["e", "d", "c", "b", "a"]);
+    assert_eq!(
+        verify_page_separation(0, &ids(&["only"]), &ids(&["only"])).unwrap(),
+        ()
+    );
+    for deep in [first.clone(), ids(&["e", "x"])] {
+        let error = verify_page_separation(2, &first, &deep)
             .unwrap_err()
             .to_string();
-        assert!(error.contains(expected), "{expected}: {error}");
+        assert!(
+            error.contains("list deep page at offset 2: repeats the first page"),
+            "{error}"
+        );
     }
+    let shifted = ids(&["c", "b", "a"]);
+    assert_eq!(verify_page_separation(2, &first, &shifted).unwrap(), ());
+    let disjoint = ids(&["z", "y"]);
+    assert_eq!(
+        verify_page_separation(LIST_LIMIT, &first, &disjoint).unwrap(),
+        ()
+    );
+    let overlap = ids(&["z", "a"]);
+    let error = verify_page_separation(LIST_LIMIT, &first, &overlap)
+        .unwrap_err()
+        .to_string();
+    let expected = format!("list deep page at offset {LIST_LIMIT}: overlaps the first page");
+    assert!(error.contains(&expected), "{error}");
 }
 
 #[test]
@@ -367,11 +407,18 @@ fn format_table_prints_a_header_and_one_row_per_scale() {
 }
 
 #[tokio::test]
-async fn run_session_bench_reports_scales_and_cleans_up_temp_dirs() {
+async fn run_session_bench_checks_disjoint_deep_pages_when_scale_fills_a_page() {
     let _guard = serial().await;
-    let before = live_bench_dirs();
+    let report = run_session_bench(&config(vec![40], 1, 2)).await.unwrap();
+    assert_eq!(report.results[0].observed_list_count, LIST_LIMIT);
+    assert_eq!(report.results[0].observed_search_hits, 1);
+    assert_eq!(report.results[0].observed_transcript_messages, 2);
+}
+
+#[tokio::test]
+async fn run_session_bench_reports_all_scales() {
+    let _guard = serial().await;
     let report = run_session_bench(&config(vec![1, 10], 2, 6)).await.unwrap();
-    assert_eq!(live_bench_dirs(), before);
     assert_eq!(report.results.len(), 2);
     for (result, count) in report.results.iter().zip([1usize, 10]) {
         assert_eq!(result.session_count, count);

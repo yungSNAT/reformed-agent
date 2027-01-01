@@ -266,6 +266,33 @@ fn cli_prints_a_table_without_json() {
 }
 
 #[test]
+fn cli_strips_summary_credentials_and_stays_model_free() {
+    let _guard = serial_blocking();
+    let home = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    // Without stripping in main, run_session_bench refuses with a model-free error and exits 1.
+    let run = bench_command(home.path(), scratch.path())
+        .env("OPENAI_API_KEY", "sk-synthetic-ignored")
+        .env("HERMES_OPENAI_API_KEY", "sk-synthetic-ignored")
+        .env(
+            "HERMES_SESSION_SEARCH_SUMMARY_API_KEY",
+            "sk-synthetic-ignored",
+        )
+        .env("OPENROUTER_API_KEY", "sk-synthetic-ignored")
+        .args(["--sessions", "2", "--trials", "2", "--json"])
+        .output()
+        .unwrap();
+    let stdout = stdout_of(&run);
+    assert_eq!(bench_entries(scratch.path()), Vec::<String>::new());
+    let report: SessionBenchReport = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].session_count, 2);
+    assert_eq!(report.results[0].observed_list_count, 2);
+    assert_eq!(report.results[0].observed_search_hits, 1);
+    assert_eq!(report.results[0].observed_transcript_messages, 6);
+}
+
+#[test]
 fn cli_rejects_invalid_inputs_with_nonzero_exit() {
     let _guard = serial_blocking();
     let home = tempfile::tempdir().unwrap();

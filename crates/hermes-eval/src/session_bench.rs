@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Synthetic, model-free session-scaling benchmark.
-//!
-//! Seeds disposable SQLite session stores with known session and message counts, then times
-//! listing, keyword search, recent search and transcript load over repeated trials. Each scale
-//! is self-validating: the report records what each surface returned, and a scale whose rows do
-//! not match the seeded store fails the run.
+//! Synthetic, model-free session-scaling benchmark: seeds disposable SQLite stores and times
+//! listing, search and transcript load; every trial validates its own result.
 
-use std::ffi::OsString;
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -30,7 +26,7 @@ list_deep_p50_us list_deep_p95_us search_keyword_p50_us search_keyword_p95_us se
 search_recent_p95_us transcript_load_p50_us transcript_load_p95_us listed hits transcript_messages\n";
 
 /// Session-search credentials that would let Hermes Tools summarise hits with a model.
-const SUMMARY_KEY_VARS: [&str; 4] = [
+pub const SUMMARY_KEY_VARS: [&str; 4] = [
     "HERMES_SESSION_SEARCH_SUMMARY_API_KEY",
     "HERMES_OPENAI_API_KEY",
     "OPENAI_API_KEY",
@@ -143,18 +139,20 @@ fn invalid_config(message: impl Into<String>) -> EvalError {
     EvalError::Other(format!("{CONFIG_PREFIX}{}", message.into()))
 }
 
-/// Disposable home for one scale, removed when dropped.
+fn task_error(message: String) -> EvalError {
+    EvalError::TaskExecution(message)
+}
+
+fn surface_error(surface: &str, message: &str) -> EvalError {
+    task_error(format!("{surface}: {message}"))
+}
+
 struct TempBenchDir {
     path: PathBuf,
 }
 
-#[cfg(test)]
-static LIVE_BENCH_DIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 impl TempBenchDir {
     fn new() -> Self {
-        #[cfg(test)]
-        LIVE_BENCH_DIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
         Self { path }
     }
@@ -163,55 +161,37 @@ impl TempBenchDir {
 impl Drop for TempBenchDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
-        #[cfg(test)]
-        LIVE_BENCH_DIRS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
-/// Hides model credentials whilst a run goes on, restoring the process environment when dropped.
-struct ModelFreeSearchEnv {
-    saved: Vec<(&'static str, Option<OsString>)>,
+fn find_configured_summary_key_with(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Option<&'static str> {
+    SUMMARY_KEY_VARS
+        .iter()
+        .copied()
+        .find(|&name| lookup(name).is_some_and(|value| !value.trim().is_empty()))
 }
 
-impl ModelFreeSearchEnv {
-    fn clear() -> Self {
-        let saved = SUMMARY_KEY_VARS
-            .iter()
-            .map(|name| (*name, std::env::var_os(name)))
-            .collect();
-        for name in SUMMARY_KEY_VARS {
-            std::env::remove_var(name);
-        }
-        Self { saved }
+fn ensure_model_free_env() -> EvalResult<()> {
+    ensure_model_free_env_with(|name| std::env::var(name).ok())
+}
+
+fn ensure_model_free_env_with(lookup: impl Fn(&str) -> Option<String>) -> EvalResult<()> {
+    match find_configured_summary_key_with(lookup) {
+        Some(name) => Err(EvalError::Other(format!(
+            "session benchmark must stay model-free: unset {name}"
+        ))),
+        None => Ok(()),
     }
-}
-
-impl Drop for ModelFreeSearchEnv {
-    fn drop(&mut self) {
-        for (name, value) in &self.saved {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
-    }
-}
-
-struct Observations {
-    listed_first: usize,
-    listed_deep: usize,
-    keyword_ids: Vec<String>,
-    recent_ids: Vec<String>,
-    transcript_messages: usize,
 }
 
 /// Run the benchmark across every configured session count.
 ///
-/// Model credentials are hidden for the run's duration and restored afterwards, so keyword
-/// search stays local.
+/// Refuses to run whilst any summary credential is set; the CLI clears those variables first.
 pub async fn run_session_bench(config: &SessionBenchConfig) -> EvalResult<SessionBenchReport> {
     config.validate()?;
-    let _model_free = ModelFreeSearchEnv::clear();
+    ensure_model_free_env()?;
     let mut results = Vec::with_capacity(config.session_counts.len());
     for &session_count in &config.session_counts {
         let scale = bench_scale(session_count, config.messages_per_session, config.trials).await?;
@@ -232,26 +212,19 @@ async fn bench_scale(
     let backend =
         SqliteSessionSearchBackend::new_lazy(store.db_path().to_path_buf()).map_err(bench_error)?;
     // Open the lazy connection and FTS table now so the first trial measures steady-state work.
-    backend
-        .search(Some(&needle), None, SEARCH_LIMIT, None)
-        .await
-        .map_err(bench_error)?;
+    warm_search(&backend, &needle).await?;
 
     let deep_offset = session_count / 2;
-    let (list_first_page, listed_first) = measure_list(&store, 0, trials)?;
-    let (list_deep_page, listed_deep) = measure_list(&store, deep_offset, trials)?;
-    let (search_keyword, keyword_ids) = measure_search(&backend, Some(&needle), trials).await?;
-    let (search_recent, recent_ids) = measure_search(&backend, None, trials).await?;
-    let (transcript_load, transcript_messages) = measure_transcript(&store, &target_id, trials)?;
-    let observed = Observations {
-        listed_first,
-        listed_deep,
-        keyword_ids,
-        recent_ids,
-        transcript_messages,
-    };
-    let (observed_list_count, observed_search_hits, observed_transcript_messages) =
-        verify_observations(session_count, messages_per_session, &target_id, &observed)?;
+    let (list_first_page, first_ids) = measure_list(&store, 0, session_count, trials)?;
+    let (list_deep_page, deep_ids) = measure_list(&store, deep_offset, session_count, trials)?;
+    verify_page_separation(deep_offset, &first_ids, &deep_ids)?;
+    let (search_keyword, keyword_ids) =
+        measure_search(&backend, Some(&needle), 1, Some(&target_id), trials).await?;
+    let recent_expected = SEARCH_LIMIT.min(session_count);
+    let (search_recent, _recent_ids) =
+        measure_search(&backend, None, recent_expected, None, trials).await?;
+    let (transcript_load, transcript_messages) =
+        measure_transcript(&store, &target_id, messages_per_session, trials)?;
 
     Ok(SessionScaleResult {
         session_count,
@@ -263,37 +236,100 @@ async fn bench_scale(
         search_keyword,
         search_recent,
         transcript_load,
-        observed_list_count,
-        observed_search_hits,
-        observed_transcript_messages,
+        observed_list_count: first_ids.len(),
+        observed_search_hits: keyword_ids.len(),
+        observed_transcript_messages: transcript_messages,
     })
+}
+
+async fn warm_search(backend: &SqliteSessionSearchBackend, needle: &str) -> EvalResult<()> {
+    backend
+        .search(Some(needle), None, SEARCH_LIMIT, None)
+        .await
+        .map_err(bench_error)?;
+    Ok(())
+}
+
+fn validate_ids(ids: Vec<String>, expected: usize, surface: &str) -> EvalResult<Vec<String>> {
+    if ids.len() != expected {
+        let message = format!("observed {} ids, expected {expected}", ids.len());
+        return Err(surface_error(surface, &message));
+    }
+    if ids.iter().any(String::is_empty) {
+        return Err(surface_error(surface, "blank session id"));
+    }
+    let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if unique.len() != ids.len() {
+        return Err(surface_error(surface, "duplicate session ids"));
+    }
+    Ok(ids)
 }
 
 fn measure_list(
     store: &SessionPersistence,
     offset: usize,
+    session_count: usize,
     trials: usize,
-) -> EvalResult<(LatencySummary, usize)> {
+) -> EvalResult<(LatencySummary, Vec<String>)> {
+    let expected = LIST_LIMIT.min(session_count - offset);
+    let surface = format!("list page at offset {offset}");
     let mut samples = Vec::with_capacity(trials);
-    let mut listed = 0;
+    let mut first: Option<Vec<String>> = None;
     for _ in 0..trials {
         let started = Instant::now();
         let page = store
             .list_session_page(LIST_LIMIT, offset)
             .map_err(bench_error)?;
         samples.push(elapsed_us(started));
-        listed = page.sessions.len();
+        let ids: Vec<String> = page.sessions.into_iter().map(|row| row.id).collect();
+        let ids = validate_ids(ids, expected, &surface)?;
+        match &first {
+            Some(previous) if *previous != ids => {
+                return Err(surface_error(&surface, "changed between trials"));
+            }
+            Some(_) => {}
+            None => first = Some(ids),
+        }
     }
-    Ok((LatencySummary::from_samples(samples), listed))
+    let summary = LatencySummary::from_samples(samples);
+    Ok((summary, first.unwrap_or_default()))
+}
+
+fn verify_page_separation(
+    deep_offset: usize,
+    first_ids: &[String],
+    deep_ids: &[String],
+) -> EvalResult<()> {
+    if deep_offset == 0 {
+        return Ok(());
+    }
+    let surface = format!("list deep page at offset {deep_offset}");
+    if deep_ids == first_ids || deep_ids.first() == first_ids.first() {
+        return Err(surface_error(&surface, "repeats the first page"));
+    }
+    if deep_offset >= LIST_LIMIT {
+        let first: HashSet<&str> = first_ids.iter().map(String::as_str).collect();
+        if deep_ids.iter().any(|id| first.contains(id.as_str())) {
+            return Err(surface_error(&surface, "overlaps the first page"));
+        }
+    }
+    Ok(())
 }
 
 async fn measure_search(
     backend: &SqliteSessionSearchBackend,
     query: Option<&str>,
+    expected_hits: usize,
+    target_id: Option<&str>,
     trials: usize,
 ) -> EvalResult<(LatencySummary, Vec<String>)> {
+    let surface = if query.is_some() {
+        "keyword search"
+    } else {
+        "recent search"
+    };
     let mut samples = Vec::with_capacity(trials);
-    let mut ids = Vec::new();
+    let mut last = Vec::new();
     for _ in 0..trials {
         let started = Instant::now();
         let raw = backend
@@ -301,14 +337,19 @@ async fn measure_search(
             .await
             .map_err(bench_error)?;
         samples.push(elapsed_us(started));
-        ids = search_hit_ids(&raw)?;
+        let ids = validate_ids(search_hit_ids(&raw)?, expected_hits, surface)?;
+        if let Some(target) = target_id {
+            require_target_hit(&ids, target)?;
+        }
+        last = ids;
     }
-    Ok((LatencySummary::from_samples(samples), ids))
+    Ok((LatencySummary::from_samples(samples), last))
 }
 
 fn measure_transcript(
     store: &SessionPersistence,
     session_id: &str,
+    expected_messages: usize,
     trials: usize,
 ) -> EvalResult<(LatencySummary, usize)> {
     let mut samples = Vec::with_capacity(trials);
@@ -317,13 +358,21 @@ fn measure_transcript(
         let started = Instant::now();
         let loaded = store.load_local_session(session_id).map_err(bench_error)?;
         samples.push(elapsed_us(started));
-        messages = local_transcript_len(session_id, loaded)?;
+        let len = local_transcript_len(session_id, loaded)?;
+        messages = verify_count(len, expected_messages, "load")?;
     }
     Ok((LatencySummary::from_samples(samples), messages))
 }
 
 fn search_hit_ids(raw: &str) -> EvalResult<Vec<String>> {
     let payload: Value = serde_json::from_str(raw)?;
+    match &payload["search_degraded"] {
+        Value::Null | Value::Bool(false) => {}
+        degraded => {
+            let reason = degraded.as_str().unwrap_or("unexpected marker");
+            return Err(task_error(format!("session search degraded: {reason}")));
+        }
+    }
     let results = payload["results"].as_array().cloned().unwrap_or_default();
     Ok(results
         .iter()
@@ -334,7 +383,7 @@ fn search_hit_ids(raw: &str) -> EvalResult<Vec<String>> {
 fn local_transcript_len(session_id: &str, loaded: Option<Vec<Message>>) -> EvalResult<usize> {
     match loaded {
         Some(messages) => Ok(messages.len()),
-        None => Err(EvalError::TaskExecution(format!(
+        None => Err(task_error(format!(
             "session {session_id} is not a local conversation"
         ))),
     }
@@ -344,7 +393,7 @@ fn verify_count(observed: usize, expected: usize, surface: &str) -> EvalResult<u
     if observed == expected {
         Ok(observed)
     } else {
-        Err(EvalError::TaskExecution(format!(
+        Err(task_error(format!(
             "{surface}: observed {observed}, expected {expected}"
         )))
     }
@@ -354,38 +403,10 @@ fn require_target_hit(ids: &[String], target_id: &str) -> EvalResult<()> {
     if ids.iter().any(|id| id == target_id) {
         Ok(())
     } else {
-        Err(EvalError::TaskExecution(format!(
+        Err(task_error(format!(
             "keyword search missed planted session {target_id}"
         )))
     }
-}
-
-fn verify_observations(
-    session_count: usize,
-    messages_per_session: usize,
-    target_id: &str,
-    observed: &Observations,
-) -> EvalResult<(usize, usize, usize)> {
-    let deep_offset = session_count / 2;
-    verify_count(
-        observed.listed_first,
-        LIST_LIMIT.min(session_count),
-        "list first",
-    )?;
-    verify_count(
-        observed.listed_deep,
-        LIST_LIMIT.min(session_count - deep_offset),
-        "list deep",
-    )?;
-    require_target_hit(&observed.keyword_ids, target_id)?;
-    let hits = verify_count(observed.keyword_ids.len(), 1, "keyword hits")?;
-    verify_count(
-        observed.recent_ids.len(),
-        SEARCH_LIMIT.min(session_count),
-        "recent hits",
-    )?;
-    let transcript = verify_count(observed.transcript_messages, messages_per_session, "load")?;
-    Ok((observed.listed_first, hits, transcript))
 }
 
 fn seed_scale(
@@ -397,26 +418,9 @@ fn seed_scale(
     let target_id = session_id(target_index);
     let needle = format!("zqbenchneedle{session_count}");
     let started = Instant::now();
-    seed_sessions(
-        store,
-        session_count,
-        messages_per_session,
-        target_index,
-        &needle,
-    )?;
-    Ok((target_id, needle, elapsed_ms(started)))
-}
-
-fn seed_sessions(
-    store: &SessionPersistence,
-    session_count: usize,
-    messages_per_session: usize,
-    target_index: usize,
-    needle: &str,
-) -> EvalResult<()> {
     for index in 0..session_count {
         let id = session_id(index);
-        let planted = (index == target_index).then_some(needle);
+        let planted = (index == target_index).then_some(needle.as_str());
         let messages = synthetic_messages(index, messages_per_session, planted);
         store
             .persist_session(
@@ -424,12 +428,12 @@ fn seed_sessions(
                 &messages,
                 Some("session-bench"),
                 Some("cli"),
-                Some(id.as_str()),
+                Some(&id),
                 None,
             )
             .map_err(bench_error)?;
     }
-    Ok(())
+    Ok((target_id, needle, elapsed_ms(started)))
 }
 
 fn synthetic_messages(index: usize, count: usize, needle: Option<&str>) -> Vec<Message> {
@@ -437,10 +441,8 @@ fn synthetic_messages(index: usize, count: usize, needle: Option<&str>) -> Vec<M
         .map(|turn| {
             let kind = if turn % 2 == 0 { "question" } else { "reply" };
             let mut text = format!("Synthetic session {index} turn {turn} {kind}.");
-            if turn == 0 {
-                if let Some(needle) = needle {
-                    text.push_str(&format!(" Planted recall token {needle}."));
-                }
+            if let (0, Some(needle)) = (turn, needle) {
+                text.push_str(&format!(" Planted recall token {needle}."));
             }
             if turn % 2 == 0 {
                 Message::user(text)
@@ -471,25 +473,23 @@ fn bench_error(error: impl Display) -> EvalError {
 pub fn format_table(report: &SessionBenchReport) -> String {
     let mut table = String::from(TABLE_HEADER);
     for row in &report.results {
+        let latency = [
+            &row.list_first_page,
+            &row.list_deep_page,
+            &row.search_keyword,
+            &row.search_recent,
+            &row.transcript_load,
+        ];
         table.push_str(&format!(
-            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-            row.session_count,
-            row.messages_per_session,
-            row.trials,
-            row.seed_ms,
-            row.list_first_page.p50_us,
-            row.list_first_page.p95_us,
-            row.list_deep_page.p50_us,
-            row.list_deep_page.p95_us,
-            row.search_keyword.p50_us,
-            row.search_keyword.p95_us,
-            row.search_recent.p50_us,
-            row.search_recent.p95_us,
-            row.transcript_load.p50_us,
-            row.transcript_load.p95_us,
-            row.observed_list_count,
-            row.observed_search_hits,
-            row.observed_transcript_messages,
+            "{} {} {} {}",
+            row.session_count, row.messages_per_session, row.trials, row.seed_ms
+        ));
+        for summary in latency {
+            table.push_str(&format!(" {} {}", summary.p50_us, summary.p95_us));
+        }
+        table.push_str(&format!(
+            " {} {} {}\n",
+            row.observed_list_count, row.observed_search_hits, row.observed_transcript_messages
         ));
     }
     table
