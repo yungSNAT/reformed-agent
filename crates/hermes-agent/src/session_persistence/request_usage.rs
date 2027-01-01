@@ -59,17 +59,19 @@ impl SessionPersistence {
         let completion_tokens = checked_i64("completion_tokens", usage.completion_tokens)?;
         let cache_read_tokens = checked_i64("cache_read_tokens", usage.cache_read_tokens)?;
         let cache_write_tokens = checked_i64("cache_write_tokens", usage.cache_write_tokens)?;
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let now = hermes_core::time::now_rfc3339();
-        conn.execute(
-            "INSERT INTO request_usage (
-                session_id, provider, model,
-                prompt_tokens, completion_tokens,
-                cache_read_tokens, cache_write_tokens, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
+        self.with_ensured_db(|pooled| {
+            let mut stmt = pooled
+                .conn
+                .prepare_cached(
+                    "INSERT INTO request_usage (
+                        session_id, provider, model,
+                        prompt_tokens, completion_tokens,
+                        cache_read_tokens, cache_write_tokens, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(|e| AgentError::Io(format!("Failed to record request usage: {e}")))?;
+            stmt.execute(params![
                 session_id,
                 provider,
                 model,
@@ -78,10 +80,10 @@ impl SessionPersistence {
                 cache_read_tokens,
                 cache_write_tokens,
                 now,
-            ],
-        )
-        .map_err(|e| AgentError::Io(format!("Failed to record request usage: {e}")))?;
-        Ok(conn.last_insert_rowid())
+            ])
+            .map_err(|e| AgentError::Io(format!("Failed to record request usage: {e}")))?;
+            Ok(pooled.conn.last_insert_rowid())
+        })
     }
 
     /// Return up to `limit` persisted request-usage rows for `session_id`, newest first.
@@ -90,41 +92,41 @@ impl SessionPersistence {
         session_id: &str,
         limit: usize,
     ) -> Result<Vec<RequestUsageRecord>, AgentError> {
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let cap = clamp_limit_i64(limit);
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, session_id, provider, model,
-                        prompt_tokens, completion_tokens,
-                        cache_read_tokens, cache_write_tokens, created_at
-                 FROM request_usage
-                 WHERE session_id = ?1
-                 ORDER BY id DESC
-                 LIMIT ?2",
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to prepare request usage query: {e}")))?;
-        let rows = stmt
-            .query_map(params![session_id, cap], |row| {
-                Ok(RequestUsageRecord {
-                    id: row.get(0)?,
-                    session_id: row.get(1)?,
-                    provider: row.get(2)?,
-                    model: row.get(3)?,
-                    prompt_tokens: nonneg_u64(row.get(4)?),
-                    completion_tokens: nonneg_u64(row.get(5)?),
-                    cache_read_tokens: nonneg_u64(row.get(6)?),
-                    cache_write_tokens: nonneg_u64(row.get(7)?),
-                    created_at: row.get(8)?,
+        self.with_ensured_db(|pooled| {
+            let mut stmt = pooled
+                .conn
+                .prepare(
+                    "SELECT id, session_id, provider, model,
+                            prompt_tokens, completion_tokens,
+                            cache_read_tokens, cache_write_tokens, created_at
+                     FROM request_usage
+                     WHERE session_id = ?1
+                     ORDER BY id DESC
+                     LIMIT ?2",
+                )
+                .map_err(Self::sql_io_err("Failed to prepare request usage query"))?;
+            let rows = stmt
+                .query_map(params![session_id, cap], |row| {
+                    Ok(RequestUsageRecord {
+                        id: row.get(0)?,
+                        session_id: row.get(1)?,
+                        provider: row.get(2)?,
+                        model: row.get(3)?,
+                        prompt_tokens: nonneg_u64(row.get(4)?),
+                        completion_tokens: nonneg_u64(row.get(5)?),
+                        cache_read_tokens: nonneg_u64(row.get(6)?),
+                        cache_write_tokens: nonneg_u64(row.get(7)?),
+                        created_at: row.get(8)?,
+                    })
                 })
-            })
-            .map_err(|e| AgentError::Io(format!("Failed to query request usage: {e}")))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(|e| AgentError::Io(format!("Failed to read usage row: {e}")))?);
-        }
-        Ok(out)
+                .map_err(Self::sql_io_err("Failed to query request usage"))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(Self::sql_io_err("Failed to read usage row"))?);
+            }
+            Ok(out)
+        })
     }
 
     /// Summarize all persisted request-usage rows for `session_id` without SQLite integer overflow.
@@ -132,43 +134,45 @@ impl SessionPersistence {
         &self,
         session_id: &str,
     ) -> Result<SessionUsageSummary, AgentError> {
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens
-                 FROM request_usage
-                 WHERE session_id = ?1",
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to prepare session usage summary: {e}")))?;
-        let mut rows = stmt
-            .query(params![session_id])
-            .map_err(|e| AgentError::Io(format!("Failed to query session usage summary: {e}")))?;
-        let mut summary = SessionUsageSummary::default();
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| AgentError::Io(format!("Failed to read usage summary row: {e}")))?
-        {
-            let p: i64 = row
-                .get(0)
-                .map_err(|e| AgentError::Io(format!("Failed to read prompt_tokens: {e}")))?;
-            let c: i64 = row
-                .get(1)
-                .map_err(|e| AgentError::Io(format!("Failed to read completion_tokens: {e}")))?;
-            let cr: i64 = row
-                .get(2)
-                .map_err(|e| AgentError::Io(format!("Failed to read cache_read_tokens: {e}")))?;
-            let cw: i64 = row
-                .get(3)
-                .map_err(|e| AgentError::Io(format!("Failed to read cache_write_tokens: {e}")))?;
-            summary.request_count = summary.request_count.saturating_add(1);
-            summary.prompt_tokens = summary.prompt_tokens.saturating_add(nonneg_u64(p));
-            summary.completion_tokens = summary.completion_tokens.saturating_add(nonneg_u64(c));
-            summary.cache_read_tokens = summary.cache_read_tokens.saturating_add(nonneg_u64(cr));
-            summary.cache_write_tokens = summary.cache_write_tokens.saturating_add(nonneg_u64(cw));
-        }
-        Ok(summary)
+        self.with_ensured_db(|pooled| {
+            let mut stmt = pooled
+                .conn
+                .prepare(
+                    "SELECT prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens
+                     FROM request_usage
+                     WHERE session_id = ?1",
+                )
+                .map_err(Self::sql_io_err("Failed to prepare session usage summary"))?;
+            let mut rows = stmt
+                .query(params![session_id])
+                .map_err(Self::sql_io_err("Failed to query session usage summary"))?;
+            let mut summary = SessionUsageSummary::default();
+            while let Some(row) = rows
+                .next()
+                .map_err(Self::sql_io_err("Failed to read usage summary row"))?
+            {
+                let p: i64 = row
+                    .get(0)
+                    .map_err(Self::sql_io_err("Failed to read prompt_tokens"))?;
+                let c: i64 = row
+                    .get(1)
+                    .map_err(Self::sql_io_err("Failed to read completion_tokens"))?;
+                let cr: i64 = row
+                    .get(2)
+                    .map_err(Self::sql_io_err("Failed to read cache_read_tokens"))?;
+                let cw: i64 = row
+                    .get(3)
+                    .map_err(Self::sql_io_err("Failed to read cache_write_tokens"))?;
+                summary.request_count = summary.request_count.saturating_add(1);
+                summary.prompt_tokens = summary.prompt_tokens.saturating_add(nonneg_u64(p));
+                summary.completion_tokens = summary.completion_tokens.saturating_add(nonneg_u64(c));
+                summary.cache_read_tokens =
+                    summary.cache_read_tokens.saturating_add(nonneg_u64(cr));
+                summary.cache_write_tokens =
+                    summary.cache_write_tokens.saturating_add(nonneg_u64(cw));
+            }
+            Ok(summary)
+        })
     }
 }
 

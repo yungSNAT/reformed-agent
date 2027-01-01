@@ -121,9 +121,8 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
     let mut state = TuiState::default();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(open_model_provider_modal(&mut state, &app));
-    while !runtime.block_on(show_provider_lists(&mut state)) {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    runtime.block_on(wait_for_picker_task(state.provider_lists.as_ref().unwrap()));
+    assert!(runtime.block_on(show_provider_lists(&mut state, &app)));
     let modal = state.modal.as_ref().unwrap();
     assert!(matches!(modal.kind, PickerKind::ModelProvider));
     assert_eq!(modal.title, "Select Provider");
@@ -232,7 +231,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         value: id.to_owned(),
     };
     runtime.block_on(async {
-        open_provider_model_modal(&mut state, "fixture-unknown");
+        open_provider_model_modal(&mut state, &app, "fixture-unknown");
         let modal = loaded_model_picker(&mut state, &mut app).await;
         assert_eq!(modal.title, "No models available for fixture-unknown");
         assert!(modal.items.is_empty());
@@ -277,7 +276,7 @@ fn model_picker_applies_an_offline_preset_and_preserves_it_on_failure() {
         // A context warning belongs in the UI, never in the next model prompt.
         app.messages = vec![Message::user("abcd".repeat(140_000))];
         let history = app.messages.clone();
-        open_provider_model_modal(&mut state, "moa");
+        open_provider_model_modal(&mut state, &app, "moa");
         loaded_model_picker(&mut state, &mut app).await;
         process_modal_confirm(&mut state, &mut app).await.unwrap();
         assert!(state.status_message.contains("Context warning"));
