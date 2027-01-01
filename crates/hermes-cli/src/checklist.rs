@@ -182,13 +182,16 @@ fn select_one(
         };
     }
     let initial = initial_index.min(items.len().saturating_sub(1));
-    if atty_is_tty() {
-        let embedded = matches!(mode, SelectMode::Embedded);
-        let _guard = embedded.then(EmbeddedPickerGuard::enter);
-        let list = SelectList::new(items, initial, mode);
-        if let Ok(result) = curses_select_inner(title, list, !embedded) {
-            return result;
-        }
+    if let Some(result) = atty_is_tty()
+        .then(|| {
+            let embedded = matches!(mode, SelectMode::Embedded);
+            let _guard = embedded.then(EmbeddedPickerGuard::enter);
+            let list = SelectList::new(items, initial, mode);
+            curses_select_inner(title, list, !embedded).ok()
+        })
+        .flatten()
+    {
+        return result;
     }
     numbered_select_fallback(title, items, initial)
 }
@@ -728,12 +731,8 @@ fn curses_select_inner(
     };
 
     let result = loop {
-        list.draw(
-            &mut stdout,
-            &colors,
-            title,
-            terminal::size().unwrap_or((80, 24)),
-        )?;
+        let size = terminal::size().unwrap_or((80, 24));
+        list.draw(&mut stdout, &colors, title, size)?;
         stdout.flush()?;
         if !manage_terminal {
             usable_from.get_or_insert_with(crate::tui::list_usable_from);
