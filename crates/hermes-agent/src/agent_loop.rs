@@ -124,6 +124,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
     include!("agent_loop/tests/tool_result_order.rs");
+    include!("agent_loop/tests/tool_result_order_extra.rs");
 }
 
 #[cfg(test)]

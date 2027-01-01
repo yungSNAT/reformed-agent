@@ -524,6 +524,7 @@ pub fn register_builtin_tools_with_data_dir(
                 "HERMES_OPENAI_API_KEY".into(),
                 "OPENAI_API_KEY".into(),
                 "OPENROUTER_API_KEY".into(),
+                "TRUSTEDROUTER_API_KEY".into(),
                 "NOUS_API_KEY".into(),
                 "GEMINI_API_KEY".into(),
                 "XAI_API_KEY".into(),

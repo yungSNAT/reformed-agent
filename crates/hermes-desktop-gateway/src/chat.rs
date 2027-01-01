@@ -714,7 +714,12 @@ impl Chat {
 
     fn new_session_with_policy(&self, id: &str, allow: bool) -> Arc<LiveSession> {
         let session = self.new_session_for(id);
-        session.set_allow_workspace_instructions(allow);
+        let policy = if allow {
+            admissions::WorkspacePolicy::Allowed
+        } else {
+            admissions::WorkspacePolicy::Restricted
+        };
+        session.set_workspace_policy(policy);
         if let Some(store) = self.admissions.get() {
             store.set_workspace_policy(id, allow);
         }
@@ -722,12 +727,14 @@ impl Chat {
     }
 
     pub(super) fn restore_session(&self, id: &str) -> Arc<LiveSession> {
-        let allow = self
+        let policy = self
             .admissions
             .get()
-            .is_some_and(|store| store.workspace_policy(id));
+            .map_or(admissions::WorkspacePolicy::Restricted, |store| {
+                store.workspace_policy(id)
+            });
         let session = self.new_session_for(id);
-        session.set_allow_workspace_instructions(allow);
+        session.set_workspace_policy(policy);
         session
     }
     /// Stops streaming to connection `id`, which has closed.
@@ -1779,6 +1786,30 @@ impl Turn {
         answered
     }
 
+    fn build_agent_config(
+        &self,
+        config: &GatewayConfig,
+        model: &str,
+        session: &LiveSession,
+    ) -> hermes_agent::AgentConfig {
+        let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
+            config,
+            model,
+            self.turn_config.reasoning_effort.as_deref(),
+        );
+        agent_config.session_id = Some(self.id.clone());
+        agent_config.background_review_enabled = false;
+        let allow_ctx =
+            self.allow_workspace_instructions && session.allows_workspace_instructions();
+        if allow_ctx {
+            agent_config.workspace_dir = self.chat.workspace_dir.clone();
+        } else {
+            agent_config.skip_context_files = true;
+            agent_config.workspace_dir = None;
+        }
+        agent_config
+    }
+
     /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, the
     /// calls its tools start and have not finished, the in-flight tracker, and the code index it took ([`Chat`]). The agent starts no review agent once the
     /// turn ends: that would run the turn's tools unseen, and no stop could end it.
@@ -1800,26 +1831,14 @@ impl Turn {
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
         let cloud = cloud_policy::for_call(&config, model).map_err(|(_, error)| error)?;
-        let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
-            &config,
-            model,
-            self.turn_config.reasoning_effort.as_deref(),
-        );
-        agent_config.session_id = Some(self.id.clone());
-        agent_config.background_review_enabled = false;
-        let allow_ctx =
-            self.allow_workspace_instructions && session.allows_workspace_instructions();
-        if allow_ctx {
-            agent_config.workspace_dir = chat.workspace_dir.clone();
-        } else {
-            agent_config.skip_context_files = true;
-            agent_config.workspace_dir = None;
-        }
+        let mut agent_config = self.build_agent_config(&config, model, session);
         // Pre-upgrade sessions have no `desktop_session_policy` row yet, so
         // `allow_ctx` stays false (never loading workspace files or replacing
-        // the pinned prompt). A privileged caller still hydrates the stored
-        // prompt so continuation keeps the original transcript rows intact.
-        let agent_config = if self.allow_workspace_instructions {
+        // the pinned prompt). A privileged caller still hydrates a legacy
+        // session's stored prompt, whilst explicitly restricted or unreadable
+        // sessions fail closed without hydrating pinned prompts.
+        let allow_hydrate = self.allow_workspace_instructions && session.allows_prompt_hydration();
+        let agent_config = if allow_hydrate {
             let home = chat.home.clone();
             tokio::task::spawn_blocking(move || {
                 AgentLoop::hydrate_chat_system_prompt(&mut agent_config, &home, None)
