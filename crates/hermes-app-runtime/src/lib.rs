@@ -7,7 +7,6 @@
 //! query-mode policy should not compile terminal UI, platform adapters, cron
 //! wiring, or slash-command rendering.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,7 +22,8 @@ use hermes_config::{normalize_service_tier, GatewayConfig, LlmProviderConfig};
 use hermes_core::{AgentError, AgentResult, LlmProvider, Message, MessageRole, ToolSchema};
 use hermes_intelligence::future_grade_problem_solving_guidance;
 use hermes_provider_runtime::{
-    active_llm_provider_config, normalize_runtime_provider_name, resolve_provider_and_model,
+    active_llm_provider_config, configured_model_fallback_chain, normalize_runtime_provider_name,
+    resolve_provider_and_model,
 };
 use serde_json::Value;
 
@@ -70,52 +70,8 @@ fn build_retry_config(config: &GatewayConfig) -> RetryConfig {
     if let Some(max_retries) = config.agent.api_max_retries {
         retry_cfg.max_retries = max_retries;
     }
-    let mut seen = HashSet::new();
-
-    let mut push_candidate = |candidate: &str, retry_cfg: &mut RetryConfig| {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let identity = trimmed.to_ascii_lowercase();
-        if seen.insert(identity) {
-            retry_cfg.fallback_models.push(trimmed.to_string());
-        }
-    };
-
-    for model in &config.fallback_models {
-        push_candidate(model, &mut retry_cfg);
-    }
-    if let Some(model) = config.fallback_model.as_deref() {
-        push_candidate(model, &mut retry_cfg);
-    }
-
-    if !retry_cfg.fallback_models.is_empty() {
-        retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
-    }
-
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODELS") {
-        let parsed: Vec<String> = raw
-            .split(',')
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        if !parsed.is_empty() {
-            retry_cfg.fallback_models = parsed;
-            retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
-            return retry_cfg;
-        }
-    }
-
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODEL") {
-        let value = raw.trim();
-        if !value.is_empty() {
-            retry_cfg.fallback_model = Some(value.to_string());
-            retry_cfg.fallback_models = vec![value.to_string()];
-        }
-    }
-
+    retry_cfg.fallback_models = configured_model_fallback_chain(config);
+    retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
     retry_cfg
 }
 
