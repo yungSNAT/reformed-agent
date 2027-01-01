@@ -14,7 +14,7 @@
 //! holds its own.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use hermes_tools::gateway_approval::{self, SessionGeneration};
@@ -22,6 +22,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
+use super::admissions::WorkspacePolicy;
 use super::canonical::Admission;
 use super::defaults::{SessionDefaults, TurnModelConfig};
 use super::{Outbox, Outgoing};
@@ -228,8 +229,8 @@ pub(crate) struct LiveSession {
     /// The key its pending request and grant are kept under: its own, so no other session, nor
     /// a later one for the same stored session, can use them. Cleared when it drops.
     approval_key: String,
-    /// Whether this session may read/pin workspace project instructions (local `host_read` only).
-    allow_workspace_instructions: AtomicBool,
+    /// Persisted workspace-instruction policy (local `host_read` and legacy prompt hydration).
+    workspace_policy: AtomicU8,
 }
 
 impl LiveSession {
@@ -242,7 +243,7 @@ impl LiveSession {
             defaults: Mutex::default(),
             approvals: SessionGeneration::default(),
             approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
-            allow_workspace_instructions: AtomicBool::new(false),
+            workspace_policy: AtomicU8::new(WorkspacePolicy::Restricted as u8),
         });
         budget
             .sessions
@@ -302,13 +303,20 @@ impl LiveSession {
             .model = model;
     }
 
-    pub(super) fn allows_workspace_instructions(&self) -> bool {
-        self.allow_workspace_instructions.load(Ordering::Acquire)
+    pub(super) fn workspace_policy(&self) -> WorkspacePolicy {
+        WorkspacePolicy::from_u8(self.workspace_policy.load(Ordering::Acquire))
     }
 
-    pub(super) fn set_allow_workspace_instructions(&self, allow: bool) {
-        self.allow_workspace_instructions
-            .store(allow, Ordering::Release);
+    pub(super) fn allows_workspace_instructions(&self) -> bool {
+        self.workspace_policy() == WorkspacePolicy::Allowed
+    }
+
+    pub(super) fn allows_prompt_hydration(&self) -> bool {
+        self.workspace_policy() != WorkspacePolicy::Restricted
+    }
+
+    pub(super) fn set_workspace_policy(&self, policy: WorkspacePolicy) {
+        self.workspace_policy.store(policy as u8, Ordering::Release);
     }
 
     /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock

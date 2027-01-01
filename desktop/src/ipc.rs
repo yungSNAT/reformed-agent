@@ -394,12 +394,16 @@ async fn resolve_or_create_session(
 fn spawn_stream_forwarder<R: Runtime>(
     app: AppHandle<R>,
     generation: u64,
+    pending: Vec<RpcEvent>,
     mut events: mpsc::Receiver<RpcEvent>,
     replay_epoch: String,
     so_far: RepliesSoFar,
 ) {
     tokio::spawn(async move {
         let mut accumulator = StreamAccumulator::for_connection(replay_epoch, so_far);
+        for event in pending {
+            forward_rpc_event(&app, generation, &mut accumulator, event).await;
+        }
         while let Some(event) = events.recv().await {
             forward_rpc_event(&app, generation, &mut accumulator, event).await;
         }

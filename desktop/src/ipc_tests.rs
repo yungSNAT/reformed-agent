@@ -100,7 +100,10 @@ pub(super) fn invoke_ok<T: DeserializeOwned>(
         .expect("ipc JSON response should deserialize")
 }
 
-fn wait_for_events(captured: &Arc<Mutex<Vec<StreamEvent>>>, min_count: usize) -> Vec<StreamEvent> {
+pub(super) fn wait_for_events(
+    captured: &Arc<Mutex<Vec<StreamEvent>>>,
+    min_count: usize,
+) -> Vec<StreamEvent> {
     for _ in 0..80 {
         let current = captured.lock().expect("test mutex should lock").clone();
         if current.len() >= min_count {
@@ -111,7 +114,9 @@ fn wait_for_events(captured: &Arc<Mutex<Vec<StreamEvent>>>, min_count: usize) ->
     captured.lock().expect("test mutex should lock").clone()
 }
 
-fn listen_stream(webview: &tauri::WebviewWindow<MockRuntime>) -> Arc<Mutex<Vec<StreamEvent>>> {
+pub(super) fn listen_stream(
+    webview: &tauri::WebviewWindow<MockRuntime>,
+) -> Arc<Mutex<Vec<StreamEvent>>> {
     let captured = Arc::new(Mutex::new(Vec::<StreamEvent>::new()));
     let sink = Arc::clone(&captured);
     webview.app_handle().listen(CHAT_STREAM_EVENT, move |evt| {

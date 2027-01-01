@@ -843,36 +843,29 @@ fn test_smart_model_routing_skips_complex_turn() {
 
 #[test]
 fn test_deduplicate_tool_calls() {
+    let call = |id: &str, path: &str| ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: "read_file".into(),
+            arguments: format!(r#"{{"path":"{path}"}}"#),
+        },
+        extra_content: None,
+    };
     let calls = vec![
-        ToolCall {
-            id: "1".into(),
-            function: hermes_core::FunctionCall {
-                name: "read_file".into(),
-                arguments: r#"{"path":"a.txt"}"#.into(),
-            },
-            extra_content: None,
-        },
-        ToolCall {
-            id: "2".into(),
-            function: hermes_core::FunctionCall {
-                name: "read_file".into(),
-                arguments: r#"{"path":"a.txt"}"#.into(),
-            },
-            extra_content: None,
-        },
-        ToolCall {
-            id: "3".into(),
-            function: hermes_core::FunctionCall {
-                name: "read_file".into(),
-                arguments: r#"{"path":"b.txt"}"#.into(),
-            },
-            extra_content: None,
-        },
+        call("1", "a.txt"),
+        call("2", "a.txt"),
+        call("3", "b.txt"),
+        call("1", "a.txt"),
+        call("1", "c.txt"),
+        call("", "a.txt"),
+        call("   ", "a.txt"),
     ];
     let deduped = AgentLoop::deduplicate_tool_calls(&calls);
-    assert_eq!(deduped.len(), 2);
-    assert_eq!(deduped[0].id, "1");
-    assert_eq!(deduped[1].id, "3");
+    let ids = deduped.iter().map(|tc| tc.id.as_str()).collect::<Vec<_>>();
+    assert_eq!(ids.len(), 6);
+    assert_eq!(&ids[..4], &["1", "2", "3", "1_d2"]);
+    assert!(ids[4].starts_with("call_") && ids[5].starts_with("call_"));
+    assert_ne!(ids[4], ids[5]);
 }
 
 #[test]

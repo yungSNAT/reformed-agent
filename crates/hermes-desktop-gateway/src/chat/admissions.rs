@@ -29,6 +29,29 @@ use super::prompt_recovery::recorded_images;
 use super::session::Queued;
 use crate::attach::StagedImage;
 
+/// Persisted workspace-instruction policy for a desktop session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum WorkspacePolicy {
+    /// Explicitly restricted, missing store or unreadable policy row (fail closed).
+    Restricted = 0,
+    /// Pre-upgrade session with no `desktop_session_policy` row yet: never loads workspace
+    /// context files, but lets a privileged caller hydrate its stored prompt.
+    LegacyMissing = 1,
+    /// Explicitly created by a privileged caller with workspace instructions allowed.
+    Allowed = 2,
+}
+
+impl WorkspacePolicy {
+    pub(super) fn from_u8(raw: u8) -> Self {
+        match raw {
+            2 => Self::Allowed,
+            1 => Self::LegacyMissing,
+            _ => Self::Restricted,
+        }
+    }
+}
+
 /// The store's file in the Hermes home.
 const FILE: &str = "desktop_admissions.db";
 
@@ -325,20 +348,22 @@ impl Admissions {
         });
     }
 
-    /// Reads the persisted workspace-instruction capability for `session_id`, failing closed
-    /// (`false`) for unknown or unreadable sessions.
-    pub(super) fn workspace_policy(&self, session_id: &str) -> bool {
-        self.with(|db| {
+    /// Reads the persisted workspace-instruction policy for `session_id`, distinguishing
+    /// pre-upgrade sessions with no row (`LegacyMissing`) from explicitly restricted sessions
+    /// (`Some(0)`) and failing closed (`Restricted`) on database read errors.
+    pub(super) fn workspace_policy(&self, session_id: &str) -> WorkspacePolicy {
+        match self.with(|db| {
             db.query_row(
                 "SELECT allow_workspace_instructions FROM desktop_session_policy WHERE session_id = ?1",
                 [session_id],
                 |row| row.get::<_, i64>(0),
             )
             .optional()
-        })
-        .ok()
-        .flatten()
-        .is_some_and(|v| v != 0)
+        }) {
+            Ok(Some(1)) => WorkspacePolicy::Allowed,
+            Ok(Some(_)) | Err(_) => WorkspacePolicy::Restricted,
+            Ok(None) => WorkspacePolicy::LegacyMissing,
+        }
     }
 
     /// Loads durable defaults for `session_id`, if any have been persisted.

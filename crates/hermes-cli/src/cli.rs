@@ -205,6 +205,7 @@ pub enum CliCommand {
     Whatsapp(WhatsappArgs),
 
     /// Device pairing management.
+    #[command(alias = "pair")]
     Pairing(PairingArgs),
 
     /// OpenClaw migration utilities.

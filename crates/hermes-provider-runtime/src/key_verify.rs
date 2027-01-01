@@ -113,6 +113,26 @@ fn invalid_result(provider: String, model: String, message: String) -> ApiKeyVer
     }
 }
 
+/// Compare endpoint URLs without treating case-sensitive path components as equal.
+fn is_default_endpoint(default: &str, custom: &str) -> bool {
+    let (Ok(default), Ok(custom)) = (url::Url::parse(default), url::Url::parse(custom)) else {
+        return false;
+    };
+
+    default.scheme().eq_ignore_ascii_case(custom.scheme())
+        && default.host_str().is_some_and(|host| {
+            custom
+                .host_str()
+                .is_some_and(|custom_host| host.eq_ignore_ascii_case(custom_host))
+        })
+        && default.port() == custom.port()
+        && default.path() == custom.path()
+        && default.query() == custom.query()
+        && default.fragment() == custom.fragment()
+        && default.username() == custom.username()
+        && default.password() == custom.password()
+}
+
 /// Verify an explicit API key against a provider using a bounded, harmless probe.
 /// Never falls back to environment variables, credential stores, OAuth, or `GatewayConfig`.
 pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificationResult {
@@ -164,7 +184,7 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
     if let Some(ref custom_url) = explicit_base_url {
         let matches_default = canonical_default_url
             .as_deref()
-            .is_some_and(|def| def.eq_ignore_ascii_case(custom_url));
+            .is_some_and(|def| is_default_endpoint(def, custom_url));
         if !matches_default && !req.allow_custom_base_url {
             return invalid_result(
                 runtime_provider,
@@ -173,7 +193,7 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
                     .to_string(),
             );
         }
-        if !is_safe_custom_endpoint_url(custom_url) {
+        if custom_url.chars().any(char::is_control) || !is_safe_custom_endpoint_url(custom_url) {
             return invalid_result(
                 runtime_provider,
                 model,

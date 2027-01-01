@@ -44,9 +44,7 @@ const VALID: &[(&str, bool)] = &[
     ("0 0 12 ? * MON-FRI", true),
     ("0 0 12 1 * MON", true),
     ("30 0 0 1 1 *", true),
-    ("0 0 0 1 1 * 2027", true),
     ("0 0 0 1 1 * 2025", false),
-    ("0 0 12 * * * 2026-2027", true),
     ("0 0 30 2 *", false),
     ("0 0 31 2,4 *", false),
     ("61 * * * *", false),
@@ -81,6 +79,21 @@ fn validation_keeps_its_pinned_verdicts() {
         assert_eq!(
             CronJob::new(*schedule, "x").validate().is_ok(),
             *valid,
+            "{schedule:?}"
+        );
+    }
+
+    let next_year = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .year()
+        + 1;
+    let current_year = next_year - 1;
+    for schedule in [
+        format!("0 0 0 1 1 * {next_year}"),
+        format!("0 0 12 * * * {current_year}-{next_year}"),
+    ] {
+        assert!(
+            CronJob::new(&schedule, "x").validate().is_ok(),
             "{schedule:?}"
         );
     }

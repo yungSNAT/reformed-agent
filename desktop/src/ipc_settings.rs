@@ -192,7 +192,7 @@ async fn save_provider_key<R: Runtime>(
     args: SaveProviderKeyArgs,
 ) -> Result<ProviderKeyOutcome, String> {
     let state = app.state::<AppState>();
-    let client = state.active_client().await?;
+    let (generation, client) = state.active_connection().await?;
     let provider = args.provider;
     // The check ignores spaces around a key, so save the same text that it checked.
     let api_key = args.api_key.trim();
@@ -217,12 +217,24 @@ async fn save_provider_key<R: Runtime>(
                 )
             })?;
     }
-    if let Some((ready, reason, configured)) = query_setup_status(&client).await {
-        state.apply_gateway_setup(ready, &reason, configured);
-    }
-    Ok(ProviderKeyOutcome {
-        valid: check.valid,
-        onboarding: state.onboarding_status(),
+    let setup = query_setup_status(&client).await;
+    let mut outcome = None;
+    state
+        .with_current_connection(generation, || {
+            let onboarding = match setup {
+                Some((ready, reason, configured)) => {
+                    state.apply_gateway_setup(ready, &reason, configured)
+                }
+                None => state.onboarding_status(),
+            };
+            outcome = Some(ProviderKeyOutcome {
+                valid: check.valid,
+                onboarding,
+            });
+        })
+        .await;
+    outcome.ok_or_else(|| {
+        "The gateway changed. Check the provider again on this connection.".to_owned()
     })
 }
 

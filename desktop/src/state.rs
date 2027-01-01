@@ -269,25 +269,25 @@ impl AppState {
         endpoint: String,
         accept: impl FnOnce(u64) -> bool,
     ) -> Option<(u64, GatewayStatus)> {
-        self.install_client_with_setup(client, endpoint, None, accept)
+        self.install_client_with_setup(client, endpoint, None, |generation, _| accept(generation))
             .await
             .map(|(generation, status, _)| (generation, status))
     }
 
     /// Atomically installs `client` and applies an optional `setup.status` tuple under the
-    /// connection lock only when `accept(next_generation)` returns `true`.
+    /// connection lock only when `accept(next_generation, client)` returns `true`.
     pub(crate) async fn install_client_with_setup(
         &self,
-        client: RpcClient,
+        mut client: RpcClient,
         endpoint: String,
         setup: Option<&(bool, String, bool)>,
-        accept: impl FnOnce(u64) -> bool,
+        accept: impl FnOnce(u64, &mut RpcClient) -> bool,
     ) -> Option<(u64, GatewayStatus, OnboardingStatus)> {
         let protocol = client.protocol_name().to_owned();
         let installed = {
             let mut guard = self.live_client.lock().await;
             let generation = self.connection_gen.load(Ordering::Acquire) + 1;
-            if !accept(generation) {
+            if !accept(generation, &mut client) {
                 None
             } else {
                 self.connection_gen.store(generation, Ordering::Release);
@@ -373,14 +373,14 @@ impl AppState {
 
     /// Returns a clone of the active RPC client or an actionable error when disconnected.
     pub async fn active_client(&self) -> Result<RpcClient, String> {
-        self.live_client
-            .lock()
-            .await
-            .as_ref()
-            .map(|(_, client)| client.clone())
-            .ok_or_else(|| {
-                "The app is not connected to a gateway. Try again when it is connected.".to_owned()
-            })
+        self.active_connection().await.map(|(_, client)| client)
+    }
+
+    /// Captures the generation and client under the same lock for operations that span a reconnect.
+    pub(crate) async fn active_connection(&self) -> Result<(u64, RpcClient), String> {
+        self.live_client.lock().await.clone().ok_or_else(|| {
+            "The app is not connected to a gateway. Try again when it is connected.".to_owned()
+        })
     }
 
     /// Allocates a canonical client operation identifier (`>= 16` ASCII characters) scoped to
