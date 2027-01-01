@@ -9,17 +9,17 @@ on:
       msi_run_id:
         description: Actions run ID holding the release-desktop-windows-x86_64 artifact
         required: false
-        default: "51638768038"
+        default: "53053477385"
         type: string
       old_tag:
         description: Earlier published release tag to upgrade from
         required: false
-        default: "v0.25.2"
+        default: "v0.25.11"
         type: string
       expected_new_version:
         description: Expected semantic version of the candidate MSI binaries
         required: false
-        default: "0.25.3"
+        default: "1.0.0"
         type: string
 
 permissions: {}
@@ -33,9 +33,9 @@ jobs:
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      MSI_RUN_ID: ${{ inputs.msi_run_id || '51638768038' }}
-      OLD_TAG: ${{ inputs.old_tag || 'v0.25.2' }}
-      EXPECTED_NEW_VERSION: ${{ inputs.expected_new_version || '0.25.3' }}
+      MSI_RUN_ID: ${{ inputs.msi_run_id || '53053477385' }}
+      OLD_TAG: ${{ inputs.old_tag || 'v0.25.11' }}
+      EXPECTED_NEW_VERSION: ${{ inputs.expected_new_version || '1.0.0' }}
       REPO: ${{ github.repository }}
     steps:
       - name: Download earlier and candidate Windows MSIs
