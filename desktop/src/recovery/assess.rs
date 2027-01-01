@@ -16,14 +16,16 @@ use crate::sessions;
 use crate::sessions::SessionHistory;
 use crate::so_far;
 
-use super::FAILED;
-use super::INTERRUPTED;
 use super::READ_ERROR;
 use super::RESUME_ERROR;
 use super::RecoveryNotice;
 use super::TurnRecord;
-use super::UNKNOWN;
-use super::UNSAVED;
+
+const UNKNOWN: &str = "The app could not tell whether your last message arrived. A tool may already have run. \
+                       Check the chat before you send the message again.";
+const INTERRUPTED: &str = "The previous reply was interrupted. A tool may already have run.";
+const FAILED: &str = "The previous reply failed. A tool may already have run.";
+const UNSAVED: &str = "The previous reply finished but was not saved.";
 
 const SESSION_NOT_FOUND: i64 = 4001;
 

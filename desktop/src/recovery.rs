@@ -55,11 +55,6 @@ const READ_ERROR: &str = "Could not check the previous reply. A tool may already
                           Open the chat and check what happened before you connect again.";
 pub(crate) const RESUME_ERROR: &str = "Could not check the previous chat. A tool may already have \
                             run. Reconnect to check again.";
-const UNKNOWN: &str = "The app could not tell whether your last message arrived. A tool may already have run. \
-                       Check the chat before you send the message again.";
-const INTERRUPTED: &str = "The previous reply was interrupted. A tool may already have run.";
-const FAILED: &str = "The previous reply failed. A tool may already have run.";
-const UNSAVED: &str = "The previous reply finished but was not saved.";
 const SAVE_ERROR: &str = "The message was not sent because the app could not write to the profile folder. Check the folder, then try again.";
 const HELD_ERROR: &str =
     "Follow the notice about the previous reply before you send another message.";
