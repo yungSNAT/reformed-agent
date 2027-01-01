@@ -748,7 +748,11 @@ impl CacheSizeTracker {
 
     fn try_reserve(&self, incoming: u64, max_size: u64) -> Option<SizeReservation<'_>> {
         let mut state = self.state.lock_or_recover();
-        if state.total_bytes().saturating_add(incoming) > max_size {
+        if state
+            .total_bytes()
+            .checked_add(incoming)
+            .is_none_or(|total| total > max_size)
+        {
             return None;
         }
         state.in_flight_bytes = state.in_flight_bytes.saturating_add(incoming);
@@ -845,7 +849,11 @@ impl SizeReservation<'_> {
 
     fn try_grow(&mut self, delta: u64, max_size: u64) -> bool {
         let mut state = self.tracker.state.lock_or_recover();
-        if state.total_bytes().saturating_add(delta) > max_size {
+        if state
+            .total_bytes()
+            .checked_add(delta)
+            .is_none_or(|total| total > max_size)
+        {
             return false;
         }
         state.in_flight_bytes = state.in_flight_bytes.saturating_add(delta);
@@ -865,7 +873,7 @@ impl SizeReservation<'_> {
 
 impl Drop for SizeReservation<'_> {
     fn drop(&mut self) {
-        if self.reserved > 0 {
+        if self.reserved != 0 {
             let mut state = self.tracker.state.lock_or_recover();
             state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
             self.reserved = 0;
@@ -1286,7 +1294,7 @@ impl MediaCache {
             self.validate_max_file_size(total, "downloaded body")?;
             if let Some(res) = reservation.as_mut() {
                 let extra = total.saturating_sub(res.reserved());
-                if extra > 0 {
+                if extra != 0 {
                     self.reserve_stream_bytes(res, safe_name, total, extra)
                         .await?;
                 }
@@ -1308,11 +1316,12 @@ impl MediaCache {
         written_bytes: u64,
         reservation: Option<SizeReservation<'_>>,
     ) -> Result<(), GatewayError> {
-        let _io_guard = self.size_tracker.io_lock.read().await;
+        let _io_guard = self.size_tracker.io_lock.write().await;
         if let Ok(meta) = fs::symlink_metadata(dest_path).await {
-            fs::remove_file(dest_path)
-                .await
-                .map_err(cache_err("Failed to replace existing cached file"))?;
+            if let Err(err) = fs::remove_file(dest_path).await {
+                tmp_guard.remove_now().await;
+                return Err(cache_err("Failed to replace existing cached file")(err));
+            }
             if meta.file_type().is_file() {
                 self.size_tracker.record_removed(meta.len());
             }
@@ -2444,6 +2453,10 @@ mod cache_tests;
 #[cfg(test)]
 #[path = "media_cache_download_tests.rs"]
 mod cache_download_tests;
+
+#[cfg(test)]
+#[path = "media_cache_guard_tests.rs"]
+mod cache_guard_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "media_coverage_gen.rs"]
