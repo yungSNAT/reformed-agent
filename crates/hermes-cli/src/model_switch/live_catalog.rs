@@ -517,6 +517,10 @@ async fn fetch_model_catalog_ids_with_policy(
 /// and de-duplicated ignoring case. A Reka listing also records each model's
 /// declared reasoning levels for its requests.
 fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
+    // An HTTP 200 error envelope can still contain a stale or partial list.
+    if payload.get("error").is_some_and(|error| !error.is_null()) {
+        return Vec::new();
+    }
     let rows = match payload {
         Value::Array(rows) => rows.as_slice(),
         _ => payload

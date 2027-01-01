@@ -280,7 +280,7 @@ fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, Agent
 /// The HTTP status inside the error of a reply sent with 200, as OpenRouter sends one once the
 /// request has started. A 404 is left out: it can mean that no endpoint takes the tools, and the
 /// retry without tools answers that.
-fn error_code_status(json: &Value) -> Option<i64> {
+pub(crate) fn error_code_status(json: &Value) -> Option<i64> {
     let code = json.get("error")?.get("code")?;
     let code = code
         .as_i64()

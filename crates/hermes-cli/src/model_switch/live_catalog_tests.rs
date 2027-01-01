@@ -14,6 +14,14 @@ use super::*;
 use crate::test_env_lock;
 
 #[test]
+fn catalog_errors_do_not_turn_partial_rows_into_available_models() {
+    let mut payload = json!({"error": {"message": "unavailable"}, "data": [{"id": "stale"}]});
+    assert!(catalog_model_ids("deepinfra", &payload).is_empty());
+    payload["error"] = serde_json::Value::Null;
+    assert_eq!(catalog_model_ids("deepinfra", &payload), ["stale"]);
+}
+
+#[test]
 fn bf16_catalog_credentials_validate_env_overrides() {
     let _lock = test_env_lock::lock();
     let _env = test_env_lock::EnvGuard::capture(&["BF16_API_KEY", "BF16_BASE_URL"]);

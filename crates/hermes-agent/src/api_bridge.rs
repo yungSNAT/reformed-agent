@@ -635,7 +635,15 @@ impl LlmProvider for CodexProvider {
         }
 
         let resp_json = crate::sse_buffer::read_json_reply(resp).await?;
-
+        // Some gateways return an error with HTTP 200. Keep the status for retries
+        // and key checks without echoing a message that can quote the request.
+        if !resp_json["error"].is_null() {
+            let message = match crate::provider::error_code_status(&resp_json) {
+                Some(code) => format!("API error {code}: Responses request failed"),
+                None => "Responses request failed".to_string(),
+            };
+            return Err(AgentError::LlmApi(message));
+        }
         Self::parse_response(&resp_json)
     }
 
@@ -1191,6 +1199,34 @@ mod tests {
             let _ = socket.shutdown().await;
         });
         format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn responses_rejects_an_error_in_a_successful_http_reply() {
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        for (body, expected) in [
+            (
+                r#"{"error":{"code":429,"message":"private request"},"output":[{"type":"message","content":[{"text":"stale"}]}]}"#,
+                "API error 429: Responses request failed",
+            ),
+            (r#"{"error":"private request"}"#, "Responses request failed"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(path("/responses"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let provider = CodexProvider::new("fixture").with_base_url(server.uri());
+            let err = provider
+                .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AgentError::LlmApi(message) if message == expected));
+            server.verify().await;
+        }
     }
 
     #[tokio::test]
