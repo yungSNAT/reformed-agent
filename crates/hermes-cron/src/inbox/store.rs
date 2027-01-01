@@ -287,6 +287,16 @@ impl CronInboxStore {
         Ok((preview, output, payload_bytes))
     }
 
+    fn owner_fits_quota(
+        limits: InboxLimits,
+        owner_rows: i64,
+        owner_bytes: i64,
+        payload_bytes: usize,
+    ) -> bool {
+        (owner_rows as usize) < limits.max_rows_per_owner
+            && (owner_bytes as usize) + payload_bytes <= limits.max_bytes_per_owner
+    }
+
     fn prune_owner_oldest(
         limits: InboxLimits,
         tx: &Transaction<'_>,
@@ -295,17 +305,18 @@ impl CronInboxStore {
     ) -> Result<(), InboxError> {
         let owner_args = params![scope.profile_id(), scope.owner_key()];
         let mut usage_stmt = tx.prepare_cached(SQL_OWNER_USAGE)?;
-        loop {
-            let (owner_rows, owner_bytes) = usage_stmt.query_row(owner_args, read_usage)?;
-            let fits_rows = (owner_rows as usize) < limits.max_rows_per_owner;
-            let fits_bytes = (owner_bytes as usize) + payload_bytes <= limits.max_bytes_per_owner;
-            if fits_rows && fits_bytes {
+        let (mut owner_rows, mut owner_bytes) = usage_stmt.query_row(owner_args, read_usage)?;
+        let max_prunes = owner_rows;
+        for _ in 0..max_prunes {
+            if Self::owner_fits_quota(limits, owner_rows, owner_bytes, payload_bytes) {
                 return Ok(());
             }
-            if tx.execute(SQL_DELETE_OLDEST_OWNER, owner_args)? == 0 {
-                return Err(InboxError::ProfileQuotaExceeded);
-            }
+            tx.execute(SQL_DELETE_OLDEST_OWNER, owner_args)?;
+            (owner_rows, owner_bytes) = usage_stmt.query_row(owner_args, read_usage)?;
         }
+        Self::owner_fits_quota(limits, owner_rows, owner_bytes, payload_bytes)
+            .then_some(())
+            .ok_or(InboxError::ProfileQuotaExceeded)
     }
 
     fn ensure_profile_quota(
