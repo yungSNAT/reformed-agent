@@ -94,11 +94,11 @@ impl StdioTransport {
         env
     }
 
-    fn spawn_child(
+    fn build_child_command(
         &self,
         sandbox_profile: McpSandboxProfile,
         sanitized_env: &HashMap<String, String>,
-    ) -> std::io::Result<Child> {
+    ) -> std::io::Result<Command> {
         let program = program_for(&self.command, sanitized_env)?;
         let mut cmd = Command::new(program);
         cmd.args(&self.args)
@@ -120,7 +120,16 @@ impl StdioTransport {
         }
         cmd.suppress_windows_console();
 
-        cmd.spawn()
+        Ok(cmd)
+    }
+
+    fn spawn_child(
+        &self,
+        sandbox_profile: McpSandboxProfile,
+        sanitized_env: &HashMap<String, String>,
+    ) -> std::io::Result<Child> {
+        self.build_child_command(sandbox_profile, sanitized_env)?
+            .spawn()
     }
 }
 
@@ -435,11 +444,28 @@ mod spawn_tests {
     #[tokio::test]
     async fn spawn_child_strict_profile_applies_sandbox_cwd_before_spawning() {
         let transport = StdioTransport::new(
-            "__hermes_nonexistent_mcp_stdio_binary__",
+            "/__hermes_nonexistent_mcp_stdio_binary__",
             &[],
             &HashMap::new(),
             false,
         );
+        let strict_cmd = transport
+            .build_child_command(McpSandboxProfile::Strict, &HashMap::new())
+            .expect("strict child command should build");
+        assert_eq!(
+            strict_cmd.as_std().get_current_dir(),
+            sandbox_cwd(McpSandboxProfile::Strict).as_deref()
+        );
+        assert!(strict_cmd.as_std().get_current_dir().is_some());
+
+        let balanced_cmd = transport
+            .build_child_command(McpSandboxProfile::Balanced, &HashMap::new())
+            .expect("balanced child command should build");
+        assert_eq!(
+            balanced_cmd.as_std().get_current_dir(),
+            sandbox_cwd(McpSandboxProfile::Balanced).as_deref()
+        );
+
         let err = transport
             .spawn_child(McpSandboxProfile::Strict, &HashMap::new())
             .expect_err("nonexistent binary should fail to spawn");
