@@ -65,7 +65,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
         return Ok(None);
     };
     spawn_stream_forwarder(
-        app,
+        app.clone(),
         generation,
         pending,
         events,
