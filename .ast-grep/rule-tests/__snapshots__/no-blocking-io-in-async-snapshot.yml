@@ -1,5 +1,27 @@
 id: no-blocking-io-in-async
 snapshots:
+  "async fn bad_async_inside_spawn_blocking(p: std::path::PathBuf) {\n    let _ = tokio::task::spawn_blocking(move || async move { p.exists() }).await;\n}\n":
+    labels:
+    - source: p.exists()
+      style: primary
+      start: 127
+      end: 137
+    - source: exists
+      style: secondary
+      start: 129
+      end: 135
+    - source: p.exists
+      style: secondary
+      start: 127
+      end: 135
+    - source: ()
+      style: secondary
+      start: 135
+      end: 137
+    - source: async move { p.exists() }
+      style: secondary
+      start: 114
+      end: 139
   "async fn bad_cmd() {\n    let _ = std::process::Command::new(\"echo\");\n}\n":
     labels:
     - source: std::process::Command::new("echo")
@@ -71,6 +93,39 @@ snapshots:
       style: secondary
       start: 0
       end: 70
+  "async fn bad_is_dir(dir: &std::path::Path) -> bool {\n    dir.join(\"sub\").is_dir()\n}\n":
+    labels:
+    - source: dir.join("sub").is_dir()
+      style: primary
+      start: 57
+      end: 81
+    - source: is_dir
+      style: secondary
+      start: 73
+      end: 79
+    - source: dir.join("sub")
+      style: secondary
+      start: 57
+      end: 72
+    - source: dir.join("sub").is_dir
+      style: secondary
+      start: 57
+      end: 79
+    - source: ()
+      style: secondary
+      start: 79
+      end: 81
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_is_dir(dir: &std::path::Path) -> bool {
+            dir.join("sub").is_dir()
+        }
+      style: secondary
+      start: 0
+      end: 83
   "async fn bad_is_dir(p: &std::path::Path) -> bool {\n    p.is_dir()\n}\n":
     labels:
     - source: p.is_dir()
@@ -129,6 +184,89 @@ snapshots:
       style: secondary
       start: 0
       end: 69
+  "async fn bad_is_file(p: &std::path::Path) -> bool {\n    std::path::Path::is_file(p)\n}\n":
+    labels:
+    - source: std::path::Path::is_file(p)
+      style: primary
+      start: 56
+      end: 83
+    - source: std::path::Path::is_file
+      style: secondary
+      start: 56
+      end: 80
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_is_file(p: &std::path::Path) -> bool {
+            std::path::Path::is_file(p)
+        }
+      style: secondary
+      start: 0
+      end: 85
+  "async fn bad_iterator_closure(paths: &[std::path::PathBuf]) -> bool {\n    paths.iter().any(|p| p.exists())\n}\n":
+    labels:
+    - source: p.exists()
+      style: primary
+      start: 95
+      end: 105
+    - source: exists
+      style: secondary
+      start: 97
+      end: 103
+    - source: p.exists
+      style: secondary
+      start: 95
+      end: 103
+    - source: ()
+      style: secondary
+      start: 103
+      end: 105
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_iterator_closure(paths: &[std::path::PathBuf]) -> bool {
+            paths.iter().any(|p| p.exists())
+        }
+      style: secondary
+      start: 0
+      end: 108
+  "async fn bad_path_new_is_file(s: &str) -> bool {\n    std::path::Path::new(s).is_file()\n}\n":
+    labels:
+    - source: std::path::Path::new(s).is_file()
+      style: primary
+      start: 53
+      end: 86
+    - source: is_file
+      style: secondary
+      start: 77
+      end: 84
+    - source: std::path::Path::new(s)
+      style: secondary
+      start: 53
+      end: 76
+    - source: std::path::Path::new(s).is_file
+      style: secondary
+      start: 53
+      end: 84
+    - source: ()
+      style: secondary
+      start: 84
+      end: 86
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_path_new_is_file(s: &str) -> bool {
+            std::path::Path::new(s).is_file()
+        }
+      style: secondary
+      start: 0
+      end: 88
   "async fn bad_rooted_fs(p: &std::path::Path) {\n    let _ = ::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));\n}\n":
     labels:
     - source: "::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))"

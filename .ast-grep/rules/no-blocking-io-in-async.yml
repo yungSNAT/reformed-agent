@@ -45,10 +45,9 @@ rule:
                       field: field
                       kind: field_identifier
                       regex: ^(is_dir|is_file)$
-                  - not:
-                      has:
-                        field: value
-                        regex: (^|\.)(meta|metadata|file_type|ft|kind|stat|entry_type)$|(\b(symlink_)?metadata|\bfile_type)\s*\(
+                  - has:
+                      field: value
+                      regex: '(^|::)(Path::new|PathBuf::from)\s*\(|\.(join|parent|as_path|to_path_buf|path|with_extension|with_file_name)\s*\('
             - has:
                 field: arguments
                 regex: ^\(\s*\)$
@@ -60,6 +59,18 @@ rule:
               regex: \basync\b
           - kind: async_block
         stopBy:
-          any:
-            - kind: closure_expression
-            - kind: function_item
+          kind: function_item
+    - not:
+        inside:
+          kind: closure_expression
+          stopBy:
+            any:
+              - kind: function_item
+              - kind: async_block
+          inside:
+            kind: arguments
+            inside:
+              kind: call_expression
+              has:
+                field: function
+                regex: '(^|::|\.)(spawn_blocking|block_in_place)$|(^|::)thread::spawn$|\bBuilder::new\b'

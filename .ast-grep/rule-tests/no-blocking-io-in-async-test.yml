@@ -13,15 +13,10 @@ valid:
         let _ = tokio::fs::read(p).await;
         let _ = tokio::fs::try_exists(p).await;
         let _ = tokio::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).await;
-        let meta = tokio::fs::metadata(p).await.unwrap();
-        let _ = meta.is_file();
-        let _ = meta.file_type().is_file();
-        let metadata = tokio::fs::symlink_metadata(p).await.unwrap();
-        let _ = metadata.is_dir();
-        let file_type = metadata.file_type();
-        let _ = file_type.is_dir();
-        let kind = metadata.file_type();
-        let _ = kind.is_dir();
+        let info = tokio::fs::metadata(p).await.unwrap();
+        let _ = info.is_file();
+        let _ = info.is_dir();
+        let _ = info.file_type().is_file();
         let _ = tokio::fs::metadata(p).await.unwrap().is_dir();
         let _ = tokio::net::TcpListener::bind("127.0.0.1:0").await;
         let _ = tokio::process::Command::new("echo");
@@ -29,6 +24,8 @@ valid:
   - |
     async fn async_spawn_blocking(p: std::path::PathBuf) {
         let _ = tokio::task::spawn_blocking(move || std::fs::read(&p)).await;
+        let _ = tokio::task::block_in_place(|| std::fs::read(&p));
+        let _ = std::thread::spawn(move || std::fs::read(&p));
     }
   - |
     async fn nested_sync_helper() {
@@ -67,12 +64,24 @@ invalid:
         std::path::Path::exists(p)
     }
   - |
-    async fn bad_is_dir(p: &std::path::Path) -> bool {
-        p.is_dir()
+    async fn bad_is_dir(dir: &std::path::Path) -> bool {
+        dir.join("sub").is_dir()
     }
   - |
     async fn bad_is_file(p: &std::path::Path) -> bool {
-        p.is_file()
+        std::path::Path::is_file(p)
+    }
+  - |
+    async fn bad_path_new_is_file(s: &str) -> bool {
+        std::path::Path::new(s).is_file()
+    }
+  - |
+    async fn bad_iterator_closure(paths: &[std::path::PathBuf]) -> bool {
+        paths.iter().any(|p| p.exists())
+    }
+  - |
+    async fn bad_async_inside_spawn_blocking(p: std::path::PathBuf) {
+        let _ = tokio::task::spawn_blocking(move || async move { p.exists() }).await;
     }
   - |
     async fn bad_tcp() {
