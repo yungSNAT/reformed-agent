@@ -156,18 +156,13 @@ impl RtkFilterEngine {
         lines = collapse_blank_runs(lines);
 
         if is_command_oriented_tool(tool_name, params) {
-            lines = drop_noise_lines(lines);
+            lines = collapse_noise_runs(lines, self.repeat_keep);
             lines = summarize_long_output(lines, self.head_lines, self.tail_lines);
         } else if lines.len() > (self.head_lines + self.tail_lines + 20) {
             lines = summarize_long_output(lines, self.head_lines, self.tail_lines);
         }
 
-        let out = lines.join("\n").trim().to_string();
-        if out.is_empty() {
-            text.trim().to_string()
-        } else {
-            out
-        }
+        lines.join("\n").trim().to_string()
     }
 
     fn log_dual(
@@ -321,16 +316,25 @@ fn signal_regex() -> &'static Regex {
     })
 }
 
-fn drop_noise_lines(lines: Vec<String>) -> Vec<String> {
-    lines
-        .into_iter()
-        .filter(|line| {
-            if signal_regex().is_match(line) {
-                return true;
-            }
-            !noise_regexes().iter().any(|re| re.is_match(line))
-        })
-        .collect()
+/// Shortens each run of build lines to its first `keep_each` and a marker. A
+/// file can hold such lines too, so none may go without a trace.
+fn collapse_noise_runs(lines: Vec<String>, keep_each: usize) -> Vec<String> {
+    let is_noise = |line: &String| {
+        !signal_regex().is_match(line) && noise_regexes().iter().any(|re| re.is_match(line))
+    };
+    let mut out = Vec::with_capacity(lines.len());
+    for run in lines.chunk_by(|a, b| is_noise(a) == is_noise(b)) {
+        if run.len() > keep_each && is_noise(&run[0]) {
+            out.extend_from_slice(&run[..keep_each]);
+            out.push(format!(
+                "[… {} build lines omitted …]",
+                run.len() - keep_each
+            ));
+        } else {
+            out.extend_from_slice(run);
+        }
+    }
+    out
 }
 
 fn collapse_repeated_lines(lines: Vec<String>, keep_each: usize) -> Vec<String> {
@@ -546,6 +550,31 @@ mod tests {
     }
 
     #[test]
+    fn filter_marks_build_lines_it_leaves_out_and_keeps_short_runs() {
+        let engine = RtkFilterEngine {
+            repeat_keep: 2,
+            ..RtkFilterEngine::default()
+        };
+        let shown = |raw: &str| {
+            engine.filter_output("terminal", &json!({ "command": "cat README.md" }), raw)
+        };
+        let readme = "# Door\nInstalling the door:\nFresh paint comes last.\nDone.";
+        assert_eq!(shown(readme), readme);
+
+        let build = "start\nCompiling a\nCompiling b\nFresh c\ntest d ... ok\n\
+                     Compiling error chain\nCompiling f\nDownloading g\nFinished h";
+        assert_eq!(
+            shown(build),
+            "start\nCompiling a\nCompiling b\n[… 2 build lines omitted …]\n\
+             Compiling error chain\nCompiling f\nDownloading g\n[… 1 build lines omitted …]"
+        );
+        assert_eq!(
+            shown("plain a\nplain b\nplain c"),
+            "plain a\nplain b\nplain c"
+        );
+    }
+
+    #[test]
     fn filter_handles_noise_only_and_empty_visible_output() {
         let engine = RtkFilterEngine::default();
         let raw = "Compiling example";
@@ -555,7 +584,7 @@ mod tests {
             ""
         );
 
-        // Noise-only output falls back to the cleaned text, never the raw bytes.
+        // Noise-only output is shown as cleaned text, never the raw bytes.
         let secret = format!("ghp_{}", "A".repeat(40));
         let raw = format!("\x1b[32mFinished checks for {secret}\x1b[0m\r\n");
         let shown = engine.filter_output("terminal", &json!({ "command": "cargo test" }), &raw);
