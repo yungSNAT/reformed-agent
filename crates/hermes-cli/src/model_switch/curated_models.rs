@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-use super::{MOA_DEFAULT_PRESET, MOA_PROVIDER};
-
+/// Virtual provider identifier for Mixture-of-Agents.
+pub const MOA_PROVIDER: &str = "moa";
+/// Default preset model identifier for Mixture-of-Agents.
+pub const MOA_DEFAULT_PRESET: &str = "default";
 /// Default Gemini model selected by the interactive setup wizard.
 pub const GEMINI_SETUP_DEFAULT_MODEL: &str = "gemini:gemini-4-neon";
 /// Default Vertex AI model selected by the interactive setup wizard.

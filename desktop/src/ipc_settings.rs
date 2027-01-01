@@ -80,10 +80,11 @@ struct ProviderModels {
     suggestions: Vec<&'static str>,
 }
 
-// The terminal includes its offline catalogue with these names for the aggregate route.
-const MOA_PROVIDER: &str = "moa";
-const MOA_DEFAULT_PRESET: &str = "default";
-include!("../../crates/hermes-cli/src/model_switch/curated_models.rs");
+#[path = "../../crates/hermes-cli/src/model_switch/curated_models.rs"]
+mod curated_models;
+use curated_models::{
+    CURATED_PROVIDER_MODELS, GEMINI_SETUP_DEFAULT_MODEL, VERTEX_SETUP_DEFAULT_MODEL,
+};
 
 impl ProviderModels {
     fn suggest_models(&mut self) {

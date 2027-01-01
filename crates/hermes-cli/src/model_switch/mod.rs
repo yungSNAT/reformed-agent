@@ -21,7 +21,9 @@ pub use catalog_cache::{
     cached_provider_catalog_status, clear_provider_catalog_cache, CatalogCacheStatus,
     ProviderCatalogEntry,
 };
-pub use curated_models::{GEMINI_SETUP_DEFAULT_MODEL, VERTEX_SETUP_DEFAULT_MODEL};
+pub use curated_models::{
+    GEMINI_SETUP_DEFAULT_MODEL, MOA_DEFAULT_PRESET, MOA_PROVIDER, VERTEX_SETUP_DEFAULT_MODEL,
+};
 pub use descriptions::provider_picker_description;
 pub(crate) use live_catalog::local_base_url_refusal;
 
@@ -44,9 +46,6 @@ use live_catalog::{
 };
 #[cfg(test)]
 use provider_meta::{DIRECT_CATALOGS, LOCAL_SERVERS, NOUS_DEFAULT_INFERENCE_BASE_URL};
-
-pub const MOA_PROVIDER: &str = "moa";
-pub const MOA_DEFAULT_PRESET: &str = "default";
 
 fn catalog_provider_slug(provider: &str) -> String {
     let canonical = canonical_provider_id(provider);
