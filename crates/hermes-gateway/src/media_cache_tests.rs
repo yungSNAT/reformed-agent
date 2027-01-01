@@ -535,3 +535,30 @@ fn concurrent_grow_reservations_coalesce_recount() {
             assert_eq!(recount_epoch, 3);
         });
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replacing_a_symlink_does_not_subtract_symlink_length() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = cache_with_limits(tmp.path(), 64, 0, 64);
+    let existing = tmp.path().join("kept.bin");
+    fs::write(&existing, b"0123456789").await.unwrap();
+    let dest = tmp.path().join("link.bin");
+    std::os::unix::fs::symlink(&existing, &dest).unwrap();
+
+    cache.size_tracker.ensure_initialized(tmp.path()).await;
+    let part = TempFileGuard::tracked(tmp.path().join(".new.part"), &cache.size_tracker).await;
+    fs::write(part.path(), b"abcd").await.unwrap();
+    let reservation = cache
+        .prepare_download_reservation(Some(4), "link.bin")
+        .await
+        .unwrap();
+    cache
+        .commit_downloaded_file(part, &dest, 4, reservation)
+        .await
+        .unwrap();
+
+    let (_, committed, pending, _, _) = tracker_snapshot(&cache);
+    assert_eq!((committed, pending), (14, 0));
+    assert_eq!(cache.calculate_cache_size().await.unwrap(), 14);
+}

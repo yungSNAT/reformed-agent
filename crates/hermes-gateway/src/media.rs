@@ -773,20 +773,8 @@ impl CacheSizeTracker {
         }
     }
 
-    async fn reserve_for_write(
-        &self,
-        cache_dir: &Path,
-        incoming: u64,
-        max_size: u64,
-        ttl_seconds: u64,
-    ) -> Result<SizeReservation<'_>, u64> {
-        self.ensure_initialized(cache_dir).await;
-        if let Some(reservation) = self.try_reserve(incoming, max_size) {
-            return Ok(reservation);
-        }
-
+    async fn rescan_if_stale(&self, cache_dir: &Path, epoch_before: u64, ttl_seconds: u64) {
         let want_cleanup = ttl_seconds > 0;
-        let epoch_before = self.epoch(want_cleanup);
         let _guard = self.io_lock.write().await;
         if self.epoch(want_cleanup) == epoch_before {
             let ttl = want_cleanup.then(|| {
@@ -801,6 +789,23 @@ impl CacheSizeTracker {
                 self.apply_scan(stats.remaining_bytes, want_cleanup);
             }
         }
+    }
+
+    async fn reserve_for_write(
+        &self,
+        cache_dir: &Path,
+        incoming: u64,
+        max_size: u64,
+        ttl_seconds: u64,
+    ) -> Result<SizeReservation<'_>, u64> {
+        self.ensure_initialized(cache_dir).await;
+        if let Some(reservation) = self.try_reserve(incoming, max_size) {
+            return Ok(reservation);
+        }
+
+        let epoch_before = self.epoch(ttl_seconds > 0);
+        self.rescan_if_stale(cache_dir, epoch_before, ttl_seconds)
+            .await;
         self.try_reserve(incoming, max_size)
             .ok_or_else(|| self.current_total())
     }
@@ -818,13 +823,7 @@ impl CacheSizeTracker {
         if !reservation.recounted {
             reservation.recounted = true;
             let epoch_before = self.epoch(false);
-            let _guard = self.io_lock.write().await;
-            if self.epoch(false) == epoch_before {
-                let excluded = self.snapshot_active_temp_files();
-                if let Ok(stats) = scan_dir_async(cache_dir.to_path_buf(), None, excluded).await {
-                    self.apply_scan(stats.remaining_bytes, false);
-                }
-            }
+            self.rescan_if_stale(cache_dir, epoch_before, 0).await;
             if reservation.try_grow(delta, max_size) {
                 return Ok(());
             }
@@ -880,6 +879,7 @@ struct TempFileGuard {
 }
 
 impl TempFileGuard {
+    #[cfg(test)]
     fn new(path: PathBuf) -> Self {
         Self {
             path: Some(path),
@@ -887,8 +887,7 @@ impl TempFileGuard {
         }
     }
 
-    async fn tracked(path: PathBuf, tracker: &CacheSizeTracker) -> Self {
-        let _io_guard = tracker.io_lock.read().await;
+    fn tracked_locked(path: PathBuf, tracker: &CacheSizeTracker) -> Self {
         tracker
             .state
             .lock_or_recover()
@@ -898,6 +897,11 @@ impl TempFileGuard {
             path: Some(path),
             active_temps: Some(Arc::clone(&tracker.state)),
         }
+    }
+
+    async fn tracked(path: PathBuf, tracker: &CacheSizeTracker) -> Self {
+        let _io_guard = tracker.io_lock.read().await;
+        Self::tracked_locked(path, tracker)
     }
 
     fn path(&self) -> &Path {
@@ -1129,7 +1133,7 @@ impl MediaCache {
         let dest_path = dest_dir.join(format!("{}-{}", uuid::Uuid::new_v4(), safe_name));
         ensure_within(&dest_path, &dest_dir, &safe_name)?;
         let _io_guard = self.size_tracker.io_lock.read().await;
-        let mut file_guard = TempFileGuard::new(dest_path.clone());
+        let mut file_guard = TempFileGuard::tracked_locked(dest_path.clone(), &self.size_tracker);
         if let Err(err) = fs::write(&dest_path, data).await {
             file_guard.remove_now().await;
             return Err(cache_err("Failed to create file")(err));
@@ -1309,7 +1313,9 @@ impl MediaCache {
             fs::remove_file(dest_path)
                 .await
                 .map_err(cache_err("Failed to replace existing cached file"))?;
-            self.size_tracker.record_removed(meta.len());
+            if meta.file_type().is_file() {
+                self.size_tracker.record_removed(meta.len());
+            }
         }
         if let Err(err) = fs::rename(tmp_guard.path(), dest_path).await {
             tmp_guard.remove_now().await;
