@@ -668,6 +668,16 @@ fn run_error_message(error: String) -> String {
     format!("Model provider returned HTTP {code}. {hint}")
 }
 
+fn status_activity_message(message: &str) -> String {
+    message
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Response:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 fn finish_failed_run(app: &mut App, state: &mut TuiState, error: String) {
     let message = run_error_message(error);
     state.finish_processing_cycle("✖ failed after");
@@ -935,11 +945,9 @@ pub(in crate::tui) fn process_stream_lane_event(
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("status")
                                     .trim();
-                                let message = extra
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let message = status_activity_message(
+                                    extra.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                                );
                                 if !message.is_empty() {
                                     state.push_activity(format!("[{}] {}", event_type, message));
                                 }
@@ -958,11 +966,9 @@ pub(in crate::tui) fn process_stream_lane_event(
                                 state.update_processing_phase(phase, label, progress_pct);
                             }
                             "lifecycle" => {
-                                let message = extra
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let message = status_activity_message(
+                                    extra.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                                );
                                 if !message.is_empty() {
                                     state.push_activity(format!("⟡ {}", message));
                                     let lower = message.to_ascii_lowercase();
@@ -973,7 +979,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                                         || lower.contains("fallback")
                                     {
                                         state.processing_degraded = true;
-                                        state.degraded_notes.push(truncate_chars(message, 120));
+                                        state.degraded_notes.push(truncate_chars(&message, 120));
                                         if state.degraded_notes.len() > 4 {
                                             let drop_count = state.degraded_notes.len() - 4;
                                             state.degraded_notes.drain(0..drop_count);

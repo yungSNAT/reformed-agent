@@ -122,3 +122,71 @@ fn provider_errors_keep_the_status_and_omit_response_bodies() {
         }
     }
 }
+
+fn stream_extra_event(extra: serde_json::Value) -> Event {
+    Event::StreamChunk(hermes_core::StreamChunk {
+        delta: Some(hermes_core::StreamDelta {
+            content: None,
+            tool_calls: None,
+            extra: Some(extra),
+        }),
+        finish_reason: None,
+        usage: None,
+    })
+}
+
+#[test]
+fn provider_status_events_omit_response_snippets_before_completion() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::provider_status_events_omit_response_snippets_before_completion",
+    ) {
+        return;
+    }
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState {
+        processing: true,
+        awaiting_run_complete: true,
+        ..TuiState::default()
+    };
+    let nous_diag = "Nous 401 — Portal authentication failed.\nResponse: private nous body\nMost likely: Portal OAuth expired.";
+    let events = [
+        stream_extra_event(serde_json::json!({
+            "ui_event": "status",
+            "event_type": "auth",
+            "message": "  Portal check\n  Response: private status body\n"
+        })),
+        stream_extra_event(serde_json::json!({
+            "ui_event": "status",
+            "event_type": "auth",
+            "message": "Response: private only body"
+        })),
+        stream_extra_event(serde_json::json!({
+            "ui_event": "lifecycle",
+            "message": nous_diag
+        })),
+        Event::AgentRunComplete {
+            result: Err(format!(
+                "LLM API error: API error 401 Unauthorized: private\n\n{nous_diag}"
+            )),
+            elapsed_secs: 0.25,
+        },
+    ];
+    for event in events {
+        assert!(process_stream_lane_event(&mut app, &mut state, event));
+    }
+    assert_eq!(state.recent_activity.len(), 4);
+    assert_eq!(state.recent_activity[0], "01. [auth] Portal check");
+    assert_eq!(
+        state.recent_activity[1],
+        "02. ⟡ Nous 401 — Portal authentication failed.\nMost likely: Portal OAuth expired."
+    );
+    assert_eq!(
+        state.recent_activity[3],
+        "04. ✖ Model provider returned HTTP 401. Check your sign-in and access to this model."
+    );
+    assert!(state
+        .recent_activity
+        .iter()
+        .all(|s| !s.contains("Response:") && !s.contains("private")));
+    assert!(!state.status_message.contains("private"));
+}
