@@ -1245,11 +1245,11 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         .into_iter()
         .chain(subdirs.iter().map(|d| config_dir.join(d)))
     {
-        if dir.exists() {
+        if tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) {
             println!("  ✓ {} exists", dir.display());
         } else {
             tokio::fs::create_dir_all(&dir).await.map_err(|e| {
-                AgentError::Io(format!("Failed to create {}: {}", dir.display(), e))
+                AgentError::Io(format!("Failed to create folder {} ({e})", dir.display()))
             })?;
             println!("  ✓ Created {}", dir.display());
         }

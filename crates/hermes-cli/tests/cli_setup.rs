@@ -1109,6 +1109,47 @@ async fn run_broken_setup(
 }
 
 #[tokio::test]
+async fn setup_preserves_files_blocking_required_directories_and_retries() {
+    for name in ["profiles", "sessions", "logs", "skills"] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path();
+        let home = root.join("hermes");
+        tokio::fs::create_dir(&home).await.unwrap();
+        let blocked = home.join(name);
+        tokio::fs::write(&blocked, "keep").await.unwrap();
+        let answers = root.join("answers.txt");
+        tokio::fs::write(&answers, "q\n").await.unwrap();
+        let legacy = root.join("absent");
+        let setup = || run_broken_setup(root, "http://127.0.0.1:1", &legacy, &answers);
+
+        let failed = setup().await;
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            !failed.status.success(),
+            "{name} was accepted as a directory"
+        );
+        assert!(error.contains(&blocked.display().to_string()), "{error}");
+        assert!(!String::from_utf8_lossy(&failed.stdout).contains("Choose setup mode"));
+        assert_eq!(tokio::fs::read_to_string(&blocked).await.unwrap(), "keep");
+        assert!(!tokio::fs::try_exists(home.join("config.yaml"))
+            .await
+            .unwrap());
+
+        tokio::fs::rename(&blocked, root.join("saved"))
+            .await
+            .unwrap();
+        let retry = setup().await;
+        assert!(
+            retry.status.success()
+                && tokio::fs::metadata(&blocked)
+                    .await
+                    .is_ok_and(|m| m.is_dir())
+        );
+        assert!(String::from_utf8_lossy(&retry.stdout).contains("Setup cancelled."));
+    }
+}
+
+#[tokio::test]
 async fn setup_rejects_broken_settings_before_import_or_provider_selection() {
     let catalogue = MockServer::start().await;
     let url = format!("{}/v1", catalogue.uri());
