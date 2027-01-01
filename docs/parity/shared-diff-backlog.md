@@ -1,30 +1,30 @@
 # Shared-Different Backlog
 
-Generated: `2026-12-22T14:33:10.665308+00:00`
+Generated: `2026-12-31T14:41:18.456705+00:00`
 
 ## Summary
 
-- Total shared-different paths: `836`
+- Total shared-different paths: `979`
 - Pending classification: `0`
 - Pending functional review: `0`
 - Deferred review (counted, not cleared): `0`
-- Cleared non-runtime: `335`
-- Cleared intentional divergence: `501`
+- Cleared non-runtime: `458`
+- Cleared intentional divergence: `521`
 
 ## Status Counts
 
 | Status | Count |
 | --- | ---: |
-| `cleared_intentional_divergence` | 501 |
-| `cleared_non_runtime` | 335 |
+| `cleared_intentional_divergence` | 521 |
+| `cleared_non_runtime` | 458 |
 
 ## Workstream Counts
 
 | Workstream | Count |
 | --- | ---: |
-| `WS3` | 99 |
-| `WS4` | 236 |
-| `WS5` | 479 |
+| `WS3` | 108 |
+| `WS4` | 254 |
+| `WS5` | 595 |
 | `WS6` | 1 |
 | `WS8` | 21 |
 

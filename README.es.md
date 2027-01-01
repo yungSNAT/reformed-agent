@@ -91,7 +91,7 @@ Para verificar la firma, la procedencia de la compilación y el SBOM de la image
 
 ### Aplicación de escritorio
 
-Desde v0.23.0, descarga el instalador de escritorio desde [Releases](https://github.com/yungSNAT/reformed-agent/releases) y compruébalo con `SHA256SUMS`: el MSI para Windows x86_64, el DMG para Mac con Apple silicon o la AppImage para Linux x86_64. Si el instalador de Windows terminó pero v0.23.0 no se abrió, instala [v0.23.1](./docs/releases/v0.23.1.md) o posterior. Desde [v0.26.0](./docs/releases/v0.26.0.md), en Linux la AppImage necesita WebKitGTK 4.1 del sistema; en Debian o Ubuntu, instálalo mediante `apt install libwebkit2gtk-4.1-0` (con privilegios de administrador). En Windows, la aplicación necesita WebView2 Runtime, que Windows 11 ya incluye; si no se abre en Windows 10, instala WebView2 Runtime de Microsoft.
+Desde v0.23.0, descarga el instalador de escritorio desde [Releases](https://github.com/yungSNAT/reformed-agent/releases) y compruébalo con `SHA256SUMS`: el MSI para Windows x86_64, el DMG para Mac con Apple silicon o la AppImage para Linux x86_64. Si el instalador de Windows terminó pero v0.23.0 no se abrió, instala [v0.23.1](./docs/releases/v0.23.1.md) o posterior. Desde [v1.0.0](./docs/releases/v1.0.0.md), en Linux la AppImage necesita WebKitGTK 4.1 del sistema; en Debian o Ubuntu, instálalo mediante `apt install libwebkit2gtk-4.1-0` (con privilegios de administrador). En Windows, la aplicación necesita WebView2 Runtime, que Windows 11 ya incluye; si no se abre en Windows 10, instala WebView2 Runtime de Microsoft.
 
 ```bash
 chmod +x reformed-desktop-linux-x86_64.AppImage
