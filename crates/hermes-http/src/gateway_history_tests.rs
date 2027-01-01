@@ -74,6 +74,7 @@ impl LlmProvider for Fixture {
                             name: Some("fixture_lookup".into()),
                             arguments: Some("{}".into()),
                         }),
+                        extra_content: None,
                     }]
                 }),
                 extra: None,

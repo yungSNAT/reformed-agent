@@ -216,6 +216,7 @@ impl LlmProvider for GuardProvider {
                         name: Some(call.function.name),
                         arguments: Some(call.function.arguments),
                     }),
+                    extra_content: None,
                 }]),
                 content: self
                     .housekeeping

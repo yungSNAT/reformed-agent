@@ -263,6 +263,7 @@ async fn a_refusal_after_shown_output_is_not_retried() {
                     name: Some("read_file".into()),
                     arguments: None,
                 }),
+                extra_content: None,
             }]),
             extra: None,
         }),
