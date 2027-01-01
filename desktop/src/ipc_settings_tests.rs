@@ -270,7 +270,11 @@ async fn a_late_provider_check_cannot_clear_the_new_gateways_notice() {
     // Each extra request waits for the preceding reply on this socket. Leave the
     // check paused after verification and again after the setup reply arrives.
     for _ in 0..2 {
-        assert!(futures_util::poll!(check.as_mut()).is_pending());
+        let pending = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(check.as_mut(), cx).is_pending())
+        })
+        .await;
+        assert!(pending);
         assert!(super::query_setup_status(&client).await.is_some());
     }
     let replacement = connect_gateway(app.clone(), Some(next.url.clone()))
