@@ -1432,7 +1432,13 @@ impl AgentLoop {
                 });
             }
 
+            // A reply that was cut off keeps its unfinished arguments: the repair would close them
+            // and the call would run without the rest.
+            let cut = matches!(finish_reason.as_deref(), None | Some("length"));
             for tc in &mut tool_calls {
+                if cut && arguments_end_early(&tc.function.arguments) {
+                    continue;
+                }
                 let (normalized, _) = repair_tool_call_arguments(&tc.function.arguments);
                 tc.function.arguments = normalized;
             }

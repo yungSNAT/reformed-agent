@@ -55,7 +55,9 @@ impl AgentLoop {
         if let Some(outcome) = self.validate_tool_names(state, &tool_calls, assistant_idx) {
             return outcome;
         }
-        if let Some(outcome) = self.validate_tool_json_args(state, &mut tool_calls, assistant_idx) {
+        if let Some(outcome) =
+            self.validate_tool_json_args(state, response, &mut tool_calls, assistant_idx)
+        {
             return outcome;
         }
         self.apply_tool_request_middleware_to_calls(&mut tool_calls, state.total_turns);
@@ -178,11 +180,20 @@ impl AgentLoop {
     fn validate_tool_json_args(
         &self,
         state: &mut RunLoopState,
+        response: &LlmResponse,
         tool_calls: &mut [ToolCall],
         assistant_idx: usize,
     ) -> Option<ToolStepOutcome> {
         let mut invalid_json_args: Vec<(String, String)> = Vec::new();
+        let mut cut = false;
         for tc in tool_calls.iter_mut() {
+            let ends_early = response.finish_reason.as_deref() == Some("length")
+                && arguments_end_early(&tc.function.arguments);
+            if ends_early {
+                cut = true;
+                let why = "The reply was cut off before they ended, so send less in one call";
+                invalid_json_args.push((tc.function.name.clone(), why.to_string()));
+            }
             if let Err(e) = Self::normalize_tool_call_arguments(tc) {
                 invalid_json_args.push((tc.function.name.clone(), e));
             }
@@ -190,6 +201,12 @@ impl AgentLoop {
         if invalid_json_args.is_empty() {
             state.invalid_json_retries = 0;
             return None;
+        }
+        if cut {
+            // The retries of a cut reply are spent. The history keeps arguments that parse.
+            Self::sync_stored_tool_calls(&mut state.ctx, assistant_idx, tool_calls);
+            Self::record_invalid_json_results(state, tool_calls, &invalid_json_args, assistant_idx);
+            return Some(ToolStepOutcome::Continue);
         }
         state.invalid_json_retries = state.invalid_json_retries.saturating_add(1);
         if state.invalid_json_retries < self.config.invalid_tool_json_max_retries {

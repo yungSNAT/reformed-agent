@@ -1027,7 +1027,7 @@
         TextOnlyDrop,
         MemoryContextLeak,
         BufferedContextTail { text: &'static str, finish: bool },
-        MalformedToolArgs,
+        MalformedToolArgs { finish: Option<&'static str> },
         TruncatedToolArguments,
         InvalidArgumentBatch,
         SlowStream,
@@ -1397,14 +1397,14 @@
                     }
                     events
                 }
-                StreamRetryScenario::MalformedToolArgs => vec![
-                    Ok(stream_chunk_tool_name(0, "call_repair", "terminal")),
-                    Ok(stream_chunk_tool_args(
-                        0,
-                        "{\"command\":\"ls -la\",\"timeout\":30",
-                    )),
-                    Ok(stream_chunk_finish("tool_calls")),
-                ],
+                StreamRetryScenario::MalformedToolArgs { finish } => [
+                    stream_chunk_tool_name(0, "call_repair", "terminal"),
+                    stream_chunk_tool_args(0, "{\"command\":\"ls -la\",\"timeout\":30"),
+                ]
+                .into_iter()
+                .chain(finish.map(stream_chunk_finish))
+                .map(Ok)
+                .collect(),
                 StreamRetryScenario::TruncatedToolArguments if attempt == 1 => vec![
                     Ok(stream_chunk_tool_name(
                         0,
@@ -2210,8 +2210,63 @@
 
     #[tokio::test]
     async fn stream_tool_call_arguments_are_repaired_before_truncation_retry_gate() {
+        let resp = collect_malformed_tool_args(Some("tool_calls")).await;
+        assert_eq!(resp.finish_reason.as_deref(), Some("tool_calls"));
+        let tc = resp
+            .message
+            .tool_calls
+            .as_ref()
+            .and_then(|calls| calls.first())
+            .expect("tool call");
+        let parsed: Value = serde_json::from_str(&tc.function.arguments).expect("valid JSON");
+        assert_eq!(parsed["command"], "ls -la");
+        assert_eq!(parsed["timeout"], 30);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_inside_a_tool_call_is_marked_truncated() {
+        let resp = collect_malformed_tool_args(None).await;
+        assert_eq!(resp.finish_reason.as_deref(), Some("length"));
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_tool_call_never_runs() {
+        for finish in [None, Some("length")] {
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&runs);
+            let mut registry = ToolRegistry::new();
+            registry.register(
+                "terminal",
+                ToolSchema::new("terminal", "fixture", hermes_core::JsonSchema::new("object")),
+                Arc::new(move |_| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok("ran".into())
+                }),
+            );
+            let mut config = AgentConfig {
+                model: "openai:fixture-model".into(),
+                max_turns: 2,
+                truncated_tool_call_max_retries: 1,
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let provider = Arc::new(StreamRetryProvider::new(
+                StreamRetryScenario::MalformedToolArgs { finish },
+            ));
+            let agent = AgentLoop::new(config, Arc::new(registry), provider.clone());
+            let _ = agent
+                .run_stream(vec![Message::user("run")], None, Some(Box::new(|_| {})))
+                .await;
+            assert!(*provider.calls.lock().unwrap() >= 2, "{finish:?}");
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "{finish:?}");
+        }
+    }
+
+    async fn collect_malformed_tool_args(finish: Option<&'static str>) -> LlmResponse {
         let provider = Arc::new(StreamRetryProvider::new(
-            StreamRetryScenario::MalformedToolArgs,
+            StreamRetryScenario::MalformedToolArgs { finish },
         ));
         let cfg = AgentConfig {
             stream_read_max_retries: 0,
@@ -2230,16 +2285,7 @@
         let StreamCollectOutcome::Complete(resp) = out else {
             panic!("expected complete response");
         };
-        assert_eq!(resp.finish_reason.as_deref(), Some("tool_calls"));
-        let tc = resp
-            .message
-            .tool_calls
-            .as_ref()
-            .and_then(|calls| calls.first())
-            .expect("tool call");
-        let parsed: Value = serde_json::from_str(&tc.function.arguments).expect("valid JSON");
-        assert_eq!(parsed["command"], "ls -la");
-        assert_eq!(parsed["timeout"], 30);
+        resp
     }
 
     #[tokio::test]

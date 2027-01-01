@@ -29,6 +29,14 @@ pub fn arguments_value_to_string(value: Option<&Value>) -> (String, ToolArgument
     }
 }
 
+/// Whether `raw` stops before its JSON does, as when a reply is cut off inside a tool call.
+pub(crate) fn arguments_end_early(raw: &str) -> bool {
+    // A raw line break inside a string would hide the missing end.
+    let raw = raw.replace(char::is_control, " ");
+    !raw.trim().is_empty()
+        && serde_json::from_str::<serde::de::IgnoredAny>(&raw).is_err_and(|error| error.is_eof())
+}
+
 pub fn repair_tool_call_arguments(raw: &str) -> (String, ToolArgumentRepair) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -218,6 +226,15 @@ mod tests {
     #[test]
     fn empty_and_python_none_become_empty_object() {
         assert_eq!(repair_tool_call_arguments("").0, "{}");
+        for (raw, early) in [
+            ("", false),
+            (r#"{"a":1}"#, false),
+            (r#"{"a":1,}"#, false),
+            (r#"{"a":1"#, true),
+            ("{\"a\":\"line one\nline", true),
+        ] {
+            assert_eq!(arguments_end_early(raw), early, "{raw}");
+        }
         assert_eq!(repair_tool_call_arguments("  None  ").0, "{}");
         assert_eq!(repair_tool_call_arguments("null").0, "{}");
     }
