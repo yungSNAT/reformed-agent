@@ -254,33 +254,35 @@ impl McpTransport for StdioTransport {
 const MAX_HEADER_LINE_BYTES: u64 = 1024;
 const MAX_HEADER_LINES: usize = 32;
 
-/// Reads one Content-Length framed message from a reader kept across calls,
-/// so bytes read past this message stay for the next.
-pub(super) async fn read_content_length_message(
+async fn read_content_length_header_line(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    limit: usize,
-) -> Result<Value, McpError> {
+) -> Result<String, McpError> {
+    let mut line = Vec::new();
+    (&mut *reader)
+        .take(MAX_HEADER_LINE_BYTES)
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|e| McpError::ConnectionError(format!("Read header failed: {}", e)))?;
+    if !line.ends_with(b"\n") {
+        if line.len() as u64 >= MAX_HEADER_LINE_BYTES {
+            return Err(McpError::Protocol {
+                code: -32700,
+                message: format!("MCP header line longer than {MAX_HEADER_LINE_BYTES} bytes"),
+            });
+        }
+        return Err(McpError::ConnectionClosed);
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+async fn read_content_length_header(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+) -> Result<usize, McpError> {
     // Read header lines up to the empty line that ends them.
     let mut content_length: usize = 0;
     let mut header_lines = 0;
     loop {
-        let mut line = Vec::new();
-        (&mut *reader)
-            .take(MAX_HEADER_LINE_BYTES)
-            .read_until(b'\n', &mut line)
-            .await
-            .map_err(|e| McpError::ConnectionError(format!("Read header failed: {}", e)))?;
-        if !line.ends_with(b"\n") {
-            if line.len() as u64 >= MAX_HEADER_LINE_BYTES {
-                return Err(McpError::Protocol {
-                    code: -32700,
-                    message: format!("MCP header line longer than {MAX_HEADER_LINE_BYTES} bytes"),
-                });
-            }
-            return Err(McpError::ConnectionClosed);
-        }
-
-        let line = String::from_utf8_lossy(&line);
+        let line = read_content_length_header_line(reader).await?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             break;
@@ -311,13 +313,22 @@ pub(super) async fn read_content_length_message(
                 })?;
         }
     }
-
     if content_length == 0 {
         return Err(McpError::Protocol {
             code: -32700,
             message: "Missing Content-Length header".to_string(),
         });
     }
+    Ok(content_length)
+}
+
+/// Reads one Content-Length framed message from a reader kept across calls,
+/// so bytes read past this message stay for the next.
+pub(super) async fn read_content_length_message(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    limit: usize,
+) -> Result<Value, McpError> {
+    let content_length = read_content_length_header(reader).await?;
     enforce_message_size(content_length, limit)?;
 
     // Read the JSON body
@@ -433,5 +444,17 @@ mod spawn_tests {
             .spawn_child(McpSandboxProfile::Strict, &HashMap::new())
             .expect_err("nonexistent binary should fail to spawn");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn overlong_header_line_reports_json_rpc_parse_error_code() {
+        let mut reader = BufReader::new(&[b'X'; 2048][..]);
+        let err = read_content_length_message(&mut reader, 64)
+            .await
+            .expect_err("overlong header line must fail");
+        assert!(matches!(
+            err,
+            McpError::Protocol { code: -32700, ref message } if message.contains("longer than")
+        ));
     }
 }

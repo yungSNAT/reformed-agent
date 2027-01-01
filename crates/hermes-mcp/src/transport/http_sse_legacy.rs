@@ -15,13 +15,10 @@ use crate::http_security::{
 use crate::McpError;
 
 impl HttpSseTransport {
-    /// Whether the server is the older HTTP+SSE kind: `<url>/sse` answers.
-    /// A message endpoint it names on another origin is refused, as the
-    /// credentials would go there.
-    pub(super) async fn switch_to_legacy(
-        &mut self,
+    async fn probe_legacy_sse_endpoint(
+        &self,
         deadline: tokio::time::Instant,
-    ) -> Result<bool, McpError> {
+    ) -> Result<Option<reqwest::Response>, McpError> {
         let _ = remaining_timeout(deadline)?;
         let sse_url = validate_configured_http_url(&self.endpoint_url("/sse"), "MCP SSE endpoint")?;
         let sse_deadline = (tokio::time::Instant::now() + self.connect_timeout).min(deadline);
@@ -43,12 +40,40 @@ impl HttpSseTransport {
             Err(err) => {
                 let _ = remaining_timeout(deadline)?;
                 let _ = err;
-                return Ok(false);
+                return Ok(None);
             }
         };
-        if !resp.status().is_success() {
-            return Ok(false);
+        Ok(resp.status().is_success().then_some(resp))
+    }
+
+    async fn handle_initial_legacy_event(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), McpError> {
+        // The specification's server names its endpoint in its first event.
+        let ev_deadline = (tokio::time::Instant::now() + self.connect_timeout).min(deadline);
+        if let Some((name, data)) = self.next_legacy_event(ev_deadline).await? {
+            match name.as_str() {
+                "endpoint" => {
+                    self.message_endpoint = Some(self.same_origin_endpoint(data.trim())?);
+                }
+                "message" => self.queue_legacy_message(&data)?,
+                _ => {}
+            }
         }
+        Ok(())
+    }
+
+    /// Whether the server is the older HTTP+SSE kind: `<url>/sse` answers.
+    /// A message endpoint it names on another origin is refused, as the
+    /// credentials would go there.
+    pub(super) async fn switch_to_legacy(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<bool, McpError> {
+        let Some(resp) = self.probe_legacy_sse_endpoint(deadline).await? else {
+            return Ok(false);
+        };
         if let Some(ep) = resp
             .headers()
             .get("mcp-message-endpoint")
@@ -66,19 +91,8 @@ impl HttpSseTransport {
         self.legacy_sse = true;
         if is_sse {
             self.legacy_stream = Some(resp);
-            // The specification's server names its endpoint in its first event.
             if self.message_endpoint.is_none() {
-                let ev_deadline =
-                    (tokio::time::Instant::now() + self.connect_timeout).min(deadline);
-                if let Some((name, data)) = self.next_legacy_event(ev_deadline).await? {
-                    match name.as_str() {
-                        "endpoint" => {
-                            self.message_endpoint = Some(self.same_origin_endpoint(data.trim())?);
-                        }
-                        "message" => self.queue_legacy_message(&data)?,
-                        _ => {}
-                    }
-                }
+                self.handle_initial_legacy_event(deadline).await?;
             }
         }
         info!("MCP HTTP+SSE transport connected to: {}", self.url);
@@ -194,5 +208,45 @@ impl HttpSseTransport {
             )));
         }
         Ok(resolved.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn switch_to_legacy_waits_for_delayed_endpoint_within_connect_timeout() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let url = format!("http://{addr}/mcp");
+        let stub = tokio::spawn(async move {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            stream
+                .write_all(b"event: endpoint\ndata: /mcp/delayed\n\n")
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+        });
+        let mut transport = HttpSseTransport::new(&url, None);
+        transport.connect_timeout = Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert!(transport.switch_to_legacy(deadline).await.unwrap());
+        assert_eq!(
+            transport.message_endpoint.as_deref(),
+            Some(format!("http://{addr}/mcp/delayed").as_str())
+        );
+        stub.await.unwrap();
     }
 }

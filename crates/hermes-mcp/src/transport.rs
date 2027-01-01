@@ -59,8 +59,9 @@ use sandbox_policy::program_for;
 #[cfg(test)]
 use sandbox_policy::{
     command_allowed_by_profile, is_inherited_env_key, mcp_max_message_bytes, mcp_stderr_log_at,
-    parse_sandbox_profile, sandbox_cwd, sandbox_cwd_from, sanitize_child_env, McpSandboxProfile,
-    DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED, DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT,
+    parse_sandbox_profile, resolve_windows_program, sandbox_cwd, sandbox_cwd_from,
+    sanitize_child_env, McpSandboxProfile, DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED,
+    DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT,
 };
 #[cfg(test)]
 use sse_framing::http_reply_messages;

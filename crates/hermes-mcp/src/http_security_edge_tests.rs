@@ -37,6 +37,12 @@ fn bare_at_authority(prefix: &str, host_and_path: &str) -> String {
     out
 }
 
+async fn accept_http_request_within(server: &TcpListener) -> (tokio::net::TcpStream, String) {
+    tokio::time::timeout(Duration::from_secs(2), accept_http_request(server))
+        .await
+        .expect("loopback HTTP stub timed out waiting for client request")
+}
+
 async fn run_proxy_bypass_child() {
     let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target_port = target.local_addr().unwrap().port();
@@ -154,7 +160,7 @@ async fn http_sse_stalled_4xx_body_and_stalled_legacy_sse_respect_single_deadlin
         s1.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await
             .unwrap();
-        let (s2, head2) = accept_http_request(&server).await;
+        let (s2, head2) = accept_http_request_within(&server).await;
         assert!(head2.starts_with("get /mcp/sse "), "{head2}");
         tokio::spawn(async move {
             let _keep = s2;
@@ -409,7 +415,7 @@ async fn http_probe_refused_sse_post_eof_overflow_and_error_body_cap() {
         s4.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")
             .await
             .unwrap();
-        let (s5, _) = accept_http_request(&server).await;
+        let (s5, _) = accept_http_request_within(&server).await;
         drop(s5);
     };
     let run = async {

@@ -306,6 +306,66 @@ pub(super) fn child_env_with_inherited(
     env
 }
 
+#[cfg(any(windows, test))]
+const STARTABLE_WINDOWS_EXTS: [&str; 4] = ["com", "exe", "bat", "cmd"];
+
+#[cfg(any(windows, test))]
+fn is_startable_windows_ext(ext: &str) -> bool {
+    STARTABLE_WINDOWS_EXTS
+        .iter()
+        .any(|startable| startable.eq_ignore_ascii_case(ext))
+}
+
+#[cfg(any(windows, test))]
+fn env_lookup_ci<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    env.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[cfg(any(windows, test))]
+fn windows_program_candidates(command: &str, pathext: Option<&str>) -> Vec<String> {
+    let named_extension = std::path::Path::new(command)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(is_startable_windows_ext);
+    if named_extension {
+        return vec![command.to_string()];
+    }
+    pathext
+        .filter(|exts| !exts.is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD")
+        .split(';')
+        .filter_map(|ext| ext.strip_prefix('.'))
+        .filter(|ext| is_startable_windows_ext(ext))
+        .map(|ext| format!("{command}.{ext}"))
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn resolve_windows_program(
+    command: &str,
+    env: &HashMap<String, String>,
+) -> std::io::Result<PathBuf> {
+    if command.contains(['/', '\\']) {
+        return Ok(PathBuf::from(command));
+    }
+    let candidates = windows_program_candidates(command, env_lookup_ci(env, "PATHEXT"));
+    let dirs = std::env::split_paths(env_lookup_ci(env, "PATH").unwrap_or_default());
+    for dir in dirs.filter(|dir| dir.is_absolute()) {
+        for candidate in &candidates {
+            let path = dir.join(candidate);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "not found on the server's PATH with an extension from its PATHEXT",
+    ))
+}
+
 /// The program to start for `command`. On Windows, Rust's `Command` finds
 /// only `.exe` files for a bare name, so `npx` would miss `npx.cmd`. A bare
 /// name is looked up on the server's own `PATH` through its `PATHEXT`,
@@ -319,51 +379,31 @@ pub(super) fn program_for(
 ) -> std::io::Result<PathBuf> {
     #[cfg(windows)]
     {
-        if command.contains(['/', '\\']) {
-            return Ok(PathBuf::from(command));
-        }
-        const STARTABLE: [&str; 4] = ["com", "exe", "bat", "cmd"];
-        let startable = |ext: &str| STARTABLE.iter().any(|s| s.eq_ignore_ascii_case(ext));
-        let var = |name: &str| {
-            env.iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.as_str())
-        };
-        let named_extension = std::path::Path::new(command)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(startable);
-        let candidates: Vec<String> = if named_extension {
-            vec![command.to_string()]
-        } else {
-            var("PATHEXT")
-                .filter(|exts| !exts.is_empty())
-                .unwrap_or(".COM;.EXE;.BAT;.CMD")
-                .split(';')
-                .filter_map(|ext| ext.strip_prefix('.'))
-                .filter(|ext| startable(ext))
-                .map(|ext| format!("{command}.{ext}"))
-                .collect()
-        };
-        let dirs = std::env::split_paths(var("PATH").unwrap_or_default());
-        for dir in dirs.filter(|dir| dir.is_absolute()) {
-            for candidate in &candidates {
-                let path = dir.join(candidate);
-                if path.is_file() {
-                    return Ok(path);
-                }
-            }
-        }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "not found on the server's PATH with an extension from its PATHEXT",
-        ))
+        resolve_windows_program(command, env)
     }
     #[cfg(not(windows))]
     {
         let _ = env;
         Ok(PathBuf::from(command))
     }
+}
+
+const STRICT_ALLOWED_ENV_KEYS: &[&str] = &[
+    "PATH", "HOME", "USER", "SHELL", "TMPDIR", "TEMP", "TZ", "LANG", "TERM",
+];
+
+const STRICT_ALLOWED_ENV_PREFIXES: &[&str] = &["LC_", "MCP_", "HERMES_MCP_"];
+
+fn is_strict_allowed_env_key(key: &str) -> bool {
+    if is_sensitive_env_key(key) {
+        return false;
+    }
+    let key_upper = key.to_ascii_uppercase();
+    STRICT_ALLOWED_ENV_KEYS.contains(&key_upper.as_str())
+        || STRICT_ALLOWED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| key_upper.starts_with(prefix))
+        || is_windows_env_key(key)
 }
 
 /// Drops what the strict profile does not allow. The other profiles pass
@@ -377,32 +417,10 @@ pub(super) fn sanitize_child_env(
     if !matches!(profile, McpSandboxProfile::Strict) {
         return env.clone();
     }
-
-    let mut out = HashMap::new();
-    for (k, v) in env {
-        let key_upper = k.to_ascii_uppercase();
-        if is_sensitive_env_key(k) {
-            continue;
-        }
-        let allowed = key_upper == "PATH"
-            || key_upper == "HOME"
-            || key_upper == "USER"
-            || key_upper == "SHELL"
-            || key_upper == "TMPDIR"
-            || key_upper == "TEMP"
-            || key_upper == "TZ"
-            || key_upper == "LANG"
-            || key_upper == "TERM"
-            || key_upper.starts_with("LC_")
-            || key_upper.starts_with("MCP_")
-            || key_upper.starts_with("HERMES_MCP_")
-            || is_windows_env_key(k);
-        if !allowed {
-            continue;
-        }
-        out.insert(k.clone(), v.clone());
-    }
-    out
+    env.iter()
+        .filter(|(k, _)| is_strict_allowed_env_key(k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
 }
 
 pub(super) fn sandbox_cwd_from(
