@@ -19,7 +19,7 @@ const held = (model = null) => ({
   supported_efforts: ["low", "high"],
 });
 
-async function open(t, { catalogue = providers, model = null, before, change, scope = "first" } = {}) {
+async function open(t, { catalogue = providers, model = null, before, change, scope = "first", ...extra } = {}) {
   const desktop = await openDesktop(t, {
     list_sessions: () => ({ sessions: [], next_offset: null }),
     send_message: () => ({ session_id: "work", submission_id: "sub", admission_id: "reply" }),
@@ -28,6 +28,7 @@ async function open(t, { catalogue = providers, model = null, before, change, sc
       picker_scope: scope,
     }),
     update_session_settings: change ?? (({ value }) => ({ session: held(value), error: null })),
+    ...extra,
   }, { before });
   const { get, emit, window } = desktop;
   emit("desktop://gateway-connected", outcome({ active_session: history("work") }));
