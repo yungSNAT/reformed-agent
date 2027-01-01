@@ -709,6 +709,9 @@ pub fn parse_available_output_tokens_from_error(error_msg: &str) -> Option<u64> 
 
 /// Infer the provider name from a base URL.
 pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
+    if reqwest::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("xindu.xyz")) {
+        return Some("xindu");
+    }
     let lower = base_url.to_lowercase();
     let mappings: &[(&str, &str)] = &[
         ("api.openai.com", "openai"),
@@ -1231,9 +1234,14 @@ mod tests {
             ("https://api.reka.ai/v1", "reka"),
             ("https://api.bf16.ai/v1", "bf16"),
             ("https://api.trustedrouter.com/v1", "trustedrouter"),
+            ("https://xindu.xyz/v1", "xindu"),
         ] {
             assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");
         }
+        assert_eq!(
+            infer_provider_from_url("https://xindu.xyz.example.org/v1"),
+            None
+        );
         assert_eq!(infer_provider_from_url("http://localhost:8080"), None);
     }
 

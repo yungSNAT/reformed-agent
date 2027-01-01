@@ -159,6 +159,7 @@ pub const TOGETHER_BASE_URL: &str = "https://api.together.ai/v1";
 pub const REKA_BASE_URL: &str = "https://api.reka.ai/v1";
 pub const BF16_BASE_URL: &str = "https://api.bf16.ai/v1";
 pub const TRUSTEDROUTER_BASE_URL: &str = "https://api.trustedrouter.com/v1";
+pub const XINDU_BASE_URL: &str = "https://xindu.xyz/v1";
 /// The User-Agent the upstream Together provider plugin sends.
 pub const TOGETHER_USER_AGENT: &str = "HermesAgent (hermes-together-provider)";
 
@@ -207,6 +208,7 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "kimi-coding-cn" | "kimi-cn" | "moonshot-cn" => Some("kimi-coding-cn"),
         "openrouter" | "or" => Some("openrouter"),
         "trustedrouter" | "trusted-router" | "trustedrouter.com" => Some("trustedrouter"),
+        "xindu" => Some("xindu"),
         "minimax" | "mini-max" | "minimax-cn" | "minimax_cn" | "minimax-china"
         | "minimax-oauth" | "minimax_oauth" | "minimax-portal" | "minimax-global" => {
             Some("minimax")
@@ -306,6 +308,7 @@ pub fn profile_auth_type(profile: &str) -> Option<&'static str> {
         | "kimi-coding-cn"
         | "openrouter"
         | "trustedrouter"
+        | "xindu"
         | "minimax"
         | "xiaomi"
         | "alibaba"
@@ -331,6 +334,7 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
         "kimi-coding-cn" => Some(KIMI_CN_BASE_URL),
         "openrouter" => Some("https://openrouter.ai/api/v1"),
         "trustedrouter" => Some(TRUSTEDROUTER_BASE_URL),
+        "xindu" => Some(XINDU_BASE_URL),
         "minimax" => Some("https://api.minimax.io/anthropic"),
         "nous" => Some("https://inference-api.nousresearch.com/v1"),
         "qwen-oauth" => Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
@@ -558,6 +562,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "reka" | "reka-ai" => Some(REKA_BASE_URL),
         "bf16" | "bf16.ai" | "bf16-ai" => Some(BF16_BASE_URL),
         "trustedrouter" | "trusted-router" | "trustedrouter.com" => Some(TRUSTEDROUTER_BASE_URL),
+        "xindu" => Some(XINDU_BASE_URL),
         "tencent-tokenhub" | "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => {
             Some(TENCENT_TOKENHUB_BASE_URL)
         }
@@ -1532,6 +1537,7 @@ mod tests {
             ("bf16.ai", BF16_BASE_URL),
             ("bf16-ai", BF16_BASE_URL),
             ("trustedrouter", TRUSTEDROUTER_BASE_URL),
+            ("xindu", XINDU_BASE_URL),
             ("trusted-router", TRUSTEDROUTER_BASE_URL),
             ("trustedrouter.com", TRUSTEDROUTER_BASE_URL),
         ] {

@@ -167,6 +167,7 @@ pub fn provider_picker_description(provider: &str) -> &'static str {
             }
             "openrouter" => "OpenRouter (Pay-per-use API aggregator)",
             "trustedrouter" => "TrustedRouter (OpenAI-compatible gateway to many providers)",
+            "xindu" => "Xindu (OpenAI-compatible gateway)",
             "moa" => "Mixture of Agents (virtual provider backed by Rust quorum fan-out)",
             "novita" => "NovitaAI (Cloud: Model API, Agent Sandbox, GPU Cloud)",
             "anthropic" => "Anthropic (Claude models via API key or Claude Code)",
@@ -405,7 +406,8 @@ where
         {
             let api_key = resolve_configured_api_key(provider_cfg);
             let should_probe = provider_cfg.discover_models
-                && (api_key.is_some() || configured_models.is_empty())
+                && (api_key.is_some()
+                    || (catalog_provider != "xindu" && configured_models.is_empty()))
                 && is_safe_configured_catalog_base_url(catalog_provider, base_url);
             if should_probe {
                 let live = probe(catalog_provider.to_string(), base_url.to_string(), api_key).await;
@@ -650,10 +652,10 @@ pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalog
 }
 
 /// Upstream's Reka plugin adopts a good listing as its whole model list, so a
-/// model Reka or TrustedRouter stops listing is not offered; other providers merge the listing
+/// model Reka, TrustedRouter or Xindu stops listing is not offered; others merge the listing
 /// with their curated models.
 fn merge_provider_live_models(provider: &str, live: Vec<String>, curated: &[&str]) -> Vec<String> {
-    if matches!(provider, "reka" | "trustedrouter") && !live.is_empty() {
+    if matches!(provider, "reka" | "trustedrouter" | "xindu") && !live.is_empty() {
         return live;
     }
     merge_live_and_curated_models(live, curated)
@@ -750,6 +752,7 @@ mod tests {
         "BF16_BASE_URL",
         "TRUSTEDROUTER_API_KEY",
         "TRUSTEDROUTER_BASE_URL",
+        "XINDU_API_KEY",
     ];
 
     struct ScopedCatalogEnv {
@@ -788,12 +791,13 @@ mod tests {
 
     #[test]
     fn scoped_catalog_env_hides_the_real_home_and_every_direct_provider_key() {
-        const KEYS: [&str; 5] = [
+        const KEYS: [&str; 6] = [
             "COREWEAVE_API_KEY",
             "TOGETHER_API_KEY",
             "REKA_API_KEY",
             "BF16_API_KEY",
             "TRUSTEDROUTER_API_KEY",
+            "XINDU_API_KEY",
         ];
         let _guard = env_guard();
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1952,6 +1956,7 @@ mod tests {
                 "CoreWeave Inference (OpenAI-compatible serverless inference)",
             ),
             ("together", "Together AI (Chat models on Together AI)"),
+            ("xindu", "Xindu (OpenAI-compatible gateway)"),
             (
                 "reka",
                 "Reka (OpenAI-compatible API for open-weight models)",

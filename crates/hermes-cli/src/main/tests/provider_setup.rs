@@ -1777,6 +1777,7 @@
             ("together", "Together AI", "TOGETHER_API_KEY", "https://api.together.ai/v1"),
             ("reka", "Reka", "REKA_API_KEY", "https://api.reka.ai/v1"),
             ("bf16", "bf16.ai", "BF16_API_KEY", "https://api.bf16.ai/v1"),
+            ("xindu", "Xindu", "XINDU_API_KEY", "https://xindu.xyz/v1"),
             (
                 "trustedrouter",
                 "TrustedRouter",
@@ -1833,6 +1834,7 @@
             Some(("together:deepseek-ai/DeepSeek-V4.1-Flash", "Together AI"))
         );
         assert_eq!(offered("reka"), Some(("reka:qwen3.8-27b", "Reka")));
+        assert_eq!(offered("xindu"), Some(("xindu:gpt-6.3-astra", "Xindu")));
         assert_eq!(
             offered("bf16"),
             Some(("bf16:deepseek/deepseek-v4.1-flash-uncensored", "bf16.ai"))
@@ -1883,6 +1885,7 @@
             ("REKA_API_KEY", "reka"),
             ("BF16_API_KEY", "bf16"),
             ("TRUSTEDROUTER_API_KEY", "trustedrouter"),
+            ("XINDU_API_KEY", "xindu"),
         ];
         let manager = AuthManager::new(
             FileTokenStore::new(secret_vault_path_for_cli(&cli))
@@ -1925,6 +1928,7 @@
                 Some("vault-reka-key".to_string()),
                 Some("vault-bf16-key".to_string()),
                 Some("vault-trustedrouter-key".to_string()),
+                Some("vault-xindu-key".to_string()),
             ]
         );
     }

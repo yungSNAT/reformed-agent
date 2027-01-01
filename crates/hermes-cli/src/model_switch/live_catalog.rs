@@ -198,6 +198,11 @@ fn openai_compatible_catalog_endpoint(provider: &str) -> Option<CatalogEndpoint>
             "https://api.bf16.ai/v1",
             &["BF16_API_KEY"],
         ),
+        "xindu" => (
+            None,
+            hermes_agent::provider_profiles::XINDU_BASE_URL,
+            &["XINDU_API_KEY"],
+        ),
         "trustedrouter" => (
             Some("TRUSTEDROUTER_BASE_URL"),
             hermes_agent::provider_profiles::TRUSTEDROUTER_BASE_URL,
@@ -267,11 +272,11 @@ fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, Stri
     Some((base_url, token))
 }
 
-/// Providers ported from upstream catalogue plugins. Their listings send no
+/// Providers whose catalogues use the plain models endpoint. Their listings send no
 /// query, keep model ids exactly as listed, and Together's carries its
 /// plugin's User-Agent.
 fn is_catalogue_plugin_provider(provider: &str) -> bool {
-    matches!(provider, "coreweave" | "together" | "reka" | "bf16")
+    matches!(provider, "coreweave" | "together" | "reka" | "bf16" | "xindu")
 }
 
 const LIVE_CATALOG_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -517,6 +522,10 @@ async fn fetch_model_catalog_ids_with_policy(
 /// and de-duplicated ignoring case. A Reka listing also records each model's
 /// declared reasoning levels for its requests.
 fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
+    // An HTTP 200 error envelope can still contain a stale or partial list.
+    if payload.get("error").is_some_and(|error| !error.is_null()) {
+        return Vec::new();
+    }
     let rows = match payload {
         Value::Array(rows) => rows.as_slice(),
         _ => payload

@@ -93,6 +93,7 @@ const ALLOWED_PROVIDERS: &[&str] = &[
     "trustedrouter",
     "vertex",
     "vllm",
+    "xindu",
 ];
 
 const ALLOWED_TOKEN_TYPES: &[&str] = &["Bearer", "Basic", "DPoP", "MAC", "OAuth"];

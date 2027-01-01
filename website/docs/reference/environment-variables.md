@@ -79,6 +79,7 @@ Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set 
 | `REKA_BASE_URL` | Override Reka base URL (default: `https://api.reka.ai/v1`) |
 | `BF16_API_KEY` | bf16.ai API key for the `bf16` provider ([bf16.ai/docs](https://bf16.ai/docs)) |
 | `BF16_BASE_URL` | Override bf16.ai base URL (default: `https://api.bf16.ai/v1`) |
+| `XINDU_API_KEY` | API key for the `xindu` provider ([Get an API key](https://xindu.xyz)) |
 | `TRUSTEDROUTER_API_KEY` | TrustedRouter API key for the `trustedrouter` provider ([trustedrouter.com/docs](https://trustedrouter.com/docs)) |
 | `TRUSTEDROUTER_BASE_URL` | Override TrustedRouter base URL (default: `https://api.trustedrouter.com/v1`) |
 | `STEPFUN_API_KEY` | StepFun API key for Step-series models ([platform.stepfun.com](https://platform.stepfun.com)) |

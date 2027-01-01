@@ -14,6 +14,55 @@ use super::*;
 use crate::test_env_lock;
 
 #[test]
+fn catalog_errors_do_not_turn_partial_rows_into_available_models() {
+    let mut payload = json!({"error": {"message": "unavailable"}, "data": [{"id": "stale"}]});
+    assert!(catalog_model_ids("deepinfra", &payload).is_empty());
+    assert!(catalog_model_ids("xindu", &payload).is_empty());
+    payload["error"] = serde_json::Value::Null;
+    assert_eq!(catalog_model_ids("deepinfra", &payload), ["stale"]);
+    payload["data"] = json!([{"id": "Vendor/A"}, {"id": "vendor/a"}, {"id": "Vendor/A"}]);
+    assert_eq!(catalog_model_ids("xindu", &payload), ["Vendor/A", "vendor/a"]);
+}
+
+#[tokio::test]
+async fn xindu_catalog_requires_its_own_key_and_prefers_the_account_listing() {
+    let _lock = test_env_lock::lock_async().await;
+    let home = tempfile::tempdir().unwrap();
+    let _env = test_env_lock::EnvGuard::capture(&["HERMES_HOME", "XINDU_API_KEY", "OPENAI_API_KEY"]);
+    std::env::set_var("HERMES_HOME", home.path());
+    std::env::set_var("OPENAI_API_KEY", "unrelated");
+    std::env::remove_var("XINDU_API_KEY");
+    assert_eq!(openai_compatible_catalog_credentials("xindu"), None);
+    let mut cfg = GatewayConfig::default();
+    cfg.llm_providers.insert(
+        "xindu".into(),
+        LlmProviderConfig {
+            base_url: Some("https://1.0.0.1/v1".into()),
+            discover_models: true,
+            ..Default::default()
+        },
+    );
+    let fallback = provider_model_ids_for_config_with_probe("xindu", &cfg, |_, _, _| async {
+        panic!("no key should mean no catalogue request")
+    })
+    .await;
+    assert_eq!(fallback, ["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-argon"]);
+
+    std::env::set_var("XINDU_API_KEY", " dedicated ");
+    let (base, key) = openai_compatible_catalog_credentials("xindu").unwrap();
+    assert_eq!(key, "dedicated");
+    assert_eq!(base, "https://xindu.xyz/v1");
+    assert_eq!(openai_compatible_models_url("xindu", &base), "https://xindu.xyz/v1/models");
+    cfg.llm_providers.get_mut("xindu").unwrap().api_key = Some(key);
+    let live = provider_model_ids_for_config_with_probe("xindu", &cfg, |_, _, token| async move {
+        assert_eq!(token.as_deref(), Some("dedicated"));
+        vec!["gemini-4-argon".into()]
+    })
+    .await;
+    assert_eq!(live, ["gemini-4-argon"]);
+}
+
+#[test]
 fn bf16_catalog_credentials_validate_env_overrides() {
     let _lock = test_env_lock::lock();
     let _env = test_env_lock::EnvGuard::capture(&["BF16_API_KEY", "BF16_BASE_URL"]);

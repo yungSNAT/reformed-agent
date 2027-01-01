@@ -307,6 +307,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "WHATSAPP_ENABLED",
     "WHATSAPP_MODE",
     "XAI_API_KEY",
+    "XINDU_API_KEY",
     "ZAI_API_KEY",
     "Z_AI_API_KEY",
 ];

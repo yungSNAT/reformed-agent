@@ -53,6 +53,7 @@ At the start of a session, an entry counts only if its provider has what this ta
 |----------|-------|-------------|
 | AI Gateway | `ai-gateway` | `AI_GATEWAY_API_KEY` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
+| Xindu | `xindu` | `XINDU_API_KEY` |
 | TrustedRouter | `trustedrouter` (aliases `trusted-router`, `trustedrouter.com`) | `TRUSTEDROUTER_API_KEY` (optional: `TRUSTEDROUTER_BASE_URL`) |
 | Nous Portal | `nous` | `reformed setup` (OAuth) |
 | OpenAI Codex | `openai-codex` | `reformed setup` (ChatGPT OAuth) |

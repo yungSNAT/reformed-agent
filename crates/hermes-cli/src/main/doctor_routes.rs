@@ -215,6 +215,7 @@ async fn run_doctor(
         ("ANTHROPIC_API_KEY", "Anthropic"),
         ("OPENROUTER_API_KEY", "OpenRouter"),
         ("TRUSTEDROUTER_API_KEY", "TrustedRouter"),
+        ("XINDU_API_KEY", "Xindu"),
         ("NOUS_API_KEY", "Nous"),
         ("EXA_API_KEY", "Exa (web search)"),
         ("FIRECRAWL_API_KEY", "Firecrawl (web extract)"),

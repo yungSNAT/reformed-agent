@@ -36,6 +36,10 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "trustedrouter/cheap",
         ],
     ),
+    (
+        "xindu",
+        &["gpt-6.3-astra", "claude-opus-5-6", "gemini-4-argon"],
+    ),
     (MOA_PROVIDER, &[MOA_DEFAULT_PRESET]),
     (
         "novita",

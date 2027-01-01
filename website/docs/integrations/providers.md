@@ -20,6 +20,7 @@ You need at least one way to connect to an LLM. Use `reformed setup` to choose a
 | **Anthropic** | `reformed setup` (Claude Max + extra usage credits via OAuth; also supports Anthropic API key or manual setup-token — see note below) |
 | **OpenRouter** | `OPENROUTER_API_KEY` in `~/.reformed-agent/.env` |
 | **TrustedRouter** | `TRUSTEDROUTER_API_KEY` in `~/.reformed-agent/.env` (provider: `trustedrouter`; aliases: `trusted-router`, `trustedrouter.com`) |
+| **Xindu** | [Get an API key](https://xindu.xyz) and set `XINDU_API_KEY` in `~/.reformed-agent/.env` |
 | **AI Gateway** | `AI_GATEWAY_API_KEY` in `~/.reformed-agent/.env` (provider: `ai-gateway`) |
 | **z.ai / GLM** | `GLM_API_KEY` in `~/.reformed-agent/.env` (provider: `zai`) |
 | **Kimi / Moonshot** | `KIMI_API_KEY` in `~/.reformed-agent/.env` (provider: `kimi-coding`) |
@@ -408,6 +409,18 @@ model:
 `trustedrouter/auto` picks a model for each request. To choose one yourself, use its vendor and name, such as `anthropic/claude-sonnet-5.6`. `/model` lists the text models that support tools, read live from TrustedRouter once your key is set, and falls back to a short built-in list.
 
 The base URL can be overridden with `TRUSTEDROUTER_BASE_URL` (default: `https://api.trustedrouter.com/v1`). Requests carry the app name `Reformed Agent` in an `X-Title` header for app attribution.
+
+### Xindu
+
+[Get an API key](https://xindu.xyz), set `XINDU_API_KEY` in `~/.reformed-agent/.env`, then select **Xindu** in `reformed setup` or run:
+
+```bash
+reformed chat --provider xindu --model gpt-6.3-astra
+```
+
+The picker uses the models returned by `https://xindu.xyz/v1/models` with your key.
+If discovery is unavailable, it offers `gpt-6.3-astra`, `claude-opus-5-6` and `gemini-4-argon`.
+Astra uses the Responses API. The other two use Chat Completions.
 
 ### GMI Cloud
 

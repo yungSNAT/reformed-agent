@@ -64,6 +64,96 @@ mod tests {
         format!("event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n")
     }
 
+    #[test]
+    fn xindu_does_not_use_an_openai_key_or_oauth_backend() {
+        let _lock = env_test_lock();
+        let _env = EnvSnapshot::capture(&["XINDU_API_KEY", "OPENAI_API_KEY"]);
+        std::env::remove_var("XINDU_API_KEY");
+        std::env::set_var("OPENAI_API_KEY", "unrelated");
+        let config = GatewayConfig::default();
+        let model = "xindu:gpt-6.3-astra";
+        let missing = provider_runtime_diagnostic(&config, model);
+        assert_eq!(missing.base_url.as_deref(), Some("https://xindu.xyz/v1"));
+        assert!(!missing.api_key_present);
+        assert!(!missing.local_no_key_allowed);
+        std::env::set_var("XINDU_API_KEY", "dedicated");
+        let configured = provider_runtime_diagnostic(&config, model);
+        assert!(configured.api_key_present);
+        assert!(!configured.uses_openai_pro_backend);
+    }
+
+    #[tokio::test]
+    async fn xindu_routes_astra_to_responses_and_other_models_to_chat() {
+        use wiremock::matchers::header;
+        const ASTRA: &str = "gpt-6.3-astra";
+        let server = MockServer::start().await;
+        let request = |route: &'static str, model: &'static str| {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(header("authorization", "Bearer xindu-fixture"))
+                .and(body_partial_json(serde_json::json!({"model": model})))
+        };
+        request("/v1/responses", ASTRA)
+            .and(header("accept", "application/json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": ASTRA, "status": "completed", "error": null,
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        request("/v1/responses", ASTRA)
+            .and(body_partial_json(serde_json::json!({"stream": true})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(codex_sse_response_body("streamed", ASTRA)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            "xindu".into(),
+            LlmProviderConfig {
+                api_key: Some("xindu-fixture".into()),
+                base_url: Some(format!("{}/v1", server.uri())),
+                ..Default::default()
+            },
+        );
+        let provider = build_provider(&config, "xindu:gpt-6.3-astra");
+        let messages = [hermes_core::Message::user("hello")];
+        let reply = provider
+            .chat_completion(&messages, &[], None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(reply.message.content.as_deref(), Some("done"));
+        let mut stream = provider.chat_completion_stream(&messages, &[], None, None, Some(ASTRA), None);
+        let delta = stream.next().await.unwrap().unwrap().delta.unwrap();
+        assert_eq!(delta.content.as_deref(), Some("streamed"));
+
+        for model in ["claude-opus-5-6", "gemini-4-argon"] {
+            request("/v1/chat/completions", model)
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "model": model,
+                    "choices": [{"message": {"role": "assistant", "content": "chat"}, "finish_reason": "stop"}]
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let reply = provider
+                .chat_completion(&messages, &[], None, None, Some(model), None)
+                .await
+                .unwrap();
+            assert_eq!(reply.message.content.as_deref(), Some("chat"));
+        }
+        for request in server.received_requests().await.unwrap() {
+            assert!(!request.headers.contains_key("chatgpt-account-id"));
+            assert!(!request.headers.contains_key("openai-beta"));
+        }
+        server.verify().await;
+    }
+
     #[tokio::test]
     async fn build_provider_routes_chatgpt_openai_oauth_to_responses_backend() {
         let server = MockServer::start().await;
@@ -1977,6 +2067,7 @@ mod tests {
         for (provider, runtime, model) in [
             ("gemini", "gemini", "gemini-2.5-flash"),
             ("trusted-router", "trustedrouter", "openai/gpt-6-luna"),
+            ("xindu", "xindu", "gpt-6.3-astra"),
         ] {
             let res = verify_api_key(&ApiKeyVerificationRequest {
                 provider: provider.to_string(),

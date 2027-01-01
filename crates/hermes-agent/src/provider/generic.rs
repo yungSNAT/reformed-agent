@@ -136,6 +136,18 @@ impl GenericProvider {
         self
     }
 
+    // Only the selected Xindu model uses Responses. A model override on the
+    // same client may still need Chat Completions.
+    fn responses_provider(&self, model: Option<&str>) -> Option<crate::CodexProvider> {
+        match (self.provider_profile.as_deref(), model.unwrap_or(&self.model)) {
+            (Some("xindu"), "gpt-6.3-astra") => Some(crate::CodexProvider::from_compatible_provider(
+                self,
+                self.current_client(),
+            )),
+            _ => None,
+        }
+    }
+
     /// Get the effective API key, using the credential pool if available.
     fn effective_api_key(&self) -> String {
         if let Some(ref pool) = self.credential_pool {
@@ -936,6 +948,11 @@ impl LlmProvider for GenericProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
+        if let Some(provider) = self.responses_provider(model) {
+            return provider
+                .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
+                .await;
+        }
         self.check_rate_limit().await;
 
         let api_key = self.effective_api_key();
@@ -995,6 +1012,11 @@ impl LlmProvider for GenericProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+        if let Some(provider) = self.responses_provider(model) {
+            return provider.chat_completion_stream(
+                messages, tools, max_tokens, temperature, model, extra_body,
+            );
+        }
         generic_sse::stream_chat_completion(
             self.clone(),
             generic_sse::StreamRequest {
