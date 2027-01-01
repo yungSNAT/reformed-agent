@@ -2974,6 +2974,14 @@ function sendingIsOff() {
   return Boolean(restoredText) || pendingSend?.targetSessionId === null || savingChatSetting() || openingChat();
 }
 
+async function savePendingModel(sessionId, text, inputEl) {
+  const before = boxOf(sessionId).images.slice();
+  if ((await changeChatSetting("model", appState.chatSettings.pendingModel)) !== "" ||
+      sendingIsOff() || inputEl.value.trim() !== text) return false;
+  const after = boxOf(appState.activeSessionId).images;
+  return before.length === after.length && before.every((image, i) => image === after[i]);
+}
+
 async function handleSendMessage(event) {
   event.preventDefault();
   const inputEl = document.getElementById("chat-input");
@@ -3005,14 +3013,8 @@ async function handleSendMessage(event) {
   }
 
   // Do not create empty sessions just to show a preference. Keep the draft until it is accepted.
-  const model = appState.chatSettings?.pendingModel;
-  if (model) {
-    const before = boxOf(activeSessionId).images.slice();
-    if ((await changeChatSetting("model", model)) !== "" ||
-        sendingIsOff() || inputEl.value.trim() !== text) return;
-    const after = boxOf(appState.activeSessionId).images;
-    if (before.length !== after.length || before.some((image, i) => image !== after[i])) return;
-  }
+  if (appState.chatSettings?.pendingModel &&
+      !(await savePendingModel(activeSessionId, text, inputEl))) return;
 
   if (inputEl) {
     inputEl.value = "";
