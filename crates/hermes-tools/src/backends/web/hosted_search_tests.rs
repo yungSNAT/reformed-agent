@@ -105,7 +105,7 @@ fn exas_text_answer_is_read_result_by_result() {
 #[tokio::test]
 async fn exa_is_asked_for_the_number_of_results_and_the_category() {
     let server = server(EXA_ANSWER, true).await;
-    let exa = HostedExaSearch::with_url(&server.uri()).unwrap();
+    let exa = HostedExaSearch::with_url(&server.uri());
     let output = parsed(exa.search("async", 100, Some("news")).await);
     assert_eq!(output["provider"], "exa");
     assert_eq!(output["results"].as_array().unwrap().len(), 2);
@@ -137,7 +137,7 @@ async fn exa_finding_nothing_is_told_from_an_answer_it_cannot_read() {
         ("", Err("returned an unreadable answer")),
     ] {
         let server = server(text, true).await;
-        let exa = HostedExaSearch::with_url(&server.uri()).unwrap();
+        let exa = HostedExaSearch::with_url(&server.uri());
         match (exa.search("q", 5, None).await, expected) {
             (Ok(output), Ok(rows)) => assert_eq!(parsed(Ok(output))["results"], rows),
             (Err(err), Err(problem)) => assert!(err.to_string().ends_with(problem), "{err}"),
@@ -163,7 +163,7 @@ async fn parallel_joins_excerpts_and_keeps_one_session() {
         false,
     )
     .await;
-    let parallel = HostedParallelSearch::with_url(&server.uri()).unwrap();
+    let parallel = HostedParallelSearch::with_url(&server.uri());
     let output = parsed(parallel.search("async", 4, Some("pdf")).await);
     assert_eq!(output["provider"], "parallel");
     let rows = output["results"].as_array().unwrap();
@@ -179,7 +179,7 @@ async fn parallel_joins_excerpts_and_keeps_one_session() {
     assert_eq!(calls[0].1["search_queries"], json!(["async"]));
     assert_eq!(calls[0].1["session_id"].as_str().unwrap().len(), 32);
     assert_eq!(calls[0].1["session_id"], calls[1].1["session_id"]);
-    let other = HostedParallelSearch::with_url(&server.uri()).unwrap();
+    let other = HostedParallelSearch::with_url(&server.uri());
     assert_ne!(other.session_id, parallel.session_id);
 }
 
@@ -187,7 +187,7 @@ async fn parallel_joins_excerpts_and_keeps_one_session() {
 async fn parallel_answering_in_another_shape_is_an_error() {
     for text in ["", "no json", "{}", "{\"results\": [1]}"] {
         let server = server(text, false).await;
-        let parallel = HostedParallelSearch::with_url(&server.uri()).unwrap();
+        let parallel = HostedParallelSearch::with_url(&server.uri());
         let err = parallel.search("q", 5, None).await.unwrap_err().to_string();
         assert!(
             err.ends_with("Parallel search returned an unreadable answer"),

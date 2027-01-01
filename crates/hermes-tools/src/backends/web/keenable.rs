@@ -3,12 +3,12 @@
 
 use async_trait::async_trait;
 use hermes_core::ToolError;
-use reqwest::{redirect::Policy, Client};
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
 
 use super::env_optional_nonempty;
+use super::search_client::SearchClient;
 use super::search_rows::{
     objective, read_bounded_body, search_output, SearchHit, MAX_RESPONSE_BYTES, SEARCH_LIMIT,
 };
@@ -17,7 +17,7 @@ use crate::tools::web::WebSearchBackend;
 const BASE_URL: &str = "https://api.keenable.ai";
 
 pub(super) struct KeenableSearchBackend {
-    client: Client,
+    client: SearchClient,
     base_url: String,
     api_key: Option<String>,
     max_response_bytes: usize,
@@ -77,35 +77,22 @@ fn decode_search_results(body: &[u8]) -> Result<Vec<SearchRow>, ToolError> {
     }
 }
 
-fn client_setup_error(err: impl std::fmt::Display) -> ToolError {
-    ToolError::ExecutionFailed(format!("Keenable client setup failed: {err}"))
-}
-
 impl KeenableSearchBackend {
-    pub(super) fn from_env() -> Result<Self, ToolError> {
+    pub(super) fn from_env() -> Self {
         Self::new(BASE_URL, env_optional_nonempty("KEENABLE_API_KEY"))
     }
 
-    fn new(base_url: &str, api_key: Option<String>) -> Result<Self, ToolError> {
+    fn new(base_url: &str, api_key: Option<String>) -> Self {
         Self::with_limit(base_url, api_key, MAX_RESPONSE_BYTES)
     }
 
-    fn with_limit(
-        base_url: &str,
-        api_key: Option<String>,
-        max_response_bytes: usize,
-    ) -> Result<Self, ToolError> {
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(client_setup_error)?;
-        Ok(Self {
-            client,
+    fn with_limit(base_url: &str, api_key: Option<String>, max_response_bytes: usize) -> Self {
+        Self {
+            client: SearchClient::new("Keenable", Duration::from_secs(30)),
             base_url: base_url.to_owned(),
             api_key,
             max_response_bytes,
-        })
+        }
     }
 }
 
@@ -118,13 +105,12 @@ impl WebSearchBackend for KeenableSearchBackend {
         category: Option<&str>,
     ) -> Result<String, ToolError> {
         let limit = num_results.clamp(1, SEARCH_LIMIT);
+        let client = self.client.get()?;
         let request = match &self.api_key {
-            Some(key) => self
-                .client
+            Some(key) => client
                 .post(format!("{}/v1/search", self.base_url))
                 .bearer_auth(key),
-            None => self
-                .client
+            None => client
                 .post(format!("{}/v1/search/public", self.base_url))
                 .header("X-Keenable-Title", "reformed-agent"),
         };
@@ -167,7 +153,11 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v1/search"))
             .and(header("Authorization", "Bearer test-key"))
-            .and(body_json(json!({"query": "rust", "objective": "rust (category: news)", "max_results": 20})))
+            .and(body_json(json!({
+                "query": "rust",
+                "objective": "rust (category: news)",
+                "max_results": 20,
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
                 {"url": "https://example.com/one", "title": "One", "snippet": "Excerpt", "description": "Unused", "published_at": "2026-12-29T21:09:13Z"},
                 {"url": "https://example.com/two", "title": "Two", "snippet": "", "description": "Fallback"},
@@ -178,7 +168,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let backend = KeenableSearchBackend::new(&server.uri(), Some("test-key".into())).unwrap();
+        let backend = KeenableSearchBackend::new(&server.uri(), Some("test-key".into()));
         let output = backend.search("rust", 100, Some("news")).await.unwrap();
         let output: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(output["provider"], "keenable");
@@ -198,15 +188,17 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v1/search/public"))
             .and(header("X-Keenable-Title", "reformed-agent"))
-            .and(body_json(
-                json!({"query": "rust", "objective": "rust", "max_results": 1}),
-            ))
+            .and(body_json(json!({
+                "query": "rust",
+                "objective": "rust",
+                "max_results": 1,
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": null})))
             .expect(1)
             .mount(&server)
             .await;
 
-        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
+        let backend = KeenableSearchBackend::new(&server.uri(), None);
         let output = backend.search("rust", 0, None).await.unwrap();
         let output: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(output["results"], json!([]));
@@ -224,7 +216,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let backend = KeenableSearchBackend::new(&server.uri(), Some("test-key".into())).unwrap();
+        let backend = KeenableSearchBackend::new(&server.uri(), Some("test-key".into()));
         let error = backend
             .search("private query", 1, None)
             .await
@@ -249,7 +241,7 @@ mod tests {
             .mount(&origin)
             .await;
 
-        let backend = KeenableSearchBackend::new(&origin.uri(), Some("secret-key".into())).unwrap();
+        let backend = KeenableSearchBackend::new(&origin.uri(), Some("secret-key".into()));
         let err = backend
             .search("query", 2, None)
             .await
@@ -272,7 +264,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let backend = KeenableSearchBackend::with_limit(&server.uri(), None, 64).unwrap();
+        let backend = KeenableSearchBackend::with_limit(&server.uri(), None, 64);
         let err = backend
             .search("query", 2, None)
             .await
@@ -284,7 +276,7 @@ mod tests {
     #[tokio::test]
     async fn missing_results_field_and_invalid_json_are_rejected() {
         let server = MockServer::start().await;
-        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
+        let backend = KeenableSearchBackend::new(&server.uri(), None);
         for body in [
             r#"{"ok": true}"#,
             r#"[null]"#,
@@ -328,7 +320,7 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
+        let backend = KeenableSearchBackend::new(&server.uri(), None);
         let cap_out: Value =
             serde_json::from_str(&backend.search("query", 20, None).await.unwrap()).unwrap();
         assert_eq!(cap_out["results"], json!([]));
@@ -359,11 +351,8 @@ mod tests {
             MAX_DESCRIPTION_CHARS
         );
 
-        // Exercise client_setup_error, from_env, build_search_backend("keenable"), transport error and truncated chunk read.
-        assert!(client_setup_error("tls")
-            .to_string()
-            .contains("Keenable client setup failed"));
-        let _ = KeenableSearchBackend::from_env().unwrap();
+        // Exercise from_env, build_search_backend("keenable"), transport error and truncated chunk read.
+        let _ = KeenableSearchBackend::from_env();
         let _ = crate::test_env::with_env(
             &[(
                 "HERMES_WEB_SEARCH_BACKEND",
@@ -379,8 +368,7 @@ mod tests {
         // macOS drops, not refuses, a connection to a port that is not listening.
         #[cfg(target_os = "macos")]
         drop(closed);
-        let dead =
-            KeenableSearchBackend::new(&format!("http://127.0.0.1:{closed_port}"), None).unwrap();
+        let dead = KeenableSearchBackend::new(&format!("http://127.0.0.1:{closed_port}"), None);
         assert!(dead.search("query", 1, None).await.is_err());
 
         let trunc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -395,7 +383,7 @@ mod tests {
                 .await;
         });
         let trunc_backend =
-            KeenableSearchBackend::new(&format!("http://127.0.0.1:{trunc_port}"), None).unwrap();
+            KeenableSearchBackend::new(&format!("http://127.0.0.1:{trunc_port}"), None);
         let trunc_err = trunc_backend.search("query", 1, None).await.unwrap_err();
         assert!(trunc_err.to_string().contains("Failed to read Keenable"));
         let _ = srv.await;

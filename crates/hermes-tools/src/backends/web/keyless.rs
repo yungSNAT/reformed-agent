@@ -25,15 +25,15 @@ pub(super) struct KeylessSearchBackend {
 }
 
 impl KeylessSearchBackend {
-    pub(super) fn from_env() -> Result<Self, ToolError> {
-        Ok(Self {
+    pub(super) fn from_env() -> Self {
+        Self {
             providers: vec![
-                ("keenable", Box::new(KeenableSearchBackend::from_env()?)),
-                ("exa", Box::new(HostedExaSearch::new()?)),
-                ("parallel", Box::new(HostedParallelSearch::new()?)),
+                ("keenable", Box::new(KeenableSearchBackend::from_env())),
+                ("exa", Box::new(HostedExaSearch::new())),
+                ("parallel", Box::new(HostedParallelSearch::new())),
             ],
             timeout: PROVIDER_TIMEOUT,
-        })
+        }
     }
 }
 

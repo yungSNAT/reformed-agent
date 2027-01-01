@@ -25,14 +25,14 @@ pub(super) struct HostedExaSearch {
 }
 
 impl HostedExaSearch {
-    pub(super) fn new() -> Result<Self, ToolError> {
+    pub(super) fn new() -> Self {
         Self::with_url(EXA_URL)
     }
 
-    fn with_url(url: &str) -> Result<Self, ToolError> {
-        Ok(Self {
-            mcp: HostedMcp::new("Exa", url)?,
-        })
+    fn with_url(url: &str) -> Self {
+        Self {
+            mcp: HostedMcp::new("Exa", url),
+        }
     }
 }
 
@@ -143,15 +143,15 @@ impl From<ParallelRow> for SearchHit {
 }
 
 impl HostedParallelSearch {
-    pub(super) fn new() -> Result<Self, ToolError> {
+    pub(super) fn new() -> Self {
         Self::with_url(PARALLEL_URL)
     }
 
-    fn with_url(url: &str) -> Result<Self, ToolError> {
-        Ok(Self {
-            mcp: HostedMcp::new("Parallel", url)?,
+    fn with_url(url: &str) -> Self {
+        Self {
+            mcp: HostedMcp::new("Parallel", url),
             session_id: Uuid::new_v4().simple().to_string(),
-        })
+        }
     }
 }
 

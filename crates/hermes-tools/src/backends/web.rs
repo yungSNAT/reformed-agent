@@ -28,6 +28,7 @@ mod hosted_search;
 mod keenable;
 mod keyless;
 mod perplexity;
+mod search_client;
 mod search_rows;
 
 use self::hosted_search::{HostedExaSearch, HostedParallelSearch};

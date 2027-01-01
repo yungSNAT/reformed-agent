@@ -2,6 +2,7 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::*;
+use crate::backends::web::search_client::USER_AGENT;
 use wiremock::matchers::{body_json, header, headers, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -21,7 +22,6 @@ async fn answer(reply: ResponseTemplate) -> Result<String, String> {
         .mount(&server)
         .await;
     HostedMcp::new("Exa", &server.uri())
-        .unwrap()
         .call("search", json!({"query": "private query"}))
         .await
         .map_err(|err| err.to_string())
@@ -52,7 +52,7 @@ async fn a_call_is_one_named_post_without_a_handshake_or_a_key() {
         .expect(1)
         .mount(&server)
         .await;
-    let mcp = HostedMcp::new("Exa", &server.uri()).unwrap();
+    let mcp = HostedMcp::new("Exa", &server.uri());
     assert_eq!(
         mcp.call("search", json!({"query": "rust"})).await.unwrap(),
         "one\ntwo"
@@ -150,7 +150,6 @@ async fn a_page_about_rate_limits_is_an_answer() {
 #[tokio::test]
 async fn an_unreachable_or_oversized_server_is_an_error() {
     let refused = HostedMcp::new("Exa", "http://127.0.0.1:0")
-        .unwrap()
         .call("search", json!({}))
         .await
         .unwrap_err()
@@ -163,8 +162,4 @@ async fn an_unreachable_or_oversized_server_is_an_error() {
     let largest = ResponseTemplate::new(200).set_body_string("x".repeat(MAX_RESPONSE_BYTES));
     let largest = answer(largest).await.unwrap_err();
     assert!(largest.ends_with("unreadable answer"), "{largest}");
-
-    assert!(setup_error("Exa", "tls")
-        .to_string()
-        .ends_with("Exa client setup failed: tls"));
 }

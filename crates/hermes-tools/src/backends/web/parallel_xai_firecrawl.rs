@@ -319,17 +319,14 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
     match search_backend_choice_from_env() {
         "exa" => ExaSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
-            .or_else(|_| HostedExaSearch::new().map(|b| Box::new(b) as Box<dyn WebSearchBackend>))
-            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+            .unwrap_or_else(|_| Box::new(HostedExaSearch::new())),
         "tavily" => TavilySearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
         "parallel" if env_present_nonempty("PARALLEL_API_KEY") => {
             Box::new(ParallelWebBackend::from_env())
         }
-        "parallel" => HostedParallelSearch::new()
-            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
-            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+        "parallel" => Box::new(HostedParallelSearch::new()),
         "firecrawl" => FirecrawlSearchBackend::from_env_or_managed()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
@@ -348,12 +345,8 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
         "perplexity" => PerplexitySearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
-        "keenable" => KeenableSearchBackend::from_env()
-            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
-            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
-        "keyless" => KeylessSearchBackend::from_env()
-            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
-            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+        "keenable" => Box::new(KeenableSearchBackend::from_env()),
+        "keyless" => Box::new(KeylessSearchBackend::from_env()),
         _ => Box::new(FallbackSearchBackend::new()),
     }
 }

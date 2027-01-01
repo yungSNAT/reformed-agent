@@ -7,41 +7,29 @@
 //! transport session to keep. `hermes-mcp` is the full client for servers a user configures.
 
 use hermes_core::ToolError;
-use reqwest::{redirect::Policy, Client};
 use serde_json::{json, Value};
 use std::time::Duration;
 
+use super::search_client::SearchClient;
 use super::search_rows::{read_bounded_body, MAX_RESPONSE_BYTES};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
-/// Cloudflare, in front of some providers, refuses a request that does not name its client.
-const USER_AGENT: &str = "reformed-agent-web-search";
 /// How Exa marks an answer that only says its free quota is spent.
 const EXA_RATE_LIMITED: &str = "/_meta/ai.exa~1rateLimited";
 
 pub(super) struct HostedMcp {
-    client: Client,
+    client: SearchClient,
     provider: &'static str,
     url: String,
 }
 
-fn setup_error(provider: &str, err: impl std::fmt::Display) -> ToolError {
-    ToolError::ExecutionFailed(format!("{provider} client setup failed: {err}"))
-}
-
 impl HostedMcp {
-    pub(super) fn new(provider: &'static str, url: &str) -> Result<Self, ToolError> {
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent(USER_AGENT)
-            .build()
-            .map_err(|err| setup_error(provider, err))?;
-        Ok(Self {
-            client,
+    pub(super) fn new(provider: &'static str, url: &str) -> Self {
+        Self {
+            client: SearchClient::new(provider, REQUEST_TIMEOUT),
             provider,
             url: url.to_owned(),
-        })
+        }
     }
 
     pub(super) fn error(&self, problem: impl std::fmt::Display) -> ToolError {
@@ -52,6 +40,7 @@ impl HostedMcp {
     pub(super) async fn call(&self, tool: &str, arguments: Value) -> Result<String, ToolError> {
         let response = self
             .client
+            .get()?
             .post(&self.url)
             .header("Accept", "application/json, text/event-stream")
             .json(&json!({

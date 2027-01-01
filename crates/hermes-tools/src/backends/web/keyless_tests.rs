@@ -130,7 +130,7 @@ async fn finding_nothing_is_an_answer_that_says_who_was_not_heard() {
 
 #[tokio::test]
 async fn an_empty_query_is_not_sent() {
-    let keyless = KeylessSearchBackend::from_env().unwrap();
+    let keyless = KeylessSearchBackend::from_env();
     let err = keyless.search(" \n", 3, None).await.unwrap_err();
     assert!(matches!(err, ToolError::InvalidParams(_)), "{err}");
 }
