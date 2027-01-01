@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::io::Write;
+use std::path::PathBuf;
+
+use hermes_core::AgentError;
+use hmac::{Hmac, Mac};
+use jiff::Timestamp;
+use sha2::{Digest, Sha256};
+
+pub(super) const PROVIDER_CATALOG_CACHE_VERSION: u32 = 3;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderCatalogEntry {
     pub provider: String,
@@ -15,15 +25,15 @@ pub struct CatalogCacheStatus {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ProviderCatalogCacheRecord {
-    version: u32,
-    provider: String,
-    generated_at: String,
-    models: Vec<String>,
+pub(super) struct ProviderCatalogCacheRecord {
+    pub(super) version: u32,
+    pub(super) provider: String,
+    pub(super) generated_at: String,
+    pub(super) models: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct ProviderCatalogCacheSignature {
+pub(super) struct ProviderCatalogCacheSignature {
     version: u32,
     algorithm: String,
     key_id: String,
@@ -34,10 +44,11 @@ struct ProviderCatalogCacheSignature {
 
 #[path = "catalog_verify.rs"]
 mod catalog_verify;
-use catalog_verify::{
-    ensure_provenance_key, persist_catalog_cache_record, read_catalog_cache_entry,
-    PROVIDER_CATALOG_CACHE_ALGORITHM,
-};
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+pub(super) use catalog_verify::{ensure_provenance_key, persist_catalog_cache_record};
+#[cfg(not(all(test, any(coverage, feature = "coverage-gen"))))]
+use catalog_verify::{ensure_provenance_key, persist_catalog_cache_record};
+use catalog_verify::{read_catalog_cache_entry, PROVIDER_CATALOG_CACHE_ALGORITHM};
 
 fn catalog_cache_ttl_secs() -> i64 {
     std::env::var("HERMES_PROVIDER_MODEL_CACHE_TTL_SECS")
@@ -72,17 +83,17 @@ fn provider_catalog_cache_stem(provider: &str) -> Option<String> {
     (plain && !device).then_some(stem)
 }
 
-fn provider_catalog_cache_path(provider: &str) -> Option<PathBuf> {
+pub(super) fn provider_catalog_cache_path(provider: &str) -> Option<PathBuf> {
     let stem = provider_catalog_cache_stem(provider)?;
     Some(provider_catalog_cache_dir().join(format!("{stem}.json")))
 }
 
-fn provider_catalog_signature_path(provider: &str) -> Option<PathBuf> {
+pub(super) fn provider_catalog_signature_path(provider: &str) -> Option<PathBuf> {
     let stem = provider_catalog_cache_stem(provider)?;
     Some(provider_catalog_cache_dir().join(format!("{stem}.sig.json")))
 }
 
-fn parse_hex_key(raw: &str) -> Option<Vec<u8>> {
+pub(super) fn parse_hex_key(raw: &str) -> Option<Vec<u8>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -100,7 +111,7 @@ fn cache_key_id(key: &[u8]) -> String {
     format!("k-{}", &hexed[..16])
 }
 
-fn sign_cache_payload(bytes: &[u8]) -> Option<ProviderCatalogCacheSignature> {
+pub(super) fn sign_cache_payload(bytes: &[u8]) -> Option<ProviderCatalogCacheSignature> {
     let key = ensure_provenance_key()?;
     let payload_sha = hex::encode(Sha256::digest(bytes));
     let mut mac = Hmac::<Sha256>::new_from_slice(&key).ok()?;
@@ -148,7 +159,7 @@ pub fn clear_provider_catalog_cache(provider: &str) -> Result<bool, AgentError> 
     Ok(removed)
 }
 
-fn load_provider_catalog_cache(provider: &str) -> Option<Vec<String>> {
+pub(super) fn load_provider_catalog_cache(provider: &str) -> Option<Vec<String>> {
     let ttl = catalog_cache_ttl_secs();
     let (status, payload) = read_catalog_cache_entry(provider)?;
     if !status.verified {
@@ -167,7 +178,7 @@ fn load_provider_catalog_cache(provider: &str) -> Option<Vec<String>> {
     Some(payload.models)
 }
 
-fn persist_provider_catalog_cache(provider: &str, models: &[String]) {
+pub(super) fn persist_provider_catalog_cache(provider: &str, models: &[String]) {
     let (Some(cache_path), Some(sig_path)) = (
         provider_catalog_cache_path(provider),
         provider_catalog_signature_path(provider),
@@ -186,7 +197,7 @@ fn persist_provider_catalog_cache(provider: &str, models: &[String]) {
 /// Writes `bytes` to a new, randomly named owner-only file beside `path`,
 /// then renames it over `path`, so no link planted in the folder is written
 /// through. Returns whether `path` now holds `bytes`.
-fn write_by_rename(path: &std::path::Path, bytes: &[u8]) -> bool {
+pub(super) fn write_by_rename(path: &std::path::Path, bytes: &[u8]) -> bool {
     let Some(dir) = path.parent() else {
         return false;
     };

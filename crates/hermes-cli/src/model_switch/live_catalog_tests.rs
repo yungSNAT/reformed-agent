@@ -495,10 +495,9 @@ async fn local_override_models_endpoint_pins_resolved_addrs_and_blocks_metadata(
         .unwrap();
     assert!(localhost.pinned_addrs().is_empty());
     assert_eq!(localhost.pinned_localhost_port(), Some(11434));
-    let literal = local_override_models_endpoint_with(
-        "http://127.0.0.1:11434/v1",
-        |_, _| async { panic!("IP literal must not trigger DNS lookup") },
-    )
+    let literal = local_override_models_endpoint_with("http://127.0.0.1:11434/v1", |_, _| async {
+        panic!("IP literal must not trigger DNS lookup")
+    })
     .await
     .unwrap();
     assert!(literal.pinned_addrs().is_empty());
@@ -529,9 +528,10 @@ async fn local_override_models_endpoint_pins_resolved_addrs_and_blocks_metadata(
     ));
     let meta: SocketAddr = "169.254.169.254:80".parse().unwrap();
     assert!(matches!(
-        local_override_models_endpoint_with("http://lan.example:11434/v1", move |_, _| async move {
-            Ok(vec![meta])
-        })
+        local_override_models_endpoint_with(
+            "http://lan.example:11434/v1",
+            move |_, _| async move { Ok(vec![meta]) }
+        )
         .await,
         Err(AuthHttpError::InvalidUrl(_))
     ));

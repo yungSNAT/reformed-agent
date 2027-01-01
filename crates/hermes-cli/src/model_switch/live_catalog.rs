@@ -1,108 +1,46 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn is_local_openai_compatible_provider(provider: &str) -> bool {
-    matches!(
-        provider.trim().to_ascii_lowercase().as_str(),
-        "ollama-local"
-            | "llama-cpp"
-            | "vllm"
-            | "mlx"
-            | "apple-ane"
-            | "sglang"
-            | "tgi"
-            | "lmstudio"
-            | "lmdeploy"
-            | "localai"
-            | "koboldcpp"
-            | "text-generation-webui"
-            | "tabbyapi"
-    )
+use hermes_config::GatewayConfig;
+use serde_json::Value;
+
+use crate::providers::canonical_provider_id;
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+use super::catalog_cache::{
+    clear_provider_catalog_cache, ensure_provenance_key, load_provider_catalog_cache,
+    parse_hex_key, persist_catalog_cache_record, persist_provider_catalog_cache,
+    provider_catalog_cache_path, provider_catalog_signature_path, sign_cache_payload,
+    write_by_rename, ProviderCatalogCacheRecord, PROVIDER_CATALOG_CACHE_VERSION,
+};
+use super::live_catalog_filter::{catalog_model_ids, is_catalogue_plugin_provider};
+use super::provider_meta::{
+    direct_catalog_meta, first_nonempty_env, local_server_meta,
+    HUGGINGFACE_ROUTER_DEFAULT_BASE_URL, NOUS_DEFAULT_INFERENCE_BASE_URL,
+};
+use super::{configured_llm_provider, curated_provider_slugs};
+#[cfg(test)]
+use super::{provider_model_ids_for_config_with_probe, provider_model_ids_with_client};
+#[cfg(test)]
+use hermes_config::LlmProviderConfig;
+#[cfg(test)]
+use hermes_intelligence::models_dev::ModelsDevClient;
+
+pub(super) fn is_local_openai_compatible_provider(provider: &str) -> bool {
+    local_server_meta(provider).is_some()
 }
 
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn local_provider_default_base_url(provider: &str) -> Option<&'static str> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "ollama-local" => Some(OLLAMA_LOCAL_DEFAULT_BASE_URL),
-        "llama-cpp" => Some(LLAMA_CPP_DEFAULT_BASE_URL),
-        "vllm" => Some(VLLM_DEFAULT_BASE_URL),
-        "mlx" => Some(MLX_DEFAULT_BASE_URL),
-        "apple-ane" => Some(APPLE_ANE_DEFAULT_BASE_URL),
-        "sglang" => Some(SGLANG_DEFAULT_BASE_URL),
-        "tgi" => Some(TGI_DEFAULT_BASE_URL),
-        "lmstudio" => Some(LMSTUDIO_DEFAULT_BASE_URL),
-        "lmdeploy" => Some(LMDEPLOY_DEFAULT_BASE_URL),
-        "localai" => Some(LOCALAI_DEFAULT_BASE_URL),
-        "koboldcpp" => Some(KOBOLDCPP_DEFAULT_BASE_URL),
-        "text-generation-webui" => Some(TEXT_GENERATION_WEBUI_DEFAULT_BASE_URL),
-        "tabbyapi" => Some(TABBYAPI_DEFAULT_BASE_URL),
-        _ => None,
-    }
+    local_server_meta(provider).map(|meta| meta.default_base_url)
 }
 
 fn local_provider_base_url_env_var(provider: &str) -> Option<&'static str> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "ollama-local" => Some("OLLAMA_BASE_URL"),
-        "llama-cpp" => Some("LLAMA_CPP_BASE_URL"),
-        "vllm" => Some("VLLM_BASE_URL"),
-        "mlx" => Some("MLX_BASE_URL"),
-        "apple-ane" => Some("APPLE_ANE_BASE_URL"),
-        "sglang" => Some("SGLANG_BASE_URL"),
-        "tgi" => Some("TGI_BASE_URL"),
-        "lmstudio" => Some("LMSTUDIO_BASE_URL"),
-        "lmdeploy" => Some("LMDEPLOY_BASE_URL"),
-        "localai" => Some("LOCALAI_BASE_URL"),
-        "koboldcpp" => Some("KOBOLDCPP_BASE_URL"),
-        "text-generation-webui" => Some("TEXT_GENERATION_WEBUI_BASE_URL"),
-        "tabbyapi" => Some("TABBYAPI_BASE_URL"),
-        _ => None,
-    }
+    local_server_meta(provider).map(|meta| meta.base_url_env)
 }
 
-fn local_provider_api_key(provider: &str) -> Option<String> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "ollama-local" => std::env::var("OLLAMA_LOCAL_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| std::env::var("OLLAMA_API_KEY").ok())
-            .filter(|v| !v.trim().is_empty()),
-        "llama-cpp" => std::env::var("LLAMA_CPP_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "vllm" => std::env::var("VLLM_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "mlx" => std::env::var("MLX_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "apple-ane" => std::env::var("APPLE_ANE_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "sglang" => std::env::var("SGLANG_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "tgi" => std::env::var("TGI_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "lmstudio" => std::env::var("LMSTUDIO_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "lmdeploy" => std::env::var("LMDEPLOY_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "localai" => std::env::var("LOCALAI_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "koboldcpp" => std::env::var("KOBOLDCPP_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "text-generation-webui" => std::env::var("TEXT_GENERATION_WEBUI_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        "tabbyapi" => std::env::var("TABBYAPI_API_KEY")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        _ => None,
-    }
+pub(super) fn local_provider_api_key(provider: &str) -> Option<String> {
+    local_server_meta(provider).and_then(|meta| first_nonempty_env(meta.api_key_envs))
 }
 
 // Choose the first non-empty override before decoding it. An invalid value
@@ -111,10 +49,11 @@ fn catalog_base_override(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(name).filter(|value| !value.is_empty())
 }
 
-fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
-    match local_provider_base_url_env_var(provider).and_then(catalog_base_override) {
+pub(super) fn local_provider_resolved_base_url(provider: &str) -> Option<String> {
+    let meta = local_server_meta(provider)?;
+    match catalog_base_override(meta.base_url_env) {
         Some(value) => value.into_string().ok(),
-        None => local_provider_default_base_url(provider).map(str::to_owned),
+        None => Some(meta.default_base_url.to_owned()),
     }
 }
 
@@ -125,11 +64,11 @@ fn parse_boolish_env(name: &str) -> bool {
         .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes" | "on"))
 }
 
-fn huggingface_live_catalog_disabled() -> bool {
+pub(super) fn huggingface_live_catalog_disabled() -> bool {
     parse_boolish_env("HERMES_HF_CATALOG_DISABLE_LIVE")
 }
 
-fn huggingface_catalog_limit() -> usize {
+pub(super) fn huggingface_catalog_limit() -> usize {
     std::env::var("HERMES_HF_CATALOG_LIMIT")
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
@@ -137,85 +76,14 @@ fn huggingface_catalog_limit() -> usize {
         .unwrap_or(120)
 }
 
-fn resolve_huggingface_catalog_endpoint_and_token() -> Option<(String, Option<String>)> {
+pub(super) fn resolve_huggingface_catalog_endpoint_and_token() -> Option<(String, Option<String>)> {
     let base_url = catalog_base_override("HF_BASE_URL")
         .or_else(|| catalog_base_override("HUGGINGFACE_BASE_URL"))
         .unwrap_or_else(|| HUGGINGFACE_ROUTER_DEFAULT_BASE_URL.into())
         .into_string()
         .ok()?;
-    let token = std::env::var("HF_TOKEN")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| std::env::var("HUGGINGFACE_API_KEY").ok())
-        .filter(|v| !v.trim().is_empty());
+    let token = first_nonempty_env(&["HF_TOKEN", "HUGGINGFACE_API_KEY"]);
     Some((base_url, token))
-}
-
-/// A direct provider's catalogue endpoint: its base URL variable, default base
-/// URL and API key variables. Upstream's CoreWeave profile declares no base URL
-/// variable.
-type CatalogEndpoint = (Option<&'static str>, &'static str, &'static [&'static str]);
-
-fn openai_compatible_catalog_endpoint(provider: &str) -> Option<CatalogEndpoint> {
-    let endpoint: CatalogEndpoint = match provider {
-        "gmi" => (
-            Some("GMI_BASE_URL"),
-            "https://api.gmi-serving.com/v1",
-            &["GMI_API_KEY"],
-        ),
-        "arcee" => (
-            Some("ARCEE_BASE_URL"),
-            "https://api.arcee.ai/api/v1",
-            &["ARCEEAI_API_KEY", "ARCEE_API_KEY"],
-        ),
-        "deepinfra" => (
-            Some("DEEPINFRA_BASE_URL"),
-            "https://api.deepinfra.com/v1/openai",
-            &["DEEPINFRA_API_KEY"],
-        ),
-        "upstage" => (
-            Some("UPSTAGE_BASE_URL"),
-            "https://api.upstage.ai/v1",
-            &["UPSTAGE_API_KEY"],
-        ),
-        "coreweave" => (
-            None,
-            "https://api.inference.wandb.ai/v1",
-            &["COREWEAVE_API_KEY"],
-        ),
-        "together" => (
-            Some("TOGETHER_BASE_URL"),
-            "https://api.together.ai/v1",
-            &["TOGETHER_API_KEY"],
-        ),
-        "reka" => (
-            Some("REKA_BASE_URL"),
-            "https://api.reka.ai/v1",
-            &["REKA_API_KEY"],
-        ),
-        "bf16" => (
-            Some("BF16_BASE_URL"),
-            "https://api.bf16.ai/v1",
-            &["BF16_API_KEY"],
-        ),
-        "trustedrouter" => (
-            Some("TRUSTEDROUTER_BASE_URL"),
-            hermes_agent::provider_profiles::TRUSTEDROUTER_BASE_URL,
-            &["TRUSTEDROUTER_API_KEY"],
-        ),
-        "xiaomi" => (
-            Some("XIAOMI_BASE_URL"),
-            "https://api.xiaomimimo.com/v1",
-            &["XIAOMI_API_KEY"],
-        ),
-        "tencent-tokenhub" => (
-            Some("TOKENHUB_BASE_URL"),
-            "https://tokenhub.tencentmaas.com/v1",
-            &["TOKENHUB_API_KEY"],
-        ),
-        _ => return None,
-    };
-    Some(endpoint)
 }
 
 fn is_safe_remote_catalog_base_url(url: &str) -> bool {
@@ -236,7 +104,7 @@ fn custom_loopback_endpoint(
         .filter(|base| !is_remote_builtin && base.is_loopback())
 }
 
-fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -> bool {
+pub(super) fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -> bool {
     if is_safe_remote_catalog_base_url(base_url) {
         return true;
     }
@@ -246,15 +114,10 @@ fn is_safe_configured_catalog_base_url(catalog_provider: &str, base_url: &str) -
     custom_loopback_endpoint(catalog_provider, base_url).is_some()
 }
 
-fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, String)> {
-    let (base_env, default_base, key_envs) = openai_compatible_catalog_endpoint(provider)?;
-    let token = key_envs.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    })?;
-    let base_url = match base_env.and_then(catalog_base_override) {
+pub(super) fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, String)> {
+    let meta = direct_catalog_meta(provider)?;
+    let token = first_nonempty_env(meta.api_key_envs)?;
+    let base_url = match meta.base_url_env.and_then(catalog_base_override) {
         Some(value) => {
             let override_url = value.into_string().ok()?;
             if !is_safe_remote_catalog_base_url(&override_url) {
@@ -262,16 +125,9 @@ fn openai_compatible_catalog_credentials(provider: &str) -> Option<(String, Stri
             }
             override_url
         }
-        None => default_base.to_string(),
+        None => meta.default_base_url.to_string(),
     };
     Some((base_url, token))
-}
-
-/// Providers ported from upstream catalogue plugins. Their listings send no
-/// query, keep model ids exactly as listed, and Together's carries its
-/// plugin's User-Agent.
-fn is_catalogue_plugin_provider(provider: &str) -> bool {
-    matches!(provider, "coreweave" | "together" | "reka" | "bf16")
 }
 
 const LIVE_CATALOG_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -339,6 +195,46 @@ async fn local_override_models_endpoint(
     .await
 }
 
+const BLOCKED_LOCAL_HOST_MSG: &str = "cloud metadata or link-local host, or its lookup timed out";
+
+async fn resolve_pinned_local_addrs<F, Fut>(
+    base_url: &str,
+    base: &crate::auth_http::ValidatedHttpEndpoint,
+    host: &str,
+    lookup_host: F,
+) -> Result<Vec<std::net::SocketAddr>, crate::auth_http::AuthHttpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
+    if host.parse::<std::net::IpAddr>().is_ok() || base.pinned_localhost_port().is_some() {
+        if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(
+                BLOCKED_LOCAL_HOST_MSG,
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    let lookup = lookup_host(host.to_string(), base.port_or_known_default());
+    let addrs = match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await
+    {
+        Ok(Ok(addrs)) if !addrs.is_empty() => addrs,
+        _ => {
+            return Err(crate::auth_http::AuthHttpError::InvalidUrl(
+                BLOCKED_LOCAL_HOST_MSG,
+            ))
+        }
+    };
+    if addrs.iter().any(|addr| {
+        hermes_tools::tools::url_safety::is_always_blocked_url(&format!("http://{addr}"))
+    }) {
+        return Err(crate::auth_http::AuthHttpError::InvalidUrl(
+            BLOCKED_LOCAL_HOST_MSG,
+        ));
+    }
+    Ok(addrs)
+}
+
 async fn local_override_models_endpoint_with<F, Fut>(
     base_url: &str,
     lookup_host: F,
@@ -347,7 +243,6 @@ where
     F: FnOnce(String, u16) -> Fut,
     Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
 {
-    const BLOCKED_MSG: &str = "cloud metadata or link-local host, or its lookup timed out";
     let base = crate::auth_http::validate_local_override_url(base_url)?;
     let host = base.host_str().trim_matches(['[', ']']);
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
@@ -355,34 +250,11 @@ where
         lower.as_str(),
         "metadata.google.internal" | "metadata.goog" | "metadata.internal"
     ) {
-        return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
+        return Err(crate::auth_http::AuthHttpError::InvalidUrl(
+            BLOCKED_LOCAL_HOST_MSG,
+        ));
     }
-    let pinned =
-        if host.parse::<std::net::IpAddr>().is_ok() || base.pinned_localhost_port().is_some() {
-            if hermes_tools::tools::url_safety::is_always_blocked_url(base_url) {
-                return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
-            }
-            Vec::new()
-        } else {
-            let port = base.port_or_known_default();
-            let lookup = lookup_host(host.to_string(), port);
-            let addrs =
-                match tokio::time::timeout(live_catalog_http_policy().connect_timeout, lookup).await
-                {
-                    Ok(Ok(addrs)) => addrs,
-                    _ => return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG)),
-                };
-            if addrs.is_empty()
-                || addrs.iter().any(|addr| {
-                    hermes_tools::tools::url_safety::is_always_blocked_url(&format!(
-                        "http://{addr}"
-                    ))
-                })
-            {
-                return Err(crate::auth_http::AuthHttpError::InvalidUrl(BLOCKED_MSG));
-            }
-            addrs
-        };
+    let pinned = resolve_pinned_local_addrs(base_url, &base, host, lookup_host).await?;
     let endpoint =
         crate::auth_http::join_endpoint_path(&base, "/models", &[("output_modalities", "all")])?;
     Ok(endpoint.with_pinned_addrs(pinned))
@@ -414,7 +286,7 @@ pub(crate) async fn local_base_url_refusal(
 }
 
 #[cfg(test)]
-fn openai_compatible_models_url(provider: &str, base_url: &str) -> String {
+pub(super) fn openai_compatible_models_url(provider: &str, base_url: &str) -> String {
     openai_compatible_models_endpoint(provider, base_url)
         .map(|ep| ep.as_str().to_string())
         .unwrap_or_default()
@@ -434,7 +306,7 @@ fn validated_bearer_token(api_key: Option<&str>) -> Result<Option<&str>, ()> {
     Ok(Some(trimmed))
 }
 
-async fn fetch_openai_compatible_live_models(
+pub(super) async fn fetch_openai_compatible_live_models(
     provider: &str,
     base_url: &str,
     api_key: Option<&str>,
@@ -443,7 +315,7 @@ async fn fetch_openai_compatible_live_models(
     fetch_validated_live_models(provider, endpoint, api_key).await
 }
 
-async fn fetch_local_override_live_models(
+pub(super) async fn fetch_local_override_live_models(
     provider: &str,
     base_url: &str,
     api_key: Option<&str>,
@@ -508,114 +380,16 @@ async fn fetch_model_catalog_ids_with_policy(
     catalog_model_ids(provider, &payload)
 }
 
-/// The model ids a `/models` payload (`{"data": [...]}` or a bare array) offers
-/// `provider`'s picker, without repeats. Together keeps only chat models (a row
-/// without a `type` counts as chat), Reka only models that can run an agent turn,
-/// with its preferred models first, and TrustedRouter leaves out models that
-/// declare no tool support and also puts its bundled models first. The catalogue
-/// plugin providers keep ids exactly as listed; other providers' ids are trimmed
-/// and de-duplicated ignoring case. A Reka listing also records each model's
-/// declared reasoning levels for its requests.
-fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
-    let rows = match payload {
-        Value::Array(rows) => rows.as_slice(),
-        _ => payload
-            .get("data")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default(),
-    };
-    let exact = is_catalogue_plugin_provider(provider);
-    let keep = |row: &&Value| match provider {
-        "together" => match row.get("type") {
-            None | Some(Value::Null) => true,
-            Some(kind) => matches!(kind.as_str(), Some("chat" | "")),
-        },
-        "reka" => reka_agent_capable(row),
-        "trustedrouter" => !declares_no_tool_support(row),
-        _ => true,
-    };
-    let mut models: Vec<String> = rows
-        .iter()
-        .filter(keep)
-        .filter_map(|row| row.get("id").and_then(Value::as_str))
-        .map(|id| if exact { id } else { id.trim() })
-        .filter(|id| !id.is_empty())
+fn auth_state_nonempty(auth_state: Option<&Value>, key: &str) -> Option<String> {
+    auth_state?
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .collect();
-    if provider == "reka" {
-        // Requests read each model's declared reasoning levels; reversed, so
-        // a repeated id keeps its first row's levels, as upstream.
-        for row in rows.iter().rev().filter(|row| reka_agent_capable(row)) {
-            if let (Some(id), Some(levels)) = (
-                row.get("id").and_then(Value::as_str),
-                row.get("reasoning_efforts").and_then(Value::as_array),
-            ) {
-                let levels: Vec<&str> = levels.iter().filter_map(Value::as_str).collect();
-                hermes_agent::provider_profiles::record_reka_reasoning_levels(id, &levels);
-            }
-        }
-    }
-    if matches!(provider, "reka" | "trustedrouter") {
-        // The bundled models lead in their own order (for Reka, upstream's
-        // picker order); a stable sort keeps the listing's order for the rest.
-        let preferred = provider_curated_models(provider);
-        models.sort_by_key(|id| {
-            preferred
-                .iter()
-                .position(|model| *model == id.as_str())
-                .unwrap_or(preferred.len())
-        });
-    }
-    let mut seen = HashSet::new();
-    models.retain(|model| {
-        seen.insert(if exact {
-            model.clone()
-        } else {
-            model.to_ascii_lowercase()
-        })
-    });
-    models
 }
 
-/// Whether a row lists its request parameters and `tools` is not one of them. An
-/// agent turn always sends tools, so such a model could not run one.
-fn declares_no_tool_support(row: &Value) -> bool {
-    row.get("supported_parameters")
-        .and_then(Value::as_array)
-        .is_some_and(|parameters| !parameters.iter().any(|name| name == "tools"))
-}
-
-/// Upstream Reka plugin's `agent_capable`: an exact, well-formed id, not marked
-/// unready, text output when outputs are listed, a whole-number context of at
-/// least 64,000 tokens and declared tool support. A field the row leaves out
-/// counts as undeclared, never as support.
-fn reka_agent_capable(row: &Value) -> bool {
-    const MINIMUM_CONTEXT: u64 = 64_000;
-    let strings = |field: &str| -> Vec<&str> {
-        row.get(field)
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default()
-    };
-    let well_formed_id = row.get("id").and_then(Value::as_str).is_some_and(|id| {
-        (1..=128).contains(&id.chars().count())
-            && id
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
-    });
-    let outputs = strings("output_modalities");
-    well_formed_id
-        && row.get("is_ready") != Some(&Value::Bool(false))
-        && (outputs.is_empty() || outputs.contains(&"text"))
-        && row
-            .get("context_length")
-            .and_then(Value::as_u64)
-            .is_some_and(|context| context >= MINIMUM_CONTEXT)
-        && strings("supported_features").contains(&"tools")
-}
-
-async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
+pub(super) async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
     if let Some(creds) = crate::auth::resolve_nous_runtime_credentials(
         false,
         true,
@@ -629,46 +403,22 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
         return Some((creds.base_url, creds.api_key));
     }
     let auth_state = crate::auth::read_provider_auth_state("nous").ok().flatten();
-    let token = std::env::var("NOUS_API_KEY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    let token = first_nonempty_env(&["NOUS_API_KEY"])
+        .or_else(|| auth_state_nonempty(auth_state.as_ref(), "agent_key"))
+        .or_else(|| auth_state_nonempty(auth_state.as_ref(), "access_token"))?;
+    let base_url = first_nonempty_env(&["NOUS_INFERENCE_BASE_URL"])
         .or_else(|| {
-            auth_state.as_ref().and_then(|state| {
-                state
-                    .get("agent_key")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-        })
-        .or_else(|| {
-            auth_state.as_ref().and_then(|state| {
-                state
-                    .get("access_token")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-        })?;
-
-    let base_url = std::env::var("NOUS_INFERENCE_BASE_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            auth_state.as_ref().and_then(|state| {
-                state
-                    .get("inference_base_url")
-                    .and_then(Value::as_str)
-                    .and_then(hermes_core::nous_urls::trusted_nous_inference_url)
-            })
+            auth_state
+                .as_ref()?
+                .get("inference_base_url")
+                .and_then(Value::as_str)
+                .and_then(hermes_core::nous_urls::trusted_nous_inference_url)
         })
         .unwrap_or_else(|| NOUS_DEFAULT_INFERENCE_BASE_URL.to_string());
     Some((base_url, token))
 }
 
-async fn fetch_nous_live_models() -> Vec<String> {
+pub(super) async fn fetch_nous_live_models() -> Vec<String> {
     // Tests list every provider, so a developer's saved sign-in must stay unread.
     #[cfg(test)]
     if crate::account_home().is_none_or(|home| !home.starts_with(std::env::temp_dir())) {
