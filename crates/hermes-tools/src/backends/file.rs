@@ -838,7 +838,7 @@ impl LocalSearchBackend {
         real: &std::path::Path,
         found: &mut ContentMatches,
     ) {
-        let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if ctx.file_glob.is_some_and(|glob| !glob.is_match(name)) {
             return;
         }
@@ -921,7 +921,7 @@ impl LocalSearchBackend {
             Self::search_dir_names_depth_guarded(&mut ctx, base, real, found, 0).await;
             return;
         }
-        let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let name = base.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if glob.is_match(name) {
             found.files.push(json!({
                 "path": base.display().to_string(),
@@ -1888,6 +1888,52 @@ mod tests {
             .unwrap();
         let no_name: Value = serde_json::from_str(&no_name).unwrap();
         assert_eq!(no_name["total"], 0, "{no_name}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_file_symlink_alias_matches_caller_basename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("notes.rs");
+        let alias = tmp.path().join("alias.txt");
+        std::fs::write(&real, "needle_value\n").unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let backend = LocalSearchBackend::new();
+        let target = alias.to_str().unwrap();
+
+        let hit = backend
+            .search_content(
+                "needle_value",
+                target,
+                Some("*.txt"),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&hit).unwrap()["total"], 1);
+        let miss = backend
+            .search_content("needle_value", target, Some("*.rs"), None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&miss).unwrap()["total"], 0);
+
+        let found = backend
+            .search_files("*.txt", target, Some(10), Some(0))
+            .await
+            .unwrap();
+        let found: Value = serde_json::from_str(&found).unwrap();
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["files"][0]["path"], target, "{found}");
+        assert_eq!(found["files"][0]["name"], "alias.txt", "{found}");
+
+        let no_name = backend
+            .search_files("*.rs", target, Some(10), Some(0))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&no_name).unwrap()["total"], 0);
     }
 
     #[cfg(unix)]
