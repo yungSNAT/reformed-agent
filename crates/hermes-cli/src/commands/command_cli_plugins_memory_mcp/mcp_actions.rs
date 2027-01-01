@@ -140,14 +140,11 @@ fn upsert_mcp_server_json_sync(
     entry_name: &str,
     entry: serde_json::Value,
 ) -> Result<(), hermes_core::AgentError> {
-    let mut servers: serde_json::Value = match std::fs::read_to_string(mcp_config_path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or(serde_json::json!({})),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(err) => return Err(hermes_core::AgentError::Io(err.to_string())),
-    };
-    if let Some(obj) = servers.as_object_mut() {
-        obj.insert(entry_name.to_string(), entry);
-    }
+    // A file that does not parse still holds the user's other servers, so the
+    // error is returned and the file is left as it is.
+    let mut servers =
+        read_mcp_servers_object(mcp_config_path)?.map_or_else(Default::default, |(_, map)| map);
+    servers.insert(entry_name.to_string(), entry);
     let json = serde_json::to_string_pretty(&servers)
         .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
     atomic_write_mcp_servers_json(mcp_config_path, &json)
