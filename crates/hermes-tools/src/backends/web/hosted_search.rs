@@ -71,13 +71,20 @@ impl WebSearchBackend for HostedExaSearch {
     }
 }
 
-/// The results in Exa's text answer. A rule starts a new one only before a title: a page's own text
-/// can hold a rule too.
+/// Whether `part` opens with a result's title and link. A page's own text can hold a rule, and a
+/// title below it.
+fn is_exa_result(part: &str) -> bool {
+    let mut lines = part.trim_start().lines();
+    let mut next_is = |label| lines.next().is_some_and(|line| line.starts_with(label));
+    next_is(EXA_TITLE) && next_is("URL:")
+}
+
+/// The results in Exa's text answer, which has a rule between them.
 fn exa_hits(text: &str) -> Vec<SearchHit> {
     let mut blocks: Vec<String> = Vec::new();
     for part in text.split(EXA_SEPARATOR) {
         match blocks.last_mut() {
-            Some(block) if !part.trim_start().starts_with(EXA_TITLE) => {
+            Some(block) if !is_exa_result(part) => {
                 block.push_str(EXA_SEPARATOR);
                 block.push_str(part);
             }

@@ -139,7 +139,11 @@ async fn a_failure_is_named_without_the_providers_words() {
 #[tokio::test]
 async fn a_page_about_rate_limits_is_an_answer() {
     let page = "Title: What is a rate limit?";
-    let reply = ResponseTemplate::new(200).set_body_json(rpc(text(page)));
+    let mut body = rpc(text(page));
+    let reply = ResponseTemplate::new(200).set_body_json(&body);
+    assert_eq!(answer(reply).await, Ok(page.to_string()));
+    body["error"] = Value::Null;
+    let reply = ResponseTemplate::new(200).set_body_json(&body);
     assert_eq!(answer(reply).await, Ok(page.to_string()));
 }
 

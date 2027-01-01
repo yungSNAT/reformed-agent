@@ -77,7 +77,8 @@ impl WebSearchBackend for KeylessSearchBackend {
         }
         let Some(mut answer) = nothing_found else {
             return Err(ToolError::ExecutionFailed(format!(
-                "No keyless search provider answered. {}",
+                "No keyless search provider answered. {}. Retry later, or set the API key of a search \
+                 provider, such as EXA_API_KEY",
                 failures.join("; ")
             )));
         };

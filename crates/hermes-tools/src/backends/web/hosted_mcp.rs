@@ -85,7 +85,8 @@ impl HostedMcp {
             .collect::<Vec<_>>()
             .join("\n");
         let flagged = result.pointer(EXA_RATE_LIMITED) == Some(&Value::Bool(true));
-        let failed = reply.get("error").is_some() || result["isError"] == true;
+        // Some servers send `"error": null` beside a result.
+        let failed = !reply["error"].is_null() || result["isError"] == true;
         if !flagged && !failed {
             return Ok(text);
         }

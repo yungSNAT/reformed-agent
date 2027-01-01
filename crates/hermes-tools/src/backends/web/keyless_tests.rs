@@ -103,7 +103,8 @@ async fn nobody_answering_names_every_reason() {
     assert_eq!(
         answer.unwrap_err(),
         "Tool execution failed: No keyless search provider answered. \
-         keenable: HTTP 429; exa: Tool timed out: no answer in 50ms; parallel: down"
+         keenable: HTTP 429; exa: Tool timed out: no answer in 50ms; parallel: down. \
+         Retry later, or set the API key of a search provider, such as EXA_API_KEY"
     );
 }
 

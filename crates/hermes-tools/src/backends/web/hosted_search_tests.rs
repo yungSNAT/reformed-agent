@@ -27,6 +27,11 @@ More of the same page.
 
 ---
 
+Title: of a section
+Below the rule.
+
+---
+
 Title: Lesson 8
 URL: https://docs.example.com/lesson-8
 Published: 2025-10-02T00:00:00.000Z
@@ -81,7 +86,8 @@ fn exas_text_answer_is_read_result_by_result() {
                 title: "Executors: a guide".into(),
                 url: "https://example.com/executors".into(),
                 description: "## Runtimes\n\nURL: https://example.com/not-the-link\n\n---\n\n\
-                              More of the same page."
+                              More of the same page.\n\n---\n\n\
+                              Title: of a section\nBelow the rule."
                     .into(),
                 published: String::new(),
             },
