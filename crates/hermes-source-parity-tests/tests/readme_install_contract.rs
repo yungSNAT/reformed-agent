@@ -57,3 +57,19 @@ fn readme_quick_start_uses_ultra_commands() {
     // `gateway` takes an action (`run`, `start`, ...) and rejects `--live`.
     assert!(!text.contains("gateway --live"));
 }
+
+#[test]
+fn readme_links_nous_portal_rust_referral() {
+    let text = readme();
+
+    assert!(
+        text.matches("https://portal.nousresearch.com/r/rust")
+            .count()
+            >= 2,
+        "README must link https://portal.nousresearch.com/r/rust in Use and Nous Portal sections"
+    );
+    assert!(
+        !text.contains("[Nous Portal](https://portal.nousresearch.com)"),
+        "README still contains bare Nous Portal link without /r/rust"
+    );
+}

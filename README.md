@@ -423,6 +423,8 @@ Setup:
 reformed setup
 ```
 
+To use one managed subscription for models and hosted tool backends instead of separate API keys, sign in with [Nous Portal](https://portal.nousresearch.com/r/rust) (`reformed setup --portal`).
+
 Interactive session:
 
 ```bash
@@ -758,7 +760,7 @@ Add `--api-key ...` only when the self-hosted server requires auth; Hermes write
 
 ### Skip API-key collection With Nous Portal
 
-Reformed Agent still supports direct provider and per-tool keys. If you prefer one managed subscription for model access plus hosted tool backends, [Nous Portal](https://portal.nousresearch.com) can cover:
+Reformed Agent still supports direct provider and per-tool keys. If you prefer one managed subscription for model access plus hosted tool backends, [Nous Portal](https://portal.nousresearch.com/r/rust) can cover:
 
 - 300+ models, selectable with `/model <name>`.
 - Tool Gateway routing for web search, image generation, text-to-speech, and cloud browser backends.
