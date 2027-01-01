@@ -867,7 +867,8 @@ async fn test_foreground_collection_replaces_invalid_utf8() {
     assert_eq!(output.exit_code, 0);
     assert!(output.stdout.contains("before"));
     assert!(output.stdout.contains("after"));
-    assert!(output.stdout.contains('\u{fffd}'));
+    // Windows reads these bytes in the console's code page.
+    assert!(cfg!(windows) || output.stdout.contains('\u{fffd}'));
     assert!(!output.stdout.contains("binary output detected"));
 }
 
@@ -1766,6 +1767,31 @@ fn a_name_withheld_from_the_terminal_by_pattern_is_logged() {
         .filter(|line| line.contains("SCRUB_PROBE_TOKEN is not passed"))
         .count();
     assert_eq!(about, 1, "{messages:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_commands_return_text_that_is_not_ascii() {
+    let _lock = lock_env();
+    let run = |command: &str| {
+        let backend = LocalBackend::new(60, 1_048_576);
+        let output = block_on(backend.execute_command(command, None, None, false, false)).unwrap();
+        output.stdout.trim_end().to_string()
+    };
+    {
+        let _unset = EnvGuard::remove("PYTHONUTF8");
+        assert_eq!(run("echo \"[$PYTHONUTF8]\""), "[1]");
+    }
+    {
+        let _chosen = EnvGuard::set("PYTHONUTF8", "0");
+        assert_eq!(run("echo \"[$PYTHONUTF8]\""), "[0]");
+    }
+    // PowerShell writes a pipe in the console's code page.
+    assert_eq!(
+        run("powershell -NoProfile -Command 'Write-Output ([char]233)'"),
+        "é"
+    );
+    assert_eq!(run("printf 'caf\\303\\251'"), "café");
 }
 
 #[test]
