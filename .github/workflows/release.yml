@@ -21,6 +21,7 @@ on:
       - scripts/smoke-release-artifact.sh
       - scripts/smoke-linux-package.sh
       - scripts/verify-dmg.sh
+      - scripts/test-release-ready.sh
       - scripts/generate-homebrew-formula.sh
       - scripts/mcpb-launcher.sh
       - desktop/icons/**
@@ -59,6 +60,8 @@ jobs:
         run: bash scripts/smoke-linux-package.sh --self-test
       - name: Test disk image verification
         run: bash scripts/verify-dmg.sh --self-test
+      - name: Test release qualification
+        run: bash scripts/test-release-ready.sh
       - name: Read the workspace version
         id: version
         run: |
@@ -72,6 +75,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           if [ "${TAG}" != "${VERSION}" ]; then
             echo "::error::Tag ${TAG} does not match the workspace version ${VERSION}."
             exit 1
@@ -81,11 +85,18 @@ jobs:
             echo "::error::${GITHUB_SHA} is not on main."
             exit 1
           fi
-          passed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&status=success" --jq '.total_count')"
-          if [ "${passed}" -lt 1 ]; then
-            echo "::error::CI has not passed on ${GITHUB_SHA}. Tag a commit after its CI run on main succeeds."
-            exit 1
-          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=100" |
+            jq -es --arg sha "$GITHUB_SHA" '
+              [.[].workflow_runs[]] as $runs
+              | if all(.[]; .total_count == ($runs | length) and (.workflow_runs | type == "array"))
+                then $runs else error("Incomplete push workflow results for \($sha)") end
+              | ("ci", "ci-ready", "desktop-tauri", "audit", "secrets") as $name
+              | map(select(.path == ".github/workflows/\($name).yml"))
+              | if length == 1 and (.[0] |
+                   .head_sha == $sha and .head_branch == "main" and .event == "push" and
+                   (.id | type == "number" and . > 0 and . == floor) and
+                   .status == "completed" and .conclusion == "success")
+                then true else error("Expected one successful \($name) push on main for \($sha)") end' >/dev/null
 
   security-release-gate:
     needs: qualify
@@ -646,6 +657,8 @@ jobs:
           dotnet tool install --tool-path $wixDir --configfile $nugetCfg wix --version 6.0.2
           if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
           $wixExe = Join-Path $wixDir 'wix.exe'
+          & $wixExe extension add WixToolset.UI.wixext/6.0.2
+          if ($LASTEXITCODE -ne 0) { throw "WiX UI extension install failed ($LASTEXITCODE)" }
           New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
           # The runner's installed VC++ runtime can hide a missing dependency in the MSI.
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -664,11 +677,16 @@ jobs:
             Copy-Item -LiteralPath $exe -Destination stage-win
           }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
+          # Display the same licence that is installed next to the binaries.
+          $lines = (Get-Content -LiteralPath 'stage-win\LICENSE') -replace '([\\{}])', '\$1'
+          $rtf = '{\rtf1\ansi ' + ($lines -join '\par ') + '}'
+          Set-Content -LiteralPath 'stage-win\License.rtf' -Value $rtf -Encoding ascii -NoNewline
           if (-not (Test-Path -LiteralPath 'desktop\icons\icon.ico') -or (Get-Item -LiteralPath 'desktop\icons\icon.ico').Length -le 0) {
             throw "Missing or empty Windows icon: desktop\icons\icon.ico"
           }
           Copy-Item -LiteralPath 'desktop\icons\icon.ico' -Destination 'stage-win\icon.ico'
           & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
+            -ext WixToolset.UI.wixext `
             -arch x64 `
             -d "Version=$ver" `
             -d "StageDir=stage-win" `
@@ -714,6 +732,94 @@ jobs:
           foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
             if (Test-Path -LiteralPath $leftover) { throw "Uninstall left shortcut artifact behind: $leftover" }
           }
+          # Verify custom-folder upgrade preserves the chosen directory and locks ACLs on a user-writable parent.
+          $prevMsi = Join-Path $env:RUNNER_TEMP 'reformed-desktop-prev.msi'
+          $customParent = Join-Path $env:RUNNER_TEMP 'custom-install-root'
+          $customDir = Join-Path $customParent 'Reformed Agent Desktop'
+          try {
+            & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
+              -ext WixToolset.UI.wixext `
+              -arch x64 `
+              -d "Version=0.25.12" `
+              -d "StageDir=stage-win" `
+              -o $prevMsi
+            if ($LASTEXITCODE -ne 0) { throw "wix build for previous MSI failed ($LASTEXITCODE)" }
+            New-Item -ItemType Directory -Force -Path $customParent | Out-Null
+            icacls.exe $customParent /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls grant failed ($LASTEXITCODE)" }
+            $prevLog = Join-Path $env:RUNNER_TEMP 'msi-prev-install.log'
+            $pPrev = Start-Process msiexec.exe -ArgumentList @('/i', "`"$prevMsi`"", "INSTALLFOLDER=`"$customDir`"", '/qn', '/norestart', '/l*v', "`"$prevLog`"") -Wait -PassThru
+            if ($pPrev.ExitCode -ne 0) { throw "previous MSI install into custom folder failed ($($pPrev.ExitCode))" }
+            foreach ($f in @('reformed-desktop.exe', 'reformed.exe')) {
+              if (-not (Test-Path (Join-Path $customDir $f))) { throw "Missing previous file in custom folder: $f" }
+              if (Test-Path (Join-Path $installDir $f)) { throw "Unexpected previous file in default folder: $f" }
+            }
+            $upgLog = Join-Path $env:RUNNER_TEMP 'msi-custom-upgrade.log'
+            $pUpg = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msiPath`"", '/qn', '/norestart', '/l*v', "`"$upgLog`"") -Wait -PassThru
+            if ($pUpg.ExitCode -ne 0) { throw "custom-folder upgrade failed ($($pUpg.ExitCode))" }
+            foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
+              if (-not (Test-Path (Join-Path $customDir $f))) { throw "Missing upgraded file in custom folder: $f" }
+            }
+            foreach ($f in @('reformed-desktop.exe', 'reformed.exe')) {
+              if (Test-Path (Join-Path $installDir $f)) { throw "Upgrade created duplicate file in default folder: $f" }
+            }
+            $customExe = Join-Path $customDir 'reformed-desktop.exe'
+            foreach ($lnk in @($startMenuLnk, $desktopLnk)) {
+              if (-not (Test-Path -LiteralPath $lnk)) { throw "Missing upgraded shortcut: $lnk" }
+              $sc = $wsh.CreateShortcut($lnk)
+              $target = $installer.ShortcutTarget($lnk)
+              if (!$target -or $target.StringData(2) -ne 'MainFeature') { throw "Unexpected upgraded shortcut feature: $lnk" }
+              $exe = $installer.ComponentPath($target.StringData(1), $target.StringData(3))
+              if ($exe -ne $customExe) { throw "Unexpected upgraded shortcut target for ${lnk}: $exe" }
+              if ("$($sc.WorkingDirectory)".TrimEnd('\') -ne $customDir.TrimEnd('\')) {
+                throw "Unexpected upgraded shortcut working directory for ${lnk}: $($sc.WorkingDirectory)"
+              }
+            }
+            $deskVer = & $customExe --version | Out-String
+            if ($LASTEXITCODE -ne 0 -or $deskVer -notmatch [regex]::Escape($ver)) { throw "Unexpected upgraded desktop version: $deskVer" }
+            $engVer = & (Join-Path $customDir 'reformed.exe') --version
+            if ($LASTEXITCODE -ne 0 -or $engVer -notmatch [regex]::Escape($ver)) { throw "Unexpected upgraded engine version: $engVer" }
+            $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+              [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+              [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+              [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+              [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+              [System.Security.AccessControl.FileSystemRights]::Delete -bor
+              [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+              [System.Security.AccessControl.FileSystemRights]::TakeOwnership
+            $usersSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+            $adminSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+            $systemSid = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+            foreach ($targetPath in @($customDir, $customExe, (Join-Path $customDir 'reformed.exe'))) {
+              $acl = Get-Acl -LiteralPath $targetPath
+              if (-not $acl.AreAccessRulesProtected) { throw "ACL inheritance not broken on $targetPath" }
+              $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+              if ($ownerSid -ne $adminSid) { throw "Unexpected owner SID $ownerSid on $targetPath" }
+              $usersRx = $false
+              foreach ($rule in $acl.Access) {
+                if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+                $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier])
+                if ($sid -ne $systemSid -and $sid -ne $adminSid -and (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                  throw "Permissive ACE '$($rule.FileSystemRights)' for $sid on $targetPath"
+                }
+                if ($sid -eq $usersSid -and (($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -eq [System.Security.AccessControl.FileSystemRights]::ReadAndExecute)) {
+                  $usersRx = $true
+                }
+              }
+              if (-not $usersRx) { throw "Missing BUILTIN\Users ReadAndExecute ACE on $targetPath" }
+            }
+            $uCustom = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
+            if ($uCustom.ExitCode -ne 0) { throw "custom-folder uninstall failed ($($uCustom.ExitCode))" }
+            foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
+              if (Test-Path (Join-Path $customDir $f)) { throw "Custom-folder uninstall left $f behind" }
+            }
+            foreach ($leftover in @($startMenuLnk, $desktopLnk, $startMenuDir)) {
+              if (Test-Path -LiteralPath $leftover) { throw "Custom-folder uninstall left shortcut artifact behind: $leftover" }
+            }
+          } finally {
+            Remove-Item -LiteralPath $prevMsi -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $customParent -Recurse -Force -ErrorAction SilentlyContinue
+          }
       # Opens the package only and installs nothing. Its own step, as it keeps a handle to the MSI open.
       - name: Check the MSI's WebView2 condition
         if: matrix.platform == 'windows'
@@ -748,6 +854,20 @@ jobs:
           $key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
           $places = @{ WEBVIEW2MACHINE = "HKLM:\SOFTWARE\WOW6432Node\$key"; WEBVIEW2USER = "HKCU:\Software\$key" }
           $secure = (Get-MsiProperty 'SecureCustomProperties') -split ';'
+          if ((Get-MsiProperty 'WIXUI_INSTALLDIR') -ne 'INSTALLFOLDER' -or 'INSTALLFOLDER' -notin $secure) {
+            throw 'The setup wizard must pass the selected installation folder to Windows Installer.'
+          }
+          $database = Invoke-Com $session 'Database' 'GetProperty'
+          foreach ($query in @(
+            "SELECT * FROM ControlEvent WHERE Dialog_ = 'InstallDirDlg' AND Event = 'SetTargetPath'"
+            "SELECT * FROM EventMapping WHERE Dialog_ = 'ProgressDlg' AND Event = 'SetProgress'"
+            "SELECT * FROM ActionText WHERE Action = 'InstallFiles'"
+            "SELECT * FROM MsiLockPermissionsEx"
+          )) {
+            $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @($query)
+            [void](Invoke-Com $view 'Execute' 'InvokeMethod')
+            if (!(Invoke-Com $view 'Fetch' 'InvokeMethod')) { throw "Missing setup step: $query" }
+          }
           [void](Invoke-Com $session 'DoAction' 'InvokeMethod' @('AppSearch'))
           foreach ($name in $places.Keys) {
             if ($name -notin $secure) { throw "$name does not reach the part of the install that runs as administrator" }

@@ -153,7 +153,7 @@ async fn a_server_that_exited_while_idle_is_restarted_before_the_call_is_sent() 
     client.connect().await.unwrap();
     assert_eq!(client.call_tool("echo", json!({})).await.unwrap(), "done");
 
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !client.transport.as_mut().unwrap().server_gone() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -30,14 +30,14 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 Linux (`x86_64`, `aarch64`, `armv7` hard float, `i686` and `riscv64`) and macOS (`x86_64` and `aarch64`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/install.sh -o install.sh
 bash install.sh
 ```
 
 Windows (`x86_64`, `aarch64` and `i686`, PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
+irm https://github.com/yungSNAT/reformed-agent/releases/latest/download/install.ps1 -OutFile install.ps1
 .\install.ps1
 ```
 
@@ -45,8 +45,7 @@ Homebrew (macOS and Linux):
 
 ```bash
 test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb" ||
-  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/packaging/homebrew/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
 brew install local/reformed/reformed-agent
 ```
 
@@ -82,10 +81,7 @@ archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
 `install.sh` refuses a cosign older than 3.1.3 (2.6.5 on the 2 line), which can accept a
 forged signature bundle.
-Both installers and the default Cargo build expose `reformed`. Until the first
-release with the new names, the installers and the Homebrew commands above
-install the v0.22.0 binary under the name `reformed`; it keeps v0.22.0's home
-`~/.hermes-agent-ultra` and welcome screen. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
+Both installers and the default Cargo build expose `reformed`. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
 
 To update an installed binary in place on Linux or macOS, run `reformed update --apply`.
 It installs only releases of `yungSNAT/reformed-agent` signed by that repository's release
@@ -176,7 +172,7 @@ extracted binary, run `install -Dm755 reformed "$HOME/.local/bin/reformed"`.
   set -e
   installer=$(mktemp)
   trap 'rm -f -- "$installer"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o "$installer"
+  curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/install.sh -o "$installer"
   bash "$installer" --dir "$HOME/.local/bin" --skip-setup
 )
 ```
@@ -206,7 +202,7 @@ If the v0.25.0 AppImage reports that `GLIBC_2.43` is missing, download
 [v0.25.1](./docs/releases/v0.25.1.md) or later. The v0.25.1 desktop and
 bundled engine both run on Ubuntu 24.04 with glibc 2.39.
 
-From [v0.26.0](./docs/releases/v0.26.0.md) the app draws its window with the
+From [v1.0.0](./docs/releases/v1.0.0.md) the app draws its window with the
 system web view:
 
 - **Linux:** the AppImage needs WebKitGTK 4.1 from the system. On Debian or

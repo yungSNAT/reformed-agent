@@ -296,6 +296,15 @@
                   >
                     <option value="">Default</option>
                   </select>
+                  <button
+                    id="find-model"
+                    type="button"
+                    class="btn-secondary"
+                    aria-label="Find a model"
+                    aria-haspopup="dialog"
+                    aria-controls="model-picker"
+                    disabled
+                  >Find</button>
                 </div>
                 <div class="field-group">
                   <label for="chat-effort">Effort</label>
@@ -541,6 +550,34 @@
         </div>
       </section>
     </main>
+
+    <dialog id="model-picker" class="card" aria-labelledby="model-title">
+      <div class="panel-header">
+        <h2 id="model-title">Choose a model</h2>
+        <button type="button" id="model-cancel" class="btn-secondary">Cancel</button>
+      </div>
+      <label for="model-filter">Search by model or provider</label>
+      <input type="search" id="model-filter" autocomplete="off" spellcheck="false"
+             aria-controls="model-results" aria-describedby="model-keys" />
+      <p id="model-keys" class="field-hint"></p>
+      <p id="model-count" role="status"></p>
+      <p id="model-storage-error" class="field-error" role="alert" hidden></p>
+      <div id="model-results"></div>
+      <details id="model-custom">
+        <summary>Enter a model ID</summary>
+        <form id="model-by-id">
+          <div class="field-group">
+            <label for="model-provider">Provider</label>
+            <select id="model-provider" required></select>
+          </div>
+          <div class="field-group">
+            <label for="model-id">Model ID</label>
+            <input type="text" id="model-id" required autocomplete="off" spellcheck="false" />
+          </div>
+          <button type="submit" id="use-model-id" class="btn-primary">Use model</button>
+        </form>
+      </details>
+    </dialog>
 
     <dialog
       id="link-dialog"

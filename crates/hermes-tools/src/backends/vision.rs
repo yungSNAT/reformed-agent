@@ -295,6 +295,7 @@ fn env_nonempty(keys: &[&str]) -> Option<String> {
 fn canonical_vision_provider(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().replace('_', "-").as_str() {
         "openrouter" | "open-router" => "openrouter".to_string(),
+        "trustedrouter" | "trusted-router" | "trustedrouter.com" => "trustedrouter".to_string(),
         "nous" | "nousresearch" | "nous-research" => "nous".to_string(),
         "google" | "google-ai-studio" | "google-gemini" => "gemini".to_string(),
         "custom" | "openai-compatible" | "openai-compatible-endpoint" => "custom".to_string(),
@@ -308,6 +309,7 @@ fn canonical_vision_provider(raw: &str) -> String {
 const DEFAULT_VISION_BASE_URLS: &[(&str, &str)] = &[
     ("openai", "https://api.openai.com/v1"),
     ("openrouter", "https://openrouter.ai/api/v1"),
+    ("trustedrouter", "https://api.trustedrouter.com/v1"),
     ("nous", "https://inference-api.nousresearch.com/v1"),
     (
         "gemini",
@@ -324,6 +326,7 @@ const PROVIDER_VISION_KEY_ENVS: &[(&str, &[&str])] = &[
     ("openai", &["HERMES_OPENAI_API_KEY", "OPENAI_API_KEY"]),
     ("custom", &["HERMES_OPENAI_API_KEY", "OPENAI_API_KEY"]),
     ("openrouter", &["OPENROUTER_API_KEY"]),
+    ("trustedrouter", &["TRUSTEDROUTER_API_KEY"]),
     ("nous", &["NOUS_API_KEY", "HERMES_MOA_API_KEY"]),
     ("gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
     ("xai", &["XAI_API_KEY"]),
@@ -341,7 +344,7 @@ fn default_vision_base_url(provider: &str) -> Option<&'static str> {
 fn default_vision_model(provider: &str) -> Option<&'static str> {
     match provider {
         "openai" | "custom" => Some(hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL),
-        "openrouter" | "nous" => Some("openai/gpt-6-luna"),
+        "openrouter" | "trustedrouter" | "nous" => Some("openai/gpt-6-luna"),
         "gemini" => Some("gemini-2.5-flash"),
         "xai" => Some("grok-2-vision-1212"),
         "zai" => Some("glm-4.5v"),

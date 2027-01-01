@@ -198,6 +198,119 @@ fn incremental_flush_pure_append_preserves_prefix_and_indexes_both() {
 }
 
 #[test]
+fn incremental_flush_prompt_edit_preserves_prior_messages_and_times() {
+    let (_dir, store, conn) = setup_store();
+    let mut result = AgentResult {
+        messages: rich_transcript(),
+        ..AgentResult::default()
+    };
+    let persist = |run: &AgentResult| store.persist_desktop_result("desk", run, "m".into());
+    persist(&result).unwrap();
+    conn.execute(
+        "UPDATE messages SET created_at = printf('2000-01-01T00:00:%02dZ', id)",
+        [],
+    )
+    .unwrap();
+    let times = || {
+        conn.prepare("SELECT created_at FROM messages WHERE session_id = 'desk' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap()
+    };
+    let before = times();
+    let ids = active_ids(&conn, "desk");
+    result.messages[0] = Message::system("answer briefly");
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        assert!(
+            !SessionPersistence::active_history_matches(&tx, "desk", &result.messages).unwrap()
+        );
+    }
+    result.messages.push(Message::assistant("sunny in Perth"));
+    reset_audit(&conn);
+    persist(&result).unwrap();
+
+    assert_eq!(&times()[1..4], &before[1..]);
+    assert_eq!(&active_ids(&conn, "desk")[..4], ids.as_slice());
+    assert_eq!(audit_counts(&conn), (1, 0));
+    assert_eq!(store.load_session("desk").unwrap(), result.messages);
+    for table in ["messages_fts", "messages_fts_trigram"] {
+        assert_eq!(fts_hits(&conn, table, "concise"), 0);
+        assert_eq!(fts_hits(&conn, table, "briefly"), 1);
+    }
+    assert_fts_integrity(&conn);
+}
+
+#[test]
+fn incremental_flush_prompt_edit_replaces_only_the_changed_active_tail() {
+    let (_dir, store, conn) = setup_store();
+    let mut messages = vec![
+        Message::system("original"),
+        Message::user("retained"),
+        Message::assistant("obsolete"),
+        Message::user("rewound"),
+    ];
+    save(&store, "edit", &messages).unwrap();
+    let before = active_ids(&conn, "edit");
+    store.rewind_active_user_turns("edit", 1).unwrap();
+    messages.truncate(3);
+    messages[0] = Message::system("replacement");
+    messages[2] = Message::assistant("corrected");
+    reset_audit(&conn);
+
+    save(&store, "edit", &messages).unwrap();
+    assert_eq!(audit_counts(&conn), (1, 1));
+    let after = active_ids(&conn, "edit");
+    assert_eq!(&after[..2], &before[..2]);
+    assert!(after[2] > before[3]);
+    assert_eq!(store.load_session("edit").unwrap(), messages);
+    let inactive: String = conn
+        .query_row(
+            "SELECT content FROM messages WHERE id = ?1 AND active = 0",
+            [before[3]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(inactive, "rewound");
+    assert_fts_integrity(&conn);
+}
+
+#[test]
+fn incremental_flush_prompt_edit_rolls_back_with_the_turn() {
+    let (_dir, store, conn) = setup_store();
+    let original = [Message::system("plain"), Message::user("question")];
+    save(&store, "atomic", &original).unwrap();
+    let before = active_ids(&conn, "atomic");
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_prompt BEFORE UPDATE OF content ON messages
+         BEGIN SELECT RAISE(ABORT, 'prompt blocked'); END;
+         CREATE TRIGGER refuse_append BEFORE INSERT ON messages
+         BEGIN SELECT RAISE(ABORT, 'append blocked'); END;",
+    )
+    .unwrap();
+    let changed = [
+        Message::system("formal"),
+        original[1].clone(),
+        Message::assistant("answer"),
+    ];
+    let check_rollback = |reason: &str| {
+        let error = save(&store, "atomic", &changed).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(store.load_session("atomic").unwrap(), original);
+        assert_eq!(active_ids(&conn, "atomic"), before);
+        assert_eq!(session_message_count(&conn, "atomic"), 2);
+        assert_eq!(fts_hits(&conn, "messages_fts", "plain"), 1);
+        assert_eq!(fts_hits(&conn, "messages_fts", "formal"), 0);
+        assert_fts_integrity(&conn);
+    };
+    check_rollback("prompt blocked");
+    conn.execute_batch("DROP TRIGGER refuse_prompt").unwrap();
+    check_rollback("append blocked");
+}
+
+#[test]
 fn incremental_flush_middle_divergence_replaces_only_tail() {
     let (_dir, store, conn) = setup_store();
     let initial = vec![

@@ -20,6 +20,7 @@ const MAX_PROVENANCE_KEY_BYTES: usize = 64;
 const PROJECT_HERMES_DIR: &str = ".hermes";
 const PROJECT_MEMORY_SUBDIR: &str = "project-memory";
 const PROVENANCE_KEY_FILE: &str = ".provenance.key";
+const PROVENANCE_LOCK_FILE: &str = ".provenance.lock";
 
 /// Immutable trusted workspace authority established once for a session.
 ///
@@ -326,8 +327,16 @@ pub fn write_private_atomic(target: &Path, bytes: &[u8]) -> Result<(), ToolError
 
 /// Acquires an exclusive cross-process OS lock file inside `dir`.
 pub fn acquire_store_lock(dir: &Path) -> Result<File, ToolError> {
+    acquire_lock_file(dir, "memory.lock")
+}
+
+fn acquire_provenance_lock(dir: &Path) -> Result<File, ToolError> {
+    acquire_lock_file(dir, PROVENANCE_LOCK_FILE)
+}
+
+fn acquire_lock_file(dir: &Path, file_name: &str) -> Result<File, ToolError> {
     std::fs::create_dir_all(dir).map_err(|e| io_err("Failed to create", dir, e))?;
-    let lock_path = dir.join("memory.lock");
+    let lock_path = dir.join(file_name);
     if std::fs::symlink_metadata(&lock_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(io_err(
             "Refusing symlinked lock file",
@@ -361,7 +370,8 @@ pub struct ProvenanceKey {
 impl ProvenanceKey {
     /// Loads or creates the owner-only provenance key inside `dir`.
     pub fn load_or_create(dir: &Path) -> Result<Self, ToolError> {
-        std::fs::create_dir_all(dir).map_err(|e| io_err("Failed to create", dir, e))?;
+        // Scope operations may already hold memory.lock; use a separate key lock.
+        let _lock = acquire_provenance_lock(dir)?;
         let key_path = dir.join(PROVENANCE_KEY_FILE);
         let bytes = match read_regular_bytes_nofollow_bounded(&key_path, MAX_PROVENANCE_KEY_BYTES)?
         {

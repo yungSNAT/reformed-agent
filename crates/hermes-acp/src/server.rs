@@ -378,6 +378,51 @@ mod tests {
     use crate::handler::HermesAcpHandler;
     use crate::permissions::{build_permission_request, PermissionOutcome};
 
+    struct EchoHandler;
+
+    #[async_trait::async_trait]
+    impl AcpHandler for EchoHandler {
+        async fn handle_request(&self, request: AcpRequest) -> AcpResponse {
+            AcpResponse::success(request.id, request.method.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn run_on_distinguishes_null_ids_from_notifications() {
+        let session_manager = Arc::new(SessionManager::new());
+        let event_sink = Arc::new(EventSink::default());
+        let permission_store = Arc::new(PermissionStore::new());
+        let server = AcpServer::with_components(
+            Arc::new(EchoHandler),
+            session_manager,
+            event_sink,
+            permission_store,
+        );
+        let input = br#"{"jsonrpc":"2.0","method":"status.get"}
+{"jsonrpc":"2.0","id":null,"method":"status.get"}
+{"jsonrpc":"2.0","method":"session/prompt","params":{}}
+{"jsonrpc":"2.0","id":null,"method":"session/prompt","params":{}}"#;
+        let mut output = Vec::new();
+        server.run_on(&input[..], &mut output).await.unwrap();
+
+        let text = String::from_utf8(output).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines
+            .iter()
+            .all(|line| line.get("method").is_none() && line.get("id").is_some()));
+        assert!(lines.iter().all(|line| line["id"].is_null()));
+        for method in ["status.get", "session/prompt"] {
+            assert!(
+                lines.iter().any(|line| line["result"] == method),
+                "{lines:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn run_on_flushes_pending_events_after_each_response() {
         let session_manager = Arc::new(SessionManager::new());
@@ -576,12 +621,16 @@ mod tests {
 
         /// Read until the response to `id`, returning the lines before it
         /// and the response.
-        async fn until_response(&mut self, id: u64) -> (Vec<serde_json::Value>, serde_json::Value) {
+        async fn until_response(
+            &mut self,
+            id: impl Into<serde_json::Value>,
+        ) -> (Vec<serde_json::Value>, serde_json::Value) {
+            let id = id.into();
             let mut before = Vec::new();
             loop {
                 let line = self.next().await;
                 if line.get("method").is_none() {
-                    assert_eq!(line["id"], id, "unexpected response {line}");
+                    assert_eq!(line.get("id"), Some(&id), "unexpected response {line}");
                     return (before, line);
                 }
                 before.push(line);
@@ -677,12 +726,7 @@ mod tests {
             && line["params"]["update"]["content"]["text"] == text
     }
 
-    #[tokio::test]
-    async fn run_on_streams_prompt_updates_before_the_turn_ends() {
-        let (mut client, release, _) = gated_client();
-        let session_id = new_session(&mut client).await;
-        client.send(prompt_request(&session_id)).await;
-
+    async fn wait_for_partial_reply(client: &mut Client, session_id: &str) {
         // The prompt is still waiting for its release, so the update must
         // arrive whilst the turn runs, not with its response.
         loop {
@@ -692,11 +736,18 @@ mod tests {
                 "response before release: {line}"
             );
             if is_reply_chunk(&line, "partial") {
-                assert_eq!(line["params"]["sessionId"], session_id.as_str());
+                assert_eq!(line["params"]["sessionId"], session_id);
                 break;
             }
         }
+    }
 
+    #[tokio::test]
+    async fn run_on_streams_prompt_updates_before_the_turn_ends() {
+        let (mut client, release, _) = gated_client();
+        let session_id = new_session(&mut client).await;
+        client.send(prompt_request(&session_id)).await;
+        wait_for_partial_reply(&mut client, &session_id).await;
         release.notify_one();
         let (before, response) = client.until_response(2).await;
         assert_eq!(response["result"]["stopReason"], "end_turn");
@@ -896,6 +947,45 @@ mod tests {
 
         client.writer.shutdown().await.unwrap();
         client.server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_on_preserves_null_ids_through_prompt_updates() {
+        let (mut client, release, _) = gated_client();
+        client
+            .send(serde_json::json!({
+                "jsonrpc": "2.0", "id": null, "method": "initialize", "params": {}
+            }))
+            .await;
+        let (_, init) = client.until_response(serde_json::Value::Null).await;
+        assert!(init.get("result").is_some(), "{init}");
+
+        let session_id = new_session(&mut client).await;
+        let mut prompt = prompt_request(&session_id);
+        prompt["id"] = serde_json::Value::Null;
+        client.send(prompt).await;
+        wait_for_partial_reply(&mut client, &session_id).await;
+        release.notify_one();
+        let (_, reply) = client.until_response(serde_json::Value::Null).await;
+        assert_eq!(reply["result"]["stopReason"], "end_turn");
+        client.writer.shutdown().await.unwrap();
+        client.server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_on_answers_panicking_request_with_explicit_null_id() {
+        let server = AcpServer::new(Arc::new(PanickingHandler));
+        let mut output = Vec::new();
+        let notification = br#"{"jsonrpc":"2.0","method":"session/new","params":{"cwd":"/tmp"}}"#;
+        server.run_on(&notification[..], &mut output).await.unwrap();
+        assert!(output.is_empty());
+
+        let request =
+            br#"{"jsonrpc":"2.0","id":null,"method":"session/new","params":{"cwd":"/tmp"}}"#;
+        server.run_on(&request[..], &mut output).await.unwrap();
+        let response: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(response.get("id"), Some(&serde_json::Value::Null));
+        assert_eq!(response["error"]["code"], -32603, "{response}");
     }
 
     #[tokio::test]

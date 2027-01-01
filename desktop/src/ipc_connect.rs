@@ -15,6 +15,7 @@ use tauri::Runtime;
 
 use crate::gateway::GatewayStatus;
 use crate::onboarding::OnboardingStatus;
+use crate::recovery::PendingRecovery;
 use crate::recovery::TurnLedger;
 use crate::rpc;
 use crate::rpc::RpcClient;
@@ -35,6 +36,8 @@ struct HydratedGateway {
     setup: Option<(bool, String, bool)>,
     page: SessionListPage,
     active_session: Option<SessionHistory>,
+    recovery: Option<PendingRecovery>,
+    needs_fallback: bool,
 }
 
 pub(super) async fn connect_gateway_core<R: Runtime>(
@@ -44,29 +47,32 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     owned_run: Option<u64>,
 ) -> Result<Option<(u64, ConnectOutcome)>, String> {
     let state = app.state::<AppState>();
-    let (normalized_url, mut client, events, replay_epoch) =
+    let (normalized_url, client, mut events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
-    let hydrated = match hydrate_candidate(&app, &mut client).await {
-        Ok(data) => data,
-        Err(err) => {
-            client.close();
-            return Err(err);
-        }
-    };
+    let (mut hydrated, pending) = hydrate_or_close(&app, &client, &mut events).await?;
     let so_far = client.replies_so_far().clone();
+    let fallback_client = client.clone();
     let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
         &state,
         client,
         normalized_url,
         owned_run,
-        hydrated.setup.as_ref(),
+        &mut hydrated,
     )
     .await
     else {
         return Ok(None);
     };
-    spawn_stream_forwarder(app, generation, events, replay_epoch.clone(), so_far);
+    spawn_stream_forwarder(
+        app.clone(),
+        generation,
+        pending,
+        events,
+        replay_epoch.clone(),
+        so_far,
+    );
+    fallback_active_session(&state, &fallback_client, &mut hydrated).await?;
     Ok(Some((
         generation,
         ConnectOutcome {
@@ -78,6 +84,58 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
             onboarding,
         },
     )))
+}
+
+async fn hydrate_or_close<R: Runtime>(
+    app: &AppHandle<R>,
+    client: &RpcClient,
+    events: &mut mpsc::Receiver<RpcEvent>,
+) -> Result<(HydratedGateway, Vec<RpcEvent>), String> {
+    match hydrate_with_events(
+        hydrate_candidate(app, client),
+        events,
+        RpcConfig::default().max_frame_bytes,
+    )
+    .await
+    {
+        Ok(data) => Ok(data),
+        Err(err) => {
+            client.close();
+            Err(err)
+        }
+    }
+}
+
+// A resume can subscribe us before its answer arrives. A full event channel then
+// blocks the same socket that reads the answer. Hold at most one frame's worth
+// of notifications and publish them only if this client wins the connection.
+async fn hydrate_with_events(
+    hydration: impl Future<Output = Result<HydratedGateway, String>>,
+    events: &mut mpsc::Receiver<RpcEvent>,
+    mut remaining: usize,
+) -> Result<(HydratedGateway, Vec<RpcEvent>), String> {
+    let mut hydration = std::pin::pin!(hydration);
+    let mut pending = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut hydration => return Ok((result?, pending)),
+            event = events.recv() => {
+                let note = match event {
+                    Some(RpcEvent::Notification(note)) => note,
+                    Some(RpcEvent::Disconnected { reason }) => return Err(reason),
+                    None => return Err(rpc::RpcError::Closed.to_string()),
+                };
+                remaining = serde_json::to_vec(&note)
+                    .ok()
+                    .and_then(|bytes| remaining.checked_sub(size_of::<RpcEvent>() + bytes.len()))
+                    .ok_or_else(|| {
+                        rpc::RpcError::Protocol("too many events during connection").to_string()
+                    })?;
+                pending.push(RpcEvent::Notification(note));
+            }
+        }
+    }
 }
 
 async fn dial_candidate(
@@ -102,22 +160,33 @@ async fn dial_candidate(
 /// `prompt.submit`. Its recovered transcript takes priority over the saved selection.
 async fn hydrate_candidate<R: Runtime>(
     app: &AppHandle<R>,
-    client: &mut RpcClient,
+    client: &RpcClient,
 ) -> Result<HydratedGateway, String> {
     let setup = query_setup_status(client).await;
     let page = fetch_sessions_page(client, None, None).await?;
     let state = app.state::<AppState>();
-    let active_session = match app.state::<TurnLedger>().recover(&state, client).await {
-        Some(history) => {
-            client.set_recovery(&history.session_id);
-            Some(history)
-        }
-        None => load_latest_session(&state, client, &page.sessions).await?,
+    let recovery = app
+        .state::<TurnLedger>()
+        .check_recovery(&state, client)
+        .await;
+    let active_session = if recovery
+        .as_ref()
+        .is_some_and(|check| check.history.is_some())
+    {
+        None
+    } else {
+        load_latest_session(&state, client, &page.sessions).await?
     };
+    // The optional prefix request can fail because the gateway disconnected.
+    if client.is_closed() {
+        return Err(rpc::RpcError::Closed.to_string());
+    }
     Ok(HydratedGateway {
         setup,
         page,
         active_session,
+        recovery,
+        needs_fallback: false,
     })
 }
 
@@ -127,22 +196,58 @@ async fn commit_connected_client<R: Runtime>(
     client: RpcClient,
     endpoint: String,
     owned_run: Option<u64>,
-    setup: Option<&(bool, String, bool)>,
+    hydrated: &mut HydratedGateway,
 ) -> Option<(u64, GatewayStatus, OnboardingStatus)> {
     let mut retired_supervisor = None;
     let committed = state
-        .install_client_with_setup(client, endpoint, setup, |generation| match owned_run {
-            Some(run) => crate::owned::try_claim_run_generation(app, run, generation),
-            None => {
-                retired_supervisor = crate::owned::retire_for_explicit_connect(app);
+        .install_client_with_setup(
+            client,
+            endpoint,
+            hydrated.setup.as_ref(),
+            |generation, client| {
+                match owned_run {
+                    Some(run) if !crate::owned::try_claim_run_generation(app, run, generation) => {
+                        return false;
+                    }
+                    None => retired_supervisor = crate::owned::retire_for_explicit_connect(app),
+                    Some(_) => {}
+                }
+                state.set_profile_gateway(owned_run.is_some());
+                if let Some(check) = hydrated.recovery.take() {
+                    let had_history = check.history.is_some();
+                    if let Some(history) = app.state::<TurnLedger>().apply_recovery(check) {
+                        client.set_recovery(&history.session_id);
+                        hydrated.active_session = Some(history);
+                    } else if had_history {
+                        hydrated.needs_fallback = true;
+                    }
+                }
                 true
-            }
-        })
+            },
+        )
         .await;
     if let Some(mut sup) = retired_supervisor {
         let _ = tokio::task::spawn_blocking(move || sup.stop()).await;
     }
     committed
+}
+
+async fn fallback_active_session(
+    state: &AppState,
+    client: &RpcClient,
+    hydrated: &mut HydratedGateway,
+) -> Result<(), String> {
+    if hydrated.needs_fallback {
+        match load_latest_session(state, client, &hydrated.page.sessions).await {
+            Ok(history) if !client.is_closed() => hydrated.active_session = history,
+            Ok(_) => return Err(rpc::RpcError::Closed.to_string()),
+            Err(err) => {
+                client.close();
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_connect_url(
@@ -222,3 +327,7 @@ pub(super) async fn load_latest_session(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+#[path = "ipc_connect_tests.rs"]
+mod tests;

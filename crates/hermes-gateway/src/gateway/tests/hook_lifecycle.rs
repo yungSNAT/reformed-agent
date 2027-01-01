@@ -2109,7 +2109,7 @@ async fn routing_methods_policies_reactions_and_drain_cap() {
         .lock()
         .unwrap()
         .iter()
-        .any(|(_, t)| t.contains("pairing code")));
+        .any(|(_, t)| t.contains("allowlist")));
 
     let mut policies = HashMap::new();
     policies.insert(
