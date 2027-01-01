@@ -61,7 +61,7 @@ The `.sha256` file comes from this site, as the script does, so it shows that th
 The stronger check uses the release itself. Each release carries both installers and a `SHA256SUMS` that lists them, signed with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) by the release workflow. With cosign installed, in Bash, set `v` to a release tag:
 
 ```bash
-v=v0.25.2
+v=v1.0.0
 base=https://github.com/yungSNAT/reformed-agent/releases/download/$v
 curl -fsSLO "$base/install.sh" &&
 curl -fsSLO "$base/SHA256SUMS" &&
