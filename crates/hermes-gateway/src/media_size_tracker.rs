@@ -316,7 +316,7 @@ impl CacheSizeTracker {
     }
 
     async fn rescan_if_stale(&self, cache_dir: &Path, epoch_before: u64, ttl_seconds: u64) {
-        let want_cleanup = ttl_seconds > 0;
+        let want_cleanup = ttl_seconds != 0;
         let _guard = self.io_lock.write().await;
         if self.epoch(want_cleanup) == epoch_before {
             let ttl = want_cleanup.then(|| {
@@ -345,7 +345,7 @@ impl CacheSizeTracker {
             return Ok(reservation);
         }
 
-        let epoch_before = self.epoch(ttl_seconds > 0);
+        let epoch_before = self.epoch(ttl_seconds != 0);
         self.rescan_if_stale(cache_dir, epoch_before, ttl_seconds)
             .await;
         self.try_reserve(incoming, max_size)
