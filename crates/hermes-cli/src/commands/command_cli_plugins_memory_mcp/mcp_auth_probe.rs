@@ -85,19 +85,18 @@ fn build_probe_header_map(
     // Check values and duplicates first. Only the transport negotiates the protocol version.
     headers.remove(PROTOCOL_VERSION);
     if let Some(token) = bound_token {
-        let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?;
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| {
+            AgentError::Config(
+                "Invalid saved MCP token. Run reformed mcp login <name> again.".into(),
+            )
+        })?;
         value.set_sensitive(true);
         headers.insert(AUTHORIZATION, value);
     }
     Ok(headers)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EnvExpansion {
-    Expand,
-    PreExpanded,
-}
-
+#[derive(Default)]
 struct ProbeConfigScope {
     ignore_user_config: bool,
     managed_dir_env: Option<OsString>,
@@ -114,62 +113,37 @@ impl ProbeConfigScope {
     }
 }
 
-struct ProbePaths<'a> {
-    config_dir: &'a Path,
-    mcp_auth_path: &'a Path,
-}
-
-fn parse_mcp_servers_yaml(
-    root: serde_yaml::Value,
-    expansion: EnvExpansion,
+fn load_user_mcp_servers(
+    dir: &Path,
+    file: &'static str,
 ) -> Result<Option<Vec<McpServerEntry>>, AgentError> {
-    let invalid = || AgentError::Config("Invalid MCP header configuration".into());
-    match root {
-        serde_yaml::Value::Null => Ok(None),
-        serde_yaml::Value::Mapping(mut map) => {
-            let Some(mut servers) = map.remove("mcp_servers") else {
-                return Ok(None);
-            };
-            if servers.is_null() {
-                return Ok(None);
-            }
-            if expansion == EnvExpansion::Expand {
-                hermes_config::loader::expand_env_vars_in_yaml(&mut servers);
-            }
-            serde_yaml::from_value(servers)
-                .map(Some)
-                .map_err(|_| invalid())
-        }
-        _ => Err(invalid()),
-    }
-}
-
-fn load_user_mcp_servers(path: &Path) -> Result<Option<Vec<McpServerEntry>>, AgentError> {
-    let raw = match std::fs::read_to_string(path) {
+    let raw = match std::fs::read_to_string(dir.join(file)) {
         Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => {
-            return Err(AgentError::Config(
-                "Failed to read MCP header configuration".into(),
-            ))
+            return Err(AgentError::Config(format!(
+                "Cannot read {file} for MCP settings."
+            )))
         }
     };
-    let invalid = || AgentError::Config("Invalid MCP header configuration".into());
-    if path.extension().is_some_and(|ext| ext == "json") {
+    let invalid = || AgentError::Config(format!("Check {file} and its mcp_servers list."));
+    if file == "gateway.json" {
         let mut root: serde_json::Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
         let map = root.as_object_mut().ok_or_else(invalid)?;
-        let Some(servers) = map.remove("mcp_servers").filter(|v| !v.is_null()) else {
-            return Ok(None);
-        };
-        return serde_json::from_value(servers)
-            .map(Some)
+        return serde_json::from_value(map.remove("mcp_servers").unwrap_or_default())
             .map_err(|_| invalid());
     }
-    let root: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|_| invalid())?;
-    parse_mcp_servers_yaml(root, EnvExpansion::Expand)
+    let mut servers = match serde_yaml::from_str(&raw) {
+        Ok(serde_yaml::Value::Mapping(mut map)) => map.remove("mcp_servers").unwrap_or_default(),
+        Ok(serde_yaml::Value::Null) => return Ok(None),
+        _ => return Err(invalid()),
+    };
+    hermes_config::loader::expand_env_vars_in_yaml(&mut servers);
+    serde_yaml::from_value(servers).map_err(|_| invalid())
 }
 
-fn check_managed_dir_path(path: &Path) -> Result<(), AgentError> {
+fn check_managed_dir(dir: Option<&OsStr>) -> Result<(), AgentError> {
+    let path = Path::new(dir.unwrap_or_default());
     for ancestor in path.ancestors() {
         if ancestor.as_os_str().is_empty() {
             break;
@@ -181,7 +155,7 @@ fn check_managed_dir_path(path: &Path) -> Result<(), AgentError> {
                     "Managed MCP header configuration path is not a directory".into(),
                 ));
             }
-            Err(err) if matches!(err.raw_os_error(), Some(2 | 3)) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
                 return Err(AgentError::Config(
                     "Failed to read managed MCP header configuration".into(),
@@ -190,13 +164,6 @@ fn check_managed_dir_path(path: &Path) -> Result<(), AgentError> {
         }
     }
     Ok(())
-}
-
-fn check_managed_dir(managed_dir_env: Option<&OsStr>) -> Result<(), AgentError> {
-    match managed_dir_env.filter(|v| !v.is_empty()) {
-        Some(dir) => check_managed_dir_path(Path::new(dir)),
-        None => Ok(()),
-    }
 }
 
 fn matching_server_headers(
@@ -219,7 +186,7 @@ fn matching_server_headers(
         .unwrap_or_default()
 }
 
-fn load_configured_mcp_headers_with_scope(
+fn configured_headers(
     config_dir: &Path,
     srv: &str,
     expected_canonical_url: &str,
@@ -229,21 +196,18 @@ fn load_configured_mcp_headers_with_scope(
     let mut servers = Vec::new();
     if !scope.ignore_user_config {
         for file in ["gateway.json", "config.yaml", "cli-config.yaml"] {
-            if let Some(layer) = load_user_mcp_servers(&config_dir.join(file))? {
-                servers = layer;
-            }
+            servers = load_user_mcp_servers(config_dir, file)?.unwrap_or(servers);
         }
     }
-    if let Some(managed_dir) = scope.managed_scope_dir.as_deref() {
-        let root = hermes_config::managed_config::managed_config_yaml(managed_dir)
-            .map_err(|_| AgentError::Config("Invalid MCP header configuration".into()))?;
-        if let Some(layer) = root
-            .map(|doc| parse_mcp_servers_yaml(doc, EnvExpansion::PreExpanded))
-            .transpose()?
-            .flatten()
-        {
-            servers = layer;
-        }
+    if let Some(dir) = &scope.managed_scope_dir {
+        let invalid = || AgentError::Config("Check mcp_servers in managed config.yaml.".into());
+        let entries = hermes_config::managed_config::managed_config_yaml(dir)
+            .map_err(|_| invalid())?
+            .and_then(|mut doc| doc.as_mapping_mut()?.remove("mcp_servers"))
+            .unwrap_or_default();
+        servers = serde_yaml::from_value::<Option<_>>(entries)
+            .map_err(|_| invalid())?
+            .unwrap_or(servers);
     }
     Ok(matching_server_headers(
         servers,
@@ -265,56 +229,44 @@ fn extract_probe_bound_token(
             None
         }
         Err(err) => {
-            println!("  Auth: refused ({err})");
+            println!("  Auth: refused ({err}). To sign in again, run reformed mcp login <name>.");
             None
         }
     }
 }
 
-async fn attach_probe_headers_and_auth(
-    req: reqwest::RequestBuilder,
-    paths: ProbePaths<'_>,
+async fn probe_http(
+    dir: &Path,
+    auth: &Path,
     srv: &str,
     url: &str,
-    expected_canonical_url: &str,
-    scope: Option<ProbeConfigScope>,
-) -> Result<reqwest::RequestBuilder, AgentError> {
-    let (dir, auth_path, name, raw_url, expected) = (
-        paths.config_dir.to_path_buf(),
-        paths.mcp_auth_path.to_path_buf(),
-        srv.to_string(),
-        url.to_string(),
-        expected_canonical_url.to_string(),
-    );
-    let (configured, auth_lookup) = run_blocking(move || {
-        let scope = scope.unwrap_or_else(ProbeConfigScope::from_env);
-        let configured = load_configured_mcp_headers_with_scope(&dir, &name, &expected, &scope)?;
-        let auth_lookup = resolve_bound_mcp_auth_token_in(&dir, &auth_path, &name, &raw_url);
-        Ok((configured, auth_lookup))
-    })
-    .await?;
-    let bound_token = extract_probe_bound_token(srv, auth_lookup);
-    let headers = build_probe_header_map(&configured, bound_token.as_deref())?;
-    Ok(req.headers(headers))
-}
-
-async fn probe_validated_mcp_http_server(
-    client: &reqwest::Client,
-    paths: ProbePaths<'_>,
-    srv: &str,
-    url: &str,
-    target: ValidatedMcpProbeUrl,
     allow_auth: bool,
     scope: Option<ProbeConfigScope>,
+    client: Option<&reqwest::Client>,
 ) -> Result<(), AgentError> {
+    let target = validate_mcp_probe_url(url)?;
+    let client = client.cloned().unwrap_or_else(|| {
+        build_probe_client_builder(&target)
+            .build()
+            .expect("HTTP client builds as Client::new() does")
+    });
     let mut req = client
         .get(target.request_url)
         .timeout(std::time::Duration::from_secs(5));
     if !allow_auth {
         println!("  Auth: withheld (server is disabled)");
     } else if target.allows_bearer_auth {
-        req = attach_probe_headers_and_auth(req, paths, srv, url, &target.canonical.url, scope)
-            .await?;
+        let (dir, auth) = (dir.to_owned(), auth.to_owned());
+        let (name, url) = (srv.to_owned(), url.to_owned());
+        let headers = run_blocking(move || {
+            let scope = scope.unwrap_or_else(ProbeConfigScope::from_env);
+            let configured = configured_headers(&dir, &name, &target.canonical.url, &scope)?;
+            let lookup = resolve_bound_mcp_auth_token_in(&dir, &auth, &name, &url);
+            let token = extract_probe_bound_token(&name, lookup);
+            build_probe_header_map(&configured, token.as_deref())
+        })
+        .await?;
+        req = req.headers(headers);
     } else {
         println!(
             "  Auth: withheld (bearer tokens and configured headers require https:// or loopback http://)"
@@ -335,81 +287,30 @@ pub(crate) async fn probe_mcp_http_server_in(
     url: &str,
     allow_auth: bool,
 ) -> Result<(), AgentError> {
-    let target = validate_mcp_probe_url(url)?;
-    let client = build_probe_client_builder(&target)
-        .build()
-        .expect("HTTP client builds as Client::new() does");
-    let paths = ProbePaths {
-        config_dir,
-        mcp_auth_path,
-    };
-    probe_validated_mcp_http_server(&client, paths, srv, url, target, allow_auth, None).await
-}
-
-#[cfg(test)]
-impl ProbeConfigScope {
-    fn isolated() -> Self {
-        Self {
-            ignore_user_config: false,
-            managed_dir_env: None,
-            managed_scope_dir: None,
-        }
-    }
+    probe_http(config_dir, mcp_auth_path, srv, url, allow_auth, None, None).await
 }
 
 #[cfg(test)]
 pub(crate) async fn probe_mcp_http_server_with_client(
     client: &reqwest::Client,
-    mcp_auth_path: &Path,
+    auth: &Path,
     srv: &str,
     url: &str,
 ) -> Result<(), AgentError> {
-    let target = validate_mcp_probe_url(url)?;
-    let config_dir = mcp_auth_path.parent().unwrap_or(Path::new(""));
-    let paths = ProbePaths {
-        config_dir,
-        mcp_auth_path,
-    };
-    let scope = Some(ProbeConfigScope::isolated());
-    probe_validated_mcp_http_server(client, paths, srv, url, target, true, scope).await
-}
-
-#[cfg(test)]
-async fn probe_mcp_http_server_with_scope(
-    config_dir: &Path,
-    mcp_auth_path: &Path,
-    srv: &str,
-    url: &str,
-    allow_auth: bool,
-    scope: ProbeConfigScope,
-) -> Result<(), AgentError> {
-    let target = validate_mcp_probe_url(url)?;
-    let client = build_probe_client_builder(&target)
-        .build()
-        .expect("HTTP client builds as Client::new() does");
-    let paths = ProbePaths {
-        config_dir,
-        mcp_auth_path,
-    };
-    probe_validated_mcp_http_server(&client, paths, srv, url, target, allow_auth, Some(scope)).await
+    let dir = auth.parent().unwrap_or(Path::new(""));
+    let scope = Some(ProbeConfigScope::default());
+    probe_http(dir, auth, srv, url, true, scope, Some(client)).await
 }
 
 #[cfg(test)]
 pub(crate) async fn probe_mcp_http_server(
-    mcp_auth_path: &Path,
+    auth: &Path,
     srv: &str,
     url: &str,
 ) -> Result<(), AgentError> {
-    let config_dir = mcp_auth_path.parent().unwrap_or(Path::new(""));
-    probe_mcp_http_server_with_scope(
-        config_dir,
-        mcp_auth_path,
-        srv,
-        url,
-        true,
-        ProbeConfigScope::isolated(),
-    )
-    .await
+    let dir = auth.parent().unwrap_or(Path::new(""));
+    let scope = Some(ProbeConfigScope::default());
+    probe_http(dir, auth, srv, url, true, scope, None).await
 }
 
 #[cfg(test)]

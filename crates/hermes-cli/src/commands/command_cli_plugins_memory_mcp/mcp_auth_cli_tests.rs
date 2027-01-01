@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -53,7 +52,7 @@ async fn read_complete_http_head(stream: &mut tokio::net::TcpStream) -> String {
     let mut chunk = [0u8; 1024];
     loop {
         if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            return String::from_utf8_lossy(&data[..end + 4]).into_owned();
+            return String::from_utf8_lossy(&data[..end + 4]).to_ascii_lowercase();
         }
         assert!(
             data.len() < MAX_CAPTURE_HEAD_BYTES,
@@ -68,32 +67,26 @@ async fn read_complete_http_head(stream: &mut tokio::net::TcpStream) -> String {
     }
 }
 
-async fn spawn_auth_capture_server() -> (String, Arc<Mutex<Vec<String>>>) {
+pub(super) async fn spawn_capture() -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&captured);
-    tokio::spawn(async move {
+    let request = tokio::spawn(async move {
         let (mut stream, _) = tokio::time::timeout(CAPTURE_TIMEOUT, listener.accept())
             .await
             .expect("accept timeout")
             .expect("accept");
-        let req = read_complete_http_head(&mut stream).await;
-        seen.lock().expect("lock").push(req);
+        let head = read_complete_http_head(&mut stream).await;
         let _ = stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
             .await;
+        head
     });
-    (format!("http://{addr}/mcp"), captured)
+    (addr, request)
 }
 
-fn captured_lower(reqs: &Arc<Mutex<Vec<String>>>) -> String {
-    let guard = reqs.lock().expect("lock");
-    assert!(
-        !guard.is_empty(),
-        "capture server did not receive a complete HTTP head"
-    );
-    guard.join("\n").to_ascii_lowercase()
+pub(super) async fn spawn_auth_capture_server() -> (String, tokio::task::JoinHandle<String>) {
+    let (addr, request) = spawn_capture().await;
+    (format!("http://{addr}/mcp"), request)
 }
 
 #[tokio::test]
@@ -115,7 +108,7 @@ async fn mcp_test_sends_token_only_to_matching_bound_url_and_refuses_url_b_and_l
         .await
         .expect("test a");
     let expected = format!("authorization: bearer {}", token_a.to_ascii_lowercase());
-    assert!(captured_lower(&reqs_a).contains(&expected));
+    assert!(reqs_a.await.expect("request head").contains(&expected));
 
     let (url_b, reqs_b) = spawn_auth_capture_server().await;
     fs::write(
@@ -126,7 +119,7 @@ async fn mcp_test_sends_token_only_to_matching_bound_url_and_refuses_url_b_and_l
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("test b");
-    let seen_b = captured_lower(&reqs_b);
+    let seen_b = reqs_b.await.expect("request head");
     assert!(!seen_b.contains("authorization:") && !seen_b.contains(&token_a));
 
     let (url_c, reqs_c) = spawn_auth_capture_server().await;
@@ -140,7 +133,7 @@ async fn mcp_test_sends_token_only_to_matching_bound_url_and_refuses_url_b_and_l
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("test legacy");
-    let seen_c = captured_lower(&reqs_c);
+    let seen_c = reqs_c.await.expect("request head");
     assert!(!seen_c.contains("authorization:") && !seen_c.contains(&token_a));
 }
 
@@ -163,7 +156,7 @@ async fn mcp_test_withholds_bearer_for_trailing_slash_mismatch() {
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("probe slash");
-    let seen = captured_lower(&reqs);
+    let seen = reqs.await.expect("request head");
     assert!(seen.contains("get /mcp/ "), "{seen}");
     assert!(
         !seen.contains("authorization:") && !seen.contains(&token),
@@ -176,12 +169,7 @@ async fn mcp_test_withholds_bearer_for_remote_http_probe() {
     let dir = tempfile::tempdir().expect("tempdir");
     let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let token = dynamic_token("remote-http");
-    let (local_url, reqs) = spawn_auth_capture_server().await;
-    let addr: std::net::SocketAddr = local_url
-        .trim_start_matches("http://")
-        .trim_end_matches("/mcp")
-        .parse()
-        .expect("addr");
+    let (addr, reqs) = spawn_capture().await;
     let remote_url = format!("http://remote-mcp.invalid:{}/mcp", addr.port());
     let remote_origin = format!("http://remote-mcp.invalid:{}", addr.port());
     fs::write(
@@ -192,13 +180,14 @@ async fn mcp_test_withholds_bearer_for_remote_http_probe() {
     .expect("plant remote http token");
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .resolve("remote-mcp.invalid", addr)
         .build()
         .expect("client");
     probe_mcp_http_server_with_client(&client, &auth_path, "reports", &remote_url)
         .await
         .expect("unauthenticated remote probe");
-    let seen = captured_lower(&reqs);
+    let seen = reqs.await.expect("request head");
     assert!(seen.contains("get /mcp "), "{seen}");
     assert!(
         !seen.contains("authorization:") && !seen.contains(&token),
@@ -271,7 +260,7 @@ async fn mcp_test_withholds_bearer_for_query_mismatch_and_sends_for_exact_query(
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("probe query mismatch");
-    let seen_b = captured_lower(&reqs_a);
+    let seen_b = reqs_a.await.expect("request head");
     assert!(seen_b.contains("get /mcp?tenant=b "), "{seen_b}");
     assert!(
         !seen_b.contains("authorization:") && !seen_b.contains(&token),
@@ -289,7 +278,7 @@ async fn mcp_test_withholds_bearer_for_query_mismatch_and_sends_for_exact_query(
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("probe exact query");
-    let seen_ok = captured_lower(&reqs_ok);
+    let seen_ok = reqs_ok.await.expect("request head");
     let expected = format!("authorization: bearer {}", token.to_ascii_lowercase());
     assert!(seen_ok.contains("get /mcp?tenant=a "), "{seen_ok}");
     assert!(seen_ok.contains(&expected), "{seen_ok}");
@@ -312,7 +301,7 @@ async fn mcp_test_handles_non_object_and_io_auth_errors_without_sending_token() 
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("non-object");
-    assert!(!captured_lower(&reqs).contains("authorization:"));
+    assert!(!reqs.await.expect("request head").contains("authorization:"));
 
     for make_broken in [true, false] {
         let (target_url, seen_reqs) = spawn_auth_capture_server().await;
@@ -334,7 +323,7 @@ async fn mcp_test_handles_non_object_and_io_auth_errors_without_sending_token() 
         handle_mcp_test(dir.path(), Some("reports".into()))
             .await
             .expect("io probes unauth");
-        let seen = captured_lower(&seen_reqs);
+        let seen = seen_reqs.await.expect("request head");
         assert!(
             seen.contains("get /mcp ") && !seen.contains("authorization:"),
             "{seen}"
@@ -498,7 +487,7 @@ async fn mcp_test_withholds_bearer_for_disabled_server() {
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("probe disabled");
-    let seen = captured_lower(&reqs);
+    let seen = reqs.await.expect("request head");
     assert!(seen.contains("get /mcp "), "{seen}");
     assert!(
         !seen.contains("authorization:") && !seen.contains(&token),
@@ -530,21 +519,25 @@ fn reliquary_yaml_status_reports_missing_error_absent_and_present() {
     assert_eq!(reliquary_yaml_status(&yaml_path), "yes");
 }
 
-struct IsolatedMcpTestEnv {
+pub(super) struct IsolatedMcpTestEnv {
     // Fields drop in declaration order: restore env vars before removing TempDir or unlocking.
     _env: crate::test_env_lock::EnvGuard,
     _managed: tempfile::TempDir,
     _lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
-async fn isolated_mcp_test_env() -> IsolatedMcpTestEnv {
+pub(super) async fn isolated_mcp_test_env() -> IsolatedMcpTestEnv {
     let lock = crate::test_env_lock::lock_async().await;
     let env = crate::test_env_lock::EnvGuard::capture(&[
         "HERMES_IGNORE_USER_CONFIG",
         "HERMES_MANAGED_DIR",
+        "HERMES_TEST_INNER",
+        "HERMES_TEST_PROBE_KEY",
     ]);
     let managed = tempfile::tempdir().expect("empty managed dir");
     std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+    std::env::remove_var("HERMES_TEST_INNER");
+    std::env::remove_var("HERMES_TEST_PROBE_KEY");
     std::env::set_var("HERMES_MANAGED_DIR", managed.path());
     IsolatedMcpTestEnv {
         _env: env,
@@ -573,7 +566,7 @@ async fn mcp_test_forwards_config_yaml_headers_end_to_end() {
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("mcp test");
-    let seen = captured_lower(&reqs);
+    let seen = reqs.await.expect("request head");
     assert!(
         seen.contains("\r\nx-consumer-api-key: e2e-key-1\r\n"),
         "{seen}"

@@ -10,19 +10,17 @@ use tokio::net::TcpListener;
 use super::super::super::{McpAuthLookup, MCP_AUTH_FILENAME};
 use super::super::{extract_probe_bound_token, probe_mcp_http_server_in, ProbeConfigScope};
 use super::{
-    lock_probe_env, managed_scope, probe_api, probe_scoped, spawn_capture, write_server_yaml,
-    LIVE_ENV_CHILD,
+    assert_no_request, isolated_mcp_test_env, managed_scope, probe_api, probe_scoped,
+    spawn_auth_capture_server, write_server_yaml, LIVE_ENV_CHILD,
 };
 
 #[tokio::test]
 async fn probe_reads_gateway_json_and_ignores_unrelated_yaml_fields() {
-    let _env = lock_probe_env().await;
+    let _env = isolated_mcp_test_env().await;
     std::env::set_var("HERMES_TEST_PROBE_KEY", "expanded-val");
     let dir = tempfile::tempdir().expect("tempdir");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
 
-    let (addr1, srv1) = spawn_capture().await;
-    let url1 = format!("http://{addr1}/mcp");
+    let (url1, srv1) = spawn_auth_capture_server().await;
     let gw = serde_json::json!({
         "mcp_servers": [{ "name": "api", "url": url1, "headers": { "x-json": "${HERMES_TEST_PROBE_KEY}" } }]
     });
@@ -35,7 +33,7 @@ async fn probe_reads_gateway_json_and_ignores_unrelated_yaml_fields() {
     tokio::fs::write(dir.path().join("cli-config.yaml"), "~\n")
         .await
         .expect("cli-config.yaml");
-    probe_api(dir.path(), &auth_path, &url1)
+    probe_api(dir.path(), &url1)
         .await
         .expect("gateway.json probe");
     let head1 = srv1.await.expect("srv1");
@@ -44,17 +42,14 @@ async fn probe_reads_gateway_json_and_ignores_unrelated_yaml_fields() {
         "{head1}"
     );
 
-    let (addr2, srv2) = spawn_capture().await;
-    let url2 = format!("http://{addr2}/mcp");
+    let (url2, srv2) = spawn_auth_capture_server().await;
     let yaml = format!(
         "unrelated_invalid_key: true\nmcp_servers:\n  - name: api\n    url: \"{url2}\"\n    headers:\n      x-yaml: \"${{HERMES_TEST_PROBE_KEY}}\"\n"
     );
     tokio::fs::write(dir.path().join("config.yaml"), yaml)
         .await
         .expect("override yaml");
-    probe_api(dir.path(), &auth_path, &url2)
-        .await
-        .expect("yaml override");
+    probe_api(dir.path(), &url2).await.expect("yaml override");
     let head2 = srv2.await.expect("srv2");
     assert!(head2.contains("\r\nx-yaml: expanded-val\r\n"), "{head2}");
     assert!(!head2.contains("x-json:"), "{head2}");
@@ -62,16 +57,14 @@ async fn probe_reads_gateway_json_and_ignores_unrelated_yaml_fields() {
 
 #[tokio::test]
 async fn probe_managed_layer_supports_merge_keys_without_double_expansion() {
-    let _env = lock_probe_env().await;
+    let _env = isolated_mcp_test_env().await;
     std::env::set_var("HERMES_TEST_PROBE_KEY", "${HERMES_TEST_INNER}");
     std::env::set_var("HERMES_TEST_INNER", "must-not-expand");
     let dir = tempfile::tempdir().expect("tempdir");
     let managed = dir.path().join("managed");
     tokio::fs::create_dir_all(&managed).await.expect("mkdir");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
 
-    let (addr, srv) = spawn_capture().await;
-    let url = format!("http://{addr}/mcp");
+    let (url, srv) = spawn_auth_capture_server().await;
     let managed_yaml = format!(
         "base: &base\n  headers:\n    x-layer: \"${{HERMES_TEST_PROBE_KEY}}\"\nmcp_servers:\n  - name: api\n    url: \"{url}\"\n    <<: *base\n"
     );
@@ -79,7 +72,7 @@ async fn probe_managed_layer_supports_merge_keys_without_double_expansion() {
         .await
         .expect("managed yaml");
     let scope1 = managed_scope(&managed, false);
-    probe_scoped(dir.path(), &auth_path, &url, true, scope1)
+    probe_scoped(dir.path(), &url, true, scope1)
         .await
         .expect("managed probe");
     let head = srv.await.expect("srv");
@@ -88,15 +81,14 @@ async fn probe_managed_layer_supports_merge_keys_without_double_expansion() {
         "{head}"
     );
 
-    let (addr2, srv2) = spawn_capture().await;
-    let url2 = format!("http://{addr2}/mcp");
+    let (url2, srv2) = spawn_auth_capture_server().await;
     let hdr = "      x-user: from-user\n";
     write_server_yaml(dir.path(), "config.yaml", "api", &url2, hdr).await;
     tokio::fs::write(managed.join("config.yaml"), "  \n")
         .await
         .expect("empty managed");
     let scope2 = managed_scope(&managed, false);
-    probe_scoped(dir.path(), &auth_path, &url2, true, scope2)
+    probe_scoped(dir.path(), &url2, true, scope2)
         .await
         .expect("empty managed keeps user");
     let head2 = srv2.await.expect("srv2");
@@ -106,7 +98,6 @@ async fn probe_managed_layer_supports_merge_keys_without_double_expansion() {
 #[tokio::test]
 async fn probe_rejects_bad_managed_dir_states() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let file_path = dir.path().join("not-a-dir");
     tokio::fs::write(&file_path, "x").await.expect("file");
     let env_scope = |p: PathBuf| ProbeConfigScope {
@@ -120,9 +111,8 @@ async fn probe_rejects_bad_managed_dir_states() {
         PathBuf::from("nonexistent-rel-managed-dir-1633"),
     ];
     for ok_dir in ok_dirs {
-        let (addr, srv) = spawn_capture().await;
-        let url = format!("http://{addr}/mcp");
-        probe_scoped(dir.path(), &auth_path, &url, true, env_scope(ok_dir))
+        let (url, srv) = spawn_auth_capture_server().await;
+        probe_scoped(dir.path(), &url, true, env_scope(ok_dir))
             .await
             .expect("empty or missing managed dir allowed");
         let _ = srv.await.expect("srv");
@@ -134,30 +124,23 @@ async fn probe_rejects_bad_managed_dir_states() {
         file_path.join("child"),
         PathBuf::from("x".repeat(300)),
     ] {
-        let err = probe_scoped(dir.path(), &auth_path, &url, true, env_scope(bad_dir))
+        let err = probe_scoped(dir.path(), &url, true, env_scope(bad_dir))
             .await
             .expect_err("bad managed dir must fail closed");
         assert!(matches!(err, AgentError::Config(_)), "{err}");
     }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), listener.accept())
-            .await
-            .is_err(),
-        "bad managed dir must not open a socket"
-    );
+    assert_no_request(listener).await;
 }
 
 #[tokio::test]
 async fn probe_allows_empty_or_null_gateway_json() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     for ok_json in ["{}", r#"{"mcp_servers":null}"#] {
-        let (addr, srv) = spawn_capture().await;
-        let url = format!("http://{addr}/mcp");
+        let (url, srv) = spawn_auth_capture_server().await;
         tokio::fs::write(dir.path().join("gateway.json"), ok_json)
             .await
             .expect("ok json");
-        probe_api(dir.path(), &auth_path, &url)
+        probe_api(dir.path(), &url)
             .await
             .expect("empty or null json ok");
         let _ = srv.await.expect("srv");
@@ -169,40 +152,42 @@ async fn probe_rejects_bad_json_yaml_and_managed_documents() {
     let dir = tempfile::tempdir().expect("tempdir");
     let managed = dir.path().join("managed");
     tokio::fs::create_dir_all(&managed).await.expect("mkdir");
-    let auth_path = dir.path().join(MCP_AUTH_FILENAME);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
     for (file, body) in [
         ("gateway.json", "{"),
         ("gateway.json", "[]"),
+        ("gateway.json", "null"),
         ("gateway.json", r#"{"mcp_servers":"bad"}"#),
+        ("cli-config.yaml", "mcp_servers: [missing-end\n"),
         ("config.yaml", "- a list\n"),
+        ("config.yaml", "!unknown {mcp_servers: []}\n"),
         ("config.yaml", "mcp_servers: \"bad\"\n"),
     ] {
-        tokio::fs::write(dir.path().join("gateway.json"), "{}")
-            .await
-            .expect("reset");
         tokio::fs::write(dir.path().join(file), body)
             .await
             .expect("write bad");
-        let err = probe_api(dir.path(), &auth_path, &url)
+        let err = probe_api(dir.path(), &url)
             .await
             .expect_err("bad config must fail closed");
         assert!(matches!(err, AgentError::Config(_)), "{file}: {body}");
+        assert!(err.to_string().contains(file), "{err}");
+        tokio::fs::remove_file(dir.path().join(file))
+            .await
+            .expect("reset");
     }
-    tokio::fs::remove_file(dir.path().join("config.yaml"))
-        .await
-        .expect("rm cfg");
     for body in ["mcp_servers: [unclosed", "mcp_servers: \"bad\"\n"] {
         tokio::fs::write(managed.join("config.yaml"), body)
             .await
             .expect("bad managed");
         let scope = managed_scope(&managed, false);
-        let err = probe_scoped(dir.path(), &auth_path, &url, true, scope)
+        let err = probe_scoped(dir.path(), &url, true, scope)
             .await
             .expect_err("bad managed config must fail closed");
         assert!(matches!(err, AgentError::Config(_)), "{body}");
+        assert!(err.to_string().contains("managed config.yaml"), "{err}");
     }
+    assert_no_request(listener).await;
 }
 
 async fn run_probe_live_env_child() {
@@ -214,8 +199,7 @@ async fn run_probe_live_env_child() {
 
     std::env::set_var("HERMES_MANAGED_DIR", empty_managed.path());
     std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
-    let (addr1, srv1) = spawn_capture().await;
-    let url1 = format!("http://{addr1}/mcp");
+    let (url1, srv1) = spawn_auth_capture_server().await;
     let user_hdr = "      x-user: withheld\n";
     write_server_yaml(dir.path(), "config.yaml", "api", &url1, user_hdr).await;
     probe_mcp_http_server_in(dir.path(), &auth_path, "api", &url1, true)
@@ -226,16 +210,20 @@ async fn run_probe_live_env_child() {
 
     std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
     std::env::set_var("HERMES_MANAGED_DIR", &managed);
-    let (addr2, srv2) = spawn_capture().await;
-    let url2 = format!("http://{addr2}/mcp");
+    let (url2, srv2) = spawn_auth_capture_server().await;
     let cli_hdr = "      x-layer: from-cli\n";
     let mng_hdr = "      x-layer: from-managed\n";
     write_server_yaml(dir.path(), "cli-config.yaml", "api", &url2, cli_hdr).await;
     write_server_yaml(&managed, "config.yaml", "api", &url2, mng_hdr).await;
+    let saved = serde_json::json!({"api": {"server_url": url2, "token": "broken-fixture\nvalue"}});
+    tokio::fs::write(&auth_path, saved.to_string())
+        .await
+        .expect("write invalid saved token");
     probe_mcp_http_server_in(dir.path(), &auth_path, "api", &url2, true)
         .await
         .expect("managed over cli live env");
     let head2 = srv2.await.expect("srv2");
+    assert!(!head2.contains("authorization:") && !head2.contains("broken-fixture"));
     assert!(
         head2.contains("\r\nx-layer: from-managed\r\n") && !head2.contains("from-cli"),
         "{head2}"
@@ -271,6 +259,8 @@ async fn probe_live_env_reads_managed_dir_and_ignore_user_config() {
     .expect("spawn child test");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("broken-fixture") && !stderr.contains("broken-fixture"));
+    assert!(stdout.contains("reformed mcp login"), "{stdout}{stderr}");
     assert!(
         out.status.success() && stdout.contains("test result: ok. 1 passed;"),
         "{stdout}{stderr}"
