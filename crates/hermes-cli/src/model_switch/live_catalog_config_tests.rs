@@ -396,17 +396,25 @@ async fn nous_catalog_prefers_valid_runtime_jwt_credentials_when_present() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn local_server_strategy_falls_back_to_curated_on_non_utf8_base_url() {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
+    #[cfg(unix)]
+    let invalid = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![0xff])
+    };
+    #[cfg(windows)]
+    let invalid = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xd800])
+    };
 
     let _guard = test_env_lock::lock_async().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let _env = test_env_lock::EnvGuard::capture(&["HERMES_HOME", "OLLAMA_BASE_URL"]);
     std::env::set_var("HERMES_HOME", tmp.path());
-    std::env::set_var("OLLAMA_BASE_URL", OsString::from_vec(vec![0xff]));
+    std::env::set_var("OLLAMA_BASE_URL", invalid);
     let client = ModelsDevClient::new(
         "http://127.0.0.1:9/unreachable",
         tmp.path().join("models-dev.json"),

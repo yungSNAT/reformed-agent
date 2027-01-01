@@ -147,7 +147,8 @@ async fn trustedrouter_catalog_may_be_larger_than_other_listings() {
     assert_eq!(listed, ["vendor/listed"]);
     let refused = fetch_openai_compatible_live_models("bf16", &server.uri(), Some("fixture")).await;
     assert!(refused.is_empty(), "other listings keep the usual limit");
-    // 8 MiB, and only for this provider.
+    // 2 MiB by default; 8 MiB only for TrustedRouter.
+    assert_eq!(live_catalog_http_policy().max_response_bytes, 2_097_152);
     assert_eq!(
         live_catalog_http_policy_for("trustedrouter").max_response_bytes,
         8_388_608
