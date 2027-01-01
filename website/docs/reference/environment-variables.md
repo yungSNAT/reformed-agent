@@ -124,6 +124,8 @@ When you run `reformed auth login anthropic`, Reformed Agent first looks for an 
 | `TAVILY_API_KEY` | Tavily API key for AI-native web search, extract and crawl ([app.tavily.com](https://app.tavily.com/home)) |
 | `SEARXNG_URL` | SearXNG instance URL for free self-hosted web search. No API key is required ([searxng.github.io](https://searxng.github.io/searxng/)). `SEARXNG_BASE_URL` takes precedence. |
 | `TAVILY_BASE_URL` | Override the Tavily API endpoint. Useful for corporate proxies and self-hosted Tavily-compatible search backends. Same pattern as `GROQ_BASE_URL`. |
+| `HERMES_WEB_SEARCH_BACKEND` | Search provider for `web_search`, the same as `web.search_backend`. Unset: the first provider with a key, else `keyless` (Keenable, then Exa, then Parallel, without a key). `none` turns web search off. |
+| `KEENABLE_API_KEY` | Keenable API key (optional, [keenable.ai](https://keenable.ai/)). Without it, Keenable's public search endpoint is used. |
 | `EXA_API_KEY` | Exa API key for AI-native web search and contents ([exa.ai](https://exa.ai/)) |
 | `BROWSERBASE_API_KEY` | Browser automation ([browserbase.com](https://browserbase.com/)) |
 | `BROWSERBASE_PROJECT_ID` | Browserbase project ID |

@@ -1,6 +1,6 @@
 ---
 title: Web Search & Extract
-description: Search the web, extract page content, and crawl websites with multiple backend providers — including free self-hosted SearXNG.
+description: Search the web, extract page content, and crawl websites with multiple backend providers — including search that needs no API key and free self-hosted SearXNG.
 sidebar_label: Web Search
 sidebar_position: 6
 ---
@@ -12,18 +12,21 @@ Hermes Agent includes two model-callable web tools backed by multiple providers:
 - **`web_search`** — search the web and return ranked results
 - **`web_extract`** — fetch and extract readable content from one or more URLs (with built-in deep-crawl support when the backend provides it)
 
+`web_search` works without any setup: with no provider configured, it uses [keyless search](#keyless-search-no-setup).
+
 Both are configured through a single backend selection. Providers are chosen via `hermes tools` or set directly in `config.yaml`. Recursive crawling capabilities (Firecrawl/Tavily) are exposed through `web_extract` rather than as a separate `web_crawl` tool.
 
 ## Backends
 
 | Provider | Env Var | Search | Extract | Crawl | Free tier |
 |----------|---------|--------|---------|-------|-----------|
-| **Firecrawl** (default) | `FIRECRAWL_API_KEY` | ✔ | ✔ | ✔ | 500 credits/mo |
+| **Keyless search** (used when nothing is configured) | — | ✔ | — | — | ✔ Free, rate-limited |
+| **Firecrawl** | `FIRECRAWL_API_KEY` | ✔ | ✔ | ✔ | 500 credits/mo |
 | **SearXNG** | `SEARXNG_URL` | ✔ | — | — | ✔ Free (self-hosted) |
 | **Tavily** | `TAVILY_API_KEY` | ✔ | ✔ | ✔ | 1 000 searches/mo |
 | **Exa** | `EXA_API_KEY` | ✔ | ✔ | — | 1 000 searches/mo |
 | **Parallel** | `PARALLEL_API_KEY` | ✔ | ✔ | — | Paid |
-| **Keenable** (opt-in) | `KEENABLE_API_KEY` (optional) | ✔ | — | — | Rate-limited public endpoint |
+| **Keenable** | `KEENABLE_API_KEY` (optional) | ✔ | — | — | Rate-limited public endpoint |
 
 **Per-capability split:** you can use different providers for search and extract independently — for example SearXNG (free) for search and Firecrawl for extract. See [Per-capability configuration](#per-capability-configuration) below.
 
@@ -45,7 +48,33 @@ hermes tools
 
 ---
 
-### Firecrawl (default)
+### Keyless search (no setup)
+
+With no search provider configured, `web_search` asks public services that need no API key, in this order:
+
+1. **Keenable** — its public search endpoint, or the authenticated one when `KEENABLE_API_KEY` is set
+2. **Exa** — its hosted MCP server, `mcp.exa.ai`
+3. **Parallel** — its hosted MCP server, `search.parallel.ai`
+
+The first one with results answers, and the `provider` field of the output names it. A rate limit, an outage, a timeout (20 seconds each), an unreadable answer or an empty one moves on to the next. If all three fail, the error lists the reason for each.
+
+Any configured provider comes first, so adding a key such as `EXA_API_KEY` replaces keyless search. To keep using it with a key present, choose it by name:
+
+```yaml
+# ~/.hermes/config.yaml
+web:
+  search_backend: "keyless"   # or "keenable", "exa", "parallel" to ask only that one
+```
+
+Naming `exa` or `parallel` without its key uses that provider's public server and no other.
+
+Search queries reach these third parties under their own terms. No account or user identifier is sent; Parallel gets a random session id, which it uses for rate limiting. To turn web search off instead, set `search_backend: "none"`.
+
+`web_extract` does not use these services. Without a provider it fetches the page itself.
+
+---
+
+### Firecrawl
 
 Full-featured search, extract, and crawl. Recommended for most users.
 
@@ -215,7 +244,7 @@ Neural search with semantic understanding. Good for research and finding concept
 EXA_API_KEY=your-exa-key-here
 ```
 
-Get a key at [exa.ai](https://exa.ai). The free tier includes 1 000 searches/month.
+Get a key at [exa.ai](https://exa.ai). The free tier includes 1 000 searches/month. Without a key, `search_backend: "exa"` searches through Exa's rate-limited public server.
 
 ---
 
@@ -228,13 +257,13 @@ AI-native search and extraction with deep research capabilities.
 PARALLEL_API_KEY=your-parallel-key-here
 ```
 
-Get access at [parallel.ai](https://parallel.ai).
+Get access at [parallel.ai](https://parallel.ai). Without a key, `search_backend: "parallel"` searches through Parallel's rate-limited public server.
 
 ---
 
-### Keenable (opt-in search)
+### Keenable
 
-Set `HERMES_WEB_SEARCH_BACKEND=keenable` in `~/.hermes/.env` or set `search_backend: keenable` under `web` in `config.yaml`. Add `KEENABLE_API_KEY` to use the authenticated endpoint. With an unset or blank key, Reformed Agent uses Keenable's rate-limited public search endpoint.
+Keenable is the first provider of [keyless search](#keyless-search-no-setup). To use it alone, set `HERMES_WEB_SEARCH_BACKEND=keenable` in `~/.hermes/.env` or set `search_backend: keenable` under `web` in `config.yaml`. Add `KEENABLE_API_KEY` to use the authenticated endpoint. With an unset or blank key, Reformed Agent uses Keenable's rate-limited public search endpoint.
 
 Keenable logs search queries sent to either endpoint under its default data policy. [Keenable data and privacy](https://docs.keenable.ai/data-privacy)
 
@@ -259,7 +288,7 @@ Use different providers for search vs extract. This lets you combine free search
 ```yaml
 # ~/.hermes/config.yaml
 web:
-  search_backend: "searxng"     # used by web_search
+  search_backend: "searxng"     # used by web_search (also: keyless, keenable)
   extract_backend: "firecrawl"  # used by web_extract (and its deep-crawl modes)
 ```
 
@@ -269,6 +298,7 @@ When per-capability keys are empty, both fall through to `web.backend`. When `we
 1. `web.search_backend` / `web.extract_backend` (explicit per-capability)
 2. `web.backend` (shared fallback)
 3. Auto-detect from environment variables
+4. For search, [keyless search](#keyless-search-no-setup); for extract, a direct fetch of the page
 
 ### Auto-detection
 
@@ -281,6 +311,7 @@ If no backend is explicitly configured, Hermes picks the first available one bas
 | `TAVILY_API_KEY` | tavily |
 | `EXA_API_KEY` | exa |
 | `SEARXNG_URL` | searxng |
+| None | keyless (search only) |
 
 ---
 
@@ -316,6 +347,10 @@ This prints the active backend and its status:
 - Check `SEARXNG_URL` is reachable: `curl -s "http://localhost:8888/search?q=test&format=json"`
 - If you get HTTP 403, JSON format is disabled — add `json` to the `formats` list in `settings.yml` and restart
 - If you get a connection error, the container may not be running: `docker ps | grep searxng`
+
+### "No keyless search provider answered"
+
+Each free service has its own quota for your network address, and the message names why each one failed. Wait for a quota to reset, or configure a provider with a key or your own SearXNG instance.
 
 ### `web_extract` says "search-only backend"
 
