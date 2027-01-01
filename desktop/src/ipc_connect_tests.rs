@@ -30,6 +30,7 @@ use crate::rpc::mock_server::SetupMode;
 use crate::sessions::CancelTurnAck;
 use crate::sessions::ConnectOutcome;
 use crate::sessions::SendMessageAck;
+use crate::sessions::SessionHistory;
 use crate::sessions::SessionListPage;
 use crate::sessions::StreamEvent;
 use crate::state::AppState;
@@ -247,6 +248,7 @@ fn a_chat_whose_reply_ends_during_the_switch_still_opens() {
     });
     let chat = opened.expect("the window opens without a chat");
     assert_eq!(chat.session_id, SEEDED_SESSION);
+    assert_eq!(chat.recovered_admission_id, None);
     assert!(webview.state::<TurnLedger>().view(true).lines.is_empty());
     assert!(!home.path().join(SHARED_RECORD).exists());
 }
@@ -423,4 +425,40 @@ fn a_rejected_damaged_record_keeps_its_loaded_chat_without_fallback() {
     });
     assert!(!needs_fallback);
     assert_eq!(opened.expect("loaded chat").session_id, SEEDED_SESSION);
+}
+
+#[test]
+fn every_way_to_open_a_chat_names_this_windows_reply_until_it_ends() {
+    let home = TempDir::new().expect("tempdir");
+    write_record(home.path(), SEEDED_SESSION);
+    let faults = MockFaults {
+        submitted: Some("queued"),
+        replying: true,
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    let connected: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+    let ledger = webview.state::<TurnLedger>();
+    let chat = json!({"sessionId": SEEDED_SESSION});
+    let opened = || {
+        ["restore_session", "load_session_history"].map(|command| {
+            let chat: Option<SessionHistory> = invoke_ok(&webview, command, chat.clone());
+            chat.expect("the chat").recovered_admission_id
+        })
+    };
+
+    let ours = Some("adm-1".to_owned());
+    let recovered = connected.active_session.expect("the recovered chat");
+    assert_eq!(recovered.recovered_admission_id, ours);
+    assert_eq!(opened(), [ours.clone(), ours]);
+    assert_eq!(ledger.own_reply("another chat"), None);
+    // The window keeps a record that it cannot remove, but the reply is over all the same.
+    fs::write(home.path().join(SHARED_RECORD), "{ corrupt").expect("damaged");
+    let ended = json!({
+        "type": "message.complete", "session_id": SEEDED_SESSION, "admission_id": "adm-1",
+        "payload": {}
+    });
+    ledger.complete(&serde_json::from_value(ended).expect("a notification"));
+    assert_eq!(opened(), [None, None]);
 }
