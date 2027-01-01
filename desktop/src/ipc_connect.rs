@@ -72,7 +72,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
         replay_epoch.clone(),
         so_far,
     );
-    fallback_active_session(&state, &fallback_client, &mut hydrated).await;
+    fallback_active_session(&state, &fallback_client, &mut hydrated).await?;
     Ok(Some((
         generation,
         ConnectOutcome {
@@ -235,13 +235,18 @@ async fn fallback_active_session(
     state: &AppState,
     client: &RpcClient,
     hydrated: &mut HydratedGateway,
-) {
+) -> Result<(), String> {
     if hydrated.needs_fallback {
-        hydrated.active_session = load_latest_session(state, client, &hydrated.page.sessions)
-            .await
-            .ok()
-            .flatten();
+        match load_latest_session(state, client, &hydrated.page.sessions).await {
+            Ok(history) if !client.is_closed() => hydrated.active_session = history,
+            Ok(_) => return Err(rpc::RpcError::Closed.to_string()),
+            Err(err) => {
+                client.close();
+                return Err(err);
+            }
+        }
     }
+    Ok(())
 }
 
 fn resolve_connect_url(

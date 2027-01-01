@@ -340,7 +340,9 @@ fn a_replaced_turn_during_the_switch_keeps_a_fallback_chat() {
         assert!(hydrated.active_session.is_none());
         let fallback = client.clone();
         // Without a rejected recovery, fallback leaves active_session untouched.
-        super::fallback_active_session(&state, &fallback, &mut hydrated).await;
+        super::fallback_active_session(&state, &fallback, &mut hydrated)
+            .await
+            .expect("no-op fallback");
         assert!(hydrated.active_session.is_none());
         // Previous connection finishes turn A and starts turn B before commit.
         let newer = json!({
@@ -355,7 +357,9 @@ fn a_replaced_turn_during_the_switch_keeps_a_fallback_chat() {
             .expect("switches");
         assert!(hydrated.needs_fallback);
         assert!(hydrated.active_session.is_none());
-        super::fallback_active_session(&state, &fallback, &mut hydrated).await;
+        super::fallback_active_session(&state, &fallback, &mut hydrated)
+            .await
+            .expect("fallback loads");
         hydrated.active_session
     });
     let chat = opened.expect("fallback chat retained when stale recovery is rejected");
@@ -365,6 +369,35 @@ fn a_replaced_turn_during_the_switch_keeps_a_fallback_chat() {
             .expect("newer record preserved")
             .contains("sub-newer")
     );
+}
+
+#[test]
+fn a_disconnected_fallback_fails_instead_of_returning_connected() {
+    let home = TempDir::new().expect("tempdir");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+    let state = webview.state::<AppState>();
+    let app = webview.app_handle();
+    tauri::async_runtime::block_on(async {
+        let (_, client, _events, _) = super::dial_candidate(&state, None, None)
+            .await
+            .expect("dials");
+        let mut hydrated = super::hydrate_candidate(app, &client).await.expect("asks");
+        hydrated.needs_fallback = true;
+        client.close();
+        assert!(
+            super::fallback_active_session(&state, &client, &mut hydrated)
+                .await
+                .is_err()
+        );
+        hydrated.page.sessions.clear();
+        assert_eq!(
+            super::fallback_active_session(&state, &client, &mut hydrated)
+                .await
+                .unwrap_err(),
+            rpc::RpcError::Closed.to_string()
+        );
+    });
 }
 
 #[test]
