@@ -10,27 +10,15 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::hosted_mcp::HostedMcp;
-use super::search_rows::{search_output, truncate_chars, SearchHit, SEARCH_LIMIT};
+use super::search_rows::{objective, search_output, SearchHit, SEARCH_LIMIT};
 use crate::tools::web::WebSearchBackend;
 
 const EXA_URL: &str = "https://mcp.exa.ai/mcp";
 const PARALLEL_URL: &str = "https://search.parallel.ai/mcp";
-/// Exa refuses an objective past 4096 characters.
-const MAX_OBJECTIVE_CHARS: usize = 2000;
 const EXA_SEPARATOR: &str = "\n---\n";
 const EXA_TITLE: &str = "Title:";
 /// Exa says in words that it found nothing.
 const EXA_NO_RESULTS: &str = "No search results found";
-
-/// Both servers need to be told what the search is for. `web_search` has only the query to say it
-/// with, and the category that neither takes as an argument.
-fn objective(query: &str, category: Option<&str>) -> String {
-    let query = truncate_chars(query, MAX_OBJECTIVE_CHARS);
-    match category {
-        Some(category) => format!("{query} (category: {category})"),
-        None => query,
-    }
-}
 
 pub(super) struct HostedExaSearch {
     mcp: HostedMcp,

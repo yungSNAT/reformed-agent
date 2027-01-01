@@ -196,12 +196,6 @@ async fn parallel_answering_in_another_shape_is_an_error() {
     }
 }
 
-#[test]
-fn a_long_query_fits_the_objective() {
-    let long = "é".repeat(MAX_OBJECTIVE_CHARS + 1);
-    assert_eq!(objective(&long, None).chars().count(), MAX_OBJECTIVE_CHARS);
-}
-
 const WEB_ENV: &[&str] = &[
     "EXA_API_KEY",
     "TAVILY_API_KEY",

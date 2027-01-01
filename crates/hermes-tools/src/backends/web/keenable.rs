@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::env_optional_nonempty;
 use super::search_rows::{
-    read_bounded_body, search_output, SearchHit, MAX_RESPONSE_BYTES, SEARCH_LIMIT,
+    objective, read_bounded_body, search_output, SearchHit, MAX_RESPONSE_BYTES, SEARCH_LIMIT,
 };
 use crate::tools::web::WebSearchBackend;
 
@@ -115,7 +115,7 @@ impl WebSearchBackend for KeenableSearchBackend {
         &self,
         query: &str,
         num_results: usize,
-        _category: Option<&str>,
+        category: Option<&str>,
     ) -> Result<String, ToolError> {
         let limit = num_results.clamp(1, SEARCH_LIMIT);
         let request = match &self.api_key {
@@ -129,7 +129,11 @@ impl WebSearchBackend for KeenableSearchBackend {
                 .header("X-Keenable-Title", "reformed-agent"),
         };
         let response = request
-            .json(&json!({"query": query, "max_results": limit}))
+            .json(&json!({
+                "query": query,
+                "objective": objective(query, category),
+                "max_results": limit,
+            }))
             .send()
             .await
             .map_err(|e| {
@@ -163,7 +167,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v1/search"))
             .and(header("Authorization", "Bearer test-key"))
-            .and(body_json(json!({"query": "rust", "max_results": 20})))
+            .and(body_json(json!({"query": "rust", "objective": "rust (category: news)", "max_results": 20})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
                 {"url": "https://example.com/one", "title": "One", "snippet": "Excerpt", "description": "Unused", "published_at": "2026-12-29T21:09:13Z"},
                 {"url": "https://example.com/two", "title": "Two", "snippet": "", "description": "Fallback"},
@@ -175,7 +179,7 @@ mod tests {
             .await;
 
         let backend = KeenableSearchBackend::new(&server.uri(), Some("test-key".into())).unwrap();
-        let output = backend.search("rust", 100, None).await.unwrap();
+        let output = backend.search("rust", 100, Some("news")).await.unwrap();
         let output: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(output["provider"], "keenable");
         assert_eq!(output["results"].as_array().unwrap().len(), 2);
@@ -194,7 +198,9 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/v1/search/public"))
             .and(header("X-Keenable-Title", "reformed-agent"))
-            .and(body_json(json!({"query": "rust", "max_results": 1})))
+            .and(body_json(
+                json!({"query": "rust", "objective": "rust", "max_results": 1}),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": null})))
             .expect(1)
             .mount(&server)

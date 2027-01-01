@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Limits and output shape shared by search backends that read public, untrusted services.
+//! What the backends of public, untrusted search services share: limits, the objective they send
+//! and the shape of their output.
 
 use hermes_core::ToolError;
 use reqwest::Response;
@@ -16,6 +17,8 @@ pub(super) const MAX_RAW_RESULTS: usize = 40;
 pub(super) const MAX_TITLE_CHARS: usize = 300;
 pub(super) const MAX_URL_BYTES: usize = 2048;
 pub(super) const MAX_DESCRIPTION_CHARS: usize = 2000;
+/// The longest objective that Keenable takes, which is the shortest limit of the services.
+const MAX_OBJECTIVE_CHARS: usize = 1000;
 /// `2026-03-26`, without the time that some providers add.
 const DATE_CHARS: usize = 10;
 
@@ -30,6 +33,15 @@ pub(super) struct SearchHit {
 
 pub(super) fn truncate_chars(input: &str, max_chars: usize) -> String {
     input.chars().take(max_chars).collect()
+}
+
+/// What the search is for. The services rank by this text and have no argument for the category, so
+/// it is named here. A long query makes room for it.
+pub(super) fn objective(query: &str, category: Option<&str>) -> String {
+    let category = category.map_or_else(String::new, |name| format!(" (category: {name})"));
+    let room = MAX_OBJECTIVE_CHARS.saturating_sub(category.chars().count());
+    let objective = truncate_chars(query, room) + &category;
+    truncate_chars(&objective, MAX_OBJECTIVE_CHARS)
 }
 
 fn is_allowed_result_url(raw: &str) -> bool {
@@ -125,6 +137,19 @@ mod tests {
         assert_eq!(rows[0]["original_position"], 1);
         assert_eq!(rows[1]["original_position"], 2);
         assert!(rows[1].get("published").is_none());
+    }
+
+    #[test]
+    fn an_objective_fits_the_limit_and_keeps_its_category() {
+        assert_eq!(objective("rust", None), "rust");
+        assert_eq!(objective("rust", Some("news")), "rust (category: news)");
+        let long = "é".repeat(MAX_OBJECTIVE_CHARS + 1);
+        assert_eq!(objective(&long, None).chars().count(), MAX_OBJECTIVE_CHARS);
+        let cut = objective(&long, Some("news"));
+        assert_eq!(cut.chars().count(), MAX_OBJECTIVE_CHARS);
+        assert!(cut.ends_with("é (category: news)"));
+        let only_category = objective("rust", Some(&long));
+        assert_eq!(only_category.chars().count(), MAX_OBJECTIVE_CHARS);
     }
 
     #[test]

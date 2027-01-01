@@ -58,6 +58,8 @@ With no search provider configured, `web_search` asks public services that need 
 
 The first one with results answers, and the `provider` field of the output names it. A rate limit, an outage, a timeout (20 seconds each), an unreadable answer or an empty one moves on to the next. If all three fail, the error lists the reason for each.
 
+A `category`, such as `news`, goes along as part of what the search is for. These services have no filter for it, but rank by it.
+
 Any configured provider comes first, so adding a key such as `EXA_API_KEY` replaces keyless search. To keep using it with a key present, choose it by name:
 
 ```yaml
