@@ -875,7 +875,22 @@ impl SessionPersistence {
         session_id: &str,
         messages: &[Message],
     ) -> rusqlite::Result<usize> {
-        let (matched, delete_from_id) = Self::active_message_prefix(conn, session_id, messages)?;
+        let (mut matched, mut delete_from_id) =
+            Self::active_message_prefix(conn, session_id, messages)?;
+        // A prompt edit must not give retained turns new IDs and timestamps.
+        // Recheck the full prefix so other changes still replace the divergent tail.
+        if let (0, Some(id), [prompt, ..]) = (matched, delete_from_id, messages) {
+            if prompt.role == MessageRole::System
+                && conn.execute(
+                    "UPDATE messages SET content = ?1
+                     WHERE id = ?2 AND role = 'system' AND content IS NOT ?1",
+                    rusqlite::params![prompt.content, id],
+                )? == 1
+            {
+                (matched, delete_from_id) =
+                    Self::active_message_prefix(conn, session_id, messages)?;
+            }
+        }
         if let Some(first_diverged_id) = delete_from_id {
             conn.execute(
                 "DELETE FROM messages WHERE session_id = ?1 AND active = 1 AND id >= ?2",
