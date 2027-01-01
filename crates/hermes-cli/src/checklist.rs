@@ -144,8 +144,8 @@ pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> Sel
 }
 
 /// Type to filter a list, then confirm the highlighted choice with Enter.
-/// Supply short names to keep fuzzy matches out of descriptions.
-/// Piped input uses the same numbered choices as `curses_select`.
+/// Supply short names (same length as `items`) to keep fuzzy matches out of
+/// descriptions. Piped input uses the same numbered choices as `curses_select`.
 pub fn searchable_select(
     title: &str,
     items: &[String],
@@ -554,6 +554,26 @@ impl<'a> SelectList<'a> {
         }
     }
 
+    fn refilter_rows(
+        items: &[String],
+        names: &[&str],
+        query: &str,
+        initial: usize,
+    ) -> (Vec<usize>, usize) {
+        // A leading slash lets a search start with a navigation or quit key.
+        let needle = query.strip_prefix('/').unwrap_or(query);
+        let labels = items.iter().enumerate().map(|(i, item)| {
+            if let Some(&name) = names.get(i) {
+                (name, item.as_str())
+            } else {
+                (item.as_str(), "")
+            }
+        });
+        let rows = crate::tui::ranked_picker_indices(needle, labels);
+        let cursor = if needle.trim().is_empty() { initial } else { 0 };
+        (rows, cursor)
+    }
+
     fn edit_query(&mut self, key: KeyCode) -> bool {
         let Some(query) = &mut self.query else {
             return false;
@@ -569,21 +589,7 @@ impl<'a> SelectList<'a> {
             }
             _ => return false,
         }
-        // A leading slash lets a search start with a navigation or quit key.
-        let needle = query.strip_prefix('/').unwrap_or(query);
-        let labels = self.items.iter().enumerate().map(|(i, item)| {
-            if let Some(&name) = self.names.get(i) {
-                (name, item.as_str())
-            } else {
-                (item.as_str(), "")
-            }
-        });
-        self.rows = crate::tui::ranked_picker_indices(needle, labels);
-        self.cursor = if needle.trim().is_empty() {
-            self.initial
-        } else {
-            0
-        };
+        (self.rows, self.cursor) = Self::refilter_rows(self.items, self.names, query, self.initial);
         true
     }
 

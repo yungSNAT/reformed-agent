@@ -1893,9 +1893,9 @@ mod setup_flow_cov_tests {
         let openrouter_idx = provider_idx("openrouter");
         let default_model = setup_provider_defaults()[openrouter_idx - 1].model;
         for (custom_input, expected_model) in [
-            (Some("openrouter:custom-1"), "openrouter:custom-1"),
-            (Some(""), default_model),
-            (None, default_model),
+            (Some("openrouter:custom-1"), Some("openrouter:custom-1")),
+            (Some(""), Some(default_model)),
+            (None, None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let config_dir = home.path().join(".hermes");
@@ -1978,8 +1978,13 @@ mod setup_flow_cov_tests {
                 custom_input.is_some(),
                 "{stdout}"
             );
+            assert_eq!(
+                stdout.contains("Setup cancelled."),
+                expected_model.is_none(),
+                "{stdout}"
+            );
             let config = load_user_config_file(&config_dir.join("config.yaml")).unwrap();
-            assert_eq!(config.model.as_deref(), Some(expected_model));
+            assert_eq!(config.model.as_deref(), expected_model);
         }
     }
 }

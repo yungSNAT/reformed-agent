@@ -205,13 +205,7 @@ async fn embedded_picker_cancel_preserves_initial_selection_and_screen() {
     assert_eq!(terminal_flags(&terminal), initial_flags);
 }
 
-#[tokio::test]
-async fn embedded_model_search_saves_only_a_confirmed_match() {
-    let sandbox = tempfile::tempdir().unwrap();
-    let home = sandbox.path().join("hermes");
-    let config = home.join("config.yaml");
-    std::fs::create_dir(&home).unwrap();
-    let fixture = b"model: {default: alpha, provider: second}
+const EMBEDDED_MODEL_FIXTURE: &[u8] = b"model: {default: alpha, provider: second}
 tools: []
 llm_providers:
   second:
@@ -220,7 +214,14 @@ llm_providers:
     discover_models: false
     models: {alpha: {}, beta: {}}
 ";
-    std::fs::write(&config, fixture).unwrap();
+
+#[tokio::test]
+async fn embedded_model_search_saves_only_a_confirmed_match() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let config = home.join("config.yaml");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(&config, EMBEDDED_MODEL_FIXTURE).unwrap();
     let (child, mut terminal, flags) =
         super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
     read_until(&mut terminal, b"\x1b[?1049h").await;
