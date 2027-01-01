@@ -229,30 +229,36 @@ fn dropping_a_registry_frees_its_builtin_tools() {
 fn command_tool_handlers_wires_gateway_approval_binding() {
     crate::test_env::without_approval_env(|| {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = Arc::clone(&notified);
-        let binding = GatewayApprovalBinding {
-            session_key: format!("sess-{}", uuid::Uuid::new_v4()),
-            user_id: "u1".into(),
-            generation: crate::gateway_approval::SessionGeneration::default(),
-            notify: crate::gateway_approval::notify_with(move |_| {
-                counter.fetch_add(1, Ordering::Relaxed);
-                async { true }
-            }),
-        };
-        let handlers = command_tool_handlers(Arc::new(MockTerminalBackend), Some(binding));
-        assert_eq!((handlers[0].0, handlers[1].0), ("terminal", "process"));
         let confirm = "chmod 777 no-such-fixture";
-        let _ = runtime.block_on(
-            handlers[0]
-                .1
-                .execute(serde_json::json!({"command": confirm})),
-        );
-        let _ =
-            runtime.block_on(handlers[1].1.execute(
+        let cases = [
+            (0usize, "terminal", serde_json::json!({"command": confirm})),
+            (
+                1usize,
+                "process",
                 serde_json::json!({"action": "submit", "session_id": "p1", "data": confirm}),
-            ));
-        assert!(notified.load(Ordering::Relaxed) >= 1);
+            ),
+        ];
+        for (idx, expected_name, params) in cases {
+            let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counter = Arc::clone(&notified);
+            let binding = GatewayApprovalBinding {
+                session_key: format!("sess-{expected_name}-{}", uuid::Uuid::new_v4()),
+                user_id: "u1".into(),
+                generation: crate::gateway_approval::SessionGeneration::default(),
+                notify: crate::gateway_approval::notify_with(move |_| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                    async { true }
+                }),
+            };
+            let handlers = command_tool_handlers(Arc::new(MockTerminalBackend), Some(binding));
+            assert_eq!((handlers[0].0, handlers[1].0), ("terminal", "process"));
+            let _ = runtime.block_on(handlers[idx].1.execute(params));
+            assert_eq!(
+                notified.load(Ordering::Relaxed),
+                1,
+                "{expected_name} should invoke gateway approval binding"
+            );
+        }
     });
 }
 
