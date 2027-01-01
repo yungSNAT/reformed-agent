@@ -277,3 +277,45 @@ fn a_missing_record_cannot_displace_a_reply_still_held_by_the_window() {
     assert!(ledger.apply_recovery(check).is_none());
     assert_eq!(ledger.stop_target(SEEDED_SESSION), Some(target));
 }
+
+#[test]
+fn a_stale_damaged_record_is_not_held_after_removal_or_replacement() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    fs::write(&path, "not valid json").expect("damaged record");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+    let state = webview.state::<AppState>();
+    let ledger = webview.state::<TurnLedger>();
+
+    let check = tauri::async_runtime::block_on(async {
+        let (_, client, _, _) = super::dial_candidate(&state, None, None)
+            .await
+            .expect("dials");
+        let pending = ledger
+            .check_recovery(&state, &client)
+            .await
+            .expect("damaged");
+        client.close();
+        pending
+    });
+    fs::remove_file(&path).expect("cleared elsewhere");
+    assert!(ledger.apply_recovery(check).is_none());
+    assert!(ledger.view(true).lines.is_empty());
+
+    fs::write(&path, "first damaged").expect("damaged again");
+    let replaced = tauri::async_runtime::block_on(async {
+        let (_, client, _, _) = super::dial_candidate(&state, None, None)
+            .await
+            .expect("dials");
+        let pending = ledger
+            .check_recovery(&state, &client)
+            .await
+            .expect("damaged");
+        client.close();
+        pending
+    });
+    fs::write(&path, "newer record").expect("replaced elsewhere");
+    assert!(ledger.apply_recovery(replaced).is_none());
+    assert!(ledger.view(true).lines.iter().any(|l| l.contains("cannot")));
+}

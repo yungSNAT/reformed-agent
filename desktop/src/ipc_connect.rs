@@ -48,19 +48,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
     let state = app.state::<AppState>();
     let (normalized_url, client, mut events, replay_epoch) =
         dial_candidate(&state, url, credential).await?;
-    let (mut hydrated, pending) = match hydrate_with_events(
-        hydrate_candidate(&app, &client),
-        &mut events,
-        RpcConfig::default().max_frame_bytes,
-    )
-    .await
-    {
-        Ok(data) => data,
-        Err(err) => {
-            client.close();
-            return Err(err);
-        }
-    };
+    let (mut hydrated, pending) = hydrate_or_close(&app, &client, &mut events).await?;
     let so_far = client.replies_so_far().clone();
     let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
@@ -93,6 +81,26 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
             onboarding,
         },
     )))
+}
+
+async fn hydrate_or_close<R: Runtime>(
+    app: &AppHandle<R>,
+    client: &RpcClient,
+    events: &mut mpsc::Receiver<RpcEvent>,
+) -> Result<(HydratedGateway, Vec<RpcEvent>), String> {
+    match hydrate_with_events(
+        hydrate_candidate(app, client),
+        events,
+        RpcConfig::default().max_frame_bytes,
+    )
+    .await
+    {
+        Ok(data) => Ok(data),
+        Err(err) => {
+            client.close();
+            Err(err)
+        }
+    }
 }
 
 // A resume can subscribe us before its answer arrives. A full event channel then

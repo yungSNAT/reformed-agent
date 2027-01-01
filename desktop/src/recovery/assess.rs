@@ -16,7 +16,14 @@ use crate::sessions;
 use crate::sessions::SessionHistory;
 use crate::so_far;
 
+use super::FAILED;
+use super::INTERRUPTED;
+use super::READ_ERROR;
+use super::RESUME_ERROR;
+use super::RecoveryNotice;
 use super::TurnRecord;
+use super::UNKNOWN;
+use super::UNSAVED;
 
 const SESSION_NOT_FOUND: i64 = 4001;
 
@@ -66,6 +73,37 @@ impl Outcome {
     pub(super) fn is_unverified(&self) -> bool {
         matches!(self, Self::Unconfirmed | Self::Unreadable)
     }
+}
+
+/// The fixed message for an outcome; `None` shows nothing.
+fn wording(outcome: &Outcome) -> Option<&'static str> {
+    match outcome {
+        // Its chat shows a reply that still runs.
+        Outcome::Settled
+        | Outcome::Interrupted {
+            running: Some(_), ..
+        } => None,
+        Outcome::Unsaved(_) => Some(UNSAVED),
+        Outcome::Failed => Some(FAILED),
+        Outcome::Interrupted { .. } => Some(INTERRUPTED),
+        Outcome::Unknown => Some(UNKNOWN),
+        Outcome::Unconfirmed => Some(RESUME_ERROR),
+        Outcome::Unreadable => Some(READ_ERROR),
+    }
+}
+
+pub(super) fn notice_for(outcome: Outcome) -> Option<RecoveryNotice> {
+    let message = wording(&outcome)?;
+    let (prompt, reply) = match outcome {
+        Outcome::Unsaved(reply) => (None, reply),
+        Outcome::Interrupted { prompt, .. } => (Some(prompt), None),
+        _ => (None, None),
+    };
+    Some(RecoveryNotice {
+        message: message.to_owned(),
+        prompt,
+        reply,
+    })
 }
 
 #[derive(Deserialize)]

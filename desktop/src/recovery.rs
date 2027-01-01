@@ -35,6 +35,7 @@ use crate::sessions::SessionHistory;
 use crate::state::AppState;
 
 use assess::Outcome;
+use assess::notice_for;
 use notice::RecoveryNotice;
 use record::Saved;
 use record::Target;
@@ -487,6 +488,14 @@ impl TurnLedger {
             if held.as_ref().is_some_and(|turn| turn.live) {
                 return None;
             }
+            if is_absent(&target.path) {
+                *held = None;
+                return None;
+            }
+            let (bytes, lost) = match bytes {
+                Some(saved) if !record_matches(&target.path, &saved) => (None, Outcome::Unreadable),
+                other => (other, lost),
+            };
             return self.settle(&mut held, target, bytes, None, (lost, None));
         };
         let turn = held
@@ -539,21 +548,8 @@ impl TurnLedger {
         } else {
             (outcome, history, session_id)
         };
-        let admission_id = outcome.running().map(|run| run.admission_id.clone());
-        let live = admission_id.is_some();
-        let turn = Held {
-            target,
-            bytes: bytes.filter(|_| !outcome.is_unverified()),
-            unreadable: matches!(outcome, Outcome::Unreadable),
-            session_id,
-            submission_id: None,
-            record: None,
-            live,
-            queued: outcome.running().is_some_and(|run| run.queued),
-            admission_id,
-            started: None,
-            completed: Vec::new(),
-        };
+        let turn = held_from_outcome(target, bytes, session_id, &outcome);
+        let live = turn.live;
         *held = Some(turn);
         if outcome.is_settled() {
             retire(held);
@@ -566,35 +562,26 @@ impl TurnLedger {
     }
 }
 
-/// The fixed message for an outcome; `None` shows nothing.
-fn wording(outcome: &Outcome) -> Option<&'static str> {
-    match outcome {
-        // Its chat shows a reply that still runs.
-        Outcome::Settled
-        | Outcome::Interrupted {
-            running: Some(_), ..
-        } => None,
-        Outcome::Unsaved(_) => Some(UNSAVED),
-        Outcome::Failed => Some(FAILED),
-        Outcome::Interrupted { .. } => Some(INTERRUPTED),
-        Outcome::Unknown => Some(UNKNOWN),
-        Outcome::Unconfirmed => Some(RESUME_ERROR),
-        Outcome::Unreadable => Some(READ_ERROR),
+fn held_from_outcome(
+    target: Target,
+    bytes: Option<Vec<u8>>,
+    session_id: Option<String>,
+    outcome: &Outcome,
+) -> Held {
+    let admission_id = outcome.running().map(|run| run.admission_id.clone());
+    Held {
+        target,
+        bytes: bytes.filter(|_| !outcome.is_unverified()),
+        unreadable: matches!(outcome, Outcome::Unreadable),
+        session_id,
+        submission_id: None,
+        record: None,
+        live: admission_id.is_some(),
+        queued: outcome.running().is_some_and(|run| run.queued),
+        admission_id,
+        started: None,
+        completed: Vec::new(),
     }
-}
-
-fn notice_for(outcome: Outcome) -> Option<RecoveryNotice> {
-    let message = wording(&outcome)?;
-    let (prompt, reply) = match outcome {
-        Outcome::Unsaved(reply) => (None, reply),
-        Outcome::Interrupted { prompt, .. } => (Some(prompt), None),
-        _ => (None, None),
-    };
-    Some(RecoveryNotice {
-        message: message.to_owned(),
-        prompt,
-        reply,
-    })
 }
 
 #[cfg(test)]

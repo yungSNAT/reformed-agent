@@ -323,17 +323,28 @@ async fn reply_session_resume(
     if let Some(submitted) = state.faults.submitted {
         add_submission(&mut reply["result"], submitted, params);
     }
-    if params["submission_id"] == "elsewhere" {
-        for seq in 0..state.faults.events_before_resume {
-            let event = approval_closed(target_id, seq);
-            let _ = ws.send(Message::text(event.to_string())).await;
-        }
-        if state.faults.drop_before_prefix {
-            let _ = ws.send(Message::Close(None)).await;
-            return true;
-        }
+    if params["submission_id"] == "elsewhere"
+        && send_pre_resume_events(ws, &state.faults, target_id).await
+    {
+        return true;
     }
     let _ = ws.send(Message::text(reply.to_string())).await;
+    false
+}
+
+async fn send_pre_resume_events(
+    ws: &mut WebSocketStream<TcpStream>,
+    faults: &MockFaults,
+    target_id: &str,
+) -> bool {
+    for seq in 0..faults.events_before_resume {
+        let event = approval_closed(target_id, seq);
+        let _ = ws.send(Message::text(event.to_string())).await;
+    }
+    if faults.drop_before_prefix {
+        let _ = ws.send(Message::Close(None)).await;
+        return true;
+    }
     false
 }
 
