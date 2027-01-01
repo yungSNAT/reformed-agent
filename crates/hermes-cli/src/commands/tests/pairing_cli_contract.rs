@@ -19,14 +19,11 @@ fn pairing_approval_revocation_and_pending_cleanup_persist() {
             "(unnamed)",
             "⏳ pending",
             "Device 'fixture-active' approved.",
-            "Device 'fixture-active' is not pending (current status: approved)",
             "Cleared 1 pending pairing request(s).",
             "✓ approved",
             "Device 'fixture-active' revoked.",
-            "Device 'fixture-pending' not found",
             "Paired devices (1):",
             "✗ revoked",
-            "Failed to clear pending requests: Failed to parse",
         ],
     );
     let masked = output
@@ -77,9 +74,12 @@ async fn pairing_lifecycle(home: &Path) {
     std::fs::write(home.join("fixture-approval"), secret).unwrap();
     assert!(devices[0].last_seen.is_some());
     assert_eq!(devices[1].status, PairingStatus::Pending);
-    handle_cli_pairing(Some("approve".into()), Some("fixture-active".into()))
-        .await
-        .unwrap();
+    assert_io_error(
+        handle_cli_pairing(Some("approve".into()), Some("fixture-active".into()))
+            .await
+            .unwrap_err(),
+        "Device 'fixture-active' is not pending (current status: approved)",
+    );
     let repeated = store.list().unwrap();
     assert!(repeated[0].shared_secret == devices[0].shared_secret);
     assert_eq!(repeated[1].status, PairingStatus::Pending);
@@ -96,11 +96,15 @@ async fn pairing_lifecycle(home: &Path) {
     assert!(approved.shared_secret.is_some());
     handle_cli_pairing(None, None).await.unwrap();
 
-    for device in ["fixture-pending", "fixture-active"] {
-        handle_cli_pairing(Some("revoke".into()), Some(device.into()))
+    assert_io_error(
+        handle_cli_pairing(Some("revoke".into()), Some("fixture-pending".into()))
             .await
-            .unwrap();
-    }
+            .unwrap_err(),
+        "Device 'fixture-pending' not found",
+    );
+    handle_cli_pairing(Some("revoke".into()), Some("fixture-active".into()))
+        .await
+        .unwrap();
     let devices = store.list().unwrap();
     let [revoked] = devices.as_slice() else {
         panic!("expected only the revoked device");
@@ -115,8 +119,11 @@ async fn pairing_lifecycle(home: &Path) {
         handle_cli_pairing(None, None).await.unwrap_err(),
         "Failed to parse",
     );
-    handle_cli_pairing(Some("clear-pending".into()), None)
-        .await
-        .unwrap();
+    assert_io_error(
+        handle_cli_pairing(Some("clear-pending".into()), None)
+            .await
+            .unwrap_err(),
+        "Failed to clear pending requests: Failed to parse",
+    );
     assert_eq!(std::fs::read_to_string(path).unwrap(), "{");
 }
