@@ -197,6 +197,8 @@ async fn parallel_answering_in_another_shape_is_an_error() {
 }
 
 const WEB_ENV: &[&str] = &[
+    "NO_PROXY",
+    "no_proxy",
     "EXA_API_KEY",
     "TAVILY_API_KEY",
     "PARALLEL_API_KEY",
@@ -211,45 +213,71 @@ const WEB_ENV: &[&str] = &[
     "HERMES_WEB_SEARCH_BACKEND",
 ];
 
-/// The real providers, behind a proxy that refuses every connection, so nothing leaves the machine.
+/// Reads which hosts each choice asks for from a proxy that refuses them all, so that nothing leaves
+/// the machine.
 #[test]
-fn each_choice_without_a_key_reaches_its_provider() {
-    let test = "each_choice_without_a_key_reaches_its_provider";
+fn each_choice_without_a_key_reaches_only_its_own_hosts() {
+    let test = "each_choice_without_a_key_reaches_only_its_own_hosts";
     if crate::test_env::run_isolated_test(module_path!(), test) {
         return;
     }
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("HERMES_HOME", home.path());
-    for name in WEB_ENV.iter().chain(&crate::backends::vision::PROXY_ENV) {
+    let proxy_env = crate::backends::vision::PROXY_ENV;
+    for name in WEB_ENV.iter().chain(&proxy_env) {
         std::env::remove_var(name);
     }
-    std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:0");
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = proxy.local_addr().unwrap();
+    std::env::set_var("HTTPS_PROXY", format!("http://{address}"));
+    let (ask, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in proxy.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..read]);
+            let host = request.split_whitespace().nth(1).unwrap();
+            ask.send(host.to_owned()).unwrap();
+            let refusal = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(refusal).unwrap();
+        }
+    });
+    let chain = [
+        "api.keenable.ai:443",
+        "mcp.exa.ai:443",
+        "search.parallel.ai:443",
+    ];
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    for (choice, asked) in [
-        (None, &["Keenable", "Exa", "Parallel"][..]),
-        (Some("keyless"), &["Keenable", "Exa", "Parallel"]),
-        (Some("keenable"), &["Keenable"]),
-        (Some("exa"), &["Exa"]),
-        (Some("parallel"), &["Parallel"]),
+    let none: &[(&str, &str)] = &[];
+    for (settings, hosts) in [
+        (none, &chain[..]),
+        (
+            &[
+                ("HERMES_WEB_SEARCH_BACKEND", "keyless"),
+                ("EXA_API_KEY", "exa-key"),
+            ],
+            &chain,
+        ),
+        (&[("HERMES_WEB_SEARCH_BACKEND", "keenable")], &chain[..1]),
+        (&[("HERMES_WEB_SEARCH_BACKEND", "exa")], &chain[1..2]),
+        (&[("HERMES_WEB_BACKEND", "parallel")], &chain[2..]),
+        (
+            &[("PARALLEL_API_KEY", "parallel-key")],
+            &["api.parallel.ai:443"],
+        ),
     ] {
-        match choice {
-            Some(choice) => std::env::set_var("HERMES_WEB_SEARCH_BACKEND", choice),
-            None => std::env::remove_var("HERMES_WEB_SEARCH_BACKEND"),
+        for (name, value) in settings {
+            std::env::set_var(name, value);
         }
         let backend = search_backend_from_env_or_fallback();
         let err = runtime.block_on(backend.search("rust", 1, None));
-        let err = err.unwrap_err().to_string();
-        let mut named: Vec<_> = ["Keenable", "Exa", "Parallel"]
-            .into_iter()
-            .filter_map(|name| Some((err.find(&format!("{name} search request failed"))?, name)))
-            .collect();
-        named.sort_unstable();
-        let named: Vec<_> = named.into_iter().map(|(_, name)| name).collect();
-        assert_eq!(named, asked, "{choice:?}: {err}");
+        assert!(err.is_err(), "{settings:?}");
+        for (name, _) in settings {
+            std::env::remove_var(name);
+        }
+        let asked: Vec<_> = asked.try_iter().collect();
+        assert_eq!(asked, hosts, "{settings:?}");
     }
-    std::env::set_var("HERMES_WEB_SEARCH_BACKEND", "parallel");
-    std::env::set_var("PARALLEL_API_KEY", "parallel-key");
-    let keyed = search_backend_from_env_or_fallback();
-    let err = runtime.block_on(keyed.search("rust", 1, None)).unwrap_err();
-    assert!(err.to_string().contains("Parallel request failed"), "{err}");
 }
