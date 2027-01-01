@@ -1650,9 +1650,9 @@ async fn process_readers_keep_output_and_report_a_read_error() {
 
     let stream = || (&b"received data"[..]).chain(FailingReader);
     let text = Arc::new(Mutex::new(String::new()));
-    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let bytes = Arc::new(Mutex::new(CappedOutput::new(128)));
     LocalBackend::read_stream_to_buffer(stream(), text.clone(), 128).await;
-    LocalBackend::read_stream_to_bytes(stream(), bytes.clone(), 128).await;
+    LocalBackend::read_stream_to_bytes(stream(), bytes.clone()).await;
 
     let expected = "received data\n[stream read error: fixture read failed]";
     assert_eq!(*text.lock().unwrap(), expected);
