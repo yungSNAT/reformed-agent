@@ -81,11 +81,15 @@ fn sandbox_policy_sensitive_inherited_and_windows_helpers() {
 #[test]
 fn sse_finder_consume_and_request_filtering() {
     let mut finder = SseResponseFinder::default();
-    let mut buf = b"data: a\n\ndata: b\n\n".to_vec();
+    let mut buf = b"data: a\n\n\ndata: b\n\n".to_vec();
     let first = finder.next_event(&buf).expect("first event");
     assert_eq!(first, 0..9);
     buf.drain(..first.end);
     finder.consume(first.end);
+    let blank = finder.next_event(&buf).expect("leading blank line event");
+    assert_eq!(blank, 0..1);
+    buf.drain(..blank.end);
+    finder.consume(blank.end);
     let second = finder.next_event(&buf).expect("second event");
     assert_eq!(second, 0..9);
 
