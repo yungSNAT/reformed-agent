@@ -403,3 +403,41 @@ fn stream_reconnect_marker_resets_unmuted_buffer_and_respects_mute() {
     assert_eq!(state.stream_buffer, "Fresh reply");
     assert_eq!(state.stream_char_count, 17);
 }
+
+#[test]
+fn stream_reconnect_preserves_completed_turns_after_stream_break() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::stream_reconnect_preserves_completed_turns_after_stream_break",
+    ) {
+        return;
+    }
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState {
+        processing: true,
+        ..TuiState::default()
+    };
+
+    send_text(&mut app, &mut state, "Turn 1");
+    send_stream_break(&mut app, &mut state);
+    assert_eq!(state.stream_turn_start, 6);
+
+    send_text(&mut app, &mut state, "partial");
+    assert_eq!(state.stream_buffer, "Turn 1\n\npartial");
+    assert!(!state.stream_needs_break);
+
+    send_text(&mut app, &mut state, STREAM_RECONNECT_MARKER);
+    assert_eq!(state.stream_buffer, "Turn 1");
+    assert!(state.stream_needs_break);
+
+    send_text(&mut app, &mut state, "Final");
+    assert_eq!(state.stream_buffer, "Turn 1\n\nFinal");
+    assert!(!state.stream_needs_break);
+
+    process_stream_lane_event(&mut app, &mut state, Event::AgentDone);
+    assert!(state.stream_buffer.is_empty());
+    assert_eq!(state.stream_turn_start, 0);
+
+    state.stream_turn_start = 99;
+    state.begin_processing_cycle("test-model");
+    assert_eq!(state.stream_turn_start, 0);
+}

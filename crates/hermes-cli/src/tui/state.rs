@@ -42,6 +42,8 @@ pub struct TuiState {
     pub stream_muted: bool,
     /// Whether the next visible token should be prefixed by a paragraph break.
     pub stream_needs_break: bool,
+    /// Byte offset in `stream_buffer` where the current model request started.
+    pub(in crate::tui) stream_turn_start: usize,
     /// Status message shown in the status bar.
     pub status_message: String,
     /// Selection anchor for text selection (byte offset, None if no selection).
@@ -204,6 +206,7 @@ impl Default for TuiState {
             stream_buffer: String::new(),
             stream_muted: false,
             stream_needs_break: false,
+            stream_turn_start: 0,
             status_message: String::new(),
             selection_anchor: None,
             message_browse_index: None,
@@ -346,9 +349,7 @@ impl TuiState {
         self.saw_first_token = false;
         self.processing_degraded = false;
         self.degraded_notes.clear();
-        self.stream_buffer.clear();
-        self.stream_muted = false;
-        self.stream_needs_break = false;
+        self.reset_stream_buffer();
         self.active_tools.clear();
         self.todos.turn_started();
         self.last_usage_total_emitted = None;
@@ -359,6 +360,13 @@ impl TuiState {
         self.processing_phase_label = "preparing request".to_string();
         self.processing_phase_progress = 0;
         self.push_activity(format!("⟳ dispatching request to {model}"));
+    }
+
+    pub(in crate::tui) fn reset_stream_buffer(&mut self) {
+        self.stream_buffer.clear();
+        self.stream_muted = false;
+        self.stream_needs_break = false;
+        self.stream_turn_start = 0;
     }
 
     pub(super) fn mark_blocking_action(&mut self, label: impl AsRef<str>) {

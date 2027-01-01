@@ -786,9 +786,7 @@ fn handle_agent_run_complete(
         }
         Err(err) => finish_failed_direct_run(app, state, err),
     }
-    state.stream_buffer.clear();
-    state.stream_muted = false;
-    state.stream_needs_break = false;
+    state.reset_stream_buffer();
     state.active_tools.clear();
     state.awaiting_run_complete = false;
 }
@@ -816,9 +814,7 @@ fn handle_managed_app_run_complete(
             finish_failed_run(app, state, err);
         }
     }
-    state.stream_buffer.clear();
-    state.stream_muted = false;
-    state.stream_needs_break = false;
+    state.reset_stream_buffer();
     state.active_tools.clear();
     state.awaiting_run_complete = false;
 }
@@ -905,8 +901,11 @@ fn apply_stream_chunk_content(state: &mut TuiState, content: &str) {
         return;
     }
     if content == STREAM_RECONNECT_MARKER {
-        state.stream_buffer.clear();
-        state.stream_needs_break = false;
+        let prefix_len = state
+            .stream_buffer
+            .floor_char_boundary(state.stream_turn_start);
+        state.stream_buffer.truncate(prefix_len);
+        state.stream_needs_break = prefix_len > 0;
         state.push_activity("connection dropped mid tool-call; reconnecting...".to_string());
         return;
     }
@@ -980,6 +979,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                                 .and_then(|v| v.as_bool())
                                 .unwrap_or(false);
                         } else if control == "stream_break" {
+                            state.stream_turn_start = state.stream_buffer.len();
                             state.stream_needs_break = true;
                         }
                     }
@@ -1156,9 +1156,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                 state.status_message = "Finalizing response…".to_string();
             } else {
                 state.finish_processing_cycle("✔ completed in");
-                state.stream_buffer.clear();
-                state.stream_muted = false;
-                state.stream_needs_break = false;
+                state.reset_stream_buffer();
                 state.active_tools.clear();
                 state.status_message.clear();
             }
