@@ -123,7 +123,9 @@ fn scoped_catalog_env_hides_the_real_home_and_every_direct_provider_key() {
 
 #[test]
 fn normalize_provider_model_rejects_list_and_bare_provider_names() {
+    assert!(normalize_provider_model("  ").is_err());
     assert!(normalize_provider_model("list").is_err());
+    assert!(normalize_provider_model("ls").is_err());
     assert!(normalize_provider_model("nous").is_err());
     assert!(normalize_provider_model("mixture").is_err());
     assert!(normalize_provider_model("mixture-of-agents").is_err());
@@ -185,6 +187,9 @@ fn format_stale_auxiliary_warning_lists_pinned_slots() {
     assert!(warning.contains("curator=openai"));
     assert!(warning.contains("main 'openrouter'"));
     assert!(warning.contains("auxiliary.<task>.provider auto"));
+    let singular =
+        super::format_stale_auxiliary_warning("openrouter", &stale[..1]).expect("singular warning");
+    assert!(singular.contains("Warning: 1 auxiliary task (compression=nous/hermes-4)"));
     assert!(super::format_stale_auxiliary_warning("openrouter", &[]).is_none());
 }
 
@@ -348,6 +353,14 @@ fn provider_picker_descriptions_and_catalog_strategies_resolve_consistently() {
     assert!(provider_picker_description("nous-api").contains("direct API key"));
     assert!(provider_picker_description("openrouter").contains("Pay-per-use API aggregator"));
     assert!(provider_picker_description("google-gemini-cli").contains("Code Assist OAuth flow"));
+    assert_eq!(
+        provider_picker_description("gemini-oauth"),
+        provider_picker_description("google-gemini-cli")
+    );
+    assert_eq!(
+        provider_picker_description("aws-bedrock"),
+        provider_picker_description("bedrock")
+    );
     assert!(provider_picker_description("xai").contains("Grok"));
     assert!(provider_picker_description("qwen-oauth").contains("Reuses local Qwen CLI login"));
     assert_eq!(

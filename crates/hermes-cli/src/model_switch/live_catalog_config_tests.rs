@@ -353,8 +353,6 @@ fn huggingface_catalog_limit_uses_default_and_clamps_bounds() {
 #[tokio::test]
 async fn nous_catalog_prefers_valid_runtime_jwt_credentials_when_present() {
     use base64::Engine;
-    use serde_json::json;
-
     let _guard = test_env_lock::lock_async().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let auth_path = tmp.path().join("auth.json");
@@ -364,37 +362,38 @@ async fn nous_catalog_prefers_valid_runtime_jwt_credentials_when_present() {
         enc.encode(r#"{"alg":"none"}"#),
         enc.encode(r#"{"exp":4102444800,"scope":"inference:invoke"}"#)
     );
-    tokio::fs::write(
-        &auth_path,
-        json!({
-            "version": 1,
-            "providers": {
-                "nous": {
-                    "access_token": jwt,
-                    "scope": "inference:invoke",
-                    "inference_base_url": NOUS_DEFAULT_INFERENCE_BASE_URL,
-                    "client_id": "hermes-cli"
-                }
-            }
-        })
-        .to_string(),
-    )
-    .await
-    .expect("write auth store");
+    let payload = serde_json::json!({
+        "version": 1,
+        "providers": { "nous": {
+            "portal_base_url": "https://portal.nousresearch.com",
+            "inference_base_url": NOUS_DEFAULT_INFERENCE_BASE_URL,
+            "client_id": "hermes-cli",
+            "token_type": "Bearer",
+            "access_token": jwt,
+            "scope": "inference:invoke",
+            "obtained_at": "2027-01-01T00:00:00Z"
+        }}
+    });
+    tokio::fs::write(&auth_path, payload.to_string())
+        .await
+        .expect("write auth store");
     let _env = test_env_lock::EnvGuard::capture(&[
         "HOME",
         "HERMES_HOME",
         "HERMES_AUTH_FILE",
         "HERMES_NOUS_OAUTH_FILE",
+        "NOUS_API_KEY",
     ]);
     std::env::set_var("HOME", tmp.path());
     std::env::set_var("HERMES_HOME", tmp.path());
     std::env::set_var("HERMES_AUTH_FILE", &auth_path);
     std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
-
+    std::env::set_var("NOUS_API_KEY", "ignored-env-key");
     let (base_url, token) = resolve_nous_catalog_endpoint_and_token().await.unwrap();
-    assert_eq!(base_url, NOUS_DEFAULT_INFERENCE_BASE_URL);
-    assert_eq!(token, jwt);
+    assert_eq!(
+        (base_url.as_str(), token),
+        (NOUS_DEFAULT_INFERENCE_BASE_URL, jwt)
+    );
 }
 
 #[cfg(unix)]
