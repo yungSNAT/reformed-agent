@@ -283,3 +283,75 @@ async fn local_host_read_session_pins_instructions_across_edit_and_restart_while
         );
     }
 }
+
+fn rewrite_policy_fixtures(home: &Path, sid_restricted: &str, sid_legacy: &str, sid_corrupt: &str) {
+    let sessions_db = rusqlite::Connection::open(home.join("sessions.db")).unwrap();
+    assert_eq!(
+        sessions_db
+            .execute(
+                "UPDATE sessions SET system_prompt = ?1 WHERE id = ?2",
+                ["RESTRICTED_INJECTED_PINNED_PROMPT", sid_restricted],
+            )
+            .unwrap(),
+        1
+    );
+    let adm_db = rusqlite::Connection::open(home.join("desktop_admissions.db")).unwrap();
+    assert_eq!(
+        adm_db
+            .execute(
+                "DELETE FROM desktop_session_policy WHERE session_id = ?1",
+                [sid_legacy],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        adm_db
+            .execute(
+                "UPDATE desktop_session_policy SET allow_workspace_instructions = 'bad' WHERE session_id = ?1",
+                [sid_corrupt],
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn privileged_resume_hydrates_legacy_prompt_but_blocks_restricted_and_corrupt_policy() {
+    let home = tempfile::tempdir().unwrap();
+    let ws_tmp = tempfile::tempdir().unwrap();
+    let ws = std::fs::canonicalize(ws_tmp.path()).unwrap();
+    std::fs::create_dir_all(ws.join(".git").join("objects")).unwrap();
+    std::fs::write(ws.join(".git").join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(ws.join("AGENTS.md"), "LEGACY_PINNED_RULE").unwrap();
+
+    let (llm_addr, seen) = start_mock_llm().await;
+    write_config(home.path(), llm_addr);
+
+    let (gw1, h1) = start_gateway(home.path(), &ws, true).await;
+    let sid_legacy = rpc_and_wait_turn(gw1, None, "legacy turn 1").await;
+    let sid_corrupt = rpc_and_wait_turn(gw1, None, "corrupt turn 1").await;
+    stop_gateway(home.path(), h1).await;
+
+    let (gw2, h2) = start_gateway(home.path(), &ws, false).await;
+    let sid_restricted = rpc_and_wait_turn(gw2, None, "restricted turn 1").await;
+    stop_gateway(home.path(), h2).await;
+
+    rewrite_policy_fixtures(home.path(), &sid_restricted, &sid_legacy, &sid_corrupt);
+
+    std::fs::write(ws.join("AGENTS.md"), "EDITED_V2_RULE").unwrap();
+    let (gw3, h3) = start_gateway(home.path(), &ws, true).await;
+    let _ = rpc_and_wait_turn(gw3, Some(&sid_restricted), "priv resume restricted").await;
+    let _ = rpc_and_wait_turn(gw3, Some(&sid_corrupt), "priv resume corrupt").await;
+    let _ = rpc_and_wait_turn(gw3, Some(&sid_legacy), "priv resume legacy").await;
+    stop_gateway(home.path(), h3).await;
+
+    let prompts = seen.lock().unwrap();
+    assert_eq!(prompts.len(), 6);
+    assert!(!prompts[3].contains("RESTRICTED_INJECTED_PINNED_PROMPT"));
+    assert!(!prompts[3].contains("EDITED_V2_RULE"));
+    assert!(!prompts[4].contains("LEGACY_PINNED_RULE"));
+    assert!(!prompts[4].contains("EDITED_V2_RULE"));
+    assert!(prompts[5].contains("LEGACY_PINNED_RULE"));
+    assert!(!prompts[5].contains("EDITED_V2_RULE"));
+}
