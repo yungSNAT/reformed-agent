@@ -15,7 +15,7 @@ Dates are the UTC dates on which the releases were published on GitHub.
 
 | Tag | Date | Commit | Key change | Upgrade action | Release notes |
 | --- | --- | --- | --- | --- | --- |
-| `v1.0.0` | `<RELEASE_DATE>` | `<COMMIT_SHORT>` | First major release (Isaiah 53): Tauri v2 desktop app (MSI with progress and install-folder selection, Apple silicon and Intel DMG, AppImage) with Stop/unsent-text/rejoin/rename and installed-package qualification, TUI to-do/sub-agent/table/`/stop` upgrades, OpenAI retirement replacements, unified model selection across CLI/one-off/scheduled jobs, scheduled script redaction and JSON-safe masking, API catalogue and input validation alignment, ElevenLabs/Firecrawl v2 updates | Upgrade once via `install.sh`, `install.ps1`, Homebrew, Scoop, `.deb`/`.rpm`, desktop installer or GHCR (`reformed update --apply` on `v0.25.x` refuses major jumps); install WebKitGTK 4.1 on Linux desktop or WebView2 on Windows 10; restart any running gateway | [`v1.0.0.md`](./v1.0.0.md) |
+| `v1.0.0` | 2026-12-31 | `3969296b` | First major release (Isaiah 53): Tauri v2 desktop app (MSI with progress and install-folder selection, Apple silicon and Intel DMG, AppImage) with Stop/unsent-text/rejoin/rename and installed-package qualification, TUI to-do/sub-agent/table/`/stop` upgrades, OpenAI retirement replacements, unified model selection across CLI/one-off/scheduled jobs, scheduled script redaction and JSON-safe masking, API catalogue and input validation alignment, ElevenLabs/Firecrawl v2 updates | Upgrade once via `install.sh`, `install.ps1`, Homebrew, Scoop, `.deb`/`.rpm`, desktop installer or GHCR (`reformed update --apply` on `v0.25.x` refuses major jumps); install WebKitGTK 4.1 on Linux desktop or WebView2 on Windows 10; restart any running gateway | [`v1.0.0.md`](./v1.0.0.md) |
 | `v0.25.11` | 2026-12-30 | `481a72a1` | Atomic chat saves, pipe-command limits, queued-event approval, new desktop icon | Switch off retiring direct OpenAI TTS endpoint; run mutating slash commands interactively; back up profile before importing or renaming chats | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.11) |
 | `v0.25.10` | 2026-12-28 | `ab656363` | Security, data-loss and messaging fixes: skill bootstrap prompts, cron/attachment/URL hardening, live SQLite backups, Telegram Markdown | Review skill bootstrap prompts, cron management in chat/editor sessions, attachment blocks, `HERMES_REPO`/`HERMES_VERSION` installer vars and retake pre-`v0.25.10` backups | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.10) |
 | `v0.25.9` | 2026-12-25 | `820ffcc7` | Hardened shell-input approval/policy checks and background-output truncation redaction | Upgrade from `v0.25.8` or earlier and restart any running gateway | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.9) |
@@ -33,14 +33,14 @@ Dates are the UTC dates on which the releases were published on GitHub.
 | `v0.23.0` | 2026-12-13 | `eadd9f10` | First desktop installers (MSI, DMG, AppImage); prevents duplicate scheduled runs | Stop all schedulers that share a job store and upgrade them together; remove a separate Compose dashboard service; from `v0.22.0`, read the upgrade guide | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.23.0) |
 | `v0.22.0` | 2026-11-24 | `3e3e09d4` | Earlier baseline release with checksummed, cosign-signed archives (`hermes-ultra` naming) | Stop legacy gateway and set `HERMES_HOME` before moving to `v0.23.0+` | [Release page](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) |
 
-## v1.0.0: Isaiah 53 (<RELEASE_DATE>)
+## v1.0.0: Isaiah 53 (2026-12-31)
 
 - status: `stable`
-- commit: `<COMMIT_SHORT>` (tag object `<TAG_OBJ_SHORT>`)
+- commit: `3969296b` (tag object `12436351`)
 - compare: `https://github.com/yungSNAT/reformed-agent/compare/v0.25.11...v1.0.0`
 - notes: `docs/releases/v1.0.0.md`
 - parity_waiver: `55/502` (`0.1096`); 447 deferred upstream parity tests waived for `v1.0.0`, zero critical gaps, zero overdue intentional divergences.
-- merged_prs_base: 1,668 merged pull requests at `f721063da983` (503 since `v0.25.0`, 36 since `v0.25.11`, including `#1934`, `#1941`, `#1942`, `#1954` and `#1957`; 643 commits in `v0.25.11..f721063da983` as `v0.25.11` branched from a release line), plus this release-bump PR.
+- merged_prs_base: 1,668 merged pull requests at `f721063da983` (503 since `v0.25.0`, 36 since `v0.25.11`, including `#1934`, `#1941`, `#1942`, `#1954` and `#1957`; 643 commits in `v0.25.11..f721063da983` as `v0.25.11` branched from a release line), plus the `v1.0.0` release-bump PR (`#1943`).
 - upgrade_action:
   - `reformed update --apply` on `v0.25.x` refuses the major-version jump by design. Upgrade once via `install.sh`, `install.ps1`, Homebrew, Scoop, `.deb`/`.rpm`, the `v1.0.0` desktop installer or GHCR container, restart any running gateway and verify `reformed --version` prints `Reformed Agent 1.0.0`.
   - On Linux desktop, install WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian or Ubuntu); the earlier `libxkbcommon-x11-0` requirement no longer applies. On Windows 10 desktop, install the Microsoft Edge WebView2 Runtime if absent.
