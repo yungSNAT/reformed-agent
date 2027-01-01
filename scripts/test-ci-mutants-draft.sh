@@ -190,17 +190,17 @@ set -euo pipefail
 exit "$FAKE_STATUS"
 CARGO
 chmod +x "$tmp/cargo"
+export PATH="$tmp:$PATH" RUNNER_TEMP="$tmp/runner temp" SOFT_LIMIT_MINUTES=1
 (
     cd "$tmp"
-    export PATH="$tmp:$PATH" RUNNER_TEMP="$tmp/runner temp" SOFT_LIMIT_MINUTES=1 SHARD=0/1
     export ASSIGNMENT=round-robin
     export EXPECTED_FLAGS=$'-C\x1flink-arg=-fuse-ld=mold' RUSTFLAGS='-C link-arg=-fuse-ld=mold'
     export CARGO_ENCODED_RUSTFLAGS="$EXPECTED_FLAGS" RUSTC_WORKSPACE_WRAPPER=''
-    FAKE_STATUS=0 bash -euo pipefail mutate
+    SHARD=0/1 FAKE_STATUS=0 bash -euo pipefail mutate
     [[ $(cat "$RUNNER_TEMP/args") == '<path with spaces><--cfg><coverage>' ]]
-    if FAKE_STATUS=2 bash -euo pipefail mutate 2>error; then exit 1; fi
+    if SHARD=0/1 FAKE_STATUS=2 bash -euo pipefail mutate 2>error; then exit 1; fi
     grep -Fq 'Missed or timed-out mutants' error
-    if RUSTC_WORKSPACE_WRAPPER=occupied FAKE_STATUS=0 bash -euo pipefail mutate 2>error; then exit 1; fi
+    if SHARD=0/1 RUSTC_WORKSPACE_WRAPPER=occupied FAKE_STATUS=0 bash -euo pipefail mutate 2>error; then exit 1; fi
     grep -Fq 'existing workspace compiler wrapper' error
 )
 echo 'Mutation cache and coverage flags passed'
@@ -210,7 +210,6 @@ sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/muta
     sed -n '/^        run: |$/,$s/^          //p' > "$tmp/plan"
 (
     cd "$tmp"
-    export RUNNER_TEMP="$tmp/runner temp"
     git() { [[ $1 == diff ]]; }
     cargo() { [[ $* == 'mutants --in-diff '*" --list --json" ]]; cat list.json; }
     export -f git cargo
@@ -241,8 +240,7 @@ sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/muta
         else .value + {file:(.key | tostring)} end)' original.json > list.json
     [[ $(plan) == round-robin ]]
     cp original.json list.json
-    export SHARD=0/2 ASSIGNMENT="$result" SOFT_LIMIT_MINUTES=1
-    export PATH="$tmp:$PATH"
+    export SHARD=0/2 ASSIGNMENT="$result"
     mkdir mutants.out
     unset -f cargo
     cat > cargo <<'CARGO'
