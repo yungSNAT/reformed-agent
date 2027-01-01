@@ -163,7 +163,7 @@ struct SetupModelOption {
     label: &'static str,
 }
 
-/// Setup for a provider ported from an upstream catalogue plugin: its option
+/// Setup for a catalogue provider: its option
 /// (the label doubles as its display name), key variables and base URL. An
 /// empty `model` means upstream names no default, so setup asks for one.
 #[derive(Clone, Copy)]
@@ -173,7 +173,7 @@ struct CataloguePluginSetup {
     base_url: &'static str,
 }
 
-const CATALOGUE_PLUGIN_SETUP: [CataloguePluginSetup; 4] = [
+const CATALOGUE_PLUGIN_SETUP: [CataloguePluginSetup; 5] = [
     CataloguePluginSetup {
         option: SetupModelOption {
             provider: "coreweave",
@@ -209,6 +209,15 @@ const CATALOGUE_PLUGIN_SETUP: [CataloguePluginSetup; 4] = [
         },
         env_keys: &["BF16_API_KEY"],
         base_url: provider_profiles::BF16_BASE_URL,
+    },
+    CataloguePluginSetup {
+        option: SetupModelOption {
+            provider: "xindu",
+            model: "xindu:gpt-6.3-astra",
+            label: "Xindu",
+        },
+        env_keys: &["XINDU_API_KEY"],
+        base_url: provider_profiles::XINDU_BASE_URL,
     },
 ];
 
@@ -466,6 +475,7 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     CATALOGUE_PLUGIN_SETUP[1].option,
     CATALOGUE_PLUGIN_SETUP[2].option,
     CATALOGUE_PLUGIN_SETUP[3].option,
+    CATALOGUE_PLUGIN_SETUP[4].option,
     SetupModelOption {
         provider: "xiaomi",
         model: "xiaomi:mimo-v2.5-pro",

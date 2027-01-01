@@ -534,6 +534,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("ANTHROPIC_API_KEY", "anthropic"),
         ("OPENROUTER_API_KEY", "openrouter"),
         ("TRUSTEDROUTER_API_KEY", "trustedrouter"),
+        ("XINDU_API_KEY", "xindu"),
         ("HERMES_OPENAI_CODEX_API_KEY", "openai-codex"),
         ("DASHSCOPE_API_KEY", "qwen"),
         ("HERMES_QWEN_OAUTH_API_KEY", "qwen-oauth"),

@@ -523,6 +523,7 @@ fn provider_api_key_from_env(label: &str) -> Option<String> {
         "openai-codex" => &["HERMES_OPENAI_CODEX_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "trustedrouter" => &["TRUSTEDROUTER_API_KEY"],
+        "xindu" => &["XINDU_API_KEY"],
         "anthropic" => &[
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_TOKEN",
@@ -596,6 +597,7 @@ fn default_base_url(label: &str) -> Option<&'static str> {
         "reka" => Some(default_base_urls::REKA),
         "bf16" => Some(default_base_urls::BF16),
         "trustedrouter" => Some(default_base_urls::TRUSTEDROUTER),
+        "xindu" => Some(provider_profiles::XINDU_BASE_URL),
         _ => None,
     }
 }
@@ -675,8 +677,8 @@ fn direct_key_client(
 }
 
 /// An OpenAI-compatible auxiliary provider. GMI, xAI and Together keep their profile so
-/// auxiliary requests carry upstream's User-Agent, as main-model requests do;
-/// other profiles' request shaping stays off in the auxiliary chain.
+/// auxiliary requests carry upstream's User-Agent. Xindu needs its profile for
+/// model-specific routing. Other profiles' request shaping stays off here.
 pub(crate) fn direct_key_provider(
     label: &str,
     base_url: impl Into<String>,
@@ -685,7 +687,9 @@ pub(crate) fn direct_key_provider(
 ) -> GenericProvider {
     let provider = GenericProvider::new(base_url, api_key, model);
     match provider_profiles::canonical_provider_profile_id(label) {
-        Some(profile @ ("gmi" | "xai" | "together")) => provider.with_provider_profile(profile),
+        Some(profile @ ("gmi" | "xai" | "together" | "xindu")) => {
+            provider.with_provider_profile(profile)
+        }
         _ => provider,
     }
 }
@@ -794,6 +798,7 @@ mod tests {
             ("reka", "reka", "https://api.reka.ai/v1"),
             ("reka-ai", "reka", "https://api.reka.ai/v1"),
             ("bf16", "bf16", "https://api.bf16.ai/v1"),
+            ("xindu", "xindu", "https://xindu.xyz/v1"),
             ("bf16.ai", "bf16", "https://api.bf16.ai/v1"),
             ("bf16-ai", "bf16", "https://api.bf16.ai/v1"),
             (
@@ -823,6 +828,7 @@ mod tests {
             ("reka", "REKA_API_KEY"),
             ("bf16", "BF16_API_KEY"),
             ("trustedrouter", "TRUSTEDROUTER_API_KEY"),
+            ("xindu", "XINDU_API_KEY"),
         ];
         let read = {
             let _lock = crate::agent_loop::tests::env_test_lock();
@@ -990,6 +996,7 @@ mod tests {
         "BF16_API_KEY",
         "BF16_BASE_URL",
         "TRUSTEDROUTER_API_KEY",
+        "XINDU_API_KEY",
         "TRUSTEDROUTER_BASE_URL",
         "DEEPSEEK_API_KEY",
         "DASHSCOPE_API_KEY",

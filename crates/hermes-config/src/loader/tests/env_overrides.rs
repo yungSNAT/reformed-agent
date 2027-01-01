@@ -364,6 +364,7 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
         ("BF16_API_KEY", "  bf16-token  "),
         ("BF16_BASE_URL", "  https://bf16.example/v1  "),
         ("TRUSTEDROUTER_API_KEY", "trustedrouter-token"),
+        ("XINDU_API_KEY", "xindu-token"),
         ("TRUSTEDROUTER_BASE_URL", "https://trustedrouter.example/v1"),
     ];
     unsafe {
@@ -399,6 +400,7 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
         Some("https://reka.example/v1")
     );
     assert_eq!(provider("bf16").api_key.as_deref(), Some("bf16-token"));
+    assert_eq!(provider("xindu").api_key.as_deref(), Some("xindu-token"));
     assert_eq!(
         provider("bf16").base_url.as_deref(),
         Some("https://bf16.example/v1")

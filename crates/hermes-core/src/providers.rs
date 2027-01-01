@@ -6,6 +6,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "anthropic",
     "openrouter",
     "trustedrouter",
+    "xindu",
     "moa",
     "codex",
     "openai-codex",
@@ -378,6 +379,7 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
         ],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "trustedrouter" => &["TRUSTEDROUTER_API_KEY"],
+        "xindu" => &["XINDU_API_KEY"],
         "qwen" | "alibaba-cn" => &["DASHSCOPE_API_KEY"],
         "alibaba-token-plan" => &["ALIBABA_TOKEN_PLAN_API_KEY"],
         "alibaba-token-plan-cn" => ALIBABA_TOKEN_PLAN_CN_KEYS,
@@ -480,6 +482,7 @@ mod tests {
             ("bf16.ai", "bf16", "BF16_API_KEY"),
             ("bf16-ai", "bf16", "BF16_API_KEY"),
             ("trustedrouter", "trustedrouter", "TRUSTEDROUTER_API_KEY"),
+            ("xindu", "xindu", "XINDU_API_KEY"),
             ("trusted-router", "trustedrouter", "TRUSTEDROUTER_API_KEY"),
             (
                 "trustedrouter.com",
@@ -502,6 +505,7 @@ mod tests {
             "reka",
             "bf16.ai",
             "trustedrouter",
+            "xindu",
         ] {
             let capability = provider_capability_for(provider).expect("capability");
             assert!(!capability.models_dev_merged, "{provider}");

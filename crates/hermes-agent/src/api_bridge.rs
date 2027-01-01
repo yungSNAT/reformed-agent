@@ -81,6 +81,22 @@ impl CodexProvider {
         }
     }
 
+    /// Reuse a gateway's configured HTTP client, including its redirect and timeout policy.
+    pub(crate) fn from_compatible_provider(
+        provider: &crate::provider::GenericProvider,
+        client: Client,
+    ) -> Self {
+        Self {
+            base_url: provider.base_url.clone(),
+            model: provider.model.clone(),
+            headers: provider.extra_headers.clone(),
+            client: Arc::new(Mutex::new(Some(client))),
+            rate_limiter: provider.rate_limiter.clone(),
+            credential_pool: provider.credential_pool.clone(),
+            ..Self::new(&provider.api_key)
+        }
+    }
+
     /// Record whether this provider's credential came from the OAuth store.
     pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
         self.credential_from_oauth_store = from_oauth_store;
@@ -799,6 +815,52 @@ fn responses_usage(u: &Value) -> UsageStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn xindu_responses_keeps_the_auxiliary_client_headers_and_shared_limits() {
+        use wiremock::matchers::header;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(header("user-agent", "fixture-client"))
+            .and(header("x-fixture-route", "auxiliary"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tracker = Arc::new(RateLimitTracker::new());
+        let pool = Arc::new(CredentialPool::new(vec!["fixture".into()]));
+        let source = crate::auxiliary_builder::direct_key_provider(
+            "xindu",
+            server.uri(),
+            "unused",
+            "gpt-6.3-astra",
+        )
+        .with_header("x-fixture-route", "auxiliary")
+        .with_rate_limiter(tracker.clone())
+        .with_credential_pool(pool.clone());
+        assert_eq!(source.provider_profile.as_deref(), Some("xindu"));
+        let client = Client::builder()
+            .user_agent("fixture-client")
+            .build()
+            .unwrap();
+        let provider = CodexProvider::from_compatible_provider(&source, client);
+        assert!(Arc::ptr_eq(
+            provider.rate_limiter.as_ref().unwrap(),
+            &tracker
+        ));
+        assert!(Arc::ptr_eq(
+            provider.credential_pool.as_ref().unwrap(),
+            &pool
+        ));
+        let response = provider
+            .request_builder(&server.uri(), "fixture", &Value::Null)
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        server.verify().await;
+    }
 
     #[tokio::test]
     async fn codex_benches_a_pooled_key_that_gets_429() {

@@ -17,6 +17,19 @@ fn direct_provider_body(profile: &str, model: &str, extra_body: Option<&Value>) 
 }
 
 #[test]
+fn only_xindu_astra_selects_the_responses_transport() {
+    let model = "gpt-6.3-astra";
+    let plain = GenericProvider::new("https://example.invalid/v1", "test-key", model);
+    assert!(plain.responses_provider(None).is_none());
+    let client = plain.with_provider_profile("xindu");
+    assert!(client.responses_provider(Some("claude-opus-5-6")).is_none());
+    let responses = client.responses_provider(None).unwrap();
+    assert_eq!(responses.base_url, client.base_url);
+    assert_eq!(responses.api_key, client.api_key);
+    assert_eq!(responses.model, model);
+}
+
+#[test]
 fn deepinfra_fireworks_and_upstage_resolve_to_their_own_endpoints() {
     use crate::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
     const DEEPINFRA_BASE_URL: &str = "https://api.deepinfra.com/v1/openai";

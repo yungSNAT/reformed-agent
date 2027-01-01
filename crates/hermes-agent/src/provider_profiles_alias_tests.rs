@@ -201,6 +201,7 @@ fn catalogue_plugin_providers_resolve_endpoints_and_base_url_overrides() {
         ("bf16.ai", "bf16", BF16_BASE_URL),
         (" BF16-AI ", "bf16", BF16_BASE_URL),
         ("trustedrouter", "trustedrouter", TRUSTEDROUTER_BASE_URL),
+        ("xindu", "xindu", super::XINDU_BASE_URL),
         (" Trusted-Router ", "trustedrouter", TRUSTEDROUTER_BASE_URL),
         ("trustedrouter.com", "trustedrouter", TRUSTEDROUTER_BASE_URL),
     ] {
