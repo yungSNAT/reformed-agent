@@ -304,6 +304,7 @@ fn parallel_extract_response(url: &str, documents: Vec<Value>) -> Result<String,
 /// 1. Explicit `HERMES_WEB_SEARCH_BACKEND` override, then legacy `HERMES_WEB_BACKEND`
 ///    - `exa`, `tavily`, `parallel`, `firecrawl`, `xai`, `searxng`, `brave-free`, `ddgs`, `fallback`
 ///    - `keenable` and `perplexity` are supported only in `HERMES_WEB_SEARCH_BACKEND`.
+///    - `exa` and `parallel` use the provider's public MCP server when its key is missing.
 /// 2. Exa (`EXA_API_KEY`)
 /// 3. Tavily (`TAVILY_API_KEY`, optional `TAVILY_BASE_URL`)
 /// 4. Parallel REST (`PARALLEL_API_KEY`)
@@ -315,11 +316,17 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
     match search_backend_choice_from_env() {
         "exa" => ExaSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
+            .or_else(|_| HostedExaSearch::new().map(|b| Box::new(b) as Box<dyn WebSearchBackend>))
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
         "tavily" => TavilySearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
-        "parallel" => Box::new(ParallelWebBackend::from_env()),
+        "parallel" if env_present_nonempty("PARALLEL_API_KEY") => {
+            Box::new(ParallelWebBackend::from_env())
+        }
+        "parallel" => HostedParallelSearch::new()
+            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
+            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
         "firecrawl" => FirecrawlSearchBackend::from_env_or_managed()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),

@@ -23,10 +23,13 @@ use hermes_core::ToolError;
 
 use super::web_search_guard::{extract_search_result_objects, read_success_body};
 
+mod hosted_mcp;
+mod hosted_search;
 mod keenable;
 mod perplexity;
 mod search_rows;
 
+use self::hosted_search::{HostedExaSearch, HostedParallelSearch};
 use self::keenable::KeenableSearchBackend;
 use self::perplexity::PerplexitySearchBackend;
 
