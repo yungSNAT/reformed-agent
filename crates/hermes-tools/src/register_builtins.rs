@@ -35,6 +35,8 @@ enum HostParam {
     /// Read as a path on this machine unless it is an `http://` or
     /// `https://` URL.
     PathOrUrl(&'static str),
+    /// The image generator accepts web URLs and inline data, singly or in a list.
+    ImageSource(&'static str),
     /// Non-empty remote resource URI (`http://`, `https://`, or explicit
     /// 3-segment `pr://owner/repo/N` / `issue://owner/repo/N`); empty strings,
     /// `file://`, `skill://`, `agent://`, `session://`, `memory://`,
@@ -61,13 +63,30 @@ impl HostParam {
     /// The URL test is case-sensitive, like the handlers'.
     fn reaching_host(&self, params: &Value) -> Option<&'static str> {
         let key = match *self {
-            Self::PathOrUrl(k) | Self::RemoteResourceUri(k) | Self::Path(k) => k,
+            Self::PathOrUrl(k)
+            | Self::ImageSource(k)
+            | Self::RemoteResourceUri(k)
+            | Self::Path(k) => k,
         };
         let value = params.get(key).filter(|value| !value.is_null())?;
         let allowed = match *self {
             Self::PathOrUrl(_) => value.as_str().is_some_and(|value| {
                 value.is_empty() || value.starts_with("https://") || value.starts_with("http://")
             }),
+            Self::ImageSource(_) => {
+                let allowed = |item: &Value| {
+                    item.as_str().map(str::trim).is_some_and(|s| {
+                        s.is_empty()
+                            || s.starts_with("https://")
+                            || s.starts_with("http://")
+                            || s.starts_with("data:")
+                    })
+                };
+                match value {
+                    Value::Array(items) => items.iter().all(allowed),
+                    _ => allowed(value),
+                }
+            }
             Self::RemoteResourceUri(_) => value.as_str().is_some_and(|value| {
                 !value.trim().is_empty()
                     && (value.starts_with("https://")
@@ -505,6 +524,7 @@ pub fn register_builtin_tools_with_data_dir(
                 "HERMES_OPENAI_API_KEY".into(),
                 "OPENAI_API_KEY".into(),
                 "OPENROUTER_API_KEY".into(),
+                "TRUSTEDROUTER_API_KEY".into(),
                 "NOUS_API_KEY".into(),
                 "GEMINI_API_KEY".into(),
                 "XAI_API_KEY".into(),
@@ -532,8 +552,15 @@ pub fn register_builtin_tools_with_data_dir(
         reg(
             registry,
             "image_gen",
-            Arc::new(crate::tools::image_gen::ImageGenerateHandler::new(
-                Arc::new(backend),
+            Arc::new(HostOnly(
+                Arc::new(crate::tools::image_gen::ImageGenerateHandler::new(
+                    Arc::new(backend),
+                )),
+                &[
+                    HostParam::ImageSource("image_url"),
+                    HostParam::ImageSource("reference_image_urls"),
+                    HostParam::ImageSource("reference_images"),
+                ],
             )),
             "🎨",
             env_deps,
@@ -1616,6 +1643,50 @@ pub(crate) mod tests {
             assert!(out.contains("withheld in this release"), "{tool}: {out}");
             assert!(!marker.exists(), "{tool} ran the code");
         }
+    }
+
+    #[test]
+    fn image_inputs_follow_the_selected_terminal() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let _alias = EnvGuard::remove("TERMINAL_BACKEND");
+        let _backend = EnvGuard::set("TERMINAL_ENV", "docker");
+        let registry = ToolRegistry::new();
+        register_builtin_tools(
+            &registry,
+            Arc::new(MockTerminalBackend),
+            Arc::new(MockSkillProvider),
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // Omit the required prompt so a permitted request stops before generation.
+        let run = |params| {
+            registry.reset_circuit_breaker();
+            runtime.block_on(registry.dispatch_async("image_generate", params))
+        };
+        let url = "https://example.invalid/image.png";
+        for params in [
+            serde_json::json!({"image_url": "fixture.png"}),
+            serde_json::json!({"reference_image_urls": [url, "fixture.png"]}),
+            serde_json::json!({"reference_images": "fixture.png"}),
+            serde_json::json!({"reference_images": [false]}),
+            serde_json::json!({"image_url": "HTTPS://example.invalid/fixture.png"}),
+        ] {
+            let reply = run(params);
+            assert!(reply.contains("terminal backend"), "{reply}");
+        }
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({"image_url": url}),
+            serde_json::json!({"reference_image_urls": [url, "data:image/png;base64,YQ=="]}),
+            serde_json::json!({"reference_images": " http://example.invalid/image.png "}),
+            serde_json::json!({"image_url": null, "reference_images": [" ", url]}),
+        ] {
+            let reply = run(params);
+            assert!(reply.contains("Missing 'prompt'"), "{reply}");
+        }
+        let _local = EnvGuard::set("TERMINAL_ENV", "local");
+        let reply = run(serde_json::json!({"image_url": "fixture.png"}));
+        assert!(reply.contains("Missing 'prompt'"), "{reply}");
     }
 
     struct Ran;

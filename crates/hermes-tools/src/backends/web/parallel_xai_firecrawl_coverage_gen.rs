@@ -5,7 +5,7 @@ use super::*;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use wiremock::matchers::{body_partial_json, header, method, path};
+use wiremock::matchers::{body_json, body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ARTICLE_URL: &str = "https://docs.example.test/article";
@@ -229,11 +229,11 @@ fn firecrawl_explicit_keys_select_the_direct_cloud_transport() {
     assert_eq!(extract.transport.auth_bearer(), Some("extract-test-key"));
     assert_eq!(
         search.transport.endpoint("/search"),
-        format!("{FIRECRAWL_BASE_URL_DEFAULT}/v1/search")
+        format!("{FIRECRAWL_BASE_URL_DEFAULT}/v2/search")
     );
     assert_eq!(
         extract.transport.endpoint("scrape"),
-        format!("{FIRECRAWL_BASE_URL_DEFAULT}/v1/scrape")
+        format!("{FIRECRAWL_BASE_URL_DEFAULT}/v2/scrape")
     );
     assert_eq!(
         normalize_firecrawl_endpoint_root(" /v1/// "),
@@ -258,12 +258,11 @@ async fn firecrawl_responses_expose_transport_and_preserve_scrape_fields() {
     let metadata = json!({"title": "Weather", "sourceURL": ARTICLE_URL});
     let links = json!(["https://docs.example.test/forecast"]);
     Mock::given(method("POST"))
-        .and(path("/v1/scrape"))
-        .and(body_partial_json(json!({
+        .and(path("/v2/scrape"))
+        .and(body_json(json!({
             "url": ARTICLE_URL,
-            "formats": ["markdown"],
-            "onlyMainContent": true,
-            "includeLinks": true
+            "formats": ["markdown", "links"],
+            "onlyMainContent": true
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": {"markdown": "# Forecast", "metadata": metadata, "links": links}
@@ -313,6 +312,67 @@ async fn firecrawl_responses_expose_transport_and_preserve_scrape_fields() {
 }
 
 #[tokio::test]
+async fn firecrawl_direct_search_uses_v2_and_reads_web_results() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/proxy/v2/search"))
+        .and(header("authorization", "Bearer fixture-key"))
+        .and(body_json(json!({"query": "weather", "limit": 2})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"web": [{"url": ARTICLE_URL, "title": "Weather", "description": "Forecast"}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let search = FirecrawlSearchBackend {
+        client: local_client(),
+        transport: FirecrawlTransport::Direct {
+            endpoint_root: format!("{}/proxy", server.uri()),
+            api_key: Some("fixture-key".into()),
+        },
+    };
+    let reply = search.search("weather", 2, None).await.unwrap();
+    let data: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(data["transport"], "direct");
+    assert_eq!(data["results"][0]["url"], ARTICLE_URL);
+    assert_eq!(data["results"][0]["text"], "Forecast");
+}
+
+#[tokio::test]
+async fn firecrawl_scrape_preserves_the_managed_request_and_omits_unrequested_links() {
+    let server = MockServer::start().await;
+    let body = json!({"url": ARTICLE_URL, "formats": ["markdown"], "onlyMainContent": true});
+    let mut managed = body.clone();
+    managed["includeLinks"] = json!(true);
+    let response = ResponseTemplate::new(200).set_body_json(json!({"data":{"markdown":"Page"}}));
+    Mock::given(method("POST"))
+        .and(path("/v2/scrape"))
+        .and(body_json(body))
+        .respond_with(response.clone())
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/scrape"))
+        .and(header("authorization", "Bearer gateway-fixture"))
+        .and(body_json(managed))
+        .respond_with(response)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut extract = FirecrawlExtractBackend {
+        client: local_client(),
+        transport: direct_at(&server.uri()),
+    };
+    extract.extract(ARTICLE_URL, false).await.unwrap();
+    extract.transport = FirecrawlTransport::Managed {
+        endpoint_root: server.uri(),
+        nous_token: "gateway-fixture".into(),
+    };
+    extract.extract(ARTICLE_URL, true).await.unwrap();
+}
+
+#[tokio::test]
 async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_codes() {
     let server = MockServer::start().await;
     for (route, response) in [
@@ -335,11 +395,11 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
             })),
         ),
         (
-            "/v1/search",
+            "/v2/search",
             ResponseTemplate::new(200).set_body_string("not JSON"),
         ),
         (
-            "/v1/scrape",
+            "/v2/scrape",
             ResponseTemplate::new(200).set_body_string("not JSON"),
         ),
     ] {
@@ -394,8 +454,8 @@ async fn provider_errors_identify_http_status_invalid_json_and_embedded_error_co
 
     for (route, code) in [
         ("/err/responses", 502),
-        ("/err/v1/search", 503),
-        ("/err/v1/scrape", 500),
+        ("/err/v2/search", 503),
+        ("/err/v2/scrape", 500),
     ] {
         Mock::given(method("POST"))
             .and(path(route))
@@ -668,11 +728,11 @@ async fn isolated_environment_configuration() {
             assert_eq!(extract.transport.auth_bearer(), None);
             assert_eq!(
                 search.transport.endpoint("search"),
-                "https://firecrawl.example.test/gateway/v1/search"
+                "https://firecrawl.example.test/gateway/v2/search"
             );
             assert_eq!(
                 extract.transport.endpoint("scrape"),
-                "https://firecrawl.example.test/gateway/v1/scrape"
+                "https://firecrawl.example.test/gateway/v2/scrape"
             );
         }
         "xai" => {

@@ -32,7 +32,9 @@ use hermes_core::{
     LlmProvider, Message, Skill, ToolSchema,
 };
 use hermes_skills::{RevokedInstalls, SkillGuard};
-use hermes_tools::{SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager};
+use hermes_tools::{
+    redact_sensitive_text, SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager,
+};
 use regex::Regex;
 use tokio::process::Command;
 use tokio::time::timeout;
@@ -119,6 +121,56 @@ impl Drop for EnvVarGuard {
             None => std::env::remove_var(self.key),
         }
     }
+}
+
+fn redact_script_output(text: &str) -> String {
+    if serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
+        return redact_sensitive_text(text);
+    }
+
+    // Keep each field name with its value for the credential policy. A URL mask
+    // must stop at the end of the string, and a masked number needs quotes.
+    static SCALAR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"("(?:\\.|[^"\\])*"\s*:\s*)?("(?:\\.|[^"\\])*"|-?[0-9][0-9.eE+-]*|true|false|null|[\[{])"#)
+            .expect("valid JSON scalar pattern")
+    });
+    // Reserve decoded keys, including escaped spellings, before assigning aliases.
+    let names = std::cell::LazyCell::new(|| {
+        SCALAR
+            .captures_iter(text)
+            .filter_map(|c| c.get(1))
+            .filter_map(|field| {
+                let key = field.as_str().trim_end().strip_suffix(':')?;
+                serde_json::from_str::<String>(key).ok()
+            })
+            .collect::<std::collections::HashSet<_>>()
+    });
+    // A report cannot contain more field names than bytes.
+    let mut aliases = std::iter::once("***".to_owned())
+        .chain((1..).map(|n| format!("***{n}")))
+        .take(text.len());
+    SCALAR
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let field = caps.get(1).map_or("", |key| key.as_str());
+            let safe = redact_sensitive_text(&caps[0]);
+            if safe == caps[0] {
+                return safe;
+            }
+            let Some(value) = safe.strip_prefix(field) else {
+                let name = aliases.find(|key| !names.contains(key)).expect("fresh key");
+                let value = match &caps[2] {
+                    "{" | "[" => &caps[2],
+                    _ => r#""***""#,
+                };
+                return format!(r#""{name}":{value}"#);
+            };
+            if serde_json::from_str::<serde::de::IgnoredAny>(value).is_ok() {
+                return safe;
+            }
+            let quoted = serde_json::Value::String(value.trim_matches('"').to_owned());
+            format!("{field}{quoted}")
+        })
+        .into_owned()
 }
 
 fn trim_script_output(text: &str) -> String {
@@ -570,6 +622,8 @@ type InboxAckHook = dyn Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + 
 pub struct CronRunner {
     /// LLM provider for agent completions.
     llm_provider: Arc<dyn LlmProvider>,
+    /// The model selected when the provider was built.
+    default_model: Option<String>,
     /// The cloud rule that `llm_provider` was built under.
     provider_rule: CloudEscalationPolicy,
     /// Tool registry providing available tools.
@@ -587,12 +641,19 @@ impl CronRunner {
     pub fn new(llm_provider: Arc<dyn LlmProvider>, tool_registry: Arc<ToolRegistry>) -> Self {
         Self {
             llm_provider,
+            default_model: None,
             provider_rule: CloudEscalationPolicy::Allow,
             tool_registry,
             run_tools: None,
             inbox_config: None,
             inbox_ack: None,
         }
+    }
+
+    /// Use the provider's selected model unless the job names its own.
+    pub fn with_default_model(mut self, model: String) -> Self {
+        self.default_model = Some(model);
+        self
     }
 
     /// Records the cloud rule that the provider was built under. Without this, a job that finds the
@@ -786,10 +847,14 @@ impl CronRunner {
         // workdir intentionally re-enables workspace context for that directory.
         config.skip_context_files = workdir.is_none();
         config.code_index_enabled = workdir.is_some();
-        if let Some(ref model_cfg) = job.model {
-            if let Some(ref model) = model_cfg.model {
-                config.model = model.clone();
-            }
+        if let Some(model) = job
+            .model
+            .as_ref()
+            .and_then(|config| config.model.as_ref())
+            .filter(|model| !model.trim().is_empty())
+            .or(self.default_model.as_ref())
+        {
+            config.model.clone_from(model);
         }
         // System prompt includes safety notice that cron tools are unavailable
         config.system_prompt = Some(format!(
@@ -858,8 +923,7 @@ impl CronRunner {
 
         let workdir = resolve_job_workdir(job)?;
         let run = self.execute_script(job, script, workdir.as_deref()).await?;
-        let control = parse_script_control(&run.stdout);
-        let cleaned_stdout = trim_script_output(&control.stripped_output);
+        let cleaned_stdout = trim_script_output(&run.stdout);
         let cleaned_stderr = trim_script_output(&run.stderr);
 
         if !run.success {
@@ -869,8 +933,7 @@ impl CronRunner {
             )));
         }
 
-        let should_silence = control.wake_agent == Some(false) || cleaned_stdout.trim().is_empty();
-        let final_text = if should_silence {
+        let final_text = if cleaned_stdout.is_empty() {
             "[SILENT]".to_string()
         } else {
             cleaned_stdout
@@ -924,10 +987,18 @@ impl CronRunner {
                 ))
             })??;
 
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Masking a long number can invalidate the JSON that controls delivery.
+        let control = job.no_agent.then(|| parse_script_control(&stdout));
+        let visible = match &control {
+            Some(control) if control.wake_agent == Some(false) => "",
+            Some(control) => control.stripped_output.as_str(),
+            None => stdout.as_ref(),
+        };
         Ok(ScriptRun {
             success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+            stdout: redact_script_output(visible),
+            stderr: redact_script_output(&String::from_utf8_lossy(&output.stderr)),
             code: output
                 .status
                 .code()
@@ -1508,6 +1579,43 @@ tools_config:
     }
 
     #[test]
+    fn a_job_without_a_model_asks_for_the_configured_model() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join("config.yaml"),
+            "model: anthropic:claude-opus-5-6\n",
+        )
+        .unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let seen = Arc::new(Mutex::new(None));
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::CaptureModel(seen.clone())),
+            Arc::new(ToolRegistry::new()),
+        )
+        .with_default_model(load_config(None).unwrap().model.unwrap());
+        let job = CronJob::new("0 9 * * *", "cron prompt").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
+
+        let mut own_model = job.clone();
+        own_model.model = Some(crate::ModelConfig {
+            model: Some("claude-haiku-5-5".into()),
+            provider: None,
+        });
+        block_on(runner.run_job(&own_model)).expect("run with its own model");
+        assert_eq!(seen.lock().unwrap().as_deref(), Some("claude-haiku-5-5"));
+
+        own_model.model.as_mut().unwrap().model = Some("  ".into());
+        block_on(runner.run_job(&own_model)).expect("blank model");
+        assert_eq!(seen.lock().unwrap().as_deref(), Some("claude-opus-5-6"));
+
+        block_on(runner.run_job(&job)).expect("run");
+
+        assert_eq!(seen.lock().unwrap().as_deref(), Some("claude-opus-5-6"));
+    }
+
+    #[test]
     fn each_run_has_its_own_browser_closed_when_the_run_ends() {
         let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
@@ -1633,6 +1741,148 @@ tools_config:
             .find_map(|m| m.content.clone())
             .unwrap_or_default();
         assert_eq!(reply.trim(), "watchdog-ok");
+    }
+
+    fn run_local_script(script: &str) -> Result<String, CronError> {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
+        job.no_agent = true;
+        job.script = Some(script.into());
+        job.deliver = Some(DeliverConfig {
+            target: DeliverTarget::Local,
+            platform: None,
+        });
+        let result = block_on(runner.run_job(&job))?;
+        Ok(result.messages.last().unwrap().content.clone().unwrap())
+    }
+
+    const REPORT: &str = r#"printf '%s\n' 'report' 'password=demo-stdout' '{"wakeAgent":true}'"#;
+    const FAILURE: &str = "printf '%s\\n' 'diagnostic' 'password=demo-stderr' >&2; exit 7";
+
+    #[test]
+    fn script_reply_masks_sensitive_output() {
+        assert_eq!(
+            run_local_script(REPORT).unwrap(),
+            "report\n[REDACTED_PASSWORD]"
+        );
+    }
+
+    #[test]
+    fn script_error_masks_sensitive_output() {
+        let error = run_local_script(FAILURE).unwrap_err().to_string();
+        assert!(error.contains("code=7"));
+        assert!(error.ends_with("diagnostic\n[REDACTED_PASSWORD]"));
+    }
+
+    #[test]
+    fn local_script_log_masks_sensitive_output() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let _keep_multi = tracing::Dispatch::new(tracing_subscriber::registry());
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(Mutex::new(log.reopen().unwrap()))
+                .finish(),
+        );
+        tracing::callsite::rebuild_interest_cache();
+
+        run_local_script(REPORT).unwrap();
+        let text = fs::read_to_string(log.path()).unwrap();
+        assert!(text.contains("Cron job result (local delivery):\nreport\n[REDACTED_PASSWORD]"));
+        assert!(!text.contains("demo-stdout"));
+    }
+
+    #[test]
+    fn script_json_and_wake_controls_survive_redaction() {
+        let report =
+            run_local_script(r#"printf '%s\n' '{"items":3}' '{"wakeAgent":true}'"#).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(value, serde_json::json!({"items": 3}));
+        let quiet = run_local_script(r#"printf '%s\n' 'all good' '{"wakeAgent":false}'"#).unwrap();
+        assert_eq!(quiet, "[SILENT]");
+    }
+
+    #[test]
+    fn masked_report_keys_do_not_overwrite_other_fields() {
+        let input = r#"{"***":3,"***1":4,"\u002a**2":7,"1234567890":1,
+            "2234567890":2,"3234567890":{"ok":true},"4234567890":[5]}"#;
+        let masked = redact_script_output(input);
+        let report: serde_json::Value = serde_json::from_str(&masked).unwrap();
+        assert_eq!(report.as_object().unwrap().len(), 7);
+        assert_eq!(report["***"], 3);
+        assert_eq!(report["***1"], 4);
+        assert_eq!(report["***2"], 7);
+        assert_eq!(report["***5"]["ok"], true);
+        assert_eq!(report["***6"], serde_json::json!([5]));
+        assert!(!masked.contains("234567890"));
+    }
+
+    #[test]
+    fn json_script_reports_keep_field_context() {
+        let sample = "example field";
+        let report = serde_json::json!({
+            "1234567890": "hidden", "user": {"password": sample}, "items": [3, true]
+        });
+        let masked = redact_script_output(&report.to_string());
+        let value: serde_json::Value = serde_json::from_str(&masked).unwrap();
+        assert_eq!(value["***"], "***");
+        assert_eq!(value["items"], serde_json::json!([3, true]));
+        assert!(!masked.contains(sample));
+    }
+
+    #[test]
+    fn json_script_reports_keep_fields_after_a_url() {
+        let report = r#"{"url":"https://example.com?token=demo","items":3}"#;
+        let masked = redact_script_output(report);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&masked).unwrap(),
+            serde_json::json!({"url": "https://example.com?token=***", "items": 3})
+        );
+    }
+
+    #[test]
+    fn json_script_reports_quote_a_masked_number() {
+        hermes_core::secret_values::register("test report", "58321497");
+        let report = r#"{"counts":[58321497,3],"note":"58321497"}"#;
+        let masked = redact_script_output(report);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&masked).unwrap(),
+            serde_json::json!({"counts": ["***", 3], "note": "***"})
+        );
+    }
+
+    #[test]
+    fn masked_script_reports_still_parse_as_json() {
+        let report = run_local_script(
+            r#"printf '%s\n' '{"batch":1234567890,"items":3,"note":"batch 1234567890"}'"#,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "batch": "[REDACTED_PHONE]",
+                "items": 3,
+                "note": "batch [REDACTED_PHONE]"
+            })
+        );
+    }
+
+    #[test]
+    fn script_controls_accept_numeric_metadata() {
+        for (flag, expected) in [(false, "[SILENT]"), (true, "report")] {
+            let script =
+                format!(r#"printf '%s\n' 'report' '{{"wakeAgent":{flag},"batch":1234567890}}'"#);
+            assert_eq!(run_local_script(&script).unwrap(), expected);
+        }
     }
 
     #[test]
@@ -1858,16 +2108,23 @@ tools_config:
     #[test]
     fn test_agent_script_mode_injects_output_into_prompt() {
         let _lock = crate::test_env_lock();
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let runner = CronRunner::new(
-            Arc::new(MockLlmProvider::Success),
+            Arc::new(MockLlmProvider::CaptureMessages(Arc::clone(&seen))),
             Arc::new(ToolRegistry::new()),
         );
         let mut job = CronJob::new("* * * * *", "Report status.").with_owner(
             crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
         );
-        job.script = Some("echo script-data".to_string());
+        job.script = Some(REPORT.into());
 
         let result = block_on(runner.run_job(&job)).expect("agent result");
+        let expected =
+            "## Script Output\nreport\n[REDACTED_PASSWORD]\n{\"wakeAgent\":true}\n\nReport status.";
+        let messages = seen.lock().expect("model input");
+        assert!(messages
+            .iter()
+            .any(|m| m.content.as_deref() == Some(expected)));
         let reply = result
             .messages
             .iter()
@@ -1964,6 +2221,7 @@ tools_config:
     pub(crate) enum MockLlmProvider {
         Success,
         CaptureMessages(Arc<Mutex<Vec<Message>>>),
+        CaptureModel(Arc<Mutex<Option<String>>>),
         Error,
         Panic,
     }
@@ -1976,13 +2234,17 @@ tools_config:
             _tools: &[hermes_core::ToolSchema],
             _max_tokens: Option<u32>,
             _temperature: Option<f64>,
-            _model: Option<&str>,
+            model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> Result<hermes_core::LlmResponse, hermes_core::AgentError> {
             let reply = match self {
                 Self::Success => "done",
                 Self::CaptureMessages(seen) => {
                     *seen.lock().expect("seen messages lock") = messages.to_vec();
+                    "cron done"
+                }
+                Self::CaptureModel(seen) => {
+                    *seen.lock().expect("seen model lock") = model.map(str::to_owned);
                     "cron done"
                 }
                 Self::Error => {

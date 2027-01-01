@@ -642,6 +642,118 @@ fn checked_requests(provider: &ScriptedDualProvider) -> usize {
     requests.len()
 }
 
+const DESKTOP_MARKERS: &str = "\n\n[Image attached at: /tmp/photos/upload_a.png]\n\
+    [Image attached at: C:\\Pictures here\\upload_b.png]";
+
+fn desktop_image_prompt(words: &str) -> String {
+    let text = format!("{words}{DESKTOP_MARKERS}");
+    let image = serde_json::json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}});
+    let parts = serde_json::json!([{"type": "text", "text": text}, image, image]);
+    format!("__hermes_acp_parts_json__:{parts}")
+}
+
+#[tokio::test]
+async fn desktop_image_intent_sends_one_request_with_both_images() {
+    let prompt = desktop_image_prompt("U2 what is this");
+    let answer = "It is a lighthouse.";
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        text_response(answer, 10, 5);
+        3
+    ]));
+    let (agent, _tmp) = make_agent(provider.clone(), true);
+    let run = agent.run_stream(vec![Message::user(&prompt)], None, Some(Box::new(|_| {})));
+    let result = AgentLoop::with_staged_image_markers(DESKTOP_MARKERS.into(), run)
+        .await
+        .expect("image turn");
+    let requests = provider.requests.lock().expect("recorded requests");
+    assert_eq!(requests.len(), 1, "Staged paths must not cause retries");
+    assert_eq!(
+        conversation(&requests[0]),
+        [(MessageRole::User, prompt.as_str())]
+    );
+    assert_eq!(
+        conversation(&result.messages),
+        [
+            (MessageRole::User, prompt.as_str()),
+            (MessageRole::Assistant, answer),
+        ]
+    );
+}
+
+#[test]
+fn desktop_image_intent_still_checks_the_requested_file() {
+    let messages = [Message::user(desktop_image_prompt("Check src/main.rs"))];
+    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
+        assert!(
+            finalizer_task_focus_requires_retry(&messages, "It is a lighthouse.", 0),
+            "The answer ignored the requested file"
+        );
+        assert!(
+            !finalizer_task_focus_requires_retry(&messages, "I checked src/main.rs.", 0),
+            "The answer named the requested file"
+        );
+    });
+}
+
+#[test]
+fn desktop_image_intent_preserves_user_text_and_memory() {
+    let words = "Please check\n\n[Image attached at: src/main.rs]\n写真";
+    let plain = [Message::user(words)];
+    assert_eq!(latest_user_content(&plain).as_deref(), Some(words));
+    let messages = [Message::user(desktop_image_prompt(words))];
+    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
+        assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
+        assert_eq!(
+            extract_last_user_assistant(&messages).0,
+            format!("{words}{DESKTOP_MARKERS}")
+        );
+    });
+}
+
+#[test]
+fn desktop_image_intent_keeps_typed_upload_names() {
+    let words = "Please check this file\n\n[Image attached at: src/upload_notes.rs]";
+    let parts = serde_json::json!([
+        {"type": "text", "text": words},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    ]);
+    let messages = [Message::user(format!("__hermes_acp_parts_json__:{parts}"))];
+    assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
+    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
+        assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
+    });
+    assert!(finalizer_task_focus_requires_retry(
+        &messages,
+        "It is a lighthouse.",
+        0
+    ));
+}
+
+#[test]
+fn desktop_image_intent_leaves_other_multipart_prompts_alone() {
+    let words = "What is this?\n\n[Image attached at: src/main.rs]";
+    let staged = "What is this?\n\n[Image attached at: /tmp/upload_a.png]";
+    let image = serde_json::json!({"type": "image_url", "image_url": {"url": "data:,"}});
+    for (text, tail) in [
+        (words, vec![image.clone()]),
+        (staged, vec![]),
+        (staged, vec![image.clone(), image.clone()]),
+        (staged, vec![serde_json::json!({"type": "audio"})]),
+        (
+            "words\n\n[Image attached at: /tmp/upload_a.png]\nmore",
+            vec![image],
+        ),
+    ] {
+        let mut parts = vec![serde_json::json!({"type":"text", "text":text})];
+        parts.extend(tail);
+        let prompt = format!("__hermes_acp_parts_json__:{}", Value::Array(parts));
+        assert_eq!(
+            latest_user_content(&[Message::user(prompt)]).as_deref(),
+            Some(text)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_cut_reply_is_finished_as_one_message() {
     for streaming in [false, true] {

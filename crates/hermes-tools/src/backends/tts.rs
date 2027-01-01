@@ -208,10 +208,9 @@ pub(crate) fn resolve_max_text_length(provider: Option<&str>, tts_config: &Value
         Some(provider) => provider,
         None => return FALLBACK_MAX_TEXT_LENGTH,
     };
-    if let Some(cfg) = named_tts_provider_config(tts_config, &provider) {
-        if let Some(v) = positive_usize(cfg.get("max_text_length")) {
-            return v;
-        }
+    let config = named_tts_provider_config(tts_config, &provider);
+    if let Some(limit) = config.and_then(|cfg| positive_usize(cfg.get("max_text_length"))) {
+        return limit;
     }
     if resolve_command_provider_config(&provider, tts_config).is_some() {
         return DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH;
@@ -224,28 +223,23 @@ pub(crate) fn resolve_max_text_length(provider: Option<&str>, tts_config: &Value
         "gemini" => 32_000,
         "piper" => 5_000,
         "kittentts" => 5_000,
-        "edge" | "edge_tts" | "edge-tts" | "neutts" => FALLBACK_MAX_TEXT_LENGTH,
-        "elevenlabs" => elevenlabs_max_text_length(tts_config),
+        "elevenlabs" => match elevenlabs_model_id(config) {
+            "eleven_flash_v2_5" => 40_000,
+            "eleven_flash_v2" => 30_000,
+            "eleven_v3" => 5_000,
+            _ => 10_000,
+        },
         _ => FALLBACK_MAX_TEXT_LENGTH,
     }
 }
 
-fn elevenlabs_max_text_length(tts_config: &Value) -> usize {
-    let cfg = named_tts_provider_config(tts_config, "elevenlabs");
-    if let Some(v) = cfg.and_then(|cfg| positive_usize(cfg.get("max_text_length"))) {
-        return v;
-    }
-    let model = cfg
+fn elevenlabs_model_id(config: Option<&Value>) -> &str {
+    config
         .and_then(|cfg| cfg.get("model_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("eleven_multilingual_v2");
-    match model {
-        "eleven_flash_v2_5" => 40_000,
-        "eleven_flash_v2" => 30_000,
-        "eleven_v3" => 5_000,
-        "eleven_multilingual_v2" => 10_000,
-        _ => 10_000,
-    }
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .unwrap_or("eleven_multilingual_v2")
 }
 
 fn number_from_config(value: Option<&Value>) -> Option<f64> {
@@ -612,9 +606,10 @@ impl MultiTtsBackend {
             ));
         }
 
+        let config = named_tts_provider_config(&self.tts_config, "elevenlabs");
         let body = json!({
             "text": text,
-            "model_id": "eleven_monolingual_v1",
+            "model_id": elevenlabs_model_id(config),
         });
 
         let url = format!("{}/text-to-speech/{voice}", self.elevenlabs_base_url);
@@ -1057,8 +1052,9 @@ mod tests {
         use crate::cloud_guard::tests::{stand_in, with_cloud_forbidden};
         with_cloud_forbidden(&[("ELEVENLABS_API_KEY", "fixture")], async {
             let server = stand_in(json!("audio")).await;
-            let backend = MultiTtsBackend {
+            let mut backend = MultiTtsBackend {
                 elevenlabs_base_url: server.uri(),
+                tts_config: Value::Null,
                 ..MultiTtsBackend::new()
             };
             let dir = tempfile::tempdir().unwrap();
@@ -1070,6 +1066,21 @@ mod tests {
             let spoken: Value = serde_json::from_str(&spoken).unwrap();
             assert_eq!(spoken["voice"], "Voice-1_a");
             assert!(file.exists());
+
+            backend.tts_config = json!({"elevenlabs": {"model_id": "eleven_flash_v2_5"}});
+            backend
+                .elevenlabs_tts("second", "Voice-1_a", file.to_str())
+                .await
+                .unwrap();
+            let requests = server.received_requests().await.unwrap();
+            let bodies: Vec<Value> = requests.iter().map(|r| r.body_json().unwrap()).collect();
+            assert_eq!(
+                bodies,
+                [
+                    json!({"text": "private", "model_id": "eleven_multilingual_v2"}),
+                    json!({"text": "second", "model_id": "eleven_flash_v2_5"}),
+                ]
+            );
         });
     }
 
@@ -1133,6 +1144,14 @@ mod tests {
         assert_eq!(resolve_max_text_length(Some("OpenAI"), &json!({})), 4_096);
         assert_eq!(resolve_max_text_length(Some("xai"), &json!({})), 15_000);
         assert_eq!(resolve_max_text_length(Some("minimax"), &json!({})), 10_000);
+        assert_eq!(
+            resolve_max_text_length(Some("kittentts"), &json!({})),
+            5_000
+        );
+        assert_eq!(
+            resolve_max_text_length(Some("edge"), &json!({})),
+            FALLBACK_MAX_TEXT_LENGTH
+        );
         assert_eq!(
             resolve_max_text_length(
                 Some("elevenlabs"),

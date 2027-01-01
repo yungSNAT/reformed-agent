@@ -43,7 +43,7 @@ async fn elevenlabs_speech_round_trip() {
         .and(header("xi-api-key", "fixture-speech-value"))
         .and(body_json(json!({
             "text": "Read the weather report",
-            "model_id": "eleven_monolingual_v1",
+            "model_id": "eleven_multilingual_v2",
         })))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(audio.to_vec()))
         .expect(3)
@@ -235,13 +235,22 @@ fn elevenlabs_limit_honors_override_and_uses_multilingual_default() {
             "ElevenLabs": {"model_id": "eleven_flash_v2_5", "max_text_length": 123}
         }
     });
-    assert_eq!(elevenlabs_max_text_length(&config), 123);
-    assert_eq!(elevenlabs_max_text_length(&json!({})), 10_000);
-    for model in ["eleven_multilingual_v2", "unknown-model"] {
-        assert_eq!(
-            elevenlabs_max_text_length(&json!({"elevenlabs": {"model_id": model}})),
-            10_000
-        );
+    let limit = |cfg: &Value| resolve_max_text_length(Some("elevenlabs"), cfg);
+    assert_eq!(limit(&config), 123);
+    assert_eq!(limit(&json!({})), 10_000);
+    for (model, expected) in [
+        ("eleven_multilingual_v2", 10_000),
+        ("unknown-model", 10_000),
+        (" eleven_flash_v2 ", 30_000),
+    ] {
+        assert_eq!(limit(&json!({"elevenlabs": {"model_id": model}})), expected);
+    }
+}
+
+#[test]
+fn elevenlabs_model_uses_the_default_for_missing_or_blank_ids() {
+    for config in [json!({}), json!({"model_id": "  "}), json!({"model_id": 4})] {
+        assert_eq!(elevenlabs_model_id(Some(&config)), "eleven_multilingual_v2");
     }
 }
 

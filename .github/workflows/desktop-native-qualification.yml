@@ -1,0 +1,181 @@
+name: Installed desktop checks
+
+# Compare the inner package digests, not the hashes of Actions ZIP files.
+# A manual run tests exactly one dry run or the actual public downloads.
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Reviewed release PR number or "published" for v1.0.0
+        type: string
+        required: true
+      run_id:
+        description: Successful Release workflow run ID
+        type: string
+        required: true
+      revision:
+        description: Approved full head SHA of that run
+        type: string
+        required: true
+      msi_sha256:
+        description: Verified Windows MSI SHA-256
+        type: string
+        required: true
+      arm64_sha256:
+        description: Verified Apple silicon DMG SHA-256
+        type: string
+        required: true
+      intel_sha256:
+        description: Verified Intel DMG SHA-256
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  receipt:
+    if: github.repository == 'yungSNAT/reformed-agent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      pull-requests: read
+    steps:
+      - name: Verify the source before retrieving any packages
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+          RUN_ID: ${{ inputs.run_id }}
+          REVISION: ${{ inputs.revision }}
+          MSI: ${{ inputs.msi_sha256 }}
+          ARM: ${{ inputs.arm64_sha256 }}
+          INTEL: ${{ inputs.intel_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+              $env:REVISION -cnotmatch '\A[a-f0-9]{40}\z' -or
+              $env:SOURCE -cnotmatch '\A(published|[1-9][0-9]{0,9})\z') { throw 'Invalid release source' }
+          foreach ($digest in $env:MSI,$env:ARM,$env:INTEL) {
+            if ($digest -notmatch '\A[a-f0-9]{64}\z') { throw 'Invalid package digest' }
+          }
+          $repo = 'yungSNAT/reformed-agent'
+          $api = "https://api.github.com/repos/$repo"
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+            'User-Agent' = 'reformed-agent-qualification'
+          }
+          $run = Invoke-RestMethod -Uri "$api/actions/runs/$env:RUN_ID" -Headers $headers -TimeoutSec 40
+          if ($run.path -cne '.github/workflows/release.yml' -or $run.conclusion -cne 'success' -or
+              $run.head_repository.full_name -cne $repo -or $run.head_sha -cne $env:REVISION -or
+              [string]$run.id -cne $env:RUN_ID) { throw 'Wrong Release run or revision' }
+          if ($env:SOURCE -ceq 'published') {
+            if ($run.event -cne 'push' -or $run.head_branch -cne 'v1.0.0') { throw 'Wrong release tag' }
+          } else {
+            $pr = Invoke-RestMethod -Uri "$api/pulls/$env:SOURCE" -Headers $headers -TimeoutSec 40
+            if ($run.event -cne 'pull_request' -or $pr.base.ref -cne 'main' -or
+                $pr.head.sha -cne $run.head_sha -or $pr.head.ref -cne $run.head_branch -or
+                $pr.head.repo.full_name -cne $repo -or $pr.draft) { throw 'Wrong release PR' }
+          }
+          'Release run {0} at {1}' -f $run.id,$run.head_sha
+
+  installed:
+    needs: receipt
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {os: windows-latest, package: windows-x86_64, case: fresh}
+          - {os: windows-latest, package: windows-x86_64, case: upgrade}
+          - {os: macos-latest, package: macos-aarch64, case: fresh}
+          - {os: macos-latest, package: macos-aarch64, case: upgrade}
+          - {os: macos-15-intel, package: macos-x86_64, case: fresh}
+          # The previous stable desktop shipped on Apple silicon only.
+          - {os: macos-15-intel, package: macos-x86_64, case: preview-migration}
+    env:
+      SCENARIO: ${{ matrix.case }}
+      PACKAGE: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: tests/desktop-qualification
+      - name: Download the candidate
+        if: inputs.source != 'published'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-desktop-${{ matrix.package }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/desktop-input/candidate
+      - name: Download the pinned Intel preview
+        if: matrix.case == 'preview-migration'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-desktop-macos-x86_64
+          run-id: 52595392099
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/desktop-input/old
+      - name: Fetch published packages
+        if: inputs.source == 'published' || matrix.case == 'upgrade'
+        shell: pwsh
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $extension = if ($IsWindows) { 'msi' } else { 'dmg' }
+          $asset = 'reformed-desktop-{0}.{1}' -f $env:PACKAGE,$extension
+          function Get-DesktopPackage($tag, $folder) {
+            $dir = Join-Path $env:RUNNER_TEMP 'desktop-input' $folder
+            $null = New-Item -ItemType Directory -Path $dir
+            $url = "https://github.com/yungSNAT/reformed-agent/releases/download/$tag/$asset"
+            Invoke-WebRequest -Uri $url -OutFile (Join-Path $dir $asset) -TimeoutSec 120
+          }
+          if ($env:SOURCE -ceq 'published') { Get-DesktopPackage 'v1.0.0' 'candidate' }
+          if ($env:SCENARIO -ceq 'upgrade') { Get-DesktopPackage 'v0.25.11' 'old' }
+      - name: Exercise the installed Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          REHEARSAL_RUNNER: ${{ runner.environment }}
+          MSI_SHA256: ${{ inputs.msi_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B -I -u tests/desktop-qualification/windows/launch.py $env:SCENARIO |
+            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'observations.txt')
+          $result = $LASTEXITCODE
+          if ($result -ne 0) { throw "Windows checks failed ($result)" }
+      - name: Exercise the installed Mac desktop
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          ARM: ${{ inputs.arm64_sha256 }}
+          INTEL: ${{ inputs.intel_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          arch=arm64
+          digest="$ARM"
+          if [[ "$PACKAGE" == macos-x86_64 ]]; then arch=x86_64; digest="$INTEL"; fi
+          asset="reformed-desktop-$PACKAGE.dmg"
+          dir="$RUNNER_TEMP/desktop-input"
+          args=(--arch "$arch" --case "$SCENARIO" --version 1.0.0 --candidate "$dir/candidate/$asset")
+          if [[ "$SCENARIO" != fresh ]]; then args+=(--prior "$dir/old/$asset"); fi
+          env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3 -B -E -s tests/desktop-qualification/macos/qualify.py \
+            "${args[@]}" --sha256 "$(printf '%s' "$digest" | tr A-F a-f)" | tee "$RUNNER_TEMP/observations.txt"
+      - name: Save observations
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: installed-${{ matrix.package }}-${{ matrix.case }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/observations.txt
+          if-no-files-found: error
+          retention-days: 7

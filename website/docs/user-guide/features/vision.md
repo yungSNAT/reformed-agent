@@ -65,7 +65,7 @@ Then type this in the chat:
 
 `vision_analyze` sends the picture to a vision model of its own, not to your chat model. By default it uses OpenAI, with the key in `OPENAI_API_KEY`.
 
-To use another provider, set `AUXILIARY_VISION_PROVIDER` in `~/.reformed-agent/.env` to `openrouter`, `nous`, `gemini`, `xai`, `zai`, `gmi`, `huggingface` or `ollama`, and set that provider's API key there too. `ollama` needs no key. To use another model, set `AUXILIARY_VISION_MODEL`, which `huggingface` always needs.
+To use another provider, set `AUXILIARY_VISION_PROVIDER` in `~/.reformed-agent/.env` to `openrouter`, `trustedrouter`, `nous`, `gemini`, `xai`, `zai`, `gmi`, `huggingface` or `ollama`, and set that provider's API key there too. `ollama` needs no key. To use another model, set `AUXILIARY_VISION_MODEL`, which `huggingface` always needs.
 
 The `hermes` chat leaves this tool out if your chat model is one that Hermes lists as text only, such as `deepseek-chat` or `o3-mini`. To add it, run `reformed tools enable vision_analyze` and start a new chat.
 

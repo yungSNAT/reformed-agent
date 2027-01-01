@@ -221,7 +221,7 @@ async fn a_oneshot_chat_reaches_local_services_directly() {
     // The service's variable, other settings, the tool that calls it and the path it is asked for.
     let services: [(&str, Settings, &str, &str); 4] = [
         ("SEARXNG_BASE_URL", &[], "web_search", "/search"),
-        ("FIRECRAWL_API_URL", &[], "web_search", "/v1/search"),
+        ("FIRECRAWL_API_URL", &[], "web_search", "/v2/search"),
         (
             "FIRECRAWL_GATEWAY_URL",
             &[
@@ -277,6 +277,14 @@ async fn a_oneshot_chat_reaches_local_services_directly() {
         oneshot(sandbox.path(), &model.uri(), &trap, &env, &[]).await;
 
         let asked = urls(&service).await;
+        if variable == "FIRECRAWL_API_URL" {
+            let requests = service.received_requests().await.unwrap();
+            let request = requests.iter().find(|r| r.url.path() == endpoint).unwrap();
+            assert_eq!(
+                request.body_json::<serde_json::Value>().unwrap(),
+                json!({"query": "heron", "limit": 10})
+            );
+        }
         assert!(
             asked.iter().any(|url| url.contains(endpoint)),
             "{variable}: {asked:?}"

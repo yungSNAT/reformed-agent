@@ -27,6 +27,10 @@ const SUMMARY_NAME: &str = "reformed_context_summary";
 const MEMORY_ENTRY_DELIMITER: &str = "\n§\n";
 const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;
+/// Maximum raw bytes read from a single SOUL or personality file before UTF-8 decode.
+const MAX_SOUL_FILE_READ_BYTES: usize = 1024 * 1024;
+/// Maximum characters kept for a loaded SOUL or personality file.
+const MAX_SOUL_FILE_CHARS: usize = 20_000;
 
 // ---------------------------------------------------------------------------
 // ContextCompressor
@@ -1021,17 +1025,61 @@ pub fn builtin_personality_descriptions() -> &'static [(&'static str, &'static s
     BUILTIN_PERSONALITY_DESCRIPTIONS
 }
 
+fn is_safe_personality_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && !slug.contains('/')
+        && !slug.contains('\\')
+        && !slug.contains("..")
+        && !slug.contains('\0')
+        && !slug.contains(':')
+}
+
+fn read_bounded_utf8_file(path: &Path, max_bytes: usize) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, (max_bytes as u64).saturating_add(1)),
+        &mut buf,
+    )
+    .ok()?;
+    if buf.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn truncate_soul_content(content: &str, max_chars: usize, label: &str) -> String {
+    let total_chars = content.chars().count();
+    if total_chars <= max_chars {
+        return content.to_string();
+    }
+    let head_chars = max_chars * 7 / 10;
+    let tail_chars = max_chars / 5;
+    let head_end = content
+        .char_indices()
+        .nth(head_chars)
+        .map_or(content.len(), |(idx, _)| idx);
+    let tail_start = content
+        .char_indices()
+        .nth(total_chars.saturating_sub(tail_chars))
+        .map_or(content.len(), |(idx, _)| idx);
+    format!(
+        "{}\n\n[...truncated {label}: kept {head_chars}+{tail_chars} of {total_chars} chars...]\n\n{}",
+        &content[..head_end],
+        &content[tail_start..]
+    )
+}
+
 /// Resolve a named personality by checking user files first, then built-ins.
 ///
 /// Resolution order:
 /// 1) `<hermes_home>/personalities/<name>.md` (or `$HERMES_HOME`, then `~/.hermes`)
 /// 2) built-in personas (see [`builtin_personality_names`])
 pub fn resolve_personality(name: &str, hermes_home_override: Option<&str>) -> Option<String> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
+    let slug = name.trim().to_ascii_lowercase();
+    if !is_safe_personality_slug(&slug) {
         return None;
     }
-    let slug = trimmed.to_ascii_lowercase();
     let personality_path = resolve_hermes_home(hermes_home_override)
         .join("personalities")
         .join(format!("{slug}.md"));
@@ -1041,14 +1089,22 @@ pub fn resolve_personality(name: &str, hermes_home_override: Option<&str>) -> Op
     builtin_personality(&slug).map(ToString::to_string)
 }
 
-/// Load a SOUL.md file from a specific path.
+/// Load a SOUL.md or personality file from a specific path with size and
+/// prompt-injection checks matching workspace context loading.
 pub fn load_soul_md_from(path: &Path) -> Option<String> {
-    match std::fs::read_to_string(path) {
-        Ok(content) if !content.trim().is_empty() && !is_legacy_template_soul(&content) => {
-            Some(content)
-        }
-        _ => None,
+    let raw = read_bounded_utf8_file(path, MAX_SOUL_FILE_READ_BYTES)?;
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    if content.trim().is_empty() || is_legacy_template_soul(content) {
+        return None;
     }
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("SOUL.md");
+    if crate::context_files::scan_context_content(content, label) != content {
+        return None;
+    }
+    Some(truncate_soul_content(content, MAX_SOUL_FILE_CHARS, label))
 }
 
 /// Load a named personality from `~/.hermes/personalities/<name>.md`.

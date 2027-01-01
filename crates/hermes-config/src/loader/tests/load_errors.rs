@@ -8,6 +8,44 @@ use crate::i18n::tests::with_logs;
 const VALUE: &str = "made-up, expected value-77";
 
 #[test]
+fn a_single_platform_user_id_needs_a_list_without_echoing_the_input() {
+    for (field, value) in [
+        ("allowed_users", "987654321"),
+        ("allowed_users", "'987654321'"),
+        ("admin_users", VALUE),
+    ] {
+        let text = format!("platforms:\n  telegram:\n    {field}: {value}\n");
+        let error = user_config_from_text(&text).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                r#"Parse error: platforms.telegram.{field}: expected a list of user IDs (even one ID needs brackets, e.g. ["<your ID>"])"#
+            )
+        );
+    }
+
+    let (_, config) = user_config_from_text(
+        "platforms:\n  telegram:\n    allowed_users: [\"123456789\"]\n    admin_users: []\n",
+    )
+    .unwrap();
+    let telegram = &config.platforms["telegram"];
+    assert_eq!(telegram.allowed_users, ["123456789"]);
+    assert!(telegram.admin_users.is_empty());
+
+    let json = tempfile::tempdir().unwrap();
+    let path = json.path().join("gateway.json");
+    std::fs::write(
+        &path,
+        r#"{"platforms":{"telegram":{"allowed_users":987654321}}}"#,
+    )
+    .unwrap();
+    let error = load_from_json(&path).unwrap_err().to_string();
+    assert!(error.contains("platforms.telegram.allowed_users: expected a list of user IDs"));
+    assert!(error.contains("at line 1 column"));
+    assert!(!error.contains("987654321"));
+}
+
+#[test]
 fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
     let dir = tempfile::tempdir().unwrap();
     let yaml = dir.path().join("config.yaml");

@@ -323,6 +323,12 @@ const PROVIDER_DEFAULTS: &[(&str, &str, &str, &str)] = &[
         "openai/gpt-6-luna",
     ),
     (
+        " Trusted_Router ",
+        "TRUSTEDROUTER_API_KEY",
+        "https://api.trustedrouter.com/v1",
+        "openai/gpt-6-luna",
+    ),
+    (
         "NousResearch",
         "HERMES_MOA_API_KEY",
         "https://inference-api.nousresearch.com/v1",

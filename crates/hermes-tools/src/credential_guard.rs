@@ -816,7 +816,40 @@ fn credential_stores(
         }))
         .flat_map(with_link)
         .map(|source| (source, true));
-    Ok(stores.chain(sources).collect())
+    let mut paths: Vec<_> = stores.chain(sources).collect();
+    if !read_only {
+        for home in &hermes_homes {
+            protect_linked_cron_jobs(home, &mut paths)?;
+        }
+    }
+    Ok(paths)
+}
+
+// Cleanup may remove cron output, but the scheduler still follows links in job records.
+fn protect_linked_cron_jobs(home: &Path, stores: &mut Vec<(PathBuf, bool)>) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(home.join("cron")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && !entry.file_name().eq_ignore_ascii_case("suggestions.json")
+            && entry.file_type()?.is_symlink()
+        {
+            let mut chain = hermes_config::file_safety::resolve_path_chain(&path);
+            // A linked parent can leave the original job name out of the resolved chain.
+            if !chain.contains(&path) {
+                chain.push(path);
+            }
+            for target in chain {
+                stores.push((target, true));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
