@@ -117,6 +117,37 @@ fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
     assert_eq!(uncached, prompt_60);
 }
 
+#[test]
+fn skills_system_prompt_is_omitted_when_no_skills_installed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join("skills")).expect("skills dir");
+    let config = AgentConfig {
+        hermes_home: Some(home.to_string_lossy().to_string()),
+        skip_memory: true,
+        skip_context_files: true,
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    let tools = HashSet::from(["skills_list", "skill_view"]);
+    assert!(agent.skills_system_prompt(&tools, &[]).is_none());
+
+    let skill = home.join("skills").join("demo");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: Demo skill\n---\nBody",
+    )
+    .expect("write skill");
+    let prompt = agent.skills_system_prompt(&tools, &[]).unwrap();
+    assert!(prompt.contains("## Skills (mandatory)"));
+    assert!(prompt.contains("demo"));
+}
+
 #[tokio::test]
 async fn mid_turn_steer_is_appended_to_last_tool_result() {
     use futures::stream::BoxStream;

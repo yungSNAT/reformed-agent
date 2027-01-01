@@ -530,10 +530,7 @@ impl AgentLoop {
         orch.set_enabled_disabled(&self.config.enabled_skills, &self.config.disabled_skills);
         let commands = orch.scan_skill_commands();
         if commands.is_empty() {
-            return Some(
-                "## Skills (mandatory)\nSkills tools are enabled. Use `skills_list` to discover available skills and `skill_view` before applying one."
-                    .to_string(),
-            );
+            return None;
         }
         let tier = Self::runtime_skills_tier();
         let bypass = Self::runtime_skills_tier_bypass_enabled();
