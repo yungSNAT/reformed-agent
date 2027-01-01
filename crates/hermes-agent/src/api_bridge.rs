@@ -697,6 +697,7 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
+            let mut calls = 0;
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
                     Ok(block) => block,
@@ -723,19 +724,18 @@ impl LlmProvider for CodexProvider {
                             });
                         }
                     }
-                    "response.function_call_arguments.delta" => {
-                        let call_id = json.get("call_id").and_then(|i| i.as_str()).map(|s| s.to_string());
-                        let name = json.get("name").and_then(|n| n.as_str()).map(|s| s.to_string());
-                        let args_delta = json.get("delta").and_then(|d| d.as_str()).map(|s| s.to_string());
+                    // Only the finished item has the call's name, id and whole arguments.
+                    "response.output_item.done" if json["item"]["type"] == "function_call" => {
+                        let text = |key: &str| json["item"][key].as_str().map(str::to_string);
                         yield Ok(StreamChunk {
                             delta: Some(StreamDelta {
                                 content: None,
                                 tool_calls: Some(vec![ToolCallDelta {
-                                    index: 0,
-                                    id: call_id,
+                                    index: calls,
+                                    id: text("call_id"),
                                     function: Some(FunctionCallDelta {
-                                        name,
-                                        arguments: args_delta,
+                                        name: text("name"),
+                                        arguments: text("arguments"),
                                     }),
                                 }]),
                                 extra: None,
@@ -743,6 +743,7 @@ impl LlmProvider for CodexProvider {
                             finish_reason: None,
                             usage: None,
                         });
+                        calls += 1;
                     }
                     "response.completed" => {
                         let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
@@ -791,6 +792,60 @@ fn responses_usage(u: &Value) -> UsageStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streamed_tool_calls_keep_their_names_and_stay_apart() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        // As OpenAI sends them: an argument delta names only its item, and item 0 is reasoning.
+        let item = |n: u32, name: &str| {
+            let call = serde_json::json!({"type": "function_call", "id": format!("fc_{n}"),
+                "call_id": format!("call_{n}"), "name": name, "arguments": "{}"});
+            let delta = serde_json::json!({"item_id": format!("fc_{n}"), "output_index": n,
+                "delta": "{}"});
+            let done = serde_json::json!({"output_index": n, "item": call});
+            format!(
+                "event: response.function_call_arguments.delta\ndata: {delta}\n\n\
+                 event: response.output_item.done\ndata: {done}\n\n"
+            )
+        };
+        let body = format!(
+            "event: response.output_item.done\ndata: {{\"item\":{{\"type\":\"reasoning\"}}}}\n\n\
+             {}{}event: response.completed\ndata: {{\"response\":{{}}}}\n\n",
+            item(1, "read_file"),
+            item(2, "list_dir")
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let chunks: Vec<_> = CodexProvider::new("k")
+            .with_base_url(server.uri())
+            .chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None)
+            .collect()
+            .await;
+        let calls: Vec<_> = chunks
+            .into_iter()
+            .filter_map(|chunk| chunk.ok()?.delta?.tool_calls)
+            .flatten()
+            .map(|call| {
+                let function = call.function.unwrap();
+                let text = |s: Option<String>| s.unwrap_or_default();
+                let arguments = text(function.arguments);
+                (call.index, text(call.id), text(function.name), arguments)
+            })
+            .collect();
+        let call = |n, id: &str, name: &str| (n, id.into(), name.into(), "{}".into());
+        assert_eq!(
+            calls,
+            [
+                call(0, "call_1", "read_file"),
+                call(1, "call_2", "list_dir")
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn codex_benches_a_pooled_key_that_gets_429() {
