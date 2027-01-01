@@ -190,8 +190,29 @@ impl<'de> Deserialize<'de> for Id {
 }
 
 fn deserialize_ids<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
-    let ids = Vec::<Id>::deserialize(deserializer)?;
-    Ok(ids.into_iter().map(|id| id.0).collect())
+    struct UserIds;
+
+    impl<'de> serde::de::Visitor<'de> for UserIds {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter
+                .write_str(r#"a list of user IDs (even one ID needs brackets, e.g. ["<your ID>"])"#)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut ids = Vec::new();
+            while let Some(Id(id)) = seq.next_element()? {
+                ids.push(id);
+            }
+            Ok(ids)
+        }
+    }
+
+    deserializer.deserialize_seq(UserIds)
 }
 
 fn deserialize_optional_id<'de, D: Deserializer<'de>>(

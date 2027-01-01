@@ -15,7 +15,9 @@ export TIP="$HEAD_SHA"
 git() {
     case "$*" in
         'rev-parse --verify HEAD') echo "$TIP" ;;
-        'merge-base --all '*) echo "$BASE_SHA" ;;
+        "merge-base --is-ancestor $EVENT_BASE $BASE_SHA") [[ ${ADVANCED:-} == true ]] ;;
+        "merge-base --all $EVENT_BASE $HEAD_SHA") echo "${EVENT_START-$EVENT_BASE}" ;;
+        'merge-base --all '*) echo "${MERGE_BASE-$BASE_SHA}" ;;
         'rev-parse --verify '*:scripts/ci-install-build-deps.sh) echo "$INSTALLER_BLOB" ;;
         "cat-file -t $INSTALLER_BLOB") echo blob ;;
         *) return 1 ;;
@@ -105,6 +107,31 @@ name="Mutants $BASE_SHA...$HEAD_SHA"
 MANUAL=$(manual "$name PR $PR_NUMBER")
 export MANUAL
 reuse "$want" prefer-draft
+# Both runs fetched the same newer main. The event still names the merge base.
+(
+    export EVENT_BASE=9999999988888888777777776666666655555555
+    export MERGE_BASE="$EVENT_BASE" ADVANCED=true
+    IS_DRAFT=true reuse "draft_key=$key-$EVENT_BASE" exact-bases
+    RUNS=$(jq '.workflow_runs[0].pull_requests[0].base.sha=env.EVENT_BASE' <<< "$RUNS")
+    reuse '' missing-live-proof
+    JOBS=$(jq --arg stamp "Verified draft $key-$EVENT_BASE 2" '.jobs[1].steps[1].name=$stamp' <<< "$JOBS")
+    reuse "$want" same-live-base
+    BASE_SHA="$installer" reuse '' changed-live-base
+    MERGE_BASE="$installer" reuse '' unrelated-event
+    MERGE_BASE="$EVENT_BASE"$'\n'"$BASE_SHA" reuse '' ambiguous-ancestry
+    MERGE_BASE='' reuse '' no-ancestry
+    RUNS='{}' reuse '' no-manual-fallback
+    RUNS=$(jq '.workflow_runs[0].pull_requests[0].base.sha=env.BASE_SHA' <<< "$RUNS") reuse '' changed-event
+    JOBS=$(jq '.jobs[4].conclusion="failure"' <<< "$JOBS") reuse '' failed-shard
+    # The branch can predate both tips. Both comparisons must start at the same commit.
+    export MERGE_BASE="$blob" EVENT_START="$blob"
+    IS_DRAFT=true reuse "draft_key=$key-$EVENT_BASE" older-fork-point
+    reuse "$want" same-fork-point
+    ADVANCED=false reuse '' unrelated-main
+    EVENT_START="$installer" reuse '' changed-fork-point
+    EVENT_START="$blob"$'\n'"$installer" reuse '' ambiguous-event-base
+    EVENT_START='' reuse '' missing-event-base
+)
 JOBS='{}' reuse "url=$manual_url" manual
 RUNS='{}' IS_DRAFT=true reuse "draft_key=$key"$'\n'"url=$manual_url" early
 RUNS='{}' EVENT_BASE="$blob" reuse '' stale-base
@@ -140,3 +167,125 @@ NEEDS_DESKTOP=false DESKTOP=skipped check
 REUSED_RUN=url SHARD=skipped DESKTOP=skipped COUNT='' check
 REUSED_RUN=url reject unexpected
 echo 'Mutation draft reuse and required job checks passed'
+
+# Check the ordinary shard against the cache writer, without contacting Actions.
+sed -n '/^  shard:$/,/^  desktop:$/p' .github/workflows/mutants.yml > "$tmp/shard"
+sed -n '/^  test-core:$/,/^  [a-z].*:$/p' .github/workflows/ci.yml > "$tmp/writer"
+cache_key() {
+    sed -n '/link-arg=-fuse-ld=mold/,/^      - name: Install cargo-/s/^          shared-key: //p' "$1"
+}
+key=$(cache_key "$tmp/writer")
+[[ -n $key && $key == "$(cache_key "$tmp/shard")" ]]
+grep -Fxq '          save-if: "false"' "$tmp/shard"
+
+# Run the real shard script with a fake cargo and observe what reaches rustc.
+sed -n '/^      - name: Mutate the changed lines$/,/^      - name: Keep the mutants output$/s/^          //p' "$tmp/shard" > "$tmp/mutate"
+mkdir "$tmp/runner temp"
+cat > "$tmp/cargo" <<'CARGO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == mutants && $CARGO_INCREMENTAL == 1 ]]
+[[ $RUSTFLAGS == '-C link-arg=-fuse-ld=mold' && $CARGO_ENCODED_RUSTFLAGS == "$EXPECTED_FLAGS" ]]
+"$RUSTC_WORKSPACE_WRAPPER" printf '<%s>' 'path with spaces' > "$RUNNER_TEMP/args"
+exit "$FAKE_STATUS"
+CARGO
+chmod +x "$tmp/cargo"
+export PATH="$tmp:$PATH" RUNNER_TEMP="$tmp/runner temp" SOFT_LIMIT_MINUTES=1
+(
+    cd "$tmp"
+    export EXPECTED_FLAGS=$'-C\x1flink-arg=-fuse-ld=mold' RUSTFLAGS='-C link-arg=-fuse-ld=mold'
+    export CARGO_ENCODED_RUSTFLAGS="$EXPECTED_FLAGS" RUSTC_WORKSPACE_WRAPPER=''
+    ASSIGNMENT=round-robin SHARD=0/1 FAKE_STATUS=0 bash -euo pipefail mutate
+    [[ $(cat "$RUNNER_TEMP/args") == '<path with spaces><--cfg><coverage>' ]]
+    if ASSIGNMENT=round-robin SHARD=0/1 FAKE_STATUS=2 bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'Missed or timed-out mutants' error
+    if ASSIGNMENT=round-robin SHARD=0/1 RUSTC_WORKSPACE_WRAPPER=occupied FAKE_STATUS=0 bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'existing workspace compiler wrapper' error
+)
+echo 'Mutation cache and coverage flags passed'
+
+# Run the workflow planner offline. Only the first shard also tests the agent.
+sed -n '/^      - name: Count the mutants/,/^  shard:$/p' .github/workflows/mutants.yml |
+    sed -n '/^        run: |$/,$s/^          //p' > "$tmp/plan"
+(
+    cd "$tmp"
+    git() { [[ $1 == diff ]]; }
+    cargo() { [[ $* == 'mutants --in-diff '*" --list --json" ]]; cat list.json; }
+    export -f git cargo
+    plan() {
+        : > "$GITHUB_OUTPUT"
+        bash -euo pipefail plan || return 1
+        sed -n 's/^assignment=//p' "$GITHUB_OUTPUT"
+    }
+    jq -cn '[range(18) | (if . == 0 then "agent" else "tools" end) as $p |
+        {package:("hermes-"+$p),file:($p+".rs"),name:("f[0]::f("+tostring+")"),diff:"sample"}]' > list.json
+    result=$(plan)
+    [[ $result =~ ^[a-f0-9]{64}: ]]
+    export MUTANT_PACKAGES
+    MUTANT_PACKAGES=$(sed -n 's/^packages=//p' "$GITHUB_OUTPUT")
+    [[ $MUTANT_PACKAGES == 'hermes-agent hermes-tools' ]]
+    jq -e 'sort_by(length) | .[0] == [0,2,4,6,8,10,12,14] and
+        .[1] == [1,3,5,7,9,11,13,15,16,17]' <<< "${result#*:}" >/dev/null
+    # Repeats across both shards have a measured cost. Three desktop cases
+    # split over two shards are too few to justify a move.
+    cp list.json original.json
+    sed 's/hermes-tools/hermes-desktop-gateway/g' original.json > list.json
+    dense=$(plan)
+    [[ $dense =~ ^[a-f0-9]{64}: ]]
+    jq -e '.[0] == [0,2,4,6,8,10,12] and .[1] == [1,3,5,7,9,11,13,14,15,16,17]' \
+        <<< "${dense#*:}" >/dev/null
+    jq 'to_entries | map(if (.key == 1 or .key == 2 or .key == 4)
+        then .value + {package:"hermes-desktop-gateway",file:"chat.rs"}
+        else .value + {file:(.key | tostring)} end)' original.json > list.json
+    [[ $(plan) == round-robin ]]
+    cp original.json list.json
+    export SHARD=0/2 ASSIGNMENT="$result"
+    mkdir mutants.out
+    unset -f cargo
+    cat > cargo <<'CARGO'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $* == *' --list --json'* ]]; then
+    if [[ -n ${RUSTC_WORKSPACE_WRAPPER:-} ]]; then
+        [[ $* == *' --package=hermes-agent --package=hermes-tools'* ]]
+    else
+        [[ $* != *' --package='* ]]
+    fi
+    if [[ -n ${DROP_CASE:-} ]]; then jq '.[1:]' list.json; else cat list.json; fi
+    exit
+fi
+[[ $* == *' --re '* && $* == *' --timeout-multiplier 2'* ]]
+[[ $* == *' --package=hermes-agent --package=hermes-tools'* ]]
+if [[ -z ${IDS:-} ]]; then
+    IDS=$(python3 - "$@" <<'PY'
+import json, re, sys
+
+pattern = sys.argv[sys.argv.index("--re") + 1]
+assert pattern.startswith(r"\A(?:") and pattern.endswith(r")\z")
+with open("list.json", encoding="utf-8") as f:
+    print(json.dumps([i for i, m in enumerate(json.load(f)) if re.fullmatch(pattern[:-2], m["name"])]))
+PY
+    )
+fi
+jq --argjson ids "$IDS" '{outcomes: ([{scenario:"Baseline",summary:"Success"}] +
+    [.[$ids[]] | {scenario:{Mutant:del(.diff)},summary:"CaughtMutant"}])}' \
+    list.json > mutants.out/outcomes.json
+CARGO
+    for shard in 0 1; do
+        SHARD="$shard/2" bash -euo pipefail mutate
+        jq -ce --argjson plan "${result#*:}" --argjson shard "$shard" \
+            '.outcomes[1:] | map(.scenario.Mutant.name) == ($plan[$shard] | map("f[0]::f(\(.))"))' \
+            mutants.out/outcomes.json >/dev/null
+    done
+    for wrong in '[0,2]' '[0,2,4,6,8,10,12,12]' '[0,2,4,6,8,10,12,16]'; do
+        if IDS="$wrong" bash -euo pipefail mutate 2>error; then exit 1; fi
+        grep -Fq 'Completed mutants differ' error
+    done
+    if DROP_CASE=1 bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'inventory changed' error
+    sed -i 's/hermes-agent/hermes-unmeasured/' list.json
+    if bash -euo pipefail mutate 2>error; then exit 1; fi
+    grep -Fq 'inventory changed' error
+    [[ $(plan) == round-robin ]]
+)
+echo 'Mutation partition checks passed'
