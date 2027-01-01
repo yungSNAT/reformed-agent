@@ -47,22 +47,26 @@ async fn check_import_target(target_path: &Path, yes: bool) -> Result<(), AgentE
     Ok(())
 }
 
-struct ProfileCtx {
+pub(crate) struct ProfileCtx {
     config_dir: PathBuf,
     profiles_dir: PathBuf,
     aliases_path: PathBuf,
 }
 
 impl ProfileCtx {
-    fn new(cli: &Cli) -> Self {
+    pub(crate) fn open(cli: &Cli) -> Result<(Self, ProfileAliases), AgentError> {
         let config_dir = cli_config_dir(cli);
         let profiles_dir = config_dir.join("profiles");
         let aliases_path = profile_aliases_path(&profiles_dir);
-        Self {
-            config_dir,
-            profiles_dir,
-            aliases_path,
-        }
+        let aliases = load_profile_aliases(&aliases_path)?;
+        Ok((
+            Self {
+                config_dir,
+                profiles_dir,
+                aliases_path,
+            },
+            aliases,
+        ))
     }
 
     fn profile_path(&self, name: &str) -> PathBuf {
@@ -111,7 +115,7 @@ impl ProfileCtx {
         Ok(())
     }
 
-    async fn show(
+    pub(crate) async fn show(
         &self,
         cli: &Cli,
         aliases: &ProfileAliases,
@@ -145,7 +149,7 @@ impl ProfileCtx {
         Ok(())
     }
 
-    async fn list(&self, aliases: &ProfileAliases) {
+    pub(crate) async fn list(&self, aliases: &ProfileAliases) {
         if !exists(&self.profiles_dir).await {
             println!("No profiles directory found. Run `reformed setup` first.");
             return;
@@ -199,7 +203,7 @@ impl ProfileCtx {
         Ok((Some(load_profile_yaml(&path)?), args.clone_all))
     }
 
-    async fn create(&self, args: ProfileArgs) -> Result<(), AgentError> {
+    pub(crate) async fn create(&self, args: ProfileArgs) -> Result<(), AgentError> {
         let raw_name = args.name.as_deref().ok_or_else(|| {
             cfg_err("Missing profile name. Usage: reformed profile create <name>")
         })?;
@@ -222,7 +226,7 @@ impl ProfileCtx {
         self.maybe_bind_alias(&mut aliases, &args, &name)
     }
 
-    async fn use_profile(&self, name: Option<String>) -> Result<(), AgentError> {
+    pub(crate) async fn use_profile(&self, name: Option<String>) -> Result<(), AgentError> {
         let requested = name
             .ok_or_else(|| cfg_err("Missing profile name. Usage: reformed profile use <name>"))?;
         let (_lock, aliases) = self.locked_aliases().await?;
@@ -396,7 +400,16 @@ impl ProfileCtx {
         Ok(())
     }
 
-    async fn dispatch_more(
+    pub(crate) async fn delete(
+        &self,
+        aliases: &mut ProfileAliases,
+        name: Option<&str>,
+        yes: bool,
+    ) -> Result<(), AgentError> {
+        delete_profile_action(&self.profiles_dir, &self.aliases_path, aliases, name, yes).await
+    }
+
+    pub(crate) async fn dispatch_more(
         &self,
         aliases: &ProfileAliases,
         action: &str,
@@ -406,37 +419,7 @@ impl ProfileCtx {
             "alias" => self.alias(args).await,
             "rename" => self.rename(args).await,
             "export" => self.export(aliases, args).await,
-            "import" => self.import(args).await,
-            other => {
-                println!("Unknown profile action: '{other}'. Use list|show|create|use|delete|alias|rename|export|import.");
-                Ok(())
-            }
+            _ => self.import(args).await,
         }
-    }
-}
-
-pub(crate) async fn run_profile(cli: Cli, mut args: ProfileArgs) -> Result<(), AgentError> {
-    let ctx = ProfileCtx::new(&cli);
-    let mut aliases = load_profile_aliases(&ctx.aliases_path)?;
-    let action = args.action.take();
-    match action.as_deref().unwrap_or("show") {
-        "show" => ctx.show(&cli, &aliases, args.name).await,
-        "list" => {
-            ctx.list(&aliases).await;
-            Ok(())
-        }
-        "create" => ctx.create(args).await,
-        "use" | "switch" => ctx.use_profile(args.name).await,
-        "delete" => {
-            delete_profile_action(
-                &ctx.profiles_dir,
-                &ctx.aliases_path,
-                &mut aliases,
-                args.name.as_deref(),
-                args.yes,
-            )
-            .await
-        }
-        other => ctx.dispatch_more(&aliases, other, args).await,
     }
 }
