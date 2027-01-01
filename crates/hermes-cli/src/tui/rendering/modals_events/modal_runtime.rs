@@ -622,6 +622,70 @@ pub(in crate::tui) const INTERRUPTED_NOTICE: &str = "[Agent execution interrupte
 /// What the activity list says of a stopped turn, before its duration.
 pub(in crate::tui) const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
 
+fn run_error_message(error: String) -> String {
+    let detail = error.trim_start_matches("LLM API error: ");
+    let Some(response) = detail
+        .strip_prefix("API error ")
+        .or_else(|| detail.strip_prefix("Bedrock API error "))
+    else {
+        if detail.starts_with("Authentication failed: Bedrock authorization failed:") {
+            return "Bedrock denied access. Check your credentials and model permissions.".into();
+        }
+        if detail.starts_with("HTTP request failed") {
+            if detail.contains("Refused cross-origin redirect") {
+                return "The model provider redirected to another site. Check its address.".into();
+            }
+            return "Could not reach the model provider. Check its address and your connection."
+                .into();
+        }
+        let includes_body = [
+            "response failed:",
+            "No choices in response (",
+            "Empty choices array (",
+            "Invalid Bedrock response shape:",
+            "Invalid Bedrock ConverseStream shape:",
+            "Bedrock model overloaded:",
+        ]
+        .into_iter()
+        .any(|prefix| detail.starts_with(prefix));
+        if includes_body || detail.contains(" | failover attempts failed:") {
+            return "The model provider could not finish the response. Try again.".into();
+        }
+        return error;
+    };
+
+    // The status is useful, but the response body can contain a whole page or private data.
+    let code = response.split([' ', ':']).next().unwrap_or_default();
+    let Ok(status) = reqwest::StatusCode::from_bytes(code.as_bytes()) else {
+        return "The model provider rejected the request. Check your provider settings.".into();
+    };
+    let hint = match status.as_u16() {
+        401 | 403 => "Check your sign-in and access to this model.",
+        429 => "Wait a moment before trying again.",
+        500..=599 => "Try again shortly.",
+        _ => "Check the model name and provider settings.",
+    };
+    format!("Model provider returned HTTP {code}. {hint}")
+}
+
+fn status_activity_message(message: &str) -> String {
+    message
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Response:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn finish_failed_run(app: &mut App, state: &mut TuiState, error: String) {
+    let message = run_error_message(error);
+    state.finish_processing_cycle("✖ failed after");
+    state.status_message = format!("Error: {message}");
+    state.push_activity(format!("✖ {message}"));
+    app.push_ui_assistant(state.status_message.clone());
+}
+
 fn handle_agent_run_complete(
     app: &mut App,
     state: &mut TuiState,
@@ -658,12 +722,7 @@ fn handle_agent_run_complete(
                 }
             }
         }
-        Err(err) => {
-            state.finish_processing_cycle("✖ failed after");
-            state.status_message = format!("Error: {}", err);
-            state.push_activity(format!("✖ {}", err));
-            app.push_ui_assistant(format!("Error: {}", err));
-        }
+        Err(err) => finish_failed_run(app, state, err),
     }
     state.stream_buffer.clear();
     state.stream_muted = false;
@@ -692,10 +751,7 @@ fn handle_managed_app_run_complete(
         }
         Err(err) => {
             keep_managed_prompt(app, state);
-            state.finish_processing_cycle("✖ failed after");
-            state.status_message = format!("Error: {}", err);
-            state.push_activity(format!("✖ {}", err));
-            app.push_ui_assistant(format!("Error: {}", err));
+            finish_failed_run(app, state, err);
         }
     }
     state.stream_buffer.clear();
@@ -889,11 +945,9 @@ pub(in crate::tui) fn process_stream_lane_event(
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("status")
                                     .trim();
-                                let message = extra
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let message = status_activity_message(
+                                    extra.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                                );
                                 if !message.is_empty() {
                                     state.push_activity(format!("[{}] {}", event_type, message));
                                 }
@@ -912,11 +966,9 @@ pub(in crate::tui) fn process_stream_lane_event(
                                 state.update_processing_phase(phase, label, progress_pct);
                             }
                             "lifecycle" => {
-                                let message = extra
-                                    .get("message")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .trim();
+                                let message = status_activity_message(
+                                    extra.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                                );
                                 if !message.is_empty() {
                                     state.push_activity(format!("⟡ {}", message));
                                     let lower = message.to_ascii_lowercase();
@@ -927,7 +979,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                                         || lower.contains("fallback")
                                     {
                                         state.processing_degraded = true;
-                                        state.degraded_notes.push(truncate_chars(message, 120));
+                                        state.degraded_notes.push(truncate_chars(&message, 120));
                                         if state.degraded_notes.len() > 4 {
                                             let drop_count = state.degraded_notes.len() - 4;
                                             state.degraded_notes.drain(0..drop_count);
@@ -1054,3 +1106,7 @@ pub(in crate::tui) fn process_stream_lane_event(
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "modal_runtime_tests.rs"]
+mod tests;

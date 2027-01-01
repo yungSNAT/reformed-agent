@@ -38,10 +38,14 @@ pub struct EvolutionCounters {
 pub type TextCallback = Box<dyn Fn(&str) + Send + Sync>;
 /// Boxed callback that receives a string and a JSON value.
 pub type TextValueCallback = Box<dyn Fn(&str, &Value) + Send + Sync>;
+/// Boxed callback that receives a starting tool call's ID, name and JSON arguments.
+pub type ToolCallStartCallback = Box<dyn Fn(&str, &str, &Value) + Send + Sync>;
 /// Boxed callback that receives 2 strings.
 pub type TextPairCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 /// Boxed callback that receives a finished tool call's name, its result and whether it failed.
 pub type ToolOutcomeCallback = Box<dyn Fn(&str, &str, bool) + Send + Sync>;
+/// Boxed callback that receives a finished tool call's ID, name, result and whether it failed.
+pub type ToolCallOutcomeCallback = Box<dyn Fn(&str, &str, &str, bool) + Send + Sync>;
 /// Boxed callback that receives a step number.
 pub type StepCallback = Box<dyn Fn(u32) + Send + Sync>;
 /// Shared callback that receives one string.
@@ -56,11 +60,15 @@ pub struct AgentCallbacks {
     pub on_thinking: Option<TextCallback>,
     /// Called when a tool call begins.
     pub on_tool_start: Option<TextValueCallback>,
+    /// Called when a tool call begins, for a caller that pairs events by call ID.
+    pub on_tool_call_start: Option<ToolCallStartCallback>,
     /// Called when a tool call finishes.
     pub on_tool_complete: Option<TextPairCallback>,
     /// Called straight after `on_tool_complete`, for a caller that also needs to know whether
     /// the call failed.
     pub on_tool_outcome: Option<ToolOutcomeCallback>,
+    /// Called straight after `on_tool_outcome`, for a caller that pairs events by call ID.
+    pub on_tool_call_outcome: Option<ToolCallOutcomeCallback>,
     /// Called for each stream delta.
     pub on_stream_delta: Option<TextCallback>,
     /// Called after each completed LLM step (full response assembled).

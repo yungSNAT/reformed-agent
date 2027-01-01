@@ -714,7 +714,12 @@ impl Chat {
 
     fn new_session_with_policy(&self, id: &str, allow: bool) -> Arc<LiveSession> {
         let session = self.new_session_for(id);
-        session.set_allow_workspace_instructions(allow);
+        let policy = if allow {
+            admissions::WorkspacePolicy::Allowed
+        } else {
+            admissions::WorkspacePolicy::Restricted
+        };
+        session.set_workspace_policy(policy);
         if let Some(store) = self.admissions.get() {
             store.set_workspace_policy(id, allow);
         }
@@ -722,12 +727,14 @@ impl Chat {
     }
 
     pub(super) fn restore_session(&self, id: &str) -> Arc<LiveSession> {
-        let allow = self
+        let policy = self
             .admissions
             .get()
-            .is_some_and(|store| store.workspace_policy(id));
+            .map_or(admissions::WorkspacePolicy::Restricted, |store| {
+                store.workspace_policy(id)
+            });
         let session = self.new_session_for(id);
-        session.set_allow_workspace_instructions(allow);
+        session.set_workspace_policy(policy);
         session
     }
     /// Stops streaming to connection `id`, which has closed.
@@ -1619,15 +1626,29 @@ impl Turn {
             .map_err(|e| e.to_string())
     }
 
-    // Keep the prompt and any reply already streamed, even on failure. The
+    // Keep the prompt, completed tools and any reply already streamed. The
     // caller holds the publication lock until the terminal event is recorded.
     async fn save_failed_turn(
         &self,
         mut transcript: Arc<Vec<Message>>,
         model: String,
-        partial: String,
+        tools: Vec<Message>,
+        mut partial: &str,
         error: String,
     ) -> String {
+        // The stream includes each call's preamble. Between rounds the
+        // driver adds one break, even across several calls without text.
+        for (index, row) in tools.into_iter().enumerate() {
+            if row.role == MessageRole::Assistant {
+                let text = row.content.as_deref().unwrap_or_default();
+                if index == 0 || !text.is_empty() {
+                    if let Some(rest) = partial.strip_prefix(text) {
+                        partial = rest.strip_prefix("\n\n").unwrap_or(rest);
+                    }
+                }
+            }
+            Arc::make_mut(&mut transcript).push(row);
+        }
         if !partial.is_empty() {
             Arc::make_mut(&mut transcript).push(Message::assistant(partial));
         }
@@ -1686,10 +1707,11 @@ impl Turn {
         } else {
             self.mark_unsaved_prompt(Arc::clone(&transcript)).await
         };
+        let mut completed = Vec::new();
         let answered = match prompt_recovery::model_content(ready, text, images).await {
             Ok(content) => {
                 messages.push(Message::user(content));
-                let run = self.run_agent(&model, messages, session);
+                let run = self.run_agent(&model, messages, session, &mut completed);
                 match markers {
                     Some(suffix) => AgentLoop::with_staged_image_markers(suffix, run).await,
                     None => run.await,
@@ -1713,7 +1735,7 @@ impl Turn {
             Err(error) => {
                 let partial = session.streamed_text();
                 return Err(self
-                    .save_failed_turn(transcript, model, partial, error)
+                    .save_failed_turn(transcript, model, completed, &partial, error)
                     .await);
             }
         };
@@ -1747,10 +1769,12 @@ impl Turn {
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
+        completed: &mut Vec<Message>,
     ) -> Result<AgentResult, String> {
-        let (agent, offered, unfinished, code_index) = self.prepare(model, session).await?;
-        let run = self.answer(&agent, messages, offered, session);
-        let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
+        let (agent, offered, unfinished, active, code_index) = self.prepare(model, session).await?;
+        let run = Box::pin(self.answer(&agent, messages, offered, session));
+        let turn = interrupt::unless_stopped(session, &agent.interrupt, &active, run);
+        let answered = agent.with_tool_recovery(turn, completed).await;
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
         });
@@ -1762,8 +1786,32 @@ impl Turn {
         answered
     }
 
+    fn build_agent_config(
+        &self,
+        config: &GatewayConfig,
+        model: &str,
+        session: &LiveSession,
+    ) -> hermes_agent::AgentConfig {
+        let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
+            config,
+            model,
+            self.turn_config.reasoning_effort.as_deref(),
+        );
+        agent_config.session_id = Some(self.id.clone());
+        agent_config.background_review_enabled = false;
+        let allow_ctx =
+            self.allow_workspace_instructions && session.allows_workspace_instructions();
+        if allow_ctx {
+            agent_config.workspace_dir = self.chat.workspace_dir.clone();
+        } else {
+            agent_config.skip_context_files = true;
+            agent_config.workspace_dir = None;
+        }
+        agent_config
+    }
+
     /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, the
-    /// calls its tools start and have not finished, and the code index it took ([`Chat`]). The agent starts no review agent once the
+    /// calls its tools start and have not finished, the in-flight tracker, and the code index it took ([`Chat`]). The agent starts no review agent once the
     /// turn ends: that would run the turn's tools unseen, and no stop could end it.
     async fn prepare(
         &self,
@@ -1774,6 +1822,7 @@ impl Turn {
             AgentLoop,
             Vec<ToolSchema>,
             tools::Unfinished,
+            tools::ActiveTools,
             Option<Arc<Mutex<CodeIndex>>>,
         ),
         String,
@@ -1782,17 +1831,14 @@ impl Turn {
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
         let cloud = cloud_policy::for_call(&config, model).map_err(|(_, error)| error)?;
-        let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
-            &config,
-            model,
-            self.turn_config.reasoning_effort.as_deref(),
-        );
-        agent_config.session_id = Some(self.id.clone());
-        agent_config.background_review_enabled = false;
-        let allow_ctx =
-            self.allow_workspace_instructions && session.allows_workspace_instructions();
-        let agent_config = if allow_ctx {
-            agent_config.workspace_dir = chat.workspace_dir.clone();
+        let mut agent_config = self.build_agent_config(&config, model, session);
+        // Pre-upgrade sessions have no `desktop_session_policy` row yet, so
+        // `allow_ctx` stays false (never loading workspace files or replacing
+        // the pinned prompt). A privileged caller still hydrates a legacy
+        // session's stored prompt, whilst explicitly restricted or unreadable
+        // sessions fail closed without hydrating pinned prompts.
+        let allow_hydrate = self.allow_workspace_instructions && session.allows_prompt_hydration();
+        let agent_config = if allow_hydrate {
             let home = chat.home.clone();
             tokio::task::spawn_blocking(move || {
                 AgentLoop::hydrate_chat_system_prompt(&mut agent_config, &home, None)
@@ -1802,8 +1848,6 @@ impl Turn {
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?
         } else {
-            agent_config.skip_context_files = true;
-            agent_config.workspace_dir = None;
             agent_config
         };
         let provider =
@@ -1819,7 +1863,13 @@ impl Turn {
             .take();
         let code_index = agent.reuse_code_index(kept);
         agent.callbacks = Arc::new(turn_tools.callbacks);
-        Ok((agent, turn_tools.offered, turn_tools.unfinished, code_index))
+        Ok((
+            agent,
+            turn_tools.offered,
+            turn_tools.unfinished,
+            turn_tools.active,
+            code_index,
+        ))
     }
 
     /// `agent`'s run over `messages`, offering `offered` and streaming the reply as it comes.

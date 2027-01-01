@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-06T20:53:50.489352+00:00",
+  "generated_at_utc": "2026-12-31T14:41:17.699276+00:00",
   "items": [
     {
       "category": "memory_plugin",
@@ -93,8 +93,26 @@
     },
     {
       "category": "platform_adapter",
+      "feature": "google-chat",
+      "name": "google_chat",
+      "status": "rust-native"
+    },
+    {
+      "category": "platform_adapter",
       "feature": "homeassistant",
       "name": "homeassistant",
+      "status": "rust-native"
+    },
+    {
+      "category": "platform_adapter",
+      "feature": "irc",
+      "name": "irc",
+      "status": "rust-native"
+    },
+    {
+      "category": "platform_adapter",
+      "feature": "line",
+      "name": "line",
       "status": "rust-native"
     },
     {
@@ -159,6 +177,12 @@
     },
     {
       "category": "platform_adapter",
+      "feature": "webhook",
+      "name": "webhook_replay",
+      "status": "rust-native"
+    },
+    {
+      "category": "platform_adapter",
       "feature": "wecom",
       "name": "wecom",
       "status": "rust-native"
@@ -180,12 +204,18 @@
       "feature": "whatsapp",
       "name": "whatsapp",
       "status": "rust-native"
+    },
+    {
+      "category": "platform_adapter",
+      "feature": "whatsapp-cloud",
+      "name": "whatsapp_cloud",
+      "status": "rust-native"
     }
   ],
   "summary": {
     "memory_plugins": 9,
     "non_rust_native": 0,
     "placeholder_status_entries": 0,
-    "platform_adapters": 21
+    "platform_adapters": 26
   }
 }

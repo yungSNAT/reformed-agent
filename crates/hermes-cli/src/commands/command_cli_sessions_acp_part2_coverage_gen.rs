@@ -507,7 +507,6 @@ fn pairing_reports_empty_store_and_requires_device_ids() {
         &[
             "No paired devices.",
             "No pending pairing requests to clear.",
-            "Pairing action 'bogus' is not recognized.",
         ],
     );
 }
@@ -526,9 +525,15 @@ async fn pairing(home: &Path) {
             &format!("Missing --device-id. Usage: reformed pairing {action}"),
         );
     }
-    for action in ["clear-pending", "bogus"] {
-        handle_cli_pairing(Some(action.into()), None).await.unwrap();
-    }
+    handle_cli_pairing(Some("clear-pending".into()), None)
+        .await
+        .unwrap();
+    assert_config_error(
+        handle_cli_pairing(Some("bogus".into()), None)
+            .await
+            .unwrap_err(),
+        "Pairing action 'bogus' is not recognized.",
+    );
     assert!(PairingStore::open_default().list().unwrap().is_empty());
 }
 

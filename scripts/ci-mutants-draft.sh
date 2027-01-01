@@ -2,12 +2,21 @@
 # The workflow checks out the PR head and diffs against the live base. A lookup
 # miss must leave the ordinary mutation plan intact.
 set -euo pipefail
-[[ $PR_NUMBER =~ ^[1-9][0-9]*$ && $EVENT_BASE == "$BASE_SHA" &&
+[[ $PR_NUMBER =~ ^[1-9][0-9]*$ && $EVENT_BASE =~ ^[0-9a-f]{40}$ &&
    $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ &&
    $1 =~ ^[0-9a-f]{40}$ && $2 =~ ^[0-9a-f]{40}$ &&
    $DESKTOP =~ ^(true|false)$ && $EMPTY =~ ^(true|false)$ ]] || exit 0
 [[ $(git rev-parse --verify HEAD) == "$HEAD_SHA" ]] || exit 0
 key="$PR_NUMBER-$BASE_SHA-$HEAD_SHA-$1-$2-$EMPTY-$DESKTOP"
+# The branch can predate both tips. Require main to have advanced without
+# changing where the diff starts, then bind both tips to the proof.
+if [[ $EVENT_BASE != "$BASE_SHA" ]]; then
+    [[ ${3:-} =~ ^[0-9a-f]{40}$ ]] || exit 0
+    git merge-base --is-ancestor "$EVENT_BASE" "$BASE_SHA" || exit 0
+    start=$(git merge-base --all "$EVENT_BASE" "$HEAD_SHA") || exit 0
+    [[ $start == "$3" ]] || exit 0
+    key+="-$EVENT_BASE"
+fi
 if [[ $IS_DRAFT == true ]]; then
     echo "draft_key=$key" >> "$GITHUB_OUTPUT"
     exit 0
@@ -15,7 +24,7 @@ fi
 
 api="repos/$GITHUB_REPOSITORY/actions"
 runs=$(gh api "$api/workflows/mutants.yml/runs?event=pull_request&head_sha=$HEAD_SHA&status=success&per_page=10") || exit 0
-run=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg head "$HEAD_SHA" --arg base "$BASE_SHA" --argjson pr "$PR_NUMBER" '
+run=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg head "$HEAD_SHA" --arg base "$EVENT_BASE" --argjson pr "$PR_NUMBER" '
     first(.workflow_runs[]? |
         select(.event == "pull_request" and .path == ".github/workflows/mutants.yml" and
             .status == "completed" and .conclusion == "success" and .run_attempt == 1 and
