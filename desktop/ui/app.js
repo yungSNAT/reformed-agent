@@ -964,9 +964,15 @@ function listsModel({ slug, models }, value) {
   return models.some((id) => qualifiedModel(slug, id) === value);
 }
 
+function pickerScope(settings = appState.chatSettings) {
+  return appState.manualGateway ? "" : settings?.picker_scope || "";
+}
+
 // Keep a typed ID even if its provider lists other models. Drop a listed model that disappeared.
-function lastModel({ picker_scope: scope, providers }) {
+function lastModel(settings) {
+  const scope = pickerScope(settings);
   if (!scope) return "";
+  const { providers } = settings;
   try {
     const { model, custom } = JSON.parse(localStorage.getItem(`model-choice:${scope}`) || "{}");
     return typeof model === "string" && providers.some((provider) =>
@@ -978,8 +984,10 @@ function lastModel({ picker_scope: scope, providers }) {
   }
 }
 
-function rememberModel({ picker_scope: scope, providers }, model) {
+function rememberModel(settings, model) {
+  const scope = pickerScope(settings);
   if (!scope) return "";
+  const { providers } = settings;
   try {
     const key = `model-choice:${scope}`;
     if (model) {
@@ -993,7 +1001,7 @@ function rememberModel({ picker_scope: scope, providers }, model) {
 }
 
 function favouriteKey() {
-  const scope = appState.chatSettings?.picker_scope;
+  const scope = pickerScope();
   return scope && `model-favourites:${scope}`;
 }
 
@@ -1080,139 +1088,138 @@ function modelRow({ value, label, starred }, current) {
   return row;
 }
 
+function chooseModelChoice(picker, value) {
+  if (!picker.dialog.open) return;
+  picker.dialog.close();
+  if (value !== picker.select.value) void changeChatSetting("model", value, picker.select.id);
+  else renderChatSettings(rememberModel(appState.chatSettings, value));
+}
+
+function toggleModelFavourite(picker, value) {
+  const key = favouriteKey();
+  if (!key) return;
+  const favourites = savedFavourites();
+  if (!favourites.delete(value)) favourites.add(value);
+  try {
+    localStorage.setItem(key, JSON.stringify([...favourites]));
+  } catch {
+    picker.storageError.textContent = "Could not save favourites on this device.";
+    picker.storageError.hidden = false;
+    return;
+  }
+  picker.storageError.hidden = true;
+  fillModelSelect();
+  drawModelPicker(picker);
+}
+
+function drawModelPicker(picker) {
+  picker.results.scrollTop = 0;
+  const query = picker.search.value.trim();
+  const groups = modelChoices(query);
+  // Consecutive keystrokes can still match a provider's entire catalogue.
+  const key = query && JSON.stringify([picker.select.value, ...groups]);
+  if (key && key === picker.lastResults) return;
+  picker.lastResults = key;
+  const list = document.createDocumentFragment();
+  let matches = 0;
+  for (const [name, models] of groups) {
+    if (name) {
+      const heading = document.createElement("h3");
+      heading.textContent = name;
+      list.append(heading);
+    }
+    for (const model of models) list.append(modelRow(model, picker.select.value));
+    matches += models.length;
+  }
+  picker.results.replaceChildren(list);
+  picker.count.textContent = matches
+    ? `${matches} ${matches === 1 ? "choice" : "choices"}`
+    : "No models match. Try another name.";
+}
+
+function openModelPicker(picker) {
+  if (savingChatSetting()) return;
+  picker.search.value = "";
+  picker.storageError.hidden = true;
+  document.getElementById("model-keys").textContent = favouriteKey()
+    ? "Enter selects the first match. Shift+Enter stars it. New chats remember your choice on this device."
+    : "Enter selects the first match for this chat.";
+  const { providers, provider: defaultProvider } = appState.chatSettings;
+  const current = picker.select.value.split(":", 1)[0] || defaultProvider;
+  picker.provider.replaceChildren(...providers.map(({ slug }) => new Option(slug, slug, false, slug === current)));
+  const custom = document.getElementById("model-custom");
+  custom.hidden = providers.length === 0;
+  custom.open = !providers.some(({ models, suggestions }) => models.length || suggestions?.length);
+  picker.modelId.value = "";
+  picker.modelId.setCustomValidity("");
+  drawModelPicker(picker);
+  picker.dialog.showModal();
+  // The hidden list ignores scroll changes until the dialog opens.
+  picker.results.scrollTop = 0;
+  picker.search.focus();
+}
+
+function handleModelPickerKey(picker, event) {
+  if (!picker.dialog.open || event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && event.repeat) {
+    event.preventDefault();
+    return;
+  }
+  if (event.target !== picker.search && !picker.results.contains(event.target)) return;
+  if (event.key === "Enter" && (event.target === picker.search || event.shiftKey)) {
+    event.preventDefault();
+    const option = event.target === picker.search ? picker.results.querySelector(".model-choice") : event.target;
+    if (event.shiftKey) {
+      if (option?.value) toggleModelFavourite(picker, option.value);
+      picker.search.focus();
+    } else option?.click();
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    const choices = Array.from(picker.results.querySelectorAll(".model-choice"));
+    const index = choices.indexOf(event.target.closest(".model-row")?.firstElementChild) + step;
+    (choices[index] ?? picker.search).focus();
+  }
+}
+
 function wireModelPicker() {
-  const launch = document.getElementById("find-model");
-  const dialog = document.getElementById("model-picker");
-  const search = document.getElementById("model-filter");
-  const results = document.getElementById("model-results");
-  const count = document.getElementById("model-count");
-  const provider = document.getElementById("model-provider");
-  const modelId = document.getElementById("model-id");
-  const storageError = document.getElementById("model-storage-error");
-  const select = document.getElementById("chat-model");
-
-  function choose(value) {
-    if (!dialog.open) return;
-    dialog.close();
-    if (value !== select.value) void changeChatSetting("model", value, select.id);
-    else renderChatSettings(rememberModel(appState.chatSettings, value));
-  }
-
-  function toggle(value) {
-    const key = favouriteKey();
-    if (!key) return;
-    const favourites = savedFavourites();
-    if (!favourites.delete(value)) favourites.add(value);
-    try {
-      localStorage.setItem(key, JSON.stringify([...favourites]));
-    } catch {
-      storageError.textContent = "Could not save favourites on this device.";
-      storageError.hidden = false;
-      return;
-    }
-    storageError.hidden = true;
-    fillModelSelect();
-    draw();
-  }
-
-  let lastResults;
-  function draw() {
-    results.scrollTop = 0;
-    const query = search.value.trim();
-    const groups = modelChoices(query);
-    // Consecutive keystrokes can still match a provider's entire catalogue.
-    const key = query && JSON.stringify([select.value, ...groups]);
-    if (key && key === lastResults) return;
-    lastResults = key;
-    const list = document.createDocumentFragment();
-    let matches = 0;
-    for (const [name, models] of groups) {
-      if (name) {
-        const heading = document.createElement("h3");
-        heading.textContent = name;
-        list.append(heading);
-      }
-      for (const model of models) list.append(modelRow(model, select.value));
-      matches += models.length;
-    }
-    results.replaceChildren(list);
-    count.textContent = matches
-      ? `${matches} ${matches === 1 ? "choice" : "choices"}`
-      : "No models match. Try another name.";
-  }
-
-  launch.addEventListener("click", () => {
-    if (savingChatSetting()) return;
-    search.value = "";
-    storageError.hidden = true;
-    document.getElementById("model-keys").textContent = favouriteKey()
-      ? "Enter selects the first match. Shift+Enter stars it. New chats remember your choice on this device."
-      : "Enter selects the first match for this chat.";
-    const { providers, provider: defaultProvider } = appState.chatSettings;
-    const current = select.value.split(":", 1)[0] || defaultProvider;
-    provider.replaceChildren(...providers.map(({ slug }) => new Option(slug, slug, false, slug === current)));
-    const custom = document.getElementById("model-custom");
-    custom.hidden = providers.length === 0;
-    custom.open = !providers.some(({ models, suggestions }) => models.length || suggestions?.length);
-    modelId.value = "";
-    modelId.setCustomValidity("");
-    draw();
-    dialog.showModal();
-    // The hidden list ignores scroll changes until the dialog opens.
-    results.scrollTop = 0;
-    search.focus();
-  });
-  search.addEventListener("input", draw);
-  document.getElementById("model-cancel").addEventListener("click", () => dialog.close());
-  modelId.addEventListener("input", () => modelId.setCustomValidity(""));
-  provider.addEventListener("change", () => modelId.setCustomValidity(""));
+  const picker = {
+    dialog: document.getElementById("model-picker"),
+    search: document.getElementById("model-filter"),
+    results: document.getElementById("model-results"),
+    count: document.getElementById("model-count"),
+    provider: document.getElementById("model-provider"),
+    modelId: document.getElementById("model-id"),
+    storageError: document.getElementById("model-storage-error"),
+    select: document.getElementById("chat-model"),
+    lastResults: undefined,
+  };
+  document.getElementById("find-model").addEventListener("click", () => openModelPicker(picker));
+  picker.search.addEventListener("input", () => drawModelPicker(picker));
+  document.getElementById("model-cancel").addEventListener("click", () => picker.dialog.close());
+  picker.modelId.addEventListener("input", () => picker.modelId.setCustomValidity(""));
+  picker.provider.addEventListener("change", () => picker.modelId.setCustomValidity(""));
   document.getElementById("model-by-id").addEventListener("submit", (event) => {
     event.preventDefault();
-    const value = qualifiedModel(provider.value, modelId.value.trim());
-    if (!validModelId(value.slice(provider.value.length + 1))) {
-      modelId.setCustomValidity("Enter a model ID without spaces, such as llama3:8b.");
-      modelId.reportValidity();
+    const value = qualifiedModel(picker.provider.value, picker.modelId.value.trim());
+    if (!validModelId(value.slice(picker.provider.value.length + 1))) {
+      picker.modelId.setCustomValidity("Enter a model ID without spaces, such as llama3:8b.");
+      picker.modelId.reportValidity();
       return;
     }
-    choose(value);
+    chooseModelChoice(picker, value);
   });
-  results.addEventListener("click", (event) => {
-    if (!dialog.open) return;
+  picker.results.addEventListener("click", (event) => {
+    if (!picker.dialog.open) return;
     const button = event.target.closest("button");
     if (!button) return;
     if (button.hasAttribute("aria-pressed") || (button.value && event.shiftKey)) {
-      toggle(button.value);
-      search.focus();
-    } else {
-      choose(button.value);
-    }
+      toggleModelFavourite(picker, button.value);
+      picker.search.focus();
+    } else chooseModelChoice(picker, button.value);
   });
-  dialog.addEventListener("keydown", (event) => {
-    if (!dialog.open || event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter" && event.repeat) {
-      event.preventDefault();
-      return;
-    }
-    if (event.target !== search && !results.contains(event.target)) return;
-    if (event.key === "Enter" && (event.target === search || event.shiftKey)) {
-      event.preventDefault();
-      const option = event.target === search ? results.querySelector(".model-choice") : event.target;
-      if (event.shiftKey) {
-        if (option?.value) toggle(option.value);
-        search.focus();
-      } else {
-        option?.click();
-      }
-    }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      const choices = Array.from(results.querySelectorAll(".model-choice"));
-      const row = event.target.closest(".model-row");
-      const index = choices.indexOf(row?.firstElementChild) + step;
-      (choices[index] ?? search).focus();
-    }
-  });
+  picker.dialog.addEventListener("keydown", (event) => handleModelPickerKey(picker, event));
 }
 
 function fillChatSelect(select, defaultLabel, values, chosen) {
@@ -1338,6 +1345,26 @@ async function loadChatSettings(error = "") {
   return error;
 }
 
+function chatSettingOutcome(setting, source, choice, update) {
+  const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
+  let error = "";
+  if (restoring && update.session.override.model !== choice) {
+    error = "The gateway did not select your saved model. Try again or choose another model.";
+  } else {
+    appState.chatSettings.pendingModel = "";
+  }
+  if (!update.error && source === "chat-model") {
+    error = rememberModel(appState.chatSettings, update.session.override.model);
+  }
+  if (update.error) {
+    error = `Could not change this setting: ${sentence(update.error)}`;
+    if (setting === "model" && update.session.override.reasoning_effort) {
+      error += " Set Effort to Automatic, then choose the model again.";
+    }
+  }
+  return error;
+}
+
 // Resolves to the error shown, empty when the gateway applied the change, or to null when
 // another chat is on screen by then. `source` is the id of the list that made the choice.
 async function changeChatSetting(setting, value, source = "saving") {
@@ -1373,21 +1400,7 @@ async function changeChatSetting(setting, value, source = "saving") {
       if (generation !== appState.chatSettingsGen) return null;
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
-      const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
-      if (restoring && update.session.override.model !== choice) {
-        error = "The gateway did not select your saved model. Try again or choose another model.";
-      } else {
-        appState.chatSettings.pendingModel = "";
-      }
-      if (!update.error && source === "chat-model") {
-        error = rememberModel(appState.chatSettings, update.session.override.model);
-      }
-      if (update.error) {
-        error = `Could not change this setting: ${sentence(update.error)}`;
-        if (setting === "model" && update.session.override.reasoning_effort) {
-          error += " Set Effort to Automatic, then choose the model again.";
-        }
-      }
+      error = chatSettingOutcome(setting, source, choice, update);
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
       // The gateway may hold the change even so. Show what it holds.
@@ -3156,12 +3169,16 @@ async function handleConnectGateway(explicitUrl) {
     resultEl.classList.remove("is-valid", "is-invalid");
     resultEl.textContent = "Connecting...";
   }
+  const prevEndpoint = document.getElementById("gw-endpoint")?.textContent || "";
+  const prevManual = appState.manualGateway;
   try {
     appState.lastPieces.clear();
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
     });
+    if (explicitUrl === undefined && url && url !== prevEndpoint) appState.manualGateway = true;
     if (!applyConnectOutcome(outcome)) {
+      appState.manualGateway = prevManual;
       throw new Error("The gateway did not confirm the connection. Try again.");
     }
     if (resultEl && explicitUrl === undefined && generation === appState.gatewayResultGeneration) {

@@ -532,3 +532,21 @@ for (const action of ["send", "refuse", "edit"]) {
     if (action === "refuse") assert.match(get("chat-transcript").textContent, /Retry me/);
   });
 }
+
+test("connecting manually to another gateway URL ignores local profile preferences", async (t) => {
+  const { get, window } = await open(t, {
+    connect_gateway: ({ url }) => outcome({
+      status: { ...connected, endpoint: url },
+    }),
+  });
+  window.localStorage.setItem("model-choice:first", storedChoice("local:swift:8b"));
+  window.localStorage.setItem("model-favourites:first", JSON.stringify(["local:swift:8b"]));
+  get("gateway-url-input").value = "ws://127.0.0.1:19999/api/ws";
+  get("gateway-connect-btn").click();
+  await settle();
+  get("new-chat-btn").click();
+  await settle();
+  assert.equal(get("chat-model").value, "");
+  get("find-model").click();
+  assert.equal(get("model-results").querySelector("button[aria-pressed]"), null);
+});
