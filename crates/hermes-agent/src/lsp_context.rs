@@ -36,7 +36,7 @@ impl Default for LspContextConfig {
         Self {
             enabled: true,
             diagnostics_on_write: true,
-            hover_on_read: true,
+            hover_on_read: false,
             references_on_rename: true,
             max_chars: DEFAULT_MAX_CHARS,
             max_reference_hits: DEFAULT_MAX_REF_HITS,
@@ -50,7 +50,7 @@ impl LspContextConfig {
         Self {
             enabled: env_bool("HERMES_LSP_CONTEXT_ENABLED", true),
             diagnostics_on_write: env_bool("HERMES_LSP_DIAGNOSTICS_ON_WRITE", true),
-            hover_on_read: env_bool("HERMES_LSP_HOVER_ON_READ", true),
+            hover_on_read: env_bool("HERMES_LSP_HOVER_ON_READ", false),
             references_on_rename: env_bool("HERMES_LSP_REFERENCES_ON_RENAME", true),
             max_chars: env_usize("HERMES_LSP_CONTEXT_MAX_CHARS", DEFAULT_MAX_CHARS).max(400),
             max_reference_hits: env_usize("HERMES_LSP_REFERENCE_HITS", DEFAULT_MAX_REF_HITS)
@@ -367,7 +367,10 @@ mod tests {
             .iter()
             .map(|tc| ToolResult::ok(&tc.id, "fixture"))
             .collect::<Vec<_>>();
-        let cfg = LspContextConfig::default();
+        let cfg = LspContextConfig {
+            hover_on_read: true,
+            ..LspContextConfig::default()
+        };
         let note = build_lsp_context_note(&calls, &results, &mut index, &cfg).unwrap();
         for line in [
             "## LSP Context Injection",
@@ -476,5 +479,70 @@ mod tests {
         assert!(build_hover_section(&index, &rs_file, None, &cfg)
             .unwrap()
             .contains("alpha"));
+    }
+
+    struct HoverEnvGuard(Option<std::ffi::OsString>);
+    impl HoverEnvGuard {
+        fn capture() -> Self {
+            Self(std::env::var_os("HERMES_LSP_HOVER_ON_READ"))
+        }
+    }
+    impl Drop for HoverEnvGuard {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(val) => std::env::set_var("HERMES_LSP_HOVER_ON_READ", val),
+                None => std::env::remove_var("HERMES_LSP_HOVER_ON_READ"),
+            }
+        }
+    }
+
+    #[test]
+    fn hover_on_read_defaults_off_and_supports_opt_in() {
+        let _env_lock = crate::memory_plugins::config_io::TEST_ENV_LOCK
+            .lock()
+            .expect("env lock");
+        let _outer = HoverEnvGuard::capture();
+        std::env::remove_var("HERMES_LSP_HOVER_ON_READ");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let rs_file = tmp.path().join("hover.rs");
+        std::fs::write(&rs_file, "fn alpha() {}\n").unwrap();
+        let mut index = CodeIndex::new(tmp.path(), CodeIndexConfig::default());
+        index.refresh_full();
+        let calls = [ToolCall {
+            id: "r1".into(),
+            function: FunctionCall {
+                name: "read_file".into(),
+                arguments: json!({"path": rs_file}).to_string(),
+            },
+            extra_content: None,
+        }];
+        let results = [ToolResult::ok("r1", "fn alpha() {}")];
+
+        let default_cfg = LspContextConfig::default();
+        assert!(!default_cfg.hover_on_read);
+        assert!(default_cfg.diagnostics_on_write);
+        assert!(!LspContextConfig::from_env().hover_on_read);
+        assert!(build_lsp_context_note(&calls, &results, &mut index, &default_cfg).is_none());
+
+        std::env::set_var("HERMES_LSP_HOVER_ON_READ", "1");
+        assert!(LspContextConfig::from_env().hover_on_read);
+        {
+            let _inner = HoverEnvGuard::capture();
+            std::env::set_var("HERMES_LSP_HOVER_ON_READ", "0");
+            assert!(!LspContextConfig::from_env().hover_on_read);
+        }
+        assert_eq!(
+            std::env::var_os("HERMES_LSP_HOVER_ON_READ").as_deref(),
+            Some(std::ffi::OsStr::new("1"))
+        );
+
+        let opt_in = LspContextConfig {
+            hover_on_read: true,
+            ..default_cfg
+        };
+        let note = build_lsp_context_note(&calls, &results, &mut index, &opt_in).unwrap();
+        assert!(note.contains("## LSP Context Injection"));
+        assert!(note.contains("- Hover ["));
     }
 }

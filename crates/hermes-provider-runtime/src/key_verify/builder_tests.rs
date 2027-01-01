@@ -363,3 +363,67 @@ async fn minimax_key_test_without_an_address_uses_the_documented_host() {
         assert!(result.message.contains(host), "{provider}");
     }
 }
+
+#[tokio::test]
+async fn default_url_path_case_requires_custom_opt_in() {
+    let result = verify_api_key(&ApiKeyVerificationRequest {
+        provider: "qwen".to_string(),
+        api_key: "sk-test".to_string(),
+        model: Some("qwen-test".to_string()),
+        base_url: Some("https://dashscope-intl.aliyuncs.com/compatible-mode/V1".to_string()),
+        allow_custom_base_url: false,
+        timeout_seconds: Some(1),
+        cloud_escalation: CloudEscalationPolicy::Never,
+    })
+    .await;
+
+    assert_eq!(result.status, ApiKeyVerificationStatus::InvalidInput);
+    assert!(result
+        .message
+        .contains("Custom base_url requires explicit opt-in"));
+}
+
+#[tokio::test]
+async fn verification_rejects_control_characters_in_the_endpoint() {
+    let mut request = ApiKeyVerificationRequest {
+        provider: "qwen".to_string(),
+        api_key: "test-only".to_string(),
+        model: None,
+        base_url: Some("https://dashscope-intl.aliyuncs.com/compatible-mode/v1\0".to_string()),
+        allow_custom_base_url: false,
+        timeout_seconds: Some(1),
+        cloud_escalation: CloudEscalationPolicy::Never,
+    };
+
+    for allow_custom in [false, true] {
+        request.allow_custom_base_url = allow_custom;
+        let result = verify_api_key(&request).await;
+        assert_eq!(result.status, ApiKeyVerificationStatus::InvalidInput);
+        assert!(result
+            .message
+            .contains("Rejected unsafe verification endpoint"));
+    }
+}
+
+#[test]
+fn default_endpoint_comparison_uses_url_component_semantics() {
+    let default = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+    assert!(!super::is_default_endpoint("invalid", default));
+    assert!(!super::is_default_endpoint(default, "invalid"));
+    assert!(super::is_default_endpoint(
+        default,
+        "HTTPS://DASHSCOPE-INTL.ALIYUNCS.COM/compatible-mode/v1"
+    ));
+    assert!(!super::is_default_endpoint(
+        default,
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/V1"
+    ));
+    assert!(!super::is_default_endpoint(
+        default,
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1?mode=1"
+    ));
+    assert!(!super::is_default_endpoint(
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1?mode=A",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1?mode=a"
+    ));
+}

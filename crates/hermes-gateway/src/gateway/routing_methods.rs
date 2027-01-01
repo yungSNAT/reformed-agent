@@ -153,9 +153,8 @@ impl Gateway {
             return Ok(RouteStep::Done);
         }
 
-        // A muted chat drops fresh ordinary messages before any reply (the DM
-        // pairing challenge included) or session work. A follow-up drained
-        // from the busy queue was already accepted.
+        // A muted chat drops fresh ordinary messages before any reply or
+        // session work. A follow-up from the busy queue was already accepted.
         let mute_key = crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id);
         if !is_slash_command
             && !replayed

@@ -72,6 +72,10 @@ pub(crate) struct MockFaults {
     pub(crate) submitted: Option<&'static str>,
     /// `session.resume` finds the chat replying to another client's message.
     pub(crate) replying: bool,
+    /// Notifications sent ahead of the answer to a named resume.
+    pub(crate) events_before_resume: usize,
+    /// The gateway goes away after subscribing the client but before sending the prefix.
+    pub(crate) drop_before_prefix: bool,
     /// That reply ends before a client can name its message.
     pub(crate) reply_ends: bool,
     /// A file that must exist whenever `prompt.submit` arrives.

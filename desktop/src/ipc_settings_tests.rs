@@ -242,6 +242,64 @@ fn an_accepted_key_is_saved_once_and_clears_the_notice() {
     );
 }
 
+#[tokio::test]
+async fn a_late_provider_check_cannot_clear_the_new_gateways_notice() {
+    use tauri::Manager;
+
+    use crate::ipc::connect_gateway;
+    use crate::rpc::mock_server::MockBehavior;
+    use crate::rpc::mock_server::MockGateway;
+
+    let start = |mode| MockGateway::start(MockBehavior::Standard, None, mode, false);
+    let first = start(SetupMode::Ready).await;
+    let next = start(SetupMode::Unconfigured).await;
+    let webview = build_mock_webview(AppState::new(false, false, None));
+    let app = webview.app_handle();
+    connect_gateway(app.clone(), Some(first.url.clone()))
+        .await
+        .expect("first connection");
+    let state = app.state::<AppState>();
+    let client = state.active_client().await.expect("first client");
+    let args = super::SaveProviderKeyArgs {
+        provider: "ollama".to_owned(),
+        api_key: String::new(),
+        model: None,
+    };
+    let mut check = std::pin::pin!(super::save_provider_key(app.clone(), args));
+
+    // Each extra request waits for the preceding reply on this socket. Leave the
+    // check paused after verification and again after the setup reply arrives.
+    for _ in 0..2 {
+        let pending = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(check.as_mut(), cx).is_pending())
+        })
+        .await;
+        assert!(pending);
+        assert!(super::query_setup_status(&client).await.is_some());
+    }
+    let replacement = connect_gateway(app.clone(), Some(next.url.clone()))
+        .await
+        .expect("replacement connection");
+    assert_eq!(replacement.onboarding.reason, "no_key");
+
+    let result = check.await;
+    assert_eq!(state.onboarding_status().reason, "no_key");
+    assert!(result.is_err(), "the check belonged to the old connection");
+}
+
+#[test]
+fn a_provider_check_still_works_without_setup_status() {
+    let server =
+        BlockingMockGateway::start(None, SetupMode::Unsupported, MockFaults::default(), false);
+    let webview = build_mock_webview(AppState::new(false, false, Some(server.url.clone())));
+    let opened: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+
+    let outcome = check_key(&webview, "ollama", "").expect("the provider answered");
+
+    assert_eq!(outcome["valid"], true);
+    assert_eq!(outcome["onboarding"], json!(opened.onboarding));
+}
+
 #[test]
 fn a_refused_failed_or_absent_key_is_only_checked() {
     let (server, webview) = connect(MockFaults::default());
