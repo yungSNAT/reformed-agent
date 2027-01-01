@@ -253,6 +253,7 @@ async fn serve_responses(
     .expect("fixture server timed out");
 }
 
+#[cfg(test)]
 async fn verify_public_key_sources() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
