@@ -401,6 +401,7 @@ fn merge_live_and_curated_models(live: Vec<String>, curated: &[&str]) -> Vec<Str
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
-#[path = "../model_switch_coverage_gen.rs"]
+#[cfg(test)]
+#[cfg(any(coverage, feature = "coverage-gen"))]
+#[path = "model_switch_coverage_gen.rs"]
 mod coverage_gen_model_switch;
