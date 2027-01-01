@@ -72,6 +72,10 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
         let (slug, key) = (text(&r.params, "slug"), text(&r.params, "api_key"));
         local(r, SAVE_FAILED, move |chat| chat.save_key(&slug, &key))
     }),
+    ("model.save_default", |r| {
+        let (slug, model) = (text(&r.params, "slug"), text(&r.params, "model"));
+        local(r, SAVE_FAILED, move |chat| chat.save_default(&slug, &model))
+    }),
     ("model.disconnect", |r| {
         let slug = text(&r.params, "slug");
         local(r, DISCONNECT_FAILED, move |chat| {
@@ -187,6 +191,11 @@ impl Chat {
                 .map(|(name, _)| name.clone())
         };
         let mut config = Cow::Borrowed(&self.config);
+        // A fallback model with no provider part takes the default model's.
+        let default_model = self.model();
+        if config.model != default_model {
+            config.to_mut().model = default_model;
+        }
         // The entries whose key is set here, the turn provider's first. A route that reads one
         // (`kimi-coding-cn` reads `kimi`'s) leaves it: its variables, in another order, may give
         // another region's key, and then the route is dropped.
@@ -383,7 +392,9 @@ impl Chat {
         // The configured model may carry its provider (`provider:model`); the picker shows them
         // apart, as upstream does.
         let (current, model) = match self.model() {
-            Some(model) => hermes_provider_runtime::resolve_provider_and_model(&self.config, model),
+            Some(model) => {
+                hermes_provider_runtime::resolve_provider_and_model(&self.config, &model)
+            }
             None => (String::new(), String::new()),
         };
         let providers = option_rows(&self.config, &self.keys, &current, include_unconfigured);
@@ -588,6 +599,40 @@ impl Chat {
         Ok(json!({ "provider": self.save_reply_row(slug) }))
     }
 
+    /// `model.save_default {slug, model}`: saves the profile's default model in `config.yaml` and
+    /// uses it from the next prompt of each chat with no model of its own. Upstream's desktop
+    /// saves it over REST, and its `config.set` refuses to without a live session.
+    fn save_default(&self, slug: &str, model: &str) -> Result<Value, RpcError> {
+        if slug.is_empty() || model.is_empty() {
+            return Err((REQUIRED, "slug and model are required".into()));
+        }
+        if key_vars(slug).is_none() && self.slug_entry(slug).is_none() {
+            return Err((UNKNOWN, format!("unknown provider: {slug}")));
+        }
+        let chosen = format!("{slug}:{model}");
+        // Held across the save, so the file and this gateway agree on the last of 2 saves.
+        let _write = env_write();
+        // The error can quote the file, so it goes nowhere.
+        hermes_config::persist_model_selection(&self.home.join("config.yaml"), &chosen).map_err(
+            |_| {
+                (
+                    SAVE_FAILED,
+                    "could not save the default model: config.yaml has an error, cannot be \
+                     written or is managed by an administrator"
+                        .to_string(),
+                )
+            },
+        )?;
+        *self
+            .default_model
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(chosen);
+        drop(_write);
+        self.catalog_watchers
+            .notify(self.replay_epoch(), "default_saved", Some(slug), None);
+        Ok(json!({"provider": slug, "model": model}))
+    }
+
     /// `model.disconnect {slug}`: removes every key variable of the provider from this home's
     /// `.env` and from the next turns. Refused before anything is written when the managed
     /// `.env` pins one or `config.yaml` sets the key, which would keep the provider live.
@@ -697,7 +742,12 @@ impl Chat {
         }
         let (model, provider) =
             parse_switch(&value).ok_or((UNKNOWN, format!("unsupported model switch: {value}")))?;
-        let chosen = chosen_model(&self.config, &model, provider.as_deref());
+        let chosen = chosen_model(
+            &self.config,
+            self.model().as_deref(),
+            &model,
+            provider.as_deref(),
+        );
         // The session's waiting prompts are recorded to run on it too, so they do after a
         // restart; a choice they cannot record is not made.
         let chosen_for = chosen.clone();

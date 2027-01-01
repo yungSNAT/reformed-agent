@@ -370,6 +370,7 @@ async fn a_late_provider_check_cannot_clear_the_new_gateways_notice() {
         provider: "ollama".to_owned(),
         api_key: String::new(),
         model: None,
+        make_default: false,
     };
     let mut check = std::pin::pin!(super::save_provider_key(app.clone(), args));
 
@@ -426,6 +427,42 @@ fn a_refused_failed_or_absent_key_is_only_checked() {
         .map(|(method, _)| method)
         .collect();
     assert_eq!(methods, ["provider.verify_key"; 3]);
+}
+
+#[test]
+fn only_an_accepted_check_that_asks_saves_the_default_model() {
+    let (server, webview) = connect(MockFaults::default());
+    let check = |key: &str, model: Option<&str>, make_default: bool| -> Value {
+        invoke_ok(
+            &webview,
+            "save_provider_key",
+            json!({
+                "provider": "openai", "apiKey": key, "model": model, "makeDefault": make_default
+            }),
+        )
+    };
+
+    check("good-test-key", Some("gpt-5"), false);
+    check("good-test-key", None, true);
+    check("refused-test-key", Some("gpt-5"), true);
+    let saved = check("good-test-key", Some("gpt-5"), true);
+    assert_eq!(saved["default_error"], Value::Null);
+    let failed = check("good-test-key", Some("unsaved"), true);
+    assert_eq!(failed["valid"], true);
+    assert_eq!(failed["default_error"], "could not save the default model");
+
+    let asked: Vec<Value> = server
+        .key_calls()
+        .into_iter()
+        .filter_map(|(method, params)| (method == "model.save_default").then_some(params))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            json!({ "slug": "openai", "model": "gpt-5" }),
+            json!({ "slug": "openai", "model": "unsaved" }),
+        ]
+    );
 }
 
 #[test]

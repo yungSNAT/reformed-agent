@@ -38,7 +38,8 @@ async function open(t, commands = {}) {
       assert.equal(select.value, provider, "the list must offer the provider");
       select.dispatchEvent(new window.Event("change", { bubbles: true }));
     },
-    submit(model = "") {
+    submit(model = "", makeDefault = false) {
+      get("provider-default").checked = makeDefault;
       if (!get("provider-key").disabled) get("provider-key").value = key;
       get("provider-model").value = model;
       get("provider-check-btn").focus();
@@ -98,7 +99,7 @@ for (const [name, answer, text, variant] of [
     assert.equal(get("provider-select").disabled, false);
     assert.equal(document.activeElement, get("provider-check-btn"));
     assert.equal(get("onboarding-banner").hidden, name === "accepted");
-    assert.deepEqual(calls("save_provider_key"), [{ provider: "openai", apiKey: key, model: null }]);
+    assert.deepEqual(calls("save_provider_key"), [{ provider: "openai", apiKey: key, model: null, makeDefault: false }]);
     assert.equal(calls("update_session_settings").length, 0);
   });
 }
@@ -134,7 +135,9 @@ test("Ollama takes no key and says how its check went", async (t) => {
   submit();
   await settle();
   assertResult("Ollama answered. No key is needed.", "is-valid");
-  assert.deepEqual(calls("save_provider_key"), [{ provider: "ollama", apiKey: "", model: null }]);
+  assert.deepEqual(calls("save_provider_key"), [
+    { provider: "ollama", apiKey: "", model: null, makeDefault: false },
+  ]);
   valid = false;
   submit();
   await settle();
@@ -311,7 +314,7 @@ test("a saved key still points to the default model whilst none is set", async (
     save_provider_key: () => ({ valid: true, onboarding: notice }),
     update_session_settings: ({ value }) => ({ session: chat("current", value), error: null }),
   });
-  const advice = " New chats still need a default model: run reformed model in a terminal.";
+  const advice = " To set the default model, name it, tick ‘Use as the default model’ and check again.";
   choose("openai");
   submit();
   await settle();
@@ -320,6 +323,74 @@ test("a saved key still points to the default model whilst none is set", async (
   await settle();
   assertResult("Key checked and saved. This chat now uses openai:gpt-5." + advice, "is-valid");
   assert.equal(get("onboarding-banner").hidden, false);
+});
+
+test("the first model named becomes the default, which an open chat follows", async (t) => {
+  let model = "";
+  const { assertResult, calls, choose, get, result, window } = await open(t, {
+    save_provider_key: () => {
+      model = "gpt-5";
+      return { valid: true, default_error: null, onboarding: ready };
+    },
+    session_settings: ({ sessionId }) =>
+      settings({ provider: model && "openai", model, session: sessionId && chat(sessionId) }),
+  });
+  const box = get("provider-default");
+  assert.equal(box.checked, true, "ticked whilst there is no default");
+  assert.equal(box.labels[0].textContent.trim(), "Use as the default model");
+  choose("openai");
+  get("provider-key").value = key;
+  get("provider-model").value = "gpt-5";
+  get("provider-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  await settle();
+  assert.equal(calls("save_provider_key")[0].makeDefault, true);
+  assertResult("Key checked and saved. The default model is now openai:gpt-5.", "is-valid");
+  assert.equal(result.hidden, false);
+  assert.equal(calls("update_session_settings").length, 0);
+  assert.equal(get("chat-model").options[0].textContent, "Default (openai:gpt-5)");
+  assert.equal(box.checked, false, "the next model is for its chat alone");
+  assert.equal(get("onboarding-banner").hidden, true);
+});
+
+test("a chat with a model of its own also takes the new default", async (t) => {
+  const { assertResult, calls, choose, submit } = await open(t, {
+    session_settings: () => settings({ session: chat("current", "openai:old") }),
+    update_session_settings: ({ value }) => ({ session: chat("current", value), error: null }),
+  });
+  choose("openai");
+  submit("gpt-5", true);
+  await settle();
+  assertResult(
+    "Key checked and saved. The default model is now openai:gpt-5. This chat now uses openai:gpt-5.",
+    "is-valid"
+  );
+  assert.equal(calls("update_session_settings")[0].value, "openai:gpt-5");
+});
+
+test("a default model that did not save is reported and changes no chat", async (t) => {
+  const { assertResult, calls, choose, get, submit } = await open(t, {
+    save_provider_key: () => ({ valid: true, default_error: "it is managed", onboarding: notice }),
+  });
+  choose("openai");
+  submit("gpt-5", true);
+  await settle();
+  assertResult(
+    "Key checked and saved. The default model did not change: it is managed.",
+    "is-invalid"
+  );
+  assert.equal(calls("update_session_settings").length, 0);
+  assert.equal(get("provider-default").checked, true, "ready for another try");
+});
+
+test("a ticked box without a model says what is missing", async (t) => {
+  const { assertResult, choose, submit } = await open(t);
+  choose("openai");
+  submit("", true);
+  await settle();
+  assertResult(
+    "Key checked and saved. To set the default model, name it, tick ‘Use as the default model’ and check again.",
+    "is-valid"
+  );
 });
 
 test("the setup notice chooses the provider that the default model needs", async (t) => {
@@ -363,8 +434,8 @@ test("the setup notice opens the provider card at its first field", async (t) =>
   const { document, get } = await open(t);
   assert.equal(
     get("onboarding-reason").textContent,
-    "No default model is set. Run reformed model in a terminal to set one for every new chat, " +
-      "or name a model under Model provider in Gateway for the current chat only."
+    "No default model is set. Under Model provider in Gateway, name a model and tick " +
+      "‘Use as the default model’."
   );
   assert.match(get("onboarding-gateway-btn").textContent, /Set up provider/);
   get("onboarding-gateway-btn").click();

@@ -49,7 +49,7 @@ pub(super) async fn handle_rpc_call(
             reply_session_defaults(ws, state, id, method, params).await;
         }
         "session.title" => reply_session_title(ws, state, id, params).await,
-        "provider.verify_key" | "model.save_key" => {
+        "provider.verify_key" | "model.save_key" | "model.save_default" => {
             reply_provider_key(ws, state, id, method, params).await;
         }
         _ => return handle_special_test_method(ws, id, method).await,

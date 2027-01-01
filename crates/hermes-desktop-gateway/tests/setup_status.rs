@@ -6,7 +6,7 @@
 
 mod model_support;
 
-use model_support::{start_home, Client};
+use model_support::{code, start_home, Client};
 use serde_json::{json, Value};
 
 async fn status(client: &mut Client) -> Value {
@@ -109,6 +109,83 @@ llm_providers:
         .await;
     assert!(saved["error"].is_null(), "{saved}");
     assert_eq!(status(&mut client).await, answer(true, "ready"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_default_model_saved_after_start_up_runs_the_next_prompt_and_lasts() {
+    let yaml = "llm_providers:\n  acme:\n    base_url: BASE_URL\n";
+    let (home, mut client, seen) = start_home(yaml, "").await;
+    let asked = || -> Vec<String> {
+        let seen = seen.lock().unwrap();
+        seen.iter().map(|(model, _)| model.clone()).collect()
+    };
+    assert_eq!(status(&mut client).await, answer(false, "no_model"));
+    // Both chats are open before the save; one has a model of its own.
+    let session = client.create().await;
+    let own = client.create().await;
+    let chosen = json!({"session_id": own, "key": "model", "value": "own --provider acme"});
+    let reply = client.call(3, "config.set", chosen).await;
+    assert!(reply["error"].is_null(), "{reply}");
+
+    let first = json!({"slug": " acme ", "model": " first "});
+    let saved = client.call(4, "model.save_default", first).await;
+    assert_eq!(
+        saved["result"],
+        json!({"provider": "acme", "model": "first"}),
+        "{saved}"
+    );
+    assert_eq!(status(&mut client).await, answer(true, "ready"));
+    let options = client.call(6, "model.options", json!({})).await;
+    assert_eq!(options["result"]["provider"], "acme", "{options}");
+    assert_eq!(options["result"]["model"], "first", "{options}");
+    client.turn(&session).await;
+    client.turn(&own).await;
+    assert_eq!(asked(), ["first", "own"]);
+
+    let second = json!({"slug": "acme", "model": "second"});
+    let saved = client.call(7, "model.save_default", second).await;
+    assert!(saved["error"].is_null(), "{saved}");
+    client.turn(&session).await;
+    assert_eq!(asked(), ["first", "own", "second"]);
+    // A model named without a provider takes the saved default's.
+    let bare = json!({"session_id": session, "model": "third"});
+    let reply = client.call(8, "session.defaults.update", bare).await;
+    assert_eq!(
+        reply["result"]["effective"]["model"], "acme:third",
+        "{reply}"
+    );
+
+    // The next start reads it from the file, whose other settings stay.
+    let text = std::fs::read_to_string(home.path().join("config.yaml")).unwrap();
+    assert!(text.contains("model: acme:second"), "{text}");
+    assert!(text.contains("base_url: http://127.0.0.1"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_default_model_that_cannot_be_saved_changes_nothing() {
+    let yaml = "model: 'acme:m'\nllm_providers:\n  acme:\n    base_url: BASE_URL\n";
+    let (home, mut client, _) = start_home(yaml, "").await;
+    let path = home.path().join("config.yaml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    for (slug, model, refused) in [
+        ("acme", " ", 4001),
+        ("", "m", 4001),
+        ("no-such-provider", "m", 4002),
+    ] {
+        let params = json!({"slug": slug, "model": model});
+        let reply = client.call(3, "model.save_default", params).await;
+        assert_eq!(code(&reply), refused, "{slug}:{model}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    // The answer must not quote a file that it cannot read.
+    std::fs::write(&path, "model: [PROBE-SECRET\n").unwrap();
+    let params = json!({"slug": "acme", "model": "next"});
+    let reply = client.call(4, "model.save_default", params).await;
+    assert_eq!(code(&reply), 5034);
+    assert!(!reply.to_string().contains("PROBE"), "{reply}");
+    let options = client.call(5, "model.options", json!({})).await;
+    assert_eq!(options["result"]["model"], "m", "{options}");
 }
 
 /// No answer carries a secret written anywhere in the config or the environment file, or a

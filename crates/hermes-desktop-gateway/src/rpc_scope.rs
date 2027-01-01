@@ -114,6 +114,7 @@ pub const METHOD_POLICIES: &[MethodPolicy] = &[
     p!("model.options", S::ConfigRead, NO_SID),
     p!("mcp.servers.status", S::ConfigRead, NO_SID),
     p!("model.save_key", S::ProviderManage, NO_SID),
+    p!("model.save_default", S::ProviderManage, NO_SID),
     p!("model.disconnect", S::ProviderManage, NO_SID),
     p!("provider.verify_key", S::ProviderManage, NO_SID),
     // Local-native skill proposal review & promotion (never granted to SessionWrite/Webapp)

@@ -859,7 +859,7 @@ function formatOnboardingReason(reason) {
     case "policy_unreadable":
       return "The app cannot tell whether this profile allows cloud providers, because config.yaml or another settings file has an error or cannot be read. No message is sent until you correct the file. If this stays after that, close the app and open it again.";
     case "no_model":
-      return "No default model is set. Run reformed model in a terminal to set one for every new chat, or name a model under Model provider in Gateway for the current chat only.";
+      return "No default model is set. Under Model provider in Gateway, name a model and tick ‘Use as the default model’.";
     default:
       return "Finish setting up a model provider before you start a chat.";
   }
@@ -874,6 +874,10 @@ function hideNotice(el, hidden) {
 
 function renderOnboardingBanner(status) {
   appState.onboardingEpoch += 1;
+  // The first model that a person names is most likely the one they want everywhere.
+  if (status.reason === "no_model" && appState.onboarding?.reason !== "no_model") {
+    document.getElementById("provider-default").checked = true;
+  }
   appState.onboarding = status;
   const banner = document.getElementById("onboarding-banner");
   const reasonEl = document.getElementById("onboarding-reason");
@@ -3718,6 +3722,8 @@ async function handleProviderCheck(event) {
   const keyless = keyEl.disabled;
   const typed = document.getElementById("provider-model").value.trim();
   const model = typed && qualifiedModel(provider, typed);
+  const defaultEl = document.getElementById("provider-default");
+  const makeDefault = defaultEl.checked;
   const sessionId = appState.activeSessionId;
   // Disabling the button for the check drops its focus.
   const focused = document.activeElement;
@@ -3726,12 +3732,13 @@ async function handleProviderCheck(event) {
     provider,
     apiKey: keyEl.value,
     model: model.slice(provider.length + 1) || null,
+    makeDefault,
   });
   keyEl.value = "";
   providerEl.disabled = checkBtn.disabled = true;
   showProviderResult("Checking...");
   try {
-    const { valid, onboarding } = await check;
+    const { valid, onboarding, default_error: defaultError } = await check;
     renderOnboardingBanner(onboarding);
     if (!valid) {
       showProviderResult(
@@ -3742,10 +3749,27 @@ async function handleProviderCheck(event) {
       );
       return;
     }
-    const checked = keyless ? "Ollama answered. No key is needed." : "Key checked and saved.";
+    let checked = keyless ? "Ollama answered. No key is needed." : "Key checked and saved.";
+    if (model && makeDefault) {
+      if (defaultError) {
+        showProviderResult(
+          `${checked} The default model did not change: ${sentence(defaultError)}`,
+          "is-invalid"
+        );
+        return;
+      }
+      checked += ` The default model is now ${model}.`;
+      defaultEl.checked = false;
+      // A chat with no model of its own follows the default.
+      if (!appState.chatSettings?.session?.override.model && !savingChatSetting()) {
+        await loadChatSettings();
+        showProviderResult(checked, "is-valid");
+        return;
+      }
+    }
     const advice =
-      onboarding.reason === "no_model"
-        ? " New chats still need a default model: run reformed model in a terminal."
+      onboarding.reason === "no_model" || (makeDefault && !model)
+        ? " To set the default model, name it, tick ‘Use as the default model’ and check again."
         : "";
     if (!model) {
       showProviderResult(checked + advice, "is-valid");

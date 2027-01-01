@@ -233,8 +233,8 @@ impl Keys {
     }
 }
 
-/// Held across each `.env` change in this process, so 2 key methods at once cannot lose one's
-/// change.
+/// Held across each `.env` change and each save of the default model in this process, so 2
+/// methods at once cannot lose one's change.
 pub(super) fn env_write() -> MutexGuard<'static, ()> {
     static WRITE: Mutex<()> = Mutex::new(());
     WRITE.lock().unwrap_or_else(|e| e.into_inner())

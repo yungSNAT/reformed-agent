@@ -512,6 +512,7 @@ async fn session_defaults_rejects_bad_params_unknown_session_and_forgets_on_dele
     assert_eq!(
         canonicalize_model_patch(
             &Default::default(),
+            None,
             FieldPatch::Set("gpt-5.4 --provider openai".into())
         )
         .unwrap(),

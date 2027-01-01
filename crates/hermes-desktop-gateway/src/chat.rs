@@ -479,6 +479,8 @@ const NO_CONNECTION: u64 = u64::MAX;
 /// The model, the sessions database and the live sessions.
 pub struct Chat {
     config: GatewayConfig,
+    /// The model of chats with none of their own: `config`'s until `model.save_default`.
+    default_model: std::sync::RwLock<Option<String>>,
     home: PathBuf,
     // shortcut: sessions live until the gateway exits (a few hundred bytes each plus their
     // event logs, which the budget bounds; created only by a token holder); dropping idle ones
@@ -575,6 +577,7 @@ impl Chat {
             .map(PathBuf::from)
             .unwrap_or_else(hermes_config::hermes_home);
         Self {
+            default_model: std::sync::RwLock::new(config.model.clone()),
             config,
             sessions: Mutex::default(),
             created: Mutex::default(),
@@ -779,12 +782,14 @@ impl Chat {
         self.private_launch
     }
 
-    fn model(&self) -> Option<&str> {
-        self.config
-            .model
+    fn model(&self) -> Option<String> {
+        self.default_model
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
+            .map(str::to_string)
     }
 
     /// Answers one JSON-RPC request on `conn`, whose `params` must be absent (null) or an
@@ -857,9 +862,9 @@ impl Chat {
                 Err(error) => Unready::Refused(cloud_policy::unreadable(error)),
             });
         };
-        let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
-        cloud_policy::for_call(&config, model).map_err(Unready::Refused)?;
-        let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);
+        let config = self.turn_config(&model).map_err(Unready::KeyRemoved)?;
+        cloud_policy::for_call(&config, &model).map_err(Unready::Refused)?;
+        let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, &model);
         if route.api_key_present || route.local_no_key_allowed {
             Ok((route.requested_provider, route.model))
         } else {
@@ -1671,7 +1676,7 @@ impl Turn {
             .turn_config
             .model
             .clone()
-            .or_else(|| self.chat.model().map(str::to_string))
+            .or_else(|| self.chat.model())
             .ok_or("no model is configured: run `reformed model`")?;
         let sent_images = !images.is_empty();
         let marker_start = text.len();

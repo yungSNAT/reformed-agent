@@ -117,7 +117,8 @@ fn change_defaults(defaults: &mut Value, params: &Value) -> Result<Value, (i64, 
     Ok(next)
 }
 
-/// Answers and records both provider key methods. As on the gateway, a check without a key passes
+/// Answers and records the provider key methods and the default model's, which refuses the model
+/// `unsaved`. As on the gateway, a check without a key passes
 /// only for Ollama, and a provider that the gateway does not know passes the check but not the
 /// save.
 pub(super) async fn reply_provider_key(
@@ -137,6 +138,12 @@ pub(super) async fn reply_provider_key(
             Err((4002, "unknown provider: mylab"))
         } else {
             Ok(json!({ "provider": { "slug": params["slug"], "authenticated": true } }))
+        }
+    } else if method == "model.save_default" {
+        if params["model"] == "unsaved" {
+            Err((5034, "could not save the default model"))
+        } else {
+            Ok(json!({ "provider": params["slug"], "model": params["model"] }))
         }
     } else if params["api_key"] == "" && params["provider"] != "ollama" {
         Err((4000, "api_key is required for this provider"))

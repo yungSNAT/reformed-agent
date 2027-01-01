@@ -80,11 +80,10 @@ fn status(req: Request) -> Reply {
             .filter(|title| !title.is_empty())
             .map(|title| format!("\nTitle: {title}"))
             .unwrap_or_default();
-        let selected = live.model();
-        let model = selected
-            .as_deref()
+        let model = live
+            .model()
             .or_else(|| req.chat.model())
-            .unwrap_or("not configured");
+            .unwrap_or_else(|| "not configured".into());
         let ((running, _, _), _) = live.status(id);
         let state = if running { "Yes" } else { "No" };
         Ok(
@@ -217,7 +216,7 @@ fn title(req: Request) -> Reply {
         // A request its connection answers busy is dropped at its first poll: wait once here,
         // so the store write below is never queued for a request answered busy.
         tokio::task::yield_now().await;
-        let model = req.chat.model().map(str::to_string);
+        let model = req.chat.model();
         let (key, value) = (id.clone(), title.clone());
         req.chat
             .write_store(move |store| {

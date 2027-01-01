@@ -210,15 +210,17 @@ pub(super) fn option_rows(
     rows
 }
 
-/// The model for a session, from the words [`parse_switch`] read.
+/// The model for a session, from the words [`parse_switch`] read. A model with no provider
+/// takes `default_model`'s.
 pub(in crate::chat) fn chosen_model(
     config: &GatewayConfig,
+    default_model: Option<&str>,
     model: &str,
     provider: Option<&str>,
 ) -> String {
     match provider {
         Some(provider) => format!("{provider}:{model}"),
-        None => config.keep_settings_provider(config.model.as_deref(), model),
+        None => config.keep_settings_provider(default_model, model),
     }
 }
 

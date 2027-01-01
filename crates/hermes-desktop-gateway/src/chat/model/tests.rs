@@ -40,6 +40,25 @@ fn a_key_changed_after_start_up_stays_out_of_the_process_environment() {
     assert!(keys.changed(var));
 }
 
+#[test]
+fn a_fallback_model_with_no_provider_follows_the_saved_default() {
+    let home = tempfile::tempdir().unwrap();
+    let mut chat = chat_with_key(home.path(), "", "", None);
+    chat.config.fallback_model = Some("backup".into());
+    chat.config
+        .llm_providers
+        .insert("other".into(), LlmProviderConfig::default());
+    for default in ["envkey", "other"] {
+        chat.save_default(default, "next").unwrap();
+        // The model of a chat's own does not decide it.
+        let config = chat.turn_config("envkey:own").unwrap();
+        assert_eq!(
+            hermes_provider_runtime::configured_model_fallback_chain(&config),
+            [format!("{default}:backup")]
+        );
+    }
+}
+
 /// A gateway in `home` whose one provider, `envkey`, has `api_key` (and `key_env` when given)
 /// after start-up, and `written` as its `api_key` in `config.yaml`.
 fn chat_with_key(

@@ -53,8 +53,7 @@ fn oneshot(req: Request) -> Reply {
         let model = req
             .chat
             .model()
-            .ok_or_else(|| failed("no model is configured".into()))?
-            .to_string();
+            .ok_or_else(|| failed("no model is configured".into()))?;
         let Ok(_running) = RUNNING.try_acquire() else {
             return Err((
                 NO_TURN_SLOT,

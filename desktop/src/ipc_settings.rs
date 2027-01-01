@@ -55,6 +55,9 @@ pub(super) struct SaveProviderKeyArgs {
     /// Empty for a provider that needs no key.
     api_key: String,
     model: Option<String>,
+    /// Also save `model` as the profile's default.
+    #[serde(default)]
+    make_default: bool,
 }
 
 /// The `model.options` reply, with the chat's own settings when there is a chat.
@@ -140,6 +143,8 @@ struct KeyCheck {
 #[derive(Serialize)]
 pub(super) struct ProviderKeyOutcome {
     valid: bool,
+    /// Why the default model that the page asked for was not saved.
+    default_error: Option<String>,
     onboarding: OnboardingStatus,
 }
 
@@ -234,7 +239,8 @@ async fn chat_name<R: Runtime>(app: AppHandle<R>, args: ChatNameArgs) -> Result<
         .ok_or_else(|| "The gateway did not give the chat's name.".to_owned())
 }
 
-/// Checks a key with its provider and saves it in the profile once the provider accepts it.
+/// Checks a key with its provider and saves it in the profile once the provider accepts it, then
+/// the default model if the page asked for one.
 async fn save_provider_key<R: Runtime>(
     app: AppHandle<R>,
     args: SaveProviderKeyArgs,
@@ -265,6 +271,8 @@ async fn save_provider_key<R: Runtime>(
                 )
             })?;
     }
+    let default = args.model.filter(|_| check.valid && args.make_default);
+    let default_error = save_default_model(&client, &provider, default).await;
     let setup = query_setup_status(&client).await;
     let mut outcome = None;
     state
@@ -277,6 +285,7 @@ async fn save_provider_key<R: Runtime>(
             };
             outcome = Some(ProviderKeyOutcome {
                 valid: check.valid,
+                default_error,
                 onboarding,
             });
         })
@@ -284,6 +293,17 @@ async fn save_provider_key<R: Runtime>(
     outcome.ok_or_else(|| {
         "The gateway changed. Check the provider again on this connection.".to_owned()
     })
+}
+
+/// Saves `model`, if there is one, as the profile's default. Returns why it was not saved.
+async fn save_default_model(
+    client: &RpcClient,
+    provider: &str,
+    model: Option<String>,
+) -> Option<String> {
+    let params = json!({ "slug": provider, "model": model? });
+    let saved = client.request::<Value>("model.save_default", params).await;
+    saved.err().map(reason)
 }
 
 async fn session_defaults(client: &RpcClient, sid: &str) -> Result<SessionDefaults, String> {

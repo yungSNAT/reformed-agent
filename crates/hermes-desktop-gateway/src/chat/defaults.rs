@@ -135,6 +135,7 @@ fn parse_string_patch(params: &Map<String, Value>, key: &str) -> Result<FieldPat
 
 fn canonicalize_model_patch(
     config: &GatewayConfig,
+    default_model: Option<&str>,
     patch: FieldPatch,
 ) -> Result<FieldPatch, RpcError> {
     match patch {
@@ -147,7 +148,8 @@ fn canonicalize_model_patch(
                     format!("unsupported model switch: {raw}"),
                 )
             })?;
-            let chosen = super::model::chosen_model(config, &model, provider.as_deref());
+            let chosen =
+                super::model::chosen_model(config, default_model, &model, provider.as_deref());
             Ok(FieldPatch::Set(chosen))
         }
     }
@@ -157,8 +159,8 @@ impl Chat {
     /// Resolves the canonical `provider:model` display string for `session_model` (or the
     /// gateway default when `None`).
     fn effective_model_string(&self, session_model: Option<&str>) -> Option<String> {
-        let raw = session_model.or_else(|| self.model())?;
-        let (provider, model_id) = resolve_provider_and_model(&self.config, raw);
+        let raw = session_model.map(str::to_owned).or_else(|| self.model())?;
+        let (provider, model_id) = resolve_provider_and_model(&self.config, &raw);
         Some(format!("{provider}:{model_id}"))
     }
 
@@ -167,7 +169,7 @@ impl Chat {
         candidate_model: Option<&str>,
         candidate_effort: Option<&str>,
     ) -> Result<Option<String>, RpcError> {
-        let effective_raw = candidate_model.or_else(|| self.model());
+        let effective_raw = candidate_model.map(str::to_owned).or_else(|| self.model());
         let Some(effort) = candidate_effort else {
             return Ok(self.effective_model_string(candidate_model));
         };
@@ -177,7 +179,7 @@ impl Chat {
                 "reasoning_effort requires a configured or selected model".into(),
             ));
         };
-        let (provider, model_id) = resolve_provider_and_model(&self.config, raw_model);
+        let (provider, model_id) = resolve_provider_and_model(&self.config, &raw_model);
         let validation = validate_reasoning_effort(&model_id, &provider, effort, true)
             .map_err(|err| (INVALID_MODEL_CONFIG, err.to_string()))?;
         Ok(Some(format!(
@@ -190,10 +192,10 @@ impl Chat {
     /// Lists reasoning-effort levels supported by the effective model, matching the exact
     /// capability validator used during `session.defaults.update`.
     fn supported_efforts_for(&self, session_model: Option<&str>) -> Vec<String> {
-        let Some(raw) = session_model.or_else(|| self.model()) else {
+        let Some(raw) = session_model.map(str::to_owned).or_else(|| self.model()) else {
             return Vec::new();
         };
-        let (provider, model_id) = resolve_provider_and_model(&self.config, raw);
+        let (provider, model_id) = resolve_provider_and_model(&self.config, &raw);
         ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
             .into_iter()
             .filter(|e| validate_reasoning_effort(&model_id, &provider, e, true).is_ok())
@@ -228,8 +230,11 @@ impl Chat {
     fn session_defaults_update(&self, params: &Map<String, Value>) -> Result<Value, RpcError> {
         let session_id = parse_session_id(params)?;
         let expected_revision = parse_expected_revision(params)?;
-        let model_patch =
-            canonicalize_model_patch(&self.config, parse_string_patch(params, "model")?)?;
+        let model_patch = canonicalize_model_patch(
+            &self.config,
+            self.model().as_deref(),
+            parse_string_patch(params, "model")?,
+        )?;
         let effort_patch = parse_string_patch(params, "reasoning_effort")?;
 
         let Some(session) = self.lock_sessions().get(session_id).cloned() else {
