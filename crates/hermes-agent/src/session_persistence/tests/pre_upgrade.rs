@@ -38,6 +38,93 @@ const INLINE: &str =
     "Identity\n\nPersonality: Keep examples brief\n\nConversation started: Thursday, December 31, 2026 11:59 PM\nModel: original";
 
 #[test]
+fn switching_models_keeps_the_legacy_prompt_with_its_original_model() {
+    for (prompt, personality) in [(NAMED, "concise"), (INLINE, "Keep examples brief")] {
+        let (_home, store) = legacy_desktop(prompt);
+        let rows = message_rows(&store);
+        for model in ["second", "third"] {
+            assert!(store.update_session_model("desk", model).unwrap());
+            assert_eq!(
+                store.get_session_model("desk").unwrap().as_deref(),
+                Some(model)
+            );
+            assert_eq!(saved(&store, model, Some(personality)), None);
+            assert_eq!(
+                saved(&store, "original", Some(personality)).as_deref(),
+                Some(prompt)
+            );
+            assert_eq!(saved(&store, "original", None), None);
+        }
+        assert_eq!(message_rows(&store), rows);
+    }
+}
+
+#[test]
+fn switching_models_on_an_older_table_needs_no_prompt_columns() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, updated_at TEXT);
+         INSERT INTO sessions (id, model) VALUES ('desk', 'original');",
+    )
+    .unwrap();
+    assert!(store.update_session_model("desk", "other").unwrap());
+    assert_eq!(
+        store.get_session_model("desk").unwrap().as_deref(),
+        Some("other")
+    );
+}
+
+#[test]
+fn model_switch_preserves_existing_config_and_propagates_write_errors() {
+    let (home, store) = legacy_desktop(NAMED);
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    let config = r#"{ "_prompt_model": "original", "_prompt_personality": "concise", "keep": 1 }"#;
+    conn.execute(
+        "UPDATE sessions SET model_config = ?1 WHERE id = 'desk'",
+        [config],
+    )
+    .unwrap();
+    assert!(store.update_session_model("desk", "other").unwrap());
+    let stored: String = conn
+        .query_row(
+            "SELECT model_config FROM sessions WHERE id = 'desk'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, config);
+    assert_eq!(saved(&store, "other", Some("concise")), None);
+    assert_eq!(
+        saved(&store, "original", Some("concise")).as_deref(),
+        Some(NAMED)
+    );
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE UPDATE OF model_config ON sessions
+         BEGIN SELECT RAISE(ABORT, 'no such column: model_config'); END;",
+    )
+    .unwrap();
+    assert!(store.update_session_model("desk", "rejected").is_err());
+    conn.execute_batch(
+        "DROP TRIGGER refuse;
+         CREATE TRIGGER invalid BEFORE UPDATE OF model_config ON sessions
+         BEGIN SELECT NEW.unknown_column; END;",
+    )
+    .unwrap();
+    let err = store.update_session_model("desk", "invalid").unwrap_err();
+    assert!(err.to_string().contains("unknown_column"));
+    // A fresh connection sees the trigger before preparing the update.
+    let reopened = SessionPersistence::new(home.path());
+    let err = reopened.update_session_model("desk", "retry").unwrap_err();
+    assert!(err.to_string().contains("unknown_column"));
+    assert_eq!(
+        store.get_session_model("desk").unwrap().as_deref(),
+        Some("other")
+    );
+}
+
+#[test]
 fn clearing_a_legacy_personality_stops_reuse_before_the_first_save() {
     for prompt in [NAMED, INLINE] {
         let (_home, store) = legacy_desktop(prompt);
