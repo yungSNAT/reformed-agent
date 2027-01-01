@@ -60,7 +60,7 @@ async fn write_server_yaml(dir: &Path, file: &str, name: &str, url: &str, header
 #[tokio::test]
 async fn probe_sends_expanded_headers_and_respects_null_cli_layer() {
     let _env = isolated_mcp_test_env().await;
-    std::env::set_var("HERMES_TEST_PROBE_KEY", "expanded-val-1");
+    std::env::set_var("HERMES_TEST_PROBE_KEY", "Expanded-Val-1");
 
     let dir = tempfile::tempdir().expect("tempdir");
     let (url, server) = spawn_auth_capture_server().await;
@@ -71,7 +71,7 @@ async fn probe_sends_expanded_headers_and_respects_null_cli_layer() {
         .expect("write cli-config");
     probe_api(dir.path(), &url).await.expect("probe ok");
     let head = server.await.expect("server");
-    assert!(head.contains("\r\nx-api-key: expanded-val-1\r\n"), "{head}");
+    assert!(head.contains("\r\nx-api-key: Expanded-Val-1\r\n"), "{head}");
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn probe_ignore_user_config_withholds_user_headers_and_ignores_bad_yaml() 
         .await
         .expect("corrupt user yaml ignored");
     let head2 = srv2.await.expect("srv2");
-    assert!(head2.contains("get /mcp "), "{head2}");
+    assert!(head2.contains("GET /mcp "), "{head2}");
 }
 
 #[tokio::test]
@@ -224,13 +224,13 @@ async fn probe_oauth_token_overrides_configured_authorization_without_duplicate(
         "      x-consumer-api-key: \"ck-1\"\n",
     );
     write_server_yaml(dir.path(), "config.yaml", "api", &url1, hdr1).await;
-    store_mcp_auth_token(&auth_path, "api", "oauth-tok-1", Some(&url1)).expect("bind");
+    store_mcp_auth_token(&auth_path, "api", "oAuth-Tok-1", Some(&url1)).expect("bind");
     probe_api(dir.path(), &url1).await.expect("oauth wins");
     let head1 = srv1.await.expect("srv1");
     assert!(!head1.contains("mcp-protocol-version:") && !head1.contains("ignored-override"));
     assert_eq!(head1.matches("\r\nauthorization:").count(), 1, "{head1}");
     assert!(
-        head1.contains("\r\nauthorization: bearer oauth-tok-1\r\n"),
+        head1.contains("\r\nauthorization: Bearer oAuth-Tok-1\r\n"),
         "{head1}"
     );
     assert!(
@@ -239,12 +239,12 @@ async fn probe_oauth_token_overrides_configured_authorization_without_duplicate(
     );
 
     let (url2, srv2) = spawn_auth_capture_server().await;
-    let hdr2 = "      Authorization: \"Bearer cfg-tok-2\"\n";
+    let hdr2 = "      Authorization: \"Bearer Cfg-Tok-2\"\n";
     write_server_yaml(dir.path(), "config.yaml", "api", &url2, hdr2).await;
     probe_api(dir.path(), &url2).await.expect("cfg auth sent");
     let head2 = srv2.await.expect("srv2");
     assert!(
-        head2.contains("\r\nauthorization: bearer cfg-tok-2\r\n"),
+        head2.contains("\r\nauthorization: Bearer Cfg-Tok-2\r\n"),
         "{head2}"
     );
 }
@@ -272,6 +272,32 @@ async fn probe_rejects_invalid_reserved_and_duplicate_headers_without_connecting
         assert!(matches!(err, AgentError::Config(_)), "{err}");
         assert!(!err.to_string().contains(secret), "{err}");
     }
+    assert_no_request(listener).await;
+}
+
+#[tokio::test]
+async fn probe_checks_the_header_limit_before_connecting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+    let mut headers = (0..64)
+        .map(|i| (format!("x-field-{i}"), "fixture".to_owned()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let full = super::build_probe_header_map(&headers, None).expect("at the limit");
+    assert_eq!(full.len(), 64);
+
+    headers.insert("x-extra".into(), "private-fixture".into());
+    let cfg = serde_json::json!({
+        "mcp_servers": [{"name": "api", "url": url, "headers": headers}]
+    });
+    tokio::fs::write(dir.path().join("gateway.json"), cfg.to_string())
+        .await
+        .expect("write config");
+    let err = probe_api(dir.path(), &url)
+        .await
+        .expect_err("over the limit");
+    assert!(matches!(&err, AgentError::Config(message) if message.contains("64")));
+    assert!(!err.to_string().contains("private-fixture"));
     assert_no_request(listener).await;
 }
 

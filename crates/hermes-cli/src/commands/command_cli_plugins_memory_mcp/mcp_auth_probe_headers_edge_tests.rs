@@ -38,7 +38,7 @@ async fn probe_reads_gateway_json_and_ignores_unrelated_yaml_fields() {
         .expect("gateway.json probe");
     let head1 = srv1.await.expect("srv1");
     assert!(
-        head1.contains("\r\nx-json: ${hermes_test_probe_key}\r\n"),
+        head1.contains("\r\nx-json: ${HERMES_TEST_PROBE_KEY}\r\n"),
         "{head1}"
     );
 
@@ -77,7 +77,7 @@ async fn probe_managed_layer_supports_merge_keys_without_double_expansion() {
         .expect("managed probe");
     let head = srv.await.expect("srv");
     assert!(
-        head.contains("\r\nx-layer: ${hermes_test_inner}\r\n") && !head.contains("must-not-expand"),
+        head.contains("\r\nx-layer: ${HERMES_TEST_INNER}\r\n") && !head.contains("must-not-expand"),
         "{head}"
     );
 

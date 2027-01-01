@@ -52,7 +52,11 @@ async fn read_complete_http_head(stream: &mut tokio::net::TcpStream) -> String {
     let mut chunk = [0u8; 1024];
     loop {
         if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            return String::from_utf8_lossy(&data[..end + 4]).to_ascii_lowercase();
+            for field in data[..end].split_mut(|&b| b == b'\n').skip(1) {
+                let colon = field.iter().position(|&b| b == b':').expect("header");
+                field[..colon].make_ascii_lowercase();
+            }
+            return String::from_utf8_lossy(&data[..end + 4]).into_owned();
         }
         assert!(
             data.len() < MAX_CAPTURE_HEAD_BYTES,
@@ -107,7 +111,7 @@ async fn mcp_test_sends_token_only_to_matching_bound_url_and_refuses_url_b_and_l
     handle_mcp_test(dir.path(), Some("reports".into()))
         .await
         .expect("test a");
-    let expected = format!("authorization: bearer {}", token_a.to_ascii_lowercase());
+    let expected = format!("authorization: Bearer {token_a}");
     assert!(reqs_a.await.expect("request head").contains(&expected));
 
     let (url_b, reqs_b) = spawn_auth_capture_server().await;
@@ -157,7 +161,7 @@ async fn mcp_test_withholds_bearer_for_trailing_slash_mismatch() {
         .await
         .expect("probe slash");
     let seen = reqs.await.expect("request head");
-    assert!(seen.contains("get /mcp/ "), "{seen}");
+    assert!(seen.contains("GET /mcp/ "), "{seen}");
     assert!(
         !seen.contains("authorization:") && !seen.contains(&token),
         "{seen}"
@@ -188,7 +192,7 @@ async fn mcp_test_withholds_bearer_for_remote_http_probe() {
         .await
         .expect("unauthenticated remote probe");
     let seen = reqs.await.expect("request head");
-    assert!(seen.contains("get /mcp "), "{seen}");
+    assert!(seen.contains("GET /mcp "), "{seen}");
     assert!(
         !seen.contains("authorization:") && !seen.contains(&token),
         "{seen}"
@@ -261,7 +265,7 @@ async fn mcp_test_withholds_bearer_for_query_mismatch_and_sends_for_exact_query(
         .await
         .expect("probe query mismatch");
     let seen_b = reqs_a.await.expect("request head");
-    assert!(seen_b.contains("get /mcp?tenant=b "), "{seen_b}");
+    assert!(seen_b.contains("GET /mcp?tenant=b "), "{seen_b}");
     assert!(
         !seen_b.contains("authorization:") && !seen_b.contains(&token),
         "{seen_b}"
@@ -279,8 +283,8 @@ async fn mcp_test_withholds_bearer_for_query_mismatch_and_sends_for_exact_query(
         .await
         .expect("probe exact query");
     let seen_ok = reqs_ok.await.expect("request head");
-    let expected = format!("authorization: bearer {}", token.to_ascii_lowercase());
-    assert!(seen_ok.contains("get /mcp?tenant=a "), "{seen_ok}");
+    let expected = format!("authorization: Bearer {token}");
+    assert!(seen_ok.contains("GET /mcp?tenant=a "), "{seen_ok}");
     assert!(seen_ok.contains(&expected), "{seen_ok}");
 }
 
@@ -325,7 +329,7 @@ async fn mcp_test_handles_non_object_and_io_auth_errors_without_sending_token() 
             .expect("io probes unauth");
         let seen = seen_reqs.await.expect("request head");
         assert!(
-            seen.contains("get /mcp ") && !seen.contains("authorization:"),
+            seen.contains("GET /mcp ") && !seen.contains("authorization:"),
             "{seen}"
         );
     }
@@ -488,7 +492,7 @@ async fn mcp_test_withholds_bearer_for_disabled_server() {
         .await
         .expect("probe disabled");
     let seen = reqs.await.expect("request head");
-    assert!(seen.contains("get /mcp "), "{seen}");
+    assert!(seen.contains("GET /mcp "), "{seen}");
     assert!(
         !seen.contains("authorization:") && !seen.contains(&token),
         "{seen}"
@@ -558,7 +562,7 @@ async fn mcp_test_forwards_config_yaml_headers_end_to_end() {
     .await
     .expect("servers json");
     let yaml = format!(
-        "mcp_servers:\n  - name: reports\n    url: \"{url}\"\n    headers:\n      x-consumer-api-key: \"e2e-key-1\"\n"
+        "mcp_servers:\n  - name: reports\n    url: \"{url}\"\n    headers:\n      x-consumer-api-key: \"E2e-Key-1\"\n"
     );
     tokio::fs::write(dir.path().join("config.yaml"), yaml)
         .await
@@ -568,7 +572,7 @@ async fn mcp_test_forwards_config_yaml_headers_end_to_end() {
         .expect("mcp test");
     let seen = reqs.await.expect("request head");
     assert!(
-        seen.contains("\r\nx-consumer-api-key: e2e-key-1\r\n"),
+        seen.contains("\r\nx-consumer-api-key: E2e-Key-1\r\n"),
         "{seen}"
     );
 }

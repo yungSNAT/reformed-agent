@@ -65,6 +65,13 @@ fn build_probe_header_map(
     bound_token: Option<&str>,
 ) -> Result<HeaderMap, AgentError> {
     const PROTOCOL_VERSION: &str = "mcp-protocol-version";
+    // Same ceiling as hermes_mcp's HTTP transport. Check before inserting any values.
+    const MAX_HEADER_COUNT: usize = 64;
+    if configured.len() > MAX_HEADER_COUNT {
+        return Err(AgentError::Config(format!(
+            "Configure at most {MAX_HEADER_COUNT} MCP HTTP headers per server."
+        )));
+    }
     let invalid = || AgentError::Config("Invalid configured MCP HTTP header".into());
     let mut headers = HeaderMap::new();
     for (raw_name, raw_value) in configured {
