@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use super::super::*;
 use super::index_tests::{
     assert_wal_and_integrity, expected_index_set, insert_legacy_row, list_explicit_indexes,
-    seed_legacy_db,
+    seed_legacy_db, LegacyRow,
 };
 use super::{req, tg_owner};
 
@@ -94,6 +94,11 @@ fn reopen_does_not_block_on_active_writer_lock() {
     );
     let reader = CronInboxStore::open(&db_path, InboxLimits::default())
         .expect("open must skip write lock when schema is current");
+    assert_eq!(
+        reader.synchronous_mode(),
+        2,
+        "PRAGMA synchronous must remain FULL"
+    );
     assert_eq!(reader.unread_count_for_owner(&scope).expect("unread"), 1);
     let items = reader.list_for_owner(&scope, 5).expect("list");
     assert_eq!(items[0].preview, "committed");
@@ -215,46 +220,54 @@ fn failed_delivery_mid_tx_rollback_preserves_pruned_row_and_indexes() {
     assert_wal_and_integrity(&db_path);
 }
 
+fn seed_aborted_raw_tx(db_path: &Path) {
+    let mut raw = Connection::open(db_path).expect("raw open");
+    let tx = raw.transaction().expect("raw tx");
+    insert_legacy_row(
+        &tx,
+        LegacyRow {
+            id: "aborted",
+            owner: "local_cli",
+            run: "r9",
+            status: "pending",
+            unread: 1,
+        },
+    );
+}
+
 #[test]
 fn abandoned_raw_tx_and_dropped_pending_store_recover_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("recover.db");
     drop(CronInboxStore::open(&db_path, InboxLimits::default()).expect("init"));
+    seed_aborted_raw_tx(&db_path);
 
-    {
-        let mut raw = Connection::open(&db_path).expect("raw open");
-        let tx = raw.transaction().expect("raw tx");
-        insert_legacy_row(&tx, "aborted", "local_cli", "r9", "pending", 1);
-    }
-
-    let local = InboxOwnerScope::from_validated_owner("p1", &CronJobOwner::local_cli(vec![]))
-        .expect("local scope");
+    let local =
+        InboxOwnerScope::from_validated_owner("p1", &CronJobOwner::local_cli(vec![])).unwrap();
     let pending_id = {
         let mut store = CronInboxStore::open(&db_path, InboxLimits::default()).expect("reopen");
-        let pending = store.pending_owner_keys_for_profile("p1").expect("pending");
-        assert!(pending.is_empty());
+        assert!(store
+            .pending_owner_keys_for_profile("p1")
+            .unwrap()
+            .is_empty());
         let item = store
             .begin_pending_publication(&local, &req("j3", "r-pend", "ok"))
-            .expect("begin pending");
-        assert_eq!(store.unread_count_for_owner(&local).expect("hidden"), 0);
+            .unwrap();
+        assert_eq!(store.unread_count_for_owner(&local).unwrap(), 0);
         item.id
     };
 
     let mut recovered = CronInboxStore::open(&db_path, InboxLimits::default()).expect("recover");
-    let pending = recovered.pending_owner_keys_for_profile("p1").expect("p1");
-    assert_eq!(pending.len(), 1);
-    let committed = recovered
+    let p1 = recovered.pending_owner_keys_for_profile("p1").unwrap();
+    assert_eq!(p1.len(), 1);
+    assert!(recovered
         .commit_published_by_id(&local, &pending_id)
-        .expect("commit");
-    assert!(committed);
-    let after = recovered.pending_owner_keys_for_profile("p1").expect("p1");
-    assert!(after.is_empty());
-    assert_eq!(recovered.unread_count_for_owner(&local).expect("unread"), 1);
-    let read = recovered
-        .mark_read_for_owner(&local, &pending_id)
-        .expect("read");
-    assert!(read);
-    assert_eq!(recovered.unread_count_for_owner(&local).expect("read"), 0);
+        .unwrap());
+    let p1_after = recovered.pending_owner_keys_for_profile("p1").unwrap();
+    assert!(p1_after.is_empty());
+    assert_eq!(recovered.unread_count_for_owner(&local).unwrap(), 1);
+    assert!(recovered.mark_read_for_owner(&local, &pending_id).unwrap());
+    assert_eq!(recovered.unread_count_for_owner(&local).unwrap(), 0);
     drop(recovered);
     assert_wal_and_integrity(&db_path);
 }

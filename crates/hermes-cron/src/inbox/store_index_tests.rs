@@ -10,28 +10,6 @@ use rusqlite::{params, params_from_iter, Connection};
 use super::super::*;
 use super::{req, tg_owner};
 
-pub(super) const LEGACY_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS cron_inbox (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    id TEXT NOT NULL UNIQUE,
-    profile_id TEXT NOT NULL,
-    owner_key TEXT NOT NULL,
-    job_id TEXT NOT NULL,
-    job_name TEXT,
-    run_id TEXT NOT NULL,
-    session_id TEXT,
-    kind TEXT NOT NULL,
-    preview TEXT NOT NULL,
-    output TEXT NOT NULL,
-    payload_bytes INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    unread INTEGER NOT NULL DEFAULT 1,
-    delivered_at TEXT NOT NULL,
-    read_at TEXT,
-    UNIQUE(profile_id, owner_key, job_id, run_id)
-);
-CREATE INDEX IF NOT EXISTS idx_cron_inbox_owner_seq
-    ON cron_inbox(profile_id, owner_key, seq DESC);";
-
 const EXPECTED_INDEXES: [&str; 4] = [
     "idx_cron_inbox_owner_seq",
     "idx_cron_inbox_pending",
@@ -129,19 +107,20 @@ pub(super) fn assert_wal_and_integrity(path: &Path) {
     assert_eq!(integrity, "ok", "integrity_check must pass");
 }
 
-pub(super) fn insert_legacy_row(
-    conn: &Connection,
-    id: &str,
-    owner: &str,
-    run: &str,
-    status: &str,
-    unread: i64,
-) {
+pub(super) struct LegacyRow<'a> {
+    pub(super) id: &'a str,
+    pub(super) owner: &'a str,
+    pub(super) run: &'a str,
+    pub(super) status: &'a str,
+    pub(super) unread: i64,
+}
+
+pub(super) fn insert_legacy_row(conn: &Connection, row: LegacyRow<'_>) {
     let out = "legacy";
     let bytes = (out.len() * 2) as i64;
     conn.execute(
         SQL_SEED_ROW,
-        params![id, "p1", owner, "j1", run, out, out, bytes, status, unread],
+        params![row.id, "p1", row.owner, "j1", row.run, out, out, bytes, row.status, row.unread],
     )
     .expect("insert legacy row");
 }
@@ -150,12 +129,25 @@ pub(super) fn seed_legacy_db(path: &Path) {
     let conn = Connection::open(path).expect("create legacy db");
     conn.pragma_update(None, "journal_mode", "WAL")
         .expect("WAL");
-    conn.execute_batch(LEGACY_SCHEMA_SQL)
+    conn.execute_batch(CronInboxStore::legacy_schema_sql())
         .expect("legacy schema");
-    insert_legacy_row(&conn, "leg-1", "telegram:c1:alice", "r1", "published", 1);
-    insert_legacy_row(&conn, "leg-2", "telegram:c1:alice", "r2", "published", 0);
-    insert_legacy_row(&conn, "leg-3", "telegram:c2:bob", "r1", "pending", 1);
-    insert_legacy_row(&conn, "leg-4", "local_cli", "r1", "pending", 1);
+    for (id, owner, run, status, unread) in [
+        ("leg-1", "telegram:c1:alice", "r1", "published", 1),
+        ("leg-2", "telegram:c1:alice", "r2", "published", 0),
+        ("leg-3", "telegram:c2:bob", "r1", "pending", 1),
+        ("leg-4", "local_cli", "r1", "pending", 1),
+    ] {
+        insert_legacy_row(
+            &conn,
+            LegacyRow {
+                id,
+                owner,
+                run,
+                status,
+                unread,
+            },
+        );
+    }
 }
 
 fn seed_huge_default_cap_db(path: &Path) {

@@ -157,21 +157,45 @@ impl CronInboxStore {
         Self::init(Connection::open_in_memory()?, limits)
     }
 
+    #[cfg(test)]
+    pub(crate) fn synchronous_mode(&self) -> i64 {
+        self.conn
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .expect("synchronous")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn legacy_schema_sql() -> &'static str {
+        SQL_INIT
+            .split_once("\nCREATE INDEX IF NOT EXISTS idx_cron_inbox_profile_bytes")
+            .expect("legacy schema prefix")
+            .0
+    }
+
+    fn ensure_wal_mode(conn: &Connection) -> rusqlite::Result<()> {
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") && !conn.is_readonly(MAIN_DB)? {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
+        Ok(())
+    }
+
+    fn ensure_schema_current(conn: &mut Connection) -> rusqlite::Result<()> {
+        let found: i64 = conn.query_row(SQL_SCHEMA_CURRENT, [], |r| r.get(0))?;
+        if found != EXPECTED_SCHEMA_OBJECTS {
+            let tx = conn.transaction_with_behavior(Immediate)?;
+            tx.execute_batch(SQL_INIT)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     fn init(mut conn: Connection, limits: InboxLimits) -> Result<Self, InboxError> {
         conn.pragma_update(None, "busy_timeout", 5_000_i64)?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
         retry_sqlite_busy(|| {
-            let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
-            if !mode.eq_ignore_ascii_case("wal") && !conn.is_readonly(MAIN_DB)? {
-                conn.pragma_update(None, "journal_mode", "WAL")?;
-            }
-            let found: i64 = conn.query_row(SQL_SCHEMA_CURRENT, [], |r| r.get(0))?;
-            if found != EXPECTED_SCHEMA_OBJECTS {
-                let tx = conn.transaction_with_behavior(Immediate)?;
-                tx.execute_batch(SQL_INIT)?;
-                tx.commit()?;
-            }
-            Ok(())
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            Self::ensure_wal_mode(&conn)?;
+            Self::ensure_schema_current(&mut conn)
         })?;
         Ok(Self { conn, limits })
     }
