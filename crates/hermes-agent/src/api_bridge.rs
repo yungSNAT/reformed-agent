@@ -930,9 +930,11 @@ mod tests {
         let call = format!("event: response.output_item.done\ndata: {item}\n\n");
         let text = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n";
 
-        for (body, content, calls) in [
-            (format!("{call}{end}"), None, 1),
-            (format!("{text}{end}"), Some("Hi"), 0),
+        for (body, content, calls, reason, tokens) in [
+            (format!("{call}{end}"), None, 1, "length", Some(12)),
+            (format!("{text}{end}"), Some("Hi"), 0, "length", Some(12)),
+            // A server that never sends the last event.
+            (text.to_string(), Some("Hi"), 0, "stop", None),
         ] {
             let raw = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{body}");
             let url = serve_once(Box::leak(raw.into_bytes().into_boxed_slice())).await;
@@ -945,8 +947,8 @@ mod tests {
                 reply.message.tool_calls.map_or(0, |calls| calls.len()),
                 calls
             );
-            assert_eq!(reply.finish_reason.as_deref(), Some("length"));
-            assert_eq!(reply.usage.unwrap().total_tokens, 12);
+            assert_eq!(reply.finish_reason.as_deref(), Some(reason));
+            assert_eq!(reply.usage.map(|usage| usage.total_tokens), tokens);
         }
     }
 

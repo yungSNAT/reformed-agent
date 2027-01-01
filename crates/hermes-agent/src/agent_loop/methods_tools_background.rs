@@ -657,8 +657,7 @@ impl AgentLoop {
     /// The reply that took the spend to the cap is paid for: keep its text, without the tool
     /// calls that will not run (declared or written as text), so the caller can show and save it.
     fn keep_capped_reply(ctx: &mut ContextManager, reply: &Message) {
-        let (mut reply, _, _) = Self::coerce_textual_tool_calls(reply.clone());
-        reply.tool_calls = None;
+        let reply = Self::without_tool_calls(reply.clone());
         if reply
             .content
             .as_deref()
@@ -682,7 +681,16 @@ impl AgentLoop {
         );
         tokio::select! {
             biased;
-            reply = request => reply.map(|response| response.message),
+            reply = request => reply.map(|response| {
+                // Its tool calls will not run, and the history can't keep a call without a result.
+                let mut summary = Self::without_tool_calls(response.message);
+                let text = summary.content.get_or_insert_default();
+                if text.trim().is_empty() {
+                    // A caller would show an older answer.
+                    *text = "Stopped before a final answer.".to_string();
+                }
+                summary
+            }),
             () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
         }
     }

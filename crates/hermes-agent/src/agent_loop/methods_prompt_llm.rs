@@ -108,6 +108,9 @@ impl AgentLoop {
         // Compared as written: kimi-coding and kimi-coding-cn have their own servers and keys.
         if named && !provider.eq_ignore_ascii_case(&primary) {
             let mut route = self.turn_route_reliability_guard(fallback.to_string());
+            // The pooled keys are the primary's, even for a provider of the same family.
+            route.credential_pool = None;
+            route.credential_pool_fallback = false;
             // The primary's own protocol may not be this provider's.
             route.api_mode = Some(
                 self.runtime_provider_config(&provider)
@@ -117,9 +120,10 @@ impl AgentLoop {
             let mut target = self.attempt_runtime(Some(&route), fallback);
             if !target.primary_fallback {
                 // The configured extra settings are the primary's, and another server may refuse them.
-                if let Some(Value::Object(body)) = &mut target.extra_body {
+                let settings = target.extra_body.as_mut().and_then(Value::as_object_mut);
+                settings.into_iter().for_each(|body| {
                     body.retain(|key, _| crate::provider::is_local_control_key(key));
-                }
+                });
                 return target;
             }
         }
@@ -1480,9 +1484,14 @@ impl AgentLoop {
 
             // A reply that was cut off keeps its unfinished arguments: the repair would close them
             // and the call would run without the rest.
-            let cut = matches!(finish_reason.as_deref(), None | Some("length"));
-            for tc in &mut tool_calls {
-                if cut && arguments_end_early(&tc.function.arguments) {
+            let stopped = can_cut_a_call(finish_reason.as_deref());
+            let cut = stopped || finish_reason.is_none();
+            let count = tool_calls.len();
+            for (n, tc) in tool_calls.iter_mut().enumerate() {
+                let raw = &tc.function.arguments;
+                // An earlier blank one is a call that takes none.
+                let blank = stopped && n + 1 == count && raw.trim().is_empty();
+                if blank || (cut && arguments_end_early(raw)) {
                     continue;
                 }
                 let (normalized, _) = repair_tool_call_arguments(&tc.function.arguments);

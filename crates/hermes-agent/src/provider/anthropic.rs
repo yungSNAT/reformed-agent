@@ -681,6 +681,7 @@ impl AnthropicProvider {
         let mut reasoning_content = String::new();
         let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut anthropic_content_blocks: Option<Vec<Value>> = None;
+        let mut ends_in_call = false;
 
         if let Some(content_arr) = json.get("content").and_then(|c| c.as_array()) {
             let mut settler = ToolCallIdSettler::new();
@@ -715,6 +716,7 @@ impl AnthropicProvider {
             }
             anthropic_content_blocks =
                 Self::interleaved_anthropic_content_blocks(content_arr, &tool_calls);
+            ends_in_call = content_arr.last().is_some_and(|b| b["type"] == "tool_use");
         }
 
         let usage = json.get("usage").map(anthropic_usage);
@@ -728,6 +730,9 @@ impl AnthropicProvider {
                 "max_tokens" => "length".to_string(),
                 other => other.to_string(),
             });
+        if ends_in_call && can_cut_a_call(stop_reason.as_deref()) {
+            mark_last_call_unfinished(&mut tool_calls);
+        }
 
         let model = json
             .get("model")

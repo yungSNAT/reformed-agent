@@ -8,6 +8,7 @@
 //! `arguments`). The runtime stores arguments as a JSON string, so normalize
 //! provider output at the boundary before execution.
 
+use hermes_core::ToolCall;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,23 @@ pub fn arguments_value_to_string(value: Option<&Value>) -> (String, ToolArgument
             serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string()),
             ToolArgumentRepair::Repaired,
         ),
+    }
+}
+
+/// Whether a reply that gave this finish reason can stop part way through a tool call. The last 2
+/// are Anthropic's own names.
+pub(crate) fn can_cut_a_call(finish_reason: Option<&str>) -> bool {
+    matches!(
+        finish_reason,
+        Some("length" | "content_filter" | "refusal" | "model_context_window_exceeded")
+    )
+}
+
+/// Marks the last call as unfinished, by taking the closing brace off its arguments. For a server
+/// that sends arguments as an object, where what is left of a cut call still parses.
+pub(crate) fn mark_last_call_unfinished(calls: &mut [ToolCall]) {
+    if let Some(call) = calls.last_mut() {
+        call.function.arguments.pop();
     }
 }
 

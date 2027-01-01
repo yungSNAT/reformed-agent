@@ -233,18 +233,21 @@
         }
     }
 
-    #[test]
-    fn a_failover_names_the_provider_that_answers() {
+    #[tokio::test]
+    async fn a_failover_names_the_provider_that_answers() {
+        // It has no reply set, so each request is refused but still recorded.
+        let server = wiremock::MockServer::start().await;
         let mut config = AgentConfig {
             model: "kimi-coding:kimi-k2.5".to_string(),
             provider: Some("kimi-coding".to_string()),
+            extra_body: Some(serde_json::json!({"supports_vision": true, "primary_only": true})),
             ..AgentConfig::default()
         };
         config.runtime_providers.insert(
             "kimi-coding-cn".to_string(),
             RuntimeProviderConfig {
                 api_key: Some("fixture-key".to_string()),
-                base_url: Some("https://fixture.example.test/v1".to_string()),
+                base_url: Some(server.uri()),
                 ..RuntimeProviderConfig::default()
             },
         );
@@ -256,7 +259,8 @@
             config,
             Arc::new(ToolRegistry::new()),
             Arc::new(ReliabilityRoutePrimary),
-        );
+        )
+        .with_primary_credential_pool(Arc::new(CredentialPool::single("primary-pool-key")));
         for (fallback, answers) in [
             ("kimi-coding-cn:kimi-k2.5", "kimi-coding-cn"),
             // This provider can't be built, and the next fallback isn't one the user named.
@@ -265,6 +269,64 @@
         ] {
             assert_eq!(agent.failover_runtime(fallback).provider_name, answers);
         }
+        // Its own key, and only the setting that says images may be sent.
+        let target = agent.failover_runtime("kimi-coding-cn:kimi-k2.5");
+        let ask = [Message::user("hello")];
+        let refused = (target.provider)
+            .chat_completion(&ask, &[], None, None, None, None)
+            .await;
+        assert!(refused.is_err());
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent[0].headers["authorization"], "Bearer fixture-key");
+        let body = target.extra_body.unwrap();
+        assert_eq!(body["supports_vision"], true, "{body}");
+        assert!(body.get("primary_only").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_streamed_reply_from_another_provider_is_priced_as_its_own() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let chunk = serde_json::json!({"choices": [
+            {"index": 0, "delta": {"content": "hi"}, "finish_reason": "stop"}
+        ]});
+        let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        let reply = ResponseTemplate::new(200).set_body_raw(body, "text/event-stream");
+        Mock::given(method("POST"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        let config = AgentConfig {
+            model: "deepseek:deepseek-chat".to_string(),
+            runtime_providers: HashMap::from([(
+                "openai".to_string(),
+                RuntimeProviderConfig {
+                    api_key: Some("fixture-key".to_string()),
+                    base_url: Some(server.uri()),
+                    ..RuntimeProviderConfig::default()
+                },
+            )]),
+            ..AgentConfig::default()
+        };
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        // A route that names its provider apart from the model.
+        let mut route = agent.turn_route_reliability_guard("gpt-4.1".to_string());
+        route.provider = Some("openai".to_string());
+        let mut ctx = ContextManager::new(1_000);
+        ctx.add_message(Message::user("hello"));
+        let streamed = agent
+            .collect_stream_llm_response(&ctx, &[], Some(&route), "gpt-4.1", None, &|_| {})
+            .await
+            .unwrap();
+        let StreamCollectOutcome::Complete(reply) = streamed else {
+            panic!("expected a complete reply");
+        };
+        assert_eq!(reply.model, "openai:gpt-4.1");
     }
 
     async fn run_rate_limit_fallback_probe(
@@ -2353,36 +2415,92 @@
 
     #[tokio::test]
     async fn a_cut_off_tool_call_never_runs() {
-        for finish in [None, Some("length")] {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let cut = "{\"command\":\"ls -la\",\"timeout\":30";
+        for (streaming, finish, tool, arguments) in [
+            (true, None, "terminal", cut),
+            (true, Some("length"), "terminal", cut),
+            (true, Some("content_filter"), "terminal", cut),
+            (false, Some("length"), "terminal", cut),
+            (false, Some("content_filter"), "terminal", cut),
+            (false, Some("length"), "terminal", ""),
+            // Its session id is filled in before it runs, which would hide the cut.
+            (false, Some("length"), "session_search", "{\"query\":\"previous"),
+            (false, Some("length"), "no_such_tool", cut),
+        ] {
             let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let counted = Arc::clone(&runs);
             let mut registry = ToolRegistry::new();
-            registry.register(
-                "terminal",
-                ToolSchema::new("terminal", "fixture", hermes_core::JsonSchema::new("object")),
-                Arc::new(move |_| {
-                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Ok("ran".into())
-                }),
-            );
+            for name in ["terminal", "session_search"] {
+                let counted = Arc::clone(&counted);
+                registry.register(
+                    name,
+                    ToolSchema::new(name, "fixture", hermes_core::JsonSchema::new("object")),
+                    Arc::new(move |_| {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok("ran".into())
+                    }),
+                );
+            }
             let mut config = AgentConfig {
                 model: "openai:fixture-model".into(),
-                max_turns: 2,
+                session_id: Some("fixture-session".into()),
+                max_turns: 3,
                 truncated_tool_call_max_retries: 1,
                 skip_memory: true,
                 skip_context_files: true,
                 ..AgentConfig::default()
             };
             let _home = isolate_route_learning_home(&mut config);
-            let provider = Arc::new(StreamRetryProvider::new(
-                StreamRetryScenario::MalformedToolArgs { finish },
-            ));
-            let agent = AgentLoop::new(config, Arc::new(registry), provider.clone());
-            let _ = agent
-                .run_stream(vec![Message::user("run")], None, Some(Box::new(|_| {})))
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "choices": [{"finish_reason": finish, "message": {
+                        "role": "assistant",
+                        "tool_calls": [{"id": "call_cut", "type": "function", "function": {
+                            "name": tool,
+                            "arguments": arguments
+                        }}]
+                    }}]
+                })))
+                .mount(&server)
                 .await;
-            assert!(*provider.calls.lock().unwrap() >= 2, "{finish:?}");
-            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "{finish:?}");
+            let provider: Arc<dyn LlmProvider> = if streaming {
+                Arc::new(StreamRetryProvider::new(
+                    StreamRetryScenario::MalformedToolArgs { finish },
+                ))
+            } else {
+                Arc::new(GenericProvider::new(server.uri(), "fixture-key", "fixture-model"))
+            };
+            let agent = AgentLoop::new(config, Arc::new(registry), provider);
+            let messages = vec![Message::user("run")];
+            let result = if streaming {
+                agent
+                    .run_stream(messages, None, Some(Box::new(|_| {})))
+                    .await
+            } else {
+                agent.run(messages, None).await
+            }
+            .unwrap();
+            let case = format!("streaming: {streaming}, {finish:?}, {tool}, {arguments:?}");
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            let told = result.messages.iter().any(|message| {
+                message.tool_call_id.is_some()
+                    && (message.content.as_deref()).is_some_and(|text| text.contains("was cut off"))
+            });
+            assert!(told, "{case}: {:?}", result.messages);
+            if !streaming {
+                // The closing summary is one more cut-off call.
+                let last = result.messages.last().unwrap();
+                let text = last.content.as_deref();
+                assert_eq!(text, Some("Stopped before a final answer."), "{case}");
+            }
+            // A later request sends these back, and a server may refuse arguments that don't parse.
+            for call in result.messages.iter().flat_map(|m| m.tool_calls.iter().flatten()) {
+                let arguments = &call.function.arguments;
+                assert!(serde_json::from_str::<Value>(arguments).is_ok(), "{case}: {arguments}");
+            }
         }
     }
 

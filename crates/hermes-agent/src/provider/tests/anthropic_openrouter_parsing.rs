@@ -585,6 +585,28 @@ async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_e
     assert_eq!(multi.message.content.as_deref(), Some("line1\nline2"));
     assert_eq!(multi.message.reasoning_content.as_deref(), Some("t1\nt2"));
     assert_eq!(multi.finish_reason.as_deref(), Some("length"));
+    // The limit stops a reply inside its last block, so only a call there is unfinished.
+    let call = |id: &str| serde_json::json!({"type": "tool_use", "id": id, "name": "read_file", "input": {"path": "a"}});
+    let text = serde_json::json!({"type": "text", "text": "Next"});
+    for (stop, content, unfinished) in [
+        (
+            "max_tokens",
+            [call("1"), call("2")],
+            [false, true].as_slice(),
+        ),
+        ("max_tokens", [call("1"), text], &[false]),
+        ("refusal", [call("1"), call("2")], &[false, true]),
+        ("tool_use", [call("1"), call("2")], &[false, false]),
+    ] {
+        let reply = AnthropicProvider::parse_response(
+            &serde_json::json!({"content": content, "stop_reason": stop}),
+        )
+        .unwrap();
+        let cut: Vec<bool> = (reply.message.tool_calls.unwrap().iter())
+            .map(|call| crate::tool_call_args::arguments_end_early(&call.function.arguments))
+            .collect();
+        assert_eq!(cut, unfinished, "{stop}");
+    }
     let empty_resp = AnthropicProvider::parse_response(&serde_json::json!({"model": "m"})).unwrap();
     assert_eq!(empty_resp.message.content.as_deref(), Some(""));
 
