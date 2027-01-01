@@ -1,30 +1,36 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+#[path = "unix_pty_tests.rs"]
+mod pty_tests;
+
+use std::io;
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, ChildStdout, Command, Stdio};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{
-    apply_termios, get_errno, handler_addr, present_action, query_action, restore_signals,
-    restore_termios_on_signal, retry_eintr, set_errno, try_acquire_reader, HiddenTyping, ACTIVE,
-    ARMING, DISARMING, IDLE, SAVED_FD, STATE, STATE_MASK,
+    acquire_reader_or_wait, apply_termios, forward_if_disarmed, get_errno, handler_addr,
+    present_action, query_action, read_line_interruptible, read_line_with, read_one_byte,
+    restore_signals, restore_termios_on_signal, retry_eintr, set_errno, zero_bytes, HiddenTyping,
+    ACTIVE, ARMING, DISARMING, IDLE, MAX_SECRET_LINE_BYTES, SIGNALS, SIGNAL_INTERRUPTED, STATE,
+    STATE_MASK, STATE_SHIFT,
 };
 
 const _: () = assert!(
     STATE_MASK != 0
         && IDLE == 0
+        && (IDLE >> STATE_SHIFT) == 0
         && ARMING != 0
+        && (ARMING >> STATE_SHIFT) == 1
         && ACTIVE != 0
+        && (ACTIVE >> STATE_SHIFT) == 2
         && DISARMING != 0
+        && (DISARMING >> STATE_SHIFT) == 3
         && ARMING != ACTIVE
         && ARMING != DISARMING
         && ACTIVE != DISARMING
@@ -33,16 +39,14 @@ const _: () = assert!(
         && (DISARMING & STATE_MASK) == DISARMING
 );
 
-const CHILD_ENV: &str = "REFORMED_SECRET_ECHO_CHILD";
-const READY_LINE: &str = "READY_SECRET_ECHO";
 const SENTINEL_ERRNO: libc::c_int = libc::EIO;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
-static CUSTOM_HITS: AtomicUsize = AtomicUsize::new(0);
+pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(super) static CUSTOM_HITS: AtomicUsize = AtomicUsize::new(0);
 static OTHER_HITS: AtomicUsize = AtomicUsize::new(0);
 static HANDLER_ERRNO: AtomicUsize = AtomicUsize::new(0);
 
-extern "C" fn record_signal(_signal: libc::c_int) {
+pub(super) extern "C" fn record_signal(_signal: libc::c_int) {
     HANDLER_ERRNO.store(get_errno() as usize, Ordering::SeqCst);
     CUSTOM_HITS.fetch_add(1, Ordering::SeqCst);
 }
@@ -51,18 +55,18 @@ extern "C" fn other_handler(_signal: libc::c_int) {
     OTHER_HITS.fetch_add(1, Ordering::SeqCst);
 }
 
-struct PtyPair {
-    master: OwnedFd,
-    slave: OwnedFd,
+pub(super) struct PtyPair {
+    pub(super) master: OwnedFd,
+    pub(super) slave: OwnedFd,
 }
 
-struct ActionGuard {
-    signal: libc::c_int,
-    previous: libc::sigaction,
+pub(super) struct ActionGuard {
+    pub(super) signal: libc::c_int,
+    pub(super) previous: libc::sigaction,
 }
 
 impl ActionGuard {
-    fn install(signal: libc::c_int, handler: libc::sighandler_t) -> Self {
+    pub(super) fn install(signal: libc::c_int, handler: libc::sighandler_t) -> Self {
         let previous = query_action(signal).expect("query previous sigaction");
         // SAFETY: An all-zero `sigaction` is valid before setting `sa_sigaction` and `sa_mask`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -94,7 +98,15 @@ impl Drop for ActionGuard {
     }
 }
 
-fn open_pty() -> PtyPair {
+struct ReaderRelease;
+
+impl Drop for ReaderRelease {
+    fn drop(&mut self) {
+        STATE.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub(super) fn open_pty() -> PtyPair {
     let mut master_raw: RawFd = -1;
     let mut slave_raw: RawFd = -1;
     // SAFETY: `master_raw` and `slave_raw` are writable; return value is
@@ -119,7 +131,7 @@ fn open_pty() -> PtyPair {
     }
 }
 
-fn get_termios(fd: RawFd) -> libc::termios {
+pub(super) fn get_termios(fd: RawFd) -> libc::termios {
     let mut termios = mem::MaybeUninit::<libc::termios>::uninit();
     // SAFETY: `termios` is writable; return value is asserted zero before `assume_init`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -133,143 +145,38 @@ fn get_termios(fd: RawFd) -> libc::termios {
     }
 }
 
-fn set_echo_on(fd: RawFd) {
+pub(super) fn set_echo_on(fd: RawFd) {
     let mut termios = get_termios(fd);
     termios.c_lflag |= libc::ECHO;
     assert!(apply_termios(fd, &termios), "tcsetattr ECHO on failed");
 }
 
-fn spawn_child_waiting_on_pty(slave: &OwnedFd) -> (Child, BufReader<ChildStdout>) {
-    let exe = std::env::current_exe().expect("current_exe");
-    let child_slave = slave.try_clone().expect("clone PTY slave");
-    let mut child = Command::new(exe)
-        .args([
-            "--exact",
-            "--nocapture",
-            "secret_input::unix::tests::child_hide_and_wait",
-        ])
-        .env(CHILD_ENV, "1")
-        .stdin(Stdio::from(File::from(child_slave)))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("spawn child");
-
-    let mut stdout = BufReader::new(child.stdout.take().expect("child stdout"));
-    let mut line = String::new();
-    let mut saw_ready = false;
-    while stdout.read_line(&mut line).expect("read child stdout") > 0 {
-        if line.trim() == READY_LINE {
-            saw_ready = true;
-            break;
-        }
-        line.clear();
-    }
-    assert!(saw_ready, "child must signal ready");
-    (child, stdout)
-}
-
-fn assert_signal_restores_echo(signal: libc::c_int) {
-    let pty = open_pty();
-    let slave_fd = pty.slave.as_raw_fd();
-    set_echo_on(slave_fd);
-    let before = get_termios(slave_fd);
-    assert_ne!(
-        before.c_lflag & libc::ECHO,
-        0,
-        "PTY must start with ECHO on"
-    );
-
-    let (mut child, _stdout) = spawn_child_waiting_on_pty(&pty.slave);
-    let during = get_termios(slave_fd);
-    assert_eq!(during.c_lflag & libc::ECHO, 0, "ECHO must be hidden");
-    assert_eq!(
-        during.c_cc[libc::VSUSP],
-        libc::_POSIX_VDISABLE,
-        "VSUSP must be disabled"
-    );
-
-    let pid = child.id() as libc::pid_t;
-    // SAFETY: `pid` is the live child we spawned.
+pub(super) fn pipe_pair() -> (OwnedFd, OwnedFd) {
+    let mut fds = [0 as RawFd; 2];
+    // SAFETY: `fds` holds 2 writable descriptors.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "kill child failed");
-    let status = child.wait().expect("wait child");
-    assert_eq!(
-        status.signal(),
-        Some(signal),
-        "child must terminate with signal {signal}, got {status:?}"
-    );
-
-    let after = get_termios(slave_fd);
-    assert_ne!(
-        after.c_lflag & libc::ECHO,
-        0,
-        "ECHO must be restored after signal {signal}"
-    );
-    assert_eq!(
-        after.c_cc[libc::VSUSP],
-        before.c_cc[libc::VSUSP],
-        "VSUSP must be restored after signal {signal}"
-    );
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe failed");
+    // SAFETY: Descriptors returned by `pipe` are valid and owned here.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
 }
 
-#[test]
-fn child_hide_and_wait() {
-    if std::env::var_os(CHILD_ENV).is_none() {
-        return;
+fn assert_state_active() {
+    let state = STATE.load(Ordering::Acquire);
+    // Reset before asserting so unwinding `guard` cannot spin if a mutant corrupts `STATE`.
+    STATE.store(ACTIVE, Ordering::Release);
+    assert_eq!(state, ACTIVE, "expected ACTIVE after handler");
+}
+
+fn wait_for_state_masked(expected: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if (STATE.load(Ordering::Acquire) & STATE_MASK) == expected {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(
-        SAVED_FD.load(Ordering::Relaxed),
-        -1,
-        "SAVED_FD must start unset"
-    );
-    let _guard = HiddenTyping::start().expect("PTY stdin must start HiddenTyping");
-    println!("{READY_LINE}");
-    let _ = std::io::stdout().flush();
-    let mut buf = [0u8; 1];
-    let _ = std::io::stdin().read(&mut buf);
-}
-
-#[test]
-fn sigint_restores_pty_echo() {
-    let _lock = TEST_LOCK.lock().expect("test lock");
-    assert_signal_restores_echo(libc::SIGINT);
-}
-
-#[test]
-fn sigterm_restores_pty_echo() {
-    let _lock = TEST_LOCK.lock().expect("test lock");
-    assert_signal_restores_echo(libc::SIGTERM);
-}
-
-#[test]
-fn normal_child_return_restores_pty_echo() {
-    let _lock = TEST_LOCK.lock().expect("test lock");
-    let pty = open_pty();
-    let slave_fd = pty.slave.as_raw_fd();
-    set_echo_on(slave_fd);
-    let before = get_termios(slave_fd);
-
-    let (mut child, _stdout) = spawn_child_waiting_on_pty(&pty.slave);
-    assert_eq!(
-        get_termios(slave_fd).c_lflag & libc::ECHO,
-        0,
-        "ECHO must be hidden before child unblocks"
-    );
-    let mut master = File::from(pty.master);
-    master
-        .write_all(b"\n")
-        .expect("write unblock byte to PTY master");
-    let status = child.wait().expect("wait child");
-    assert!(status.success(), "child must exit 0, got {status:?}");
-
-    let after = get_termios(slave_fd);
-    assert_ne!(
-        after.c_lflag & libc::ECHO,
-        0,
-        "ECHO must be restored on return"
-    );
-    assert_eq!(after.c_cc[libc::VSUSP], before.c_cc[libc::VSUSP]);
+    (STATE.load(Ordering::Acquire) & STATE_MASK) == expected
 }
 
 #[test]
@@ -279,19 +186,21 @@ fn drop_restores_termios_and_previous_handlers() {
     let slave_fd = pty.slave.as_raw_fd();
     set_echo_on(slave_fd);
     let before = get_termios(slave_fd);
-    let prev_int = present_action(libc::SIGINT);
-    let prev_term = present_action(libc::SIGTERM);
+    let prev: Vec<_> = SIGNALS.iter().map(|&s| (s, present_action(s))).collect();
 
     let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
+    assert_eq!(guard.fd(), slave_fd);
     assert_eq!(STATE.load(Ordering::Acquire), ACTIVE);
-    assert_eq!(present_action(libc::SIGINT), Some(handler_addr()));
-    assert_eq!(present_action(libc::SIGTERM), Some(handler_addr()));
+    for &(sig, _) in &prev {
+        assert_eq!(present_action(sig), Some(handler_addr()));
+    }
     assert_eq!(get_termios(slave_fd).c_lflag & libc::ECHO, 0);
 
     drop(guard);
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
-    assert_eq!(present_action(libc::SIGINT), prev_int);
-    assert_eq!(present_action(libc::SIGTERM), prev_term);
+    for (sig, expected) in prev {
+        assert_eq!(present_action(sig), expected);
+    }
     let after = get_termios(slave_fd);
     assert_ne!(
         after.c_lflag & libc::ECHO,
@@ -301,11 +210,25 @@ fn drop_restores_termios_and_previous_handlers() {
     assert_eq!(after.c_cc[libc::VSUSP], before.c_cc[libc::VSUSP]);
 }
 
-fn assert_state_active() {
-    let state = STATE.load(Ordering::Acquire);
-    // Reset before asserting so unwinding `guard` cannot spin if a mutant corrupts `STATE`.
-    STATE.store(ACTIVE, Ordering::Release);
-    assert_eq!(state, ACTIVE, "expected ACTIVE after handler");
+#[test]
+fn termios_failure_rolls_back_signals_and_state() {
+    let _lock = TEST_LOCK.lock().expect("test lock");
+    let pty = open_pty();
+    let slave_fd = pty.slave.as_raw_fd();
+    set_echo_on(slave_fd);
+    let prev: Vec<_> = SIGNALS.iter().map(|&s| (s, present_action(s))).collect();
+
+    assert!(HiddenTyping::start_with(slave_fd, |_, _| false).is_none());
+    assert_eq!(STATE.load(Ordering::Acquire), IDLE);
+    for (sig, expected) in &prev {
+        assert_eq!(present_action(*sig), *expected);
+    }
+
+    // Nested `ARMING` owner must not clear `STATE` or restore signals on apply failure.
+    STATE.store(ARMING, Ordering::Release);
+    assert!(HiddenTyping::start_with(slave_fd, |_, _| false).is_none());
+    assert_eq!(STATE.load(Ordering::Acquire), ARMING);
+    STATE.store(IDLE, Ordering::Release);
 }
 
 #[test]
@@ -333,21 +256,17 @@ fn signal_restores_termios_errno_and_previous_handler() {
         "raise SIGINT failed"
     );
     assert_state_active();
+    assert!(SIGNAL_INTERRUPTED.load(Ordering::Acquire));
     assert_eq!(get_errno(), SENTINEL_ERRNO, "errno must be preserved");
     assert_eq!(
         HANDLER_ERRNO.load(Ordering::SeqCst),
         SENTINEL_ERRNO as usize,
         "previous handler must observe preserved errno"
     );
-    assert_eq!(
-        CUSTOM_HITS.load(Ordering::SeqCst),
-        1,
-        "previous handler must run"
-    );
+    assert_eq!(CUSTOM_HITS.load(Ordering::SeqCst), 1);
     assert_eq!(
         present_action(libc::SIGINT),
-        Some(record_signal as *const () as libc::sighandler_t),
-        "previous handler must stay restored"
+        Some(record_signal as *const () as libc::sighandler_t)
     );
     let after = get_termios(slave_fd);
     assert_ne!(after.c_lflag & libc::ECHO, 0, "ECHO must be restored");
@@ -370,24 +289,11 @@ fn concurrent_drop_restoration_still_reraises_previous_handler() {
     set_echo_on(slave_fd);
     let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
 
-    // Simulate `Drop` having restored the previous disposition before handler checks.
     assert!(!restore_signals(None), "Drop path must not request reraise");
-    assert_eq!(
-        present_action(libc::SIGINT),
-        Some(record_signal as *const () as libc::sighandler_t)
-    );
     restore_termios_on_signal(libc::SIGINT);
     assert_state_active();
-    assert_eq!(
-        CUSTOM_HITS.load(Ordering::SeqCst),
-        1,
-        "handler must still reraise when Drop restored the previous handler"
-    );
-    assert_ne!(
-        get_termios(slave_fd).c_lflag & libc::ECHO,
-        0,
-        "ECHO must still be restored"
-    );
+    assert_eq!(CUSTOM_HITS.load(Ordering::SeqCst), 1);
+    assert_ne!(get_termios(slave_fd).c_lflag & libc::ECHO, 0);
     drop(guard);
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
 }
@@ -403,6 +309,7 @@ fn sig_ign_is_preserved_without_installing_handler() {
     let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
     assert_eq!(present_action(libc::SIGINT), Some(libc::SIG_IGN));
     assert_eq!(present_action(libc::SIGTERM), Some(handler_addr()));
+    assert_eq!(present_action(libc::SIGHUP), Some(handler_addr()));
     drop(guard);
     assert_eq!(present_action(libc::SIGINT), Some(libc::SIG_IGN));
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
@@ -417,7 +324,6 @@ fn replaced_handler_is_not_overwritten_or_reraised() {
     set_echo_on(slave_fd);
     let prev_int = query_action(libc::SIGINT).expect("query SIGINT");
     let prev_term = present_action(libc::SIGTERM);
-    // Restore the true pre-test SIGINT action after `_replaced` drops.
     let _outer_int = ActionGuard {
         signal: libc::SIGINT,
         previous: prev_int,
@@ -426,14 +332,13 @@ fn replaced_handler_is_not_overwritten_or_reraised() {
     {
         let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
         let _replaced = ActionGuard::install(libc::SIGINT, other);
-        // Simulate `SIGTERM` restored so a `delivered != signal` bug reraises `SIGINT`.
         let _term_restored = ActionGuard::install(libc::SIGTERM, prev_term.expect("prev SIGTERM"));
         restore_termios_on_signal(libc::SIGINT);
         assert_state_active();
-        assert_eq!(OTHER_HITS.load(Ordering::SeqCst), 0, "must not reraise");
-        assert_eq!(present_action(libc::SIGINT), Some(other), "must keep ext");
-        assert_eq!(present_action(libc::SIGTERM), prev_term, "keep SIGTERM");
-        assert_ne!(get_termios(slave_fd).c_lflag & libc::ECHO, 0, "ECHO on");
+        assert_eq!(OTHER_HITS.load(Ordering::SeqCst), 0);
+        assert_eq!(present_action(libc::SIGINT), Some(other));
+        assert_eq!(present_action(libc::SIGTERM), prev_term);
+        assert_ne!(get_termios(slave_fd).c_lflag & libc::ECHO, 0);
         drop(_term_restored);
         drop(guard);
         // SAFETY: Confirms the replacement handler stays active and executes.
@@ -447,30 +352,85 @@ fn replaced_handler_is_not_overwritten_or_reraised() {
 }
 
 #[test]
-fn handler_while_idle_is_a_noop_and_preserves_errno() {
+fn idle_handler_respects_sig_ign_and_forwards_other_dispositions() {
     let _lock = TEST_LOCK.lock().expect("test lock");
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
-    let prev_int = present_action(libc::SIGINT);
-    set_errno(SENTINEL_ERRNO);
-    restore_termios_on_signal(libc::SIGINT);
-    assert_eq!(get_errno(), SENTINEL_ERRNO, "idle handler must keep errno");
-    assert_eq!(present_action(libc::SIGINT), prev_int);
+    assert!(!forward_if_disarmed(0));
+    {
+        let _self_handler = ActionGuard::install(libc::SIGINT, handler_addr());
+        assert!(!forward_if_disarmed(libc::SIGINT));
+    }
+    {
+        let _ign = ActionGuard::install(libc::SIGINT, libc::SIG_IGN);
+        assert!(!forward_if_disarmed(libc::SIGINT));
+        set_errno(SENTINEL_ERRNO);
+        restore_termios_on_signal(libc::SIGINT);
+        assert_eq!(get_errno(), SENTINEL_ERRNO);
+    }
+    {
+        let _custom = ActionGuard::install(
+            libc::SIGINT,
+            record_signal as *const () as libc::sighandler_t,
+        );
+        CUSTOM_HITS.store(0, Ordering::SeqCst);
+        HANDLER_ERRNO.store(0, Ordering::SeqCst);
+        assert!(forward_if_disarmed(libc::SIGINT));
+        assert_eq!(CUSTOM_HITS.load(Ordering::SeqCst), 1);
+        set_errno(SENTINEL_ERRNO);
+        restore_termios_on_signal(libc::SIGINT);
+        assert_eq!(CUSTOM_HITS.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            HANDLER_ERRNO.load(Ordering::SeqCst),
+            SENTINEL_ERRNO as usize
+        );
+        assert_eq!(get_errno(), SENTINEL_ERRNO);
+    }
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
 }
 
 #[test]
-fn arming_state_blocks_readers_and_second_owner() {
+fn zero_bytes_clears_buffer() {
+    let mut buf = [0x41u8, 0x42, 0x00, 0xff];
+    zero_bytes(&mut buf);
+    assert_eq!(buf, [0u8; 4]);
+}
+
+#[test]
+fn wait_during_arming_and_disarming() {
     let _lock = TEST_LOCK.lock().expect("test lock");
-    assert_ne!(ARMING, IDLE, "ARMING must be distinct from IDLE");
+    let finished = AtomicBool::new(false);
     STATE.store(ARMING, Ordering::Release);
-    assert!(!try_acquire_reader(), "ARMING must reject readers");
-    let pty = open_pty();
-    let slave_fd = pty.slave.as_raw_fd();
-    set_echo_on(slave_fd);
-    let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
-    assert!(!guard.owns_signals, "ARMING must prevent claiming signals");
-    drop(guard);
-    STATE.store(IDLE, Ordering::Release);
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let acquired = acquire_reader_or_wait();
+            finished.store(true, Ordering::Release);
+            acquired
+        });
+        thread::sleep(Duration::from_millis(10));
+        assert!(!finished.load(Ordering::Acquire), "must wait in ARMING");
+        STATE.store(ACTIVE, Ordering::Release);
+        assert!(waiter.join().expect("join arming waiter"));
+        assert_eq!(STATE.fetch_sub(1, Ordering::AcqRel), ACTIVE + 1);
+    });
+
+    finished.store(false, Ordering::Release);
+    let _custom = ActionGuard::install(
+        libc::SIGTERM,
+        record_signal as *const () as libc::sighandler_t,
+    );
+    CUSTOM_HITS.store(0, Ordering::SeqCst);
+    STATE.store(DISARMING, Ordering::Release);
+    thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            restore_termios_on_signal(libc::SIGTERM);
+            finished.store(true, Ordering::Release);
+        });
+        thread::sleep(Duration::from_millis(10));
+        assert!(!finished.load(Ordering::Acquire), "must wait in DISARMING");
+        STATE.store(IDLE, Ordering::Release);
+        waiter.join().expect("join disarming waiter");
+    });
+    assert_eq!(CUSTOM_HITS.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -483,15 +443,15 @@ fn drop_waits_for_inflight_signal_reader() {
 
     // Hold a synthetic reader count so `Drop` must spin in `DISARMING`.
     STATE.fetch_add(1, Ordering::AcqRel);
+    let release = ReaderRelease;
     let dropper = thread::spawn(move || drop(guard));
-    thread::sleep(Duration::from_millis(20));
-    assert_eq!(
-        STATE.load(Ordering::Acquire) & STATE_MASK,
-        DISARMING,
-        "Drop must wait in DISARMING while reader count is non-zero"
-    );
-    STATE.fetch_sub(1, Ordering::Release);
+    let saw_disarming = wait_for_state_masked(DISARMING, Duration::from_secs(2));
+    drop(release);
     dropper.join().expect("join dropper");
+    assert!(
+        saw_disarming,
+        "Drop must wait in DISARMING while reader held"
+    );
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
 }
 
@@ -513,8 +473,7 @@ fn nested_guard_keeps_first_signal_owner() {
     assert_eq!(present_action(libc::SIGINT), Some(handler_addr()));
     assert_ne!(
         get_termios(second_pty.slave.as_raw_fd()).c_lflag & libc::ECHO,
-        0,
-        "second guard drop must still restore its own PTY"
+        0
     );
     drop(first);
     assert_eq!(STATE.load(Ordering::Acquire), IDLE);
@@ -524,25 +483,13 @@ fn nested_guard_keeps_first_signal_owner() {
 #[test]
 fn non_terminal_fd_returns_none() {
     let _lock = TEST_LOCK.lock().expect("test lock");
-    let mut fds = [0 as RawFd; 2];
-    // SAFETY: `fds` holds 2 writable descriptors.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe failed");
-    // SAFETY: Descriptors returned by `pipe` are valid and owned here.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let (_read, _write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    assert!(
-        HiddenTyping::start_on(fds[0]).is_none(),
-        "pipe fd must return None"
-    );
+    let (read_fd, _write_fd) = pipe_pair();
+    assert!(HiddenTyping::start_on(read_fd.as_raw_fd()).is_none());
     // SAFETY: An all-zero `libc::termios` is valid to pass to `tcsetattr`,
     // which rejects the pipe descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let zeroed: libc::termios = unsafe { mem::zeroed() };
-    assert!(
-        !apply_termios(fds[0], &zeroed),
-        "pipe fd must fail tcsetattr"
-    );
+    assert!(!apply_termios(read_fd.as_raw_fd(), &zeroed));
 }
 
 #[test]
@@ -557,7 +504,7 @@ fn retry_eintr_retries_only_interrupted_calls() {
             0
         }
     }));
-    assert_eq!(attempts, 3, "must retry EINTR until call succeeds");
+    assert_eq!(attempts, 3);
 
     let mut non_eintr = 0;
     assert!(!retry_eintr(|| {
@@ -565,7 +512,7 @@ fn retry_eintr_retries_only_interrupted_calls() {
         set_errno(libc::ENOTTY);
         -1
     }));
-    assert_eq!(non_eintr, 1, "must stop immediately on non-EINTR error");
+    assert_eq!(non_eintr, 1);
 
     let mut exhausted = 0;
     assert!(!retry_eintr(|| {
@@ -573,5 +520,132 @@ fn retry_eintr_retries_only_interrupted_calls() {
         set_errno(libc::EINTR);
         -1
     }));
-    assert_eq!(exhausted, 4, "must stop after bounded EINTR retries");
+    assert_eq!(exhausted, 4);
+}
+
+#[test]
+fn read_line_interruptible_handles_lines_eof_and_errors() {
+    let _lock = TEST_LOCK.lock().expect("test lock");
+    SIGNAL_INTERRUPTED.store(false, Ordering::Release);
+    let (read_fd, write_fd) = pipe_pair();
+    let mut writer = std::fs::File::from(write_fd);
+    std::io::Write::write_all(&mut writer, b"hunter2\ntail").expect("write pipe");
+    drop(writer);
+    assert_eq!(
+        read_line_interruptible(read_fd.as_raw_fd()).unwrap(),
+        "hunter2\n"
+    );
+    assert_eq!(
+        read_line_interruptible(read_fd.as_raw_fd()).unwrap(),
+        "tail"
+    );
+
+    let (bad_utf8_r, bad_utf8_w) = pipe_pair();
+    let mut w2 = std::fs::File::from(bad_utf8_w);
+    std::io::Write::write_all(&mut w2, b"\xff\n").expect("write invalid utf8");
+    drop(w2);
+    assert_eq!(
+        read_line_interruptible(bad_utf8_r.as_raw_fd())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        read_line_interruptible(-1).unwrap_err().raw_os_error(),
+        Some(libc::EBADF)
+    );
+}
+
+#[test]
+fn read_line_retries_benign_eintr_and_cancels_on_signal() {
+    let _lock = TEST_LOCK.lock().expect("test lock");
+    let mut seq = [
+        Ok(Some(b'a')),
+        Err(io::Error::from_raw_os_error(libc::EINTR)),
+        Ok(Some(b'b')),
+        Ok(Some(b'\n')),
+    ]
+    .into_iter();
+    let line = read_line_with(-1, |_| seq.next().unwrap_or(Ok(None)), || false)
+        .expect("benign EINTR must retry");
+    assert_eq!(line, "ab\n");
+
+    let mut checks = 0;
+    let res = read_line_with(
+        -1,
+        |_| Err(io::Error::from_raw_os_error(libc::EINTR)),
+        || {
+            checks += 1;
+            checks >= 2
+        },
+    );
+    assert_eq!(res.unwrap_err().kind(), io::ErrorKind::Interrupted);
+
+    let (post_r, post_w) = pipe_pair();
+    let mut w3 = std::fs::File::from(post_w);
+    std::io::Write::write_all(&mut w3, b"\n").expect("write newline");
+    drop(w3);
+    let mut post_checks = 0;
+    let post = read_line_with(post_r.as_raw_fd(), read_one_byte, || {
+        post_checks += 1;
+        post_checks >= 2
+    });
+    assert_eq!(post.unwrap_err().kind(), io::ErrorKind::Interrupted);
+
+    SIGNAL_INTERRUPTED.store(true, Ordering::Release);
+    let (int_r, _int_w) = pipe_pair();
+    assert_eq!(
+        read_line_interruptible(int_r.as_raw_fd())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
+    SIGNAL_INTERRUPTED.store(false, Ordering::Release);
+}
+
+#[test]
+fn read_secret_with_covers_hidden_and_plain_paths() {
+    let _lock = TEST_LOCK.lock().expect("test lock");
+    let got = crate::secret_input::read_secret(&mut io::Cursor::new("  my-key  \n"))
+        .expect("read_secret plain");
+    assert_eq!(got, "my-key");
+
+    let pty = open_pty();
+    let slave_fd = pty.slave.as_raw_fd();
+    set_echo_on(slave_fd);
+    let mut master = std::fs::File::from(pty.master);
+
+    let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
+    std::io::Write::write_all(&mut master, b"  my\x1a-key  \n").expect("write secret");
+    let hidden = crate::secret_input::read_secret_with(&mut io::empty(), Some(guard))
+        .expect("read_secret_with non-empty");
+    assert_eq!(hidden, "my-key");
+
+    let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
+    std::io::Write::write_all(&mut master, b"   \n").expect("write blank");
+    let empty = crate::secret_input::read_secret_with(&mut io::empty(), Some(guard))
+        .expect("read_secret_with empty");
+    assert_eq!(empty, "");
+
+    let guard = HiddenTyping::start_on(slave_fd).expect("start_on PTY");
+    SIGNAL_INTERRUPTED.store(true, Ordering::Release);
+    let err = crate::secret_input::read_secret_with(&mut io::empty(), Some(guard)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    SIGNAL_INTERRUPTED.store(false, Ordering::Release);
+}
+
+#[test]
+fn read_line_rejects_unbounded_input() {
+    let mut reads = 0usize;
+    let err = read_line_with(
+        0,
+        |_| {
+            reads += 1;
+            Ok(Some(b'x'))
+        },
+        || false,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(reads, MAX_SECRET_LINE_BYTES + 1);
 }

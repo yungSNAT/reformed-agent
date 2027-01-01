@@ -3,15 +3,17 @@
 
 use std::cell::UnsafeCell;
 use std::hint;
+use std::io;
 use std::mem::{self, MaybeUninit};
 use std::os::fd::RawFd;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{compiler_fence, AtomicBool, AtomicI32, AtomicU32, Ordering};
 
-const SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+const SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 const TERMIOS_MAX_ATTEMPTS: usize = 4;
 
 const STATE_SHIFT: u32 = 30;
+#[cfg(test)]
 const STATE_MASK: u32 = 0b11 << STATE_SHIFT;
 
 const IDLE: u32 = 0;
@@ -29,12 +31,18 @@ unsafe impl<T: Send> Sync for SyncCell<T> {}
 
 static STATE: AtomicU32 = AtomicU32::new(IDLE);
 static SAVED_FD: AtomicI32 = AtomicI32::new(-1);
+static SIGNAL_INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static SAVED_TERMIOS: SyncCell<libc::termios> = SyncCell(UnsafeCell::new(MaybeUninit::uninit()));
-static PREV_ACTIONS: [SyncCell<libc::sigaction>; 2] = [
+static PREV_ACTIONS: [SyncCell<libc::sigaction>; 3] = [
+    SyncCell(UnsafeCell::new(MaybeUninit::uninit())),
     SyncCell(UnsafeCell::new(MaybeUninit::uninit())),
     SyncCell(UnsafeCell::new(MaybeUninit::uninit())),
 ];
-static INSTALLED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static INSTALLED: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
 
 struct SignalMaskGuard(libc::sigset_t);
 
@@ -61,7 +69,7 @@ impl Drop for SignalMaskGuard {
     }
 }
 
-/// Hides typing at a terminal until dropped or terminated by `SIGINT`/`SIGTERM`.
+/// Hides typing at a terminal until dropped or terminated by `SIGINT`/`SIGTERM`/`SIGHUP`.
 pub(super) struct HiddenTyping {
     fd: RawFd,
     before: libc::termios,
@@ -74,7 +82,15 @@ impl HiddenTyping {
         Self::start_on(libc::STDIN_FILENO)
     }
 
+    pub(super) fn fd(&self) -> RawFd {
+        self.fd
+    }
+
     fn start_on(fd: RawFd) -> Option<Self> {
+        Self::start_with(fd, apply_termios)
+    }
+
+    fn start_with(fd: RawFd, apply: impl FnOnce(RawFd, &libc::termios) -> bool) -> Option<Self> {
         // Stops a background program until `fg`, so it never copies the shell's own settings.
         // SAFETY: `tcflow` rejects invalid or non-terminal descriptors.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -88,28 +104,41 @@ impl HiddenTyping {
         hidden.c_cc[libc::VSUSP] = libc::_POSIX_VDISABLE;
         let _mask = SignalMaskGuard::block();
         let owns_signals = arm_signals(fd, before);
-        let guard = Self {
+        // Stay in `ARMING` whilst hiding echo so another thread's handler cannot
+        // restore the terminal before `apply` disables ECHO.
+        if !apply(fd, &hidden) {
+            if owns_signals {
+                restore_signals(None);
+                STATE.store(IDLE, Ordering::Release);
+            }
+            return None;
+        }
+        if owns_signals {
+            STATE.store(ACTIVE, Ordering::Release);
+        }
+        Some(Self {
             fd,
             before,
             owns_signals,
-        };
-        apply_termios(fd, &hidden).then_some(guard)
+        })
     }
 }
 
 impl Drop for HiddenTyping {
     fn drop(&mut self) {
         let _mask = SignalMaskGuard::block();
-        let _ = apply_termios(self.fd, &self.before);
         if self.owns_signals {
-            restore_signals(None);
             STATE.fetch_or(DISARMING, Ordering::AcqRel);
+            let _ = apply_termios(self.fd, &self.before);
+            restore_signals(None);
             while STATE
                 .compare_exchange_weak(DISARMING, IDLE, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
             {
                 hint::spin_loop();
             }
+        } else {
+            let _ = apply_termios(self.fd, &self.before);
         }
     }
 }
@@ -198,23 +227,142 @@ fn arm_signals(fd: RawFd, before: libc::termios) -> bool {
         return false;
     }
     SAVED_FD.store(fd, Ordering::Relaxed);
+    SIGNAL_INTERRUPTED.store(false, Ordering::Release);
     // SAFETY: `STATE` is `ARMING` with reader count 0, giving exclusive write access.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         (*SAVED_TERMIOS.0.get()).write(before);
     }
     save_previous_actions();
-    STATE.store(ACTIVE, Ordering::Release);
     install_handlers();
     true
 }
 
-fn try_acquire_reader() -> bool {
-    STATE
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
-            matches!(cur & STATE_MASK, ACTIVE | DISARMING).then_some(cur + 1)
-        })
-        .is_ok()
+fn acquire_reader_or_wait() -> bool {
+    loop {
+        // Shift down so a `>>` -> `<<` mutant collapses to `0` (IDLE) instead of
+        // misclassifying `IDLE` as `DISARMING` and spinning indefinitely.
+        match STATE.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            match cur >> STATE_SHIFT {
+                2 => Some(cur + 1),
+                _ => None,
+            }
+        }) {
+            Ok(_) => break true,
+            Err(cur) => match cur >> STATE_SHIFT {
+                1 | 3 => hint::spin_loop(),
+                _ => break false,
+            },
+        }
+    }
+}
+
+fn forward_if_disarmed(signal: libc::c_int) -> bool {
+    let Some(handler) = present_action(signal) else {
+        return false;
+    };
+    if [handler_addr(), libc::SIG_IGN].contains(&handler) {
+        return false;
+    }
+    // SAFETY: `raise` is async-signal-safe; confirmed our handler is not
+    // installed and the restored disposition is not `SIG_IGN`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        libc::raise(signal);
+    }
+    true
+}
+
+fn zero_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid mutable reference inside `bytes`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe {
+            ptr::write_volatile(byte, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn interrupted_error() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "secret input interrupted")
+}
+
+fn read_one_byte(fd: RawFd) -> io::Result<Option<u8>> {
+    let mut byte = 0u8;
+    // SAFETY: `byte` is a writable 1-byte stack buffer; `fd` is open for reading.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let n = unsafe { libc::read(fd, (&mut byte as *mut u8).cast::<libc::c_void>(), 1) };
+    match n {
+        ..0 => Err(io::Error::last_os_error()),
+        0 => Ok(None),
+        _ => Ok(Some(byte)),
+    }
+}
+
+fn utf8_or_zero(buf: Vec<u8>) -> io::Result<String> {
+    String::from_utf8(buf).map_err(|err| {
+        let mut bytes = err.into_bytes();
+        zero_bytes(&mut bytes);
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    })
+}
+
+/// Reads a single line from `fd` without silently retrying signal-cancelled
+/// reads, retrying benign `EINTR` (for example `SIGWINCH`) and zeroing partial
+/// bytes on interruption or invalid UTF-8.
+pub(super) fn read_line_interruptible(fd: RawFd) -> io::Result<String> {
+    read_line_with(fd, read_one_byte, || {
+        SIGNAL_INTERRUPTED.load(Ordering::Acquire)
+    })
+}
+
+fn zero_err(buf: &mut [u8], err: io::Error) -> io::Error {
+    zero_bytes(buf);
+    err
+}
+
+const MAX_SECRET_LINE_BYTES: usize = 64 * 1024;
+
+fn read_line_with(
+    fd: RawFd,
+    mut read_byte: impl FnMut(RawFd) -> io::Result<Option<u8>>,
+    mut interrupted: impl FnMut() -> bool,
+) -> io::Result<String> {
+    let mut buf = Vec::with_capacity(64);
+    loop {
+        if interrupted() {
+            return Err(zero_err(&mut buf, interrupted_error()));
+        }
+        match read_byte(fd) {
+            Ok(None) => break,
+            Ok(Some(byte)) => {
+                if buf.len() == MAX_SECRET_LINE_BYTES {
+                    let err = io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "secret input exceeds maximum length",
+                    );
+                    return Err(zero_err(&mut buf, err));
+                }
+                buf.push(byte);
+                if byte == b'\n' {
+                    break;
+                }
+            }
+            Err(err) => match (err.raw_os_error(), interrupted()) {
+                (Some(libc::EINTR), false) => continue,
+                (_, true) => return Err(zero_err(&mut buf, interrupted_error())),
+                (_, false) => return Err(zero_err(&mut buf, err)),
+            },
+        }
+    }
+    if interrupted() {
+        return Err(zero_err(&mut buf, interrupted_error()));
+    }
+    utf8_or_zero(buf)
 }
 
 fn save_previous_actions() {
@@ -283,7 +431,9 @@ fn restore_signals(delivered: Option<libc::c_int>) -> bool {
 
 extern "C" fn restore_termios_on_signal(signal: libc::c_int) {
     let saved_errno = get_errno();
-    if !try_acquire_reader() {
+    if !acquire_reader_or_wait() {
+        set_errno(saved_errno);
+        let _ = forward_if_disarmed(signal);
         set_errno(saved_errno);
         return;
     }
@@ -292,6 +442,7 @@ extern "C" fn restore_termios_on_signal(signal: libc::c_int) {
     // so `SAVED_TERMIOS` is initialised and immutable here.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let saved = unsafe { (*SAVED_TERMIOS.0.get()).as_ptr().read() };
+    SIGNAL_INTERRUPTED.store(true, Ordering::Release);
     let _ = apply_termios(fd, &saved);
     let reraise = restore_signals(Some(signal));
     STATE.fetch_sub(1, Ordering::Release);
