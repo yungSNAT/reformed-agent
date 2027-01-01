@@ -984,3 +984,46 @@ async fn a_failed_run_still_reports_what_it_spent() {
         assert!((cost - 0.006).abs() < 1e-9, "streaming: {streaming}: {cost}");
     }
 }
+
+#[test]
+fn the_cost_guard_never_moves_to_a_dearer_fallback() {
+    const HAIKU: &str = "anthropic:claude-haiku-5-5";
+    const OPUS: &str = "anthropic:claude-opus-5-6";
+    for (primary, fallback, expected) in [
+        (HAIKU, OPUS, None),
+        (OPUS, HAIKU, Some(HAIKU)),
+        // A model with no listed price, such as a local one.
+        (HAIKU, "fixture:local", Some("fixture:local")),
+        // With no fallback set, the built-in choice has to be cheaper too.
+        ("openai:gpt-4.1-nano", "", None),
+        ("openai:gpt-4.1", "", Some("openai:gpt-6-luna")),
+    ] {
+        let (mut agent, _, _home) = capped_agent(1.0, primary, "unused");
+        agent.config.retry.fallback_model = Some(fallback.into());
+        assert_eq!(
+            agent.resolve_cost_degrade_model().as_deref(),
+            expected,
+            "{primary} to {fallback}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_cost_guard_leaves_a_free_model_alone() {
+    const HAIKU: &str = "anthropic:claude-haiku-5-5";
+    const OPUS: &str = "anthropic:claude-opus-5-6";
+    for (primary, reply, fallback, switches) in [
+        (OPUS, "claude-opus-5-6", HAIKU, true),
+        ("fixture-local", "fixture-local", OPUS, false),
+    ] {
+        let (mut agent, _, _home) = capped_agent(2.0, primary, reply);
+        agent.config.retry.fallback_model = Some(fallback.into());
+        // Spent earlier in the session, perhaps on another model.
+        agent.set_session_spent_usd(1.7);
+        let result = agent.run(vec![Message::user("hi")], None).await.unwrap();
+        let switched = result.messages.iter().any(|message| {
+            (message.content.as_deref()).is_some_and(|text| text.contains("Switching to cheaper"))
+        });
+        assert_eq!(switched, switches, "{primary}");
+    }
+}

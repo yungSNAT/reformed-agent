@@ -528,6 +528,17 @@ impl AgentLoop {
         }
     }
 
+    /// Whether a typical request is known to cost more on `model`.
+    fn costs_more_than_primary(&self, model: &str) -> bool {
+        let usage = UsageStats {
+            prompt_tokens: 10_000,
+            completion_tokens: 1_000,
+            ..UsageStats::default()
+        };
+        let price = |model: &str| estimate_usage_cost_usd(&usage, model, &self.config);
+        (price(model).zip(price(&self.config.model))).is_some_and(|(new, now)| new > now)
+    }
+
     /// Resolve the model used for automatic degradation when nearing
     /// `max_cost_usd`.
     fn resolve_cost_degrade_model(&self) -> Option<String> {
@@ -537,12 +548,13 @@ impl AgentLoop {
             }
         }
         if let Some(ref m) = self.config.retry.fallback_model {
-            if !m.trim().is_empty() {
+            if !m.trim().is_empty() && !self.costs_more_than_primary(m.trim()) {
                 return Some(m.trim().to_string());
             }
         }
         let (primary_provider, _) = self.extract_provider_and_model(self.config.model.as_str());
         Self::builtin_degrade_model(primary_provider.as_str(), self.config.model.as_str())
+            .filter(|model| !self.costs_more_than_primary(model))
     }
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-6-luna";
