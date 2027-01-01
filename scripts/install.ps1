@@ -420,8 +420,10 @@ function Invoke-PostInstall {
 }
 
 function Remove-TempDirectory {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param([Parameter(Mandatory = $true)][string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    if (-not $PSCmdlet.ShouldProcess($Path, 'Remove temporary directory')) { return }
     # PowerShell's Remove-Item -Recurse calls FindFirstFile on the item, which needs list
     # access to its parent. A standard user cannot list C:\Windows\TEMP, so cleanup threw
     # 'Access is denied' after a successful install. Delete through .NET with the rights
@@ -435,7 +437,11 @@ function Remove-TempDirectory {
             }
             return
         } catch {
-            if ($attempt -lt 2) { Start-Sleep -Milliseconds 100 }
+            if ($attempt -lt 2) {
+                Start-Sleep -Milliseconds 100
+            } else {
+                Write-Verbose "Direct temp cleanup failed for ${Path}: $($_.Exception.Message)"
+            }
         }
     }
     $visited = [System.Collections.Generic.List[string]]::new()
@@ -461,12 +467,20 @@ function Remove-TempDirectory {
                         [IO.File]::SetAttributes($entry, [IO.FileAttributes]::Normal)
                         [IO.File]::Delete($entry)
                     }
-                } catch { }
+                } catch {
+                    Write-Verbose "Skipping locked temp entry ${entry}: $($_.Exception.Message)"
+                }
             }
         }
-    } catch { }
+    } catch {
+        Write-Verbose "Temp directory walk stopped for ${Path}: $($_.Exception.Message)"
+    }
     for ($i = $visited.Count - 1; $i -ge 0; $i--) {
-        try { [IO.Directory]::Delete($visited[$i], $false) } catch { }
+        try {
+            [IO.Directory]::Delete($visited[$i], $false)
+        } catch {
+            Write-Verbose "Leaving busy temp directory $($visited[$i]): $($_.Exception.Message)"
+        }
     }
 }
 
