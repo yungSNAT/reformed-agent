@@ -187,6 +187,9 @@ set -euo pipefail
 [[ $1 == mutants && $CARGO_INCREMENTAL == 1 ]]
 [[ $RUSTFLAGS == '-C link-arg=-fuse-ld=mold' && $CARGO_ENCODED_RUSTFLAGS == "$EXPECTED_FLAGS" ]]
 "$RUSTC_WORKSPACE_WRAPPER" printf '<%s>' 'path with spaces' > "$RUNNER_TEMP/args"
+env 'CARGO_BIN_EXE_hermes-parity-tools=path with spaces' \
+    "$RUSTC_WORKSPACE_WRAPPER" bash -c 'printenv CARGO_BIN_EXE_hermes-parity-tools' |
+    grep -Fxq 'path with spaces'
 exit "$FAKE_STATUS"
 CARGO
 chmod +x "$tmp/cargo"
