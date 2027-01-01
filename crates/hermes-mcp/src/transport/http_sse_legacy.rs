@@ -249,4 +249,34 @@ mod tests {
         );
         stub.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn switch_to_legacy_uses_nonempty_endpoint_header_and_ignores_blank() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let url = format!("http://{addr}/mcp");
+        let stub = tokio::spawn(async move {
+            for reply in [
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-message-endpoint: /mcp/hdr\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-message-endpoint:    \r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            ] {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).await.unwrap();
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+            }
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut with_hdr = HttpSseTransport::new(&url, None);
+        assert!(with_hdr.switch_to_legacy(deadline).await.unwrap());
+        assert_eq!(
+            with_hdr.message_endpoint.as_deref(),
+            Some(format!("http://{addr}/mcp/hdr").as_str())
+        );
+        let mut blank_hdr = HttpSseTransport::new(&url, None);
+        assert!(blank_hdr.switch_to_legacy(deadline).await.unwrap());
+        assert!(blank_hdr.message_endpoint.is_none());
+        stub.await.unwrap();
+    }
 }

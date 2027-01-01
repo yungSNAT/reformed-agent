@@ -94,7 +94,7 @@ impl SseResponseFinder {
     pub(super) fn next_event(&mut self, body: &[u8]) -> Option<std::ops::Range<usize>> {
         while self.pos < body.len() {
             let byte = body[self.pos];
-            self.pos += 1;
+            self.pos = self.pos.saturating_add(1);
             if std::mem::take(&mut self.after_cr) && byte == b'\n' {
                 self.line_start = self.pos;
                 continue;

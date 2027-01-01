@@ -19,7 +19,10 @@ use crate::transport::{HttpSseTransport, HttpTransport, McpTransport};
 use crate::McpError;
 
 pub(crate) async fn accept_http_request(listener: &TcpListener) -> (tokio::net::TcpStream, String) {
-    let (stream, _) = listener.accept().await.unwrap();
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("loopback HTTP stub timed out waiting for client request")
+        .unwrap();
     let mut reader = BufReader::new(stream);
     let mut head = String::new();
     let mut content_len = 0usize;

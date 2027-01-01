@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) const DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT: usize = 1024 * 1024;
-const DEFAULT_MCP_MAX_MESSAGE_BYTES_BALANCED: usize = 2 * 1024 * 1024;
+pub(super) const DEFAULT_MCP_MAX_MESSAGE_BYTES_BALANCED: usize = 2 * 1024 * 1024;
 pub(super) const DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED: usize = 8 * 1024 * 1024;
 const DEFAULT_MCP_SSE_READ_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_MCP_SSE_CONNECT_TIMEOUT_SECS: u64 = 15;
@@ -43,16 +43,27 @@ pub(super) fn sandbox_profile_from_env() -> McpSandboxProfile {
     )
 }
 
+pub(super) fn positive_env_value<T>(raw: Option<&str>, default: T) -> T
+where
+    T: std::str::FromStr + PartialOrd + Default,
+{
+    raw.and_then(|v| v.trim().parse::<T>().ok())
+        .filter(|v| *v > T::default())
+        .unwrap_or(default)
+}
+
 pub(super) fn mcp_max_message_bytes(profile: McpSandboxProfile) -> usize {
-    std::env::var("HERMES_MCP_MAX_MESSAGE_BYTES")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(match profile {
-            McpSandboxProfile::Strict => DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT,
-            McpSandboxProfile::Balanced => DEFAULT_MCP_MAX_MESSAGE_BYTES_BALANCED,
-            McpSandboxProfile::Relaxed => DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED,
-        })
+    let default = match profile {
+        McpSandboxProfile::Strict => DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT,
+        McpSandboxProfile::Balanced => DEFAULT_MCP_MAX_MESSAGE_BYTES_BALANCED,
+        McpSandboxProfile::Relaxed => DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED,
+    };
+    positive_env_value(
+        std::env::var("HERMES_MCP_MAX_MESSAGE_BYTES")
+            .ok()
+            .as_deref(),
+        default,
+    )
 }
 
 pub(crate) fn max_message_bytes_from_env() -> usize {
@@ -60,26 +71,24 @@ pub(crate) fn max_message_bytes_from_env() -> usize {
 }
 
 pub(super) fn mcp_sse_read_timeout() -> Duration {
-    Duration::from_secs(
+    Duration::from_secs(positive_env_value(
         std::env::var("HERMES_MCP_SSE_READ_TIMEOUT_SECS")
             .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(DEFAULT_MCP_SSE_READ_TIMEOUT_SECS),
-    )
+            .as_deref(),
+        DEFAULT_MCP_SSE_READ_TIMEOUT_SECS,
+    ))
 }
 
 pub(super) fn mcp_sse_connect_timeout() -> Duration {
-    Duration::from_secs(
+    Duration::from_secs(positive_env_value(
         std::env::var("HERMES_MCP_SSE_CONNECT_TIMEOUT_SECS")
             .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(DEFAULT_MCP_SSE_CONNECT_TIMEOUT_SECS),
-    )
+            .as_deref(),
+        DEFAULT_MCP_SSE_CONNECT_TIMEOUT_SECS,
+    ))
 }
 
-fn parse_allowlist(raw: &str) -> Vec<String> {
+pub(super) fn parse_allowlist(raw: &str) -> Vec<String> {
     raw.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -87,7 +96,7 @@ fn parse_allowlist(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn command_basename(command: &str) -> String {
+pub(super) fn command_basename(command: &str) -> String {
     std::path::Path::new(command)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -141,8 +150,8 @@ const DIRECT_SHELLS: &[&str] = &[
     "wsl",
 ];
 
-#[cfg(windows)]
-fn raw_program_name(command: &str) -> Option<&str> {
+#[cfg(any(windows, test))]
+pub(super) fn raw_program_name_windows(command: &str) -> Option<&str> {
     let mut parts: Vec<&str> = Vec::new();
     for part in command.split(['/', '\\']) {
         // Windows only treats exact "." and ".." as dot-components before
@@ -164,11 +173,17 @@ fn raw_program_name(command: &str) -> Option<&str> {
     (!last.is_empty()).then_some(last)
 }
 
-#[cfg(not(windows))]
 fn raw_program_name(command: &str) -> Option<&str> {
-    // Native Unix basename: backslash is a filename byte and `...` is a valid directory.
-    let last = std::path::Path::new(command).file_name()?.to_str()?;
-    (!last.is_empty()).then_some(last)
+    #[cfg(windows)]
+    {
+        raw_program_name_windows(command)
+    }
+    #[cfg(not(windows))]
+    {
+        // Native Unix basename: backslash is a filename byte and `...` is a valid directory.
+        let last = std::path::Path::new(command).file_name()?.to_str()?;
+        (!last.is_empty()).then_some(last)
+    }
 }
 
 /// The name of the program `command` runs, using Windows path normalisation
@@ -212,15 +227,15 @@ pub(super) fn default_allowlist() -> Vec<String> {
     )
 }
 
-fn is_sensitive_env_key(key: &str) -> bool {
+const SENSITIVE_ENV_FRAGMENTS: &[&str] = &[
+    "API_KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "COOKIE", "SESSION",
+];
+
+pub(super) fn is_sensitive_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    upper.contains("API_KEY")
-        || upper.contains("TOKEN")
-        || upper.contains("SECRET")
-        || upper.contains("PASSWORD")
-        || upper.contains("AUTH")
-        || upper.contains("COOKIE")
-        || upper.contains("SESSION")
+    SENSITIVE_ENV_FRAGMENTS
+        .iter()
+        .any(|fragment| upper.contains(fragment))
 }
 
 /// Variables a stdio server inherits from Hermes, as upstream's
@@ -289,6 +304,11 @@ pub(super) fn is_inherited_env_key(key: &str) -> bool {
             || INHERITED_XDG_ENV_KEYS.contains(&name))
 }
 
+#[cfg(any(windows, test))]
+pub(super) fn remove_env_key_ci(env: &mut HashMap<String, String>, key: &str) {
+    env.retain(|inherited, _| !inherited.eq_ignore_ascii_case(key));
+}
+
 /// A server's environment before sanitising: the inherited variables, then
 /// its configured `env`, which wins.
 pub(super) fn child_env_with_inherited(
@@ -300,7 +320,7 @@ pub(super) fn child_env_with_inherited(
         .collect();
     for (key, value) in configured {
         #[cfg(windows)]
-        env.retain(|inherited, _| !inherited.eq_ignore_ascii_case(key));
+        remove_env_key_ci(&mut env, key);
         env.insert(key.clone(), value.clone());
     }
     env

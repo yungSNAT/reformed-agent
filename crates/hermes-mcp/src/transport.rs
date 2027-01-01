@@ -154,3 +154,6 @@ mod framing_tests;
 
 #[cfg(test)]
 mod stdio_gone_tests;
+
+#[cfg(test)]
+mod transport_mutants_tests;
