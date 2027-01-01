@@ -59,7 +59,7 @@
             ..AgentConfig::default()
         };
         cfg.retry.max_retries = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some("fixture:backup-model".to_string());
 
         let provider = Arc::new(RecordingProvider {
             seen_models: seen_models.clone(),
@@ -145,6 +145,128 @@
         }
     }
 
+    #[tokio::test]
+    async fn a_rate_limited_turn_uses_the_fallbacks_own_server_then_retries_the_primary() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let reply = |model: &str, text: &str| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": model,
+                "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100_000, "completion_tokens": 0, "total_tokens": 100_000}
+            }))
+        };
+        for backup_works in [true, false] {
+            let primary = MockServer::start().await;
+            let backup = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+                .up_to_n_times(1)
+                .mount(&primary)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(reply("deepseek-chat", "primary"))
+                .mount(&primary)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(if backup_works {
+                    reply("gpt-4.1", "backup")
+                } else {
+                    ResponseTemplate::new(400).set_body_string("fixture refusal")
+                })
+                .mount(&backup)
+                .await;
+
+            let mut config = AgentConfig {
+                model: "deepseek:deepseek-chat".to_string(),
+                provider: Some("deepseek".to_string()),
+                extra_body: Some(serde_json::json!({"primary_only": true})),
+                runtime_providers: HashMap::from([(
+                    "openai".to_string(),
+                    RuntimeProviderConfig {
+                        api_key: Some("backup-fixture-key".to_string()),
+                        base_url: Some(backup.uri()),
+                        ..RuntimeProviderConfig::default()
+                    },
+                )]),
+                ..AgentConfig::default()
+            };
+            config.retry.max_retries = 2;
+            config.retry.base_delay_ms = 0;
+            config.retry.max_delay_ms = 0;
+            config.retry.fallback_model = Some("openai:gpt-4.1".to_string());
+            let agent = AgentLoop::new(
+                config,
+                Arc::new(ToolRegistry::new()),
+                Arc::new(GenericProvider::new(
+                    primary.uri(),
+                    "primary-fixture-key",
+                    "deepseek-chat",
+                )),
+            );
+            let mut ctx = ContextManager::new(1_000);
+            ctx.add_message(Message::user("hello"));
+            let response = agent
+                .call_llm_with_retry_inner(&ctx, &[], None, None)
+                .await
+                .expect("one of the 2 servers answers");
+
+            let wanted = if backup_works { "backup" } else { "primary" };
+            assert_eq!(response.message.content.as_deref(), Some(wanted));
+            let sent = backup.received_requests().await.unwrap();
+            assert_eq!(sent.len(), 1, "{wanted}");
+            assert_eq!(sent[0].headers["authorization"], "Bearer backup-fixture-key");
+            let body: Value = sent[0].body_json().unwrap();
+            assert_eq!(body["model"], "gpt-4.1");
+            assert!(body.get("primary_only").is_none(), "{body}");
+            for request in primary.received_requests().await.unwrap() {
+                let body: Value = request.body_json().unwrap();
+                assert_eq!(body["model"], "deepseek-chat", "{wanted}");
+                assert_eq!(body["primary_only"], true, "{body}");
+            }
+            if backup_works {
+                // $2 a million from OpenAI's list, not the $2.50 its name alone suggests.
+                let usage = response.usage.as_ref().unwrap();
+                let cost = estimate_usage_cost_usd(usage, &response.model, &agent.config).unwrap();
+                assert!((cost - 0.2).abs() < 1e-9, "{}: {cost}", response.model);
+            }
+        }
+    }
+
+    #[test]
+    fn a_failover_names_the_provider_that_answers() {
+        let mut config = AgentConfig {
+            model: "kimi-coding:kimi-k2.5".to_string(),
+            provider: Some("kimi-coding".to_string()),
+            ..AgentConfig::default()
+        };
+        config.runtime_providers.insert(
+            "kimi-coding-cn".to_string(),
+            RuntimeProviderConfig {
+                api_key: Some("fixture-key".to_string()),
+                base_url: Some("https://fixture.example.test/v1".to_string()),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        config.retry.fallback_models = vec![
+            "kimi-coding-cn:kimi-k2.5".to_string(),
+            "fixture:backup-model".to_string(),
+        ];
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        for (fallback, answers) in [
+            ("kimi-coding-cn:kimi-k2.5", "kimi-coding-cn"),
+            // This provider can't be built, and the next fallback isn't one the user named.
+            ("fixture:backup-model", "kimi-coding"),
+            ("openai:gpt-6-luna", "kimi-coding"),
+        ] {
+            assert_eq!(agent.failover_runtime(fallback).provider_name, answers);
+        }
+    }
+
     async fn run_rate_limit_fallback_probe(
         provider: &str,
         base_url: Option<&str>,
@@ -160,7 +282,7 @@
         cfg.retry.max_retries = 3;
         cfg.retry.base_delay_ms = 0;
         cfg.retry.max_delay_ms = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some("fixture:backup-model".to_string());
         if let Some(base_url) = base_url {
             cfg.runtime_providers.insert(
                 provider.to_string(),

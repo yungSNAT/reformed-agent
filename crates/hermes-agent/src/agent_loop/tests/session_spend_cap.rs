@@ -221,7 +221,7 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
     drop(held);
     agent.run(vec![Message::user("one")], None).await.unwrap();
     assert!(agent
-        .metered_completion("fixture-model", &[], &[], async {
+        .metered_completion("anthropic", "fixture-model", &[], &[], async {
             Err(AgentError::AuthFailed("fixture rejection".into()))
         })
         .await
@@ -242,7 +242,7 @@ async fn an_already_interrupted_metered_completion_returns_without_polling() {
     agent.interrupt.interrupt(None);
     let polled = AtomicBool::new(false);
     let err = agent
-        .metered_completion("fixture-model", &[], &[], async {
+        .metered_completion("anthropic", "fixture-model", &[], &[], async {
             polled.store(true, Ordering::SeqCst);
             Err(AgentError::AuthFailed("should not run".into()))
         })
@@ -272,11 +272,11 @@ async fn a_failed_charge_blocks_another_request_until_explicit_reset() {
     let agent = agent.with_session_budget_root(home.path().into());
     assert!(agent.run(vec![Message::user("one")], None).await.is_err());
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    let failed = agent.metered_completion("fixture", &[], &[], async { unreachable!() });
+    let failed = agent.metered_completion("anthropic", "fixture", &[], &[], async { unreachable!() });
     assert!(failed.await.is_err());
     conn.execute("UPDATE sessions SET budget_pending = 0", [])
         .unwrap();
-    let failed = agent.metered_completion("fixture", &[], &[], async {
+    let failed = agent.metered_completion("anthropic", "fixture", &[], &[], async {
         Err(AgentError::LlmApi("fixture refusal".into()))
     });
     let err = failed.await.unwrap_err().to_string();
