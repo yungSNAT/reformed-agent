@@ -13,10 +13,25 @@ use serde_json::Value;
 // JSON-RPC envelope
 // ---------------------------------------------------------------------------
 
+/// Deserializes a present JSON `id` field as `Some(Value)`, preserving an
+/// explicit `"id": null` as `Some(Value::Null)`. When the `id` member is
+/// absent, `#[serde(default)]` produces `None` (a JSON-RPC notification).
+fn deserialize_present_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// ACP JSON-RPC request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpRequest {
     pub jsonrpc: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_id"
+    )]
     pub id: Option<Value>,
     pub method: String,
     pub params: Option<Value>,
@@ -551,6 +566,21 @@ mod tests {
         let json = serde_json::to_string(&req).unwrap();
         let back: AcpRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(back.method, "prompt");
+        assert_eq!(back.id, Some(serde_json::json!(1)));
+
+        // Explicit `"id": null` is preserved as `Some(Value::Null)` (a request, not a notification).
+        let explicit_null: AcpRequest =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":null,"method":"initialize"}"#).unwrap();
+        assert_eq!(explicit_null.id, Some(Value::Null));
+        let null_json = serde_json::to_value(&explicit_null).unwrap();
+        assert_eq!(null_json.get("id"), Some(&Value::Null));
+
+        // Omitted `"id"` deserializes as `None` (a notification) and omits `"id"` when serialized.
+        let omitted: AcpRequest =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"session/cancel"}"#).unwrap();
+        assert_eq!(omitted.id, None);
+        let omitted_json = serde_json::to_value(&omitted).unwrap();
+        assert!(omitted_json.get("id").is_none());
     }
 
     #[test]

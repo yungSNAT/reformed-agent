@@ -899,6 +899,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_on_answers_explicit_null_id_requests_and_suppresses_notifications() {
+        // 1. Foreground request (`initialize`) with explicit `"id": null` gets a response with `"id": null`.
+        let (mut client, release, _) = gated_client();
+        client
+            .send(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "method": "initialize",
+                "params": {}
+            }))
+            .await;
+        let init_resp = client.next().await;
+        assert_eq!(init_resp.get("id"), Some(&serde_json::Value::Null));
+        assert!(init_resp.get("result").is_some(), "{init_resp}");
+
+        // 2. Background prompt (`session/prompt`) with explicit `"id": null` gets a response with `"id": null`.
+        let session_id = new_session(&mut client).await;
+        client
+            .send(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": session_id,
+                    "prompt": [{"type": "text", "text": "hello"}]
+                }
+            }))
+            .await;
+        while !is_reply_chunk(&client.next().await, "partial") {}
+        release.notify_one();
+        let prompt_resp = loop {
+            let msg = client.next().await;
+            if msg.get("method").is_none() {
+                break msg;
+            }
+        };
+        assert_eq!(prompt_resp.get("id"), Some(&serde_json::Value::Null));
+        assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+
+        // 3. Omitted `"id"` on a foreground request is a notification and produces no response.
+        client
+            .send(serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": {"sessionId": session_id}
+            }))
+            .await;
+        client.writer.shutdown().await.unwrap();
+        while let Ok(Some(line)) = client.lines.next_line().await {
+            let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert!(
+                line.get("method").is_some(),
+                "unexpected response to notification: {line}"
+            );
+        }
+        client.server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_on_answers_panicking_request_with_explicit_null_id() {
+        let mut client = client_on(Arc::new(PanickingHandler));
+        client
+            .send(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "method": "session/new",
+                "params": {"cwd": "/tmp"}
+            }))
+            .await;
+        let response = client.next().await;
+        assert_eq!(response.get("id"), Some(&serde_json::Value::Null));
+        assert_eq!(response["error"]["code"], -32603, "{response}");
+
+        client.writer.shutdown().await.unwrap();
+        client.server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn run_on_cancels_a_prompt_whose_turn_has_not_started() {
         let (mut client, release, _) = gated_client();
         let session_id = new_session(&mut client).await;
