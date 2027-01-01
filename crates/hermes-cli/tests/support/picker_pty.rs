@@ -215,15 +215,27 @@ llm_providers:
     models: {alpha: {}, beta: {}}
 ";
 
-#[tokio::test]
-async fn embedded_model_search_saves_only_a_confirmed_match() {
-    let sandbox = tempfile::tempdir().unwrap();
-    let home = sandbox.path().join("hermes");
+async fn write_embedded_model_fixture(sandbox: &std::path::Path) -> std::path::PathBuf {
+    let home = sandbox.join("hermes");
     let config = home.join("config.yaml");
     tokio::fs::create_dir(&home).await.unwrap();
     tokio::fs::write(&config, EMBEDDED_MODEL_FIXTURE)
         .await
         .unwrap();
+    config
+}
+
+async fn assert_saved_model(config: &std::path::Path, expected: &str) {
+    let saved: serde_yaml::Value =
+        serde_yaml::from_slice(&tokio::fs::read(config).await.unwrap()).unwrap();
+    assert_eq!(saved["model"]["provider"], "second");
+    assert_eq!(saved["model"]["default"], expected);
+}
+
+#[tokio::test]
+async fn embedded_model_search_saves_only_a_confirmed_match() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config = write_embedded_model_fixture(sandbox.path()).await;
     let (child, mut terminal, flags) =
         super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
     read_until(&mut terminal, b"\x1b[?1049h").await;
@@ -252,10 +264,29 @@ async fn embedded_model_search_saves_only_a_confirmed_match() {
     tokio::time::sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Persisted default model").await;
-    let saved: serde_yaml::Value =
-        serde_yaml::from_slice(&tokio::fs::read(&config).await.unwrap()).unwrap();
-    assert_eq!(saved["model"]["provider"], "second");
-    assert_eq!(saved["model"]["default"], "beta");
+    assert_saved_model(&config, "beta").await;
+    super::interrupt_and_check_terminal(child, terminal, flags).await;
+}
+
+#[tokio::test]
+async fn embedded_model_search_filters_pasted_text() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config = write_embedded_model_fixture(sandbox.path()).await;
+    let (child, mut terminal, flags) =
+        super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+
+    terminal
+        .write_all(b"\x1b[200~/ops model second\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "❯ alpha".as_bytes()).await;
+    terminal.write_all(b"\x1b[200~beta\n\x1b[201~").unwrap();
+    let frame = read_until(&mut terminal, "❯ beta".as_bytes()).await;
+    assert!(String::from_utf8_lossy(&frame).contains("Search: beta"));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Persisted default model").await;
+    assert_saved_model(&config, "beta").await;
     super::interrupt_and_check_terminal(child, terminal, flags).await;
 }
 

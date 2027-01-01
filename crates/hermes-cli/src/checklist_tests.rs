@@ -314,6 +314,42 @@ fn standalone_selection_still_ignores_typing() {
 }
 
 #[test]
+fn pasted_text_filters_searchable_lists_without_shortcuts_or_control_chars() {
+    let models = ["alpha", "beta", "qwen"].map(String::from);
+    let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    let mut list = SelectList::new(&models, 0, SelectMode::Embedded);
+    assert!(list.step_event(key(KeyCode::Down), &mut None).is_none());
+    assert_eq!(list.cursor, 1);
+    assert!(list
+        .step_event(Event::Paste("\r\n".into()), &mut None)
+        .is_none());
+    assert_eq!(list.cursor, 1);
+    assert_eq!(list.query.as_deref(), Some(""));
+    assert!(list
+        .step_event(Event::Paste("qwen\n".into()), &mut None)
+        .is_none());
+    assert_eq!(list.query.as_deref(), Some("qwen"));
+    assert_eq!(list.rows, [2]);
+    let mut future = Some(Instant::now() + std::time::Duration::from_secs(60));
+    assert!(list.step_event(key(KeyCode::Enter), &mut future).is_none());
+    let chosen = list
+        .step_event(key(KeyCode::Enter), &mut None)
+        .expect("pasted match");
+    assert!(chosen.confirmed);
+    assert_eq!(chosen.index, 2);
+
+    let mut plain = SelectList::new(&models, 0, SelectMode::Plain);
+    assert!(plain
+        .step_event(Event::Paste("beta".into()), &mut None)
+        .is_none());
+    let kept = plain
+        .step_event(key(KeyCode::Enter), &mut None)
+        .expect("plain selection");
+    assert!(kept.confirmed);
+    assert_eq!(kept.index, 0);
+}
+
+#[test]
 fn test_checklist_result_default() {
     let result = ChecklistResult {
         selected: HashSet::new(),

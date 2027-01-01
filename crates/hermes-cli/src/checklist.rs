@@ -608,6 +608,33 @@ impl<'a> SelectList<'a> {
         Some(result)
     }
 
+    fn paste(&mut self, text: &str) {
+        let Some(query) = &mut self.query else {
+            return;
+        };
+        let before = query.len();
+        query.extend(text.chars().filter(|ch| !ch.is_control()));
+        if query.len() != before {
+            (self.rows, self.cursor) =
+                Self::refilter_rows(self.items, self.names, query, self.initial);
+        }
+    }
+
+    fn step_event(
+        &mut self,
+        event: Event,
+        usable_from: &mut Option<Instant>,
+    ) -> Option<SelectResult> {
+        match event {
+            Event::Paste(text) => {
+                self.paste(&text);
+                None
+            }
+            other => without_early_enter(pressed_key(other), usable_from)
+                .and_then(|code| self.step(code)),
+        }
+    }
+
     fn draw_status_lines(
         &self,
         stdout: &mut impl Write,
@@ -738,8 +765,10 @@ fn curses_select_inner(
             usable_from.get_or_insert_with(crate::tui::list_usable_from);
         }
 
-        let key = without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from);
-        if let Some(done) = key.and_then(|code| list.step(code)) {
+        if let Some(done) = event::read()
+            .ok()
+            .and_then(|ev| list.step_event(ev, &mut usable_from))
+        {
             break done;
         }
     };
