@@ -745,11 +745,16 @@ impl LlmProvider for CodexProvider {
                         });
                         calls += 1;
                     }
-                    "response.completed" => {
+                    "response.completed" | "response.incomplete" => {
+                        let reason = json.pointer("/response/incomplete_details/reason");
+                        let finish_reason = match reason.and_then(Value::as_str) {
+                            Some("max_output_tokens") => "length",
+                            other => other.unwrap_or("stop"),
+                        };
                         let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
                         yield Ok(StreamChunk {
                             delta: None,
-                            finish_reason: Some("stop".to_string()),
+                            finish_reason: Some(finish_reason.to_string()),
                             usage,
                         });
                         return;
@@ -792,6 +797,40 @@ fn responses_usage(u: &Value) -> UsageStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_streamed_reply_says_why_it_stopped_early() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        for (event, response, expected) in [
+            ("completed", serde_json::json!({}), "stop"),
+            (
+                "incomplete",
+                serde_json::json!({"incomplete_details": {"reason": "max_output_tokens"}}),
+                "length",
+            ),
+            (
+                "incomplete",
+                serde_json::json!({"incomplete_details": {"reason": "content_filter"}}),
+                "content_filter",
+            ),
+        ] {
+            let data = serde_json::json!({ "response": response });
+            let body = format!("event: response.{event}\ndata: {data}\n\n");
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let provider = CodexProvider::new("fixture-key").with_base_url(server.uri());
+            let chunks: Vec<_> = provider
+                .chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None)
+                .collect()
+                .await;
+            let last = chunks.last().unwrap().as_ref().unwrap();
+            assert_eq!(last.finish_reason.as_deref(), Some(expected));
+        }
+    }
 
     #[tokio::test]
     async fn streamed_tool_calls_keep_their_names_and_stay_apart() {
