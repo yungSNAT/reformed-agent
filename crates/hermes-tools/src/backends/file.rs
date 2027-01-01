@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use crate::backends::memory_scope::read_regular_string_nofollow_bounded;
 use crate::credential_guard::CredentialGuard;
 use crate::tools::file::{
-    check_search_root, file_edit_lock, is_protected_dir, PatchBackend, SearchBackend,
+    check_search_root, file_edit_lock, is_blocked_device_path, is_protected_dir, PatchBackend,
+    SearchBackend,
 };
 use hermes_core::ToolError;
 use line_endings::{to_lf, with_line_endings_of, LfView};
@@ -484,12 +485,13 @@ impl SearchBackend for LocalSearchBackend {
             ..ContentMatches::default()
         };
 
-        let (guard, safety, real) = Self::guarded_root(path).await?;
+        let (guard, safety, real, is_dir) = Self::guarded_root(path).await?;
 
         Self::search_dir_content(
             &re,
             std::path::Path::new(path),
             &real,
+            is_dir,
             file_glob,
             context,
             fetch_limit,
@@ -539,14 +541,11 @@ impl SearchBackend for LocalSearchBackend {
         offset: Option<usize>,
     ) -> Result<String, ToolError> {
         let mut found = NameMatches::default();
-        let (guard, safety, real) = Self::guarded_root(path).await?;
+        let (guard, safety, real, is_dir) = Self::guarded_root(path).await?;
 
         if let Ok(glob) = Self::compile_glob(pattern) {
             let base = std::path::Path::new(path);
-            Self::search_dir_names_depth_guarded(
-                &glob, base, &real, &guard, &safety, &mut found, 0,
-            )
-            .await;
+            Self::search_path_names(&glob, base, &real, is_dir, &guard, &safety, &mut found).await;
         }
 
         let max = max_results.unwrap_or(50);
@@ -566,6 +565,8 @@ impl SearchBackend for LocalSearchBackend {
 
 const MAX_SEARCH_DEPTH: u32 = 12;
 const MAX_SEARCH_FILE_BYTES: usize = 8 << 20;
+const SEARCH_MAX_HOPS: usize = 256;
+const SEARCH_MAX_PROBES: usize = 2_048;
 
 /// What a content search collects as it walks the tree.
 #[derive(Default)]
@@ -671,10 +672,18 @@ struct ContentSearchCtx<'a> {
     safety: &'a hermes_config::file_safety::ReadSafetyGuard,
 }
 
+struct NameSearchCtx<'a> {
+    pattern: &'a Regex,
+    guard: &'a CredentialGuard,
+    safety: &'a hermes_config::file_safety::ReadSafetyGuard,
+    budget: &'a mut hermes_config::file_safety::ReadChainBudget,
+}
+
 type GuardedRoot = (
     CredentialGuard,
     hermes_config::file_safety::ReadSafetyGuard,
     std::path::PathBuf,
+    bool,
 );
 
 impl LocalSearchBackend {
@@ -697,13 +706,21 @@ impl LocalSearchBackend {
         let root = check_search_root(std::path::Path::new(path), &guard, &safety)?;
         let real = resolve(root)
             .map_err(|_| ToolError::ExecutionFailed(format!("Path '{path}' does not exist")))?;
-        // Only the resolved form shows that a mapped drive is a network share.
-        if safety.is_resolved_entry_blocked(&real, true) {
+        // Check directory/network rules before probing `is_dir` so Windows cannot contact a UNC share.
+        let is_dir = !safety.is_resolved_entry_blocked(&real, true) && real.is_dir();
+        if !Self::search_entry_allowed(&real, is_dir, &guard, &safety) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Access denied: '{path}' leads to a protected or network folder"
             )));
         }
-        Ok((guard, safety, real))
+        Ok((guard, safety, real, is_dir))
+    }
+
+    fn skip_search_name(name: &str, skip_pycache: bool) -> bool {
+        name.starts_with('.')
+            || name == "node_modules"
+            || name == "target"
+            || (skip_pycache && name == "__pycache__")
     }
 
     fn search_entry_allowed(
@@ -725,6 +742,7 @@ impl LocalSearchBackend {
         re: &Regex,
         dir: &std::path::Path,
         real: &std::path::Path,
+        is_dir: bool,
         file_glob: Option<&str>,
         context: usize,
         fetch_limit: usize,
@@ -741,7 +759,11 @@ impl LocalSearchBackend {
                 guard,
                 safety,
             };
-            Self::search_dir_content_depth_guarded(&ctx, dir, real, found, 0).await;
+            if is_dir {
+                Self::search_dir_content_depth_guarded(&ctx, dir, real, found, 0).await;
+            } else {
+                Self::search_single_file_content(&ctx, dir, real, found).await;
+            }
         }
     }
 
@@ -779,29 +801,18 @@ impl LocalSearchBackend {
         if found.matches.len() >= ctx.fetch_limit || depth >= MAX_SEARCH_DEPTH {
             return;
         }
-
-        let entries = match tokio::fs::read_dir(real).await {
-            Ok(e) => e,
-            Err(_) => return,
+        let Ok(mut entries) = tokio::fs::read_dir(real).await else {
+            return;
         };
-
-        let mut entries = entries;
         while let Ok(Some(entry)) = entries.next_entry().await {
             if found.matches.len() >= ctx.fetch_limit {
                 break;
             }
-
             let real = entry.path();
             let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-            if name.starts_with('.')
-                || name == "node_modules"
-                || name == "target"
-                || name == "__pycache__"
-            {
+            if Self::skip_search_name(name, true) {
                 continue;
             }
-
             let Some(is_dir) = unlinked_is_dir(&entry).await else {
                 found.skipped.links += 1;
                 continue;
@@ -810,39 +821,58 @@ impl LocalSearchBackend {
                 found.skipped.protected += 1;
                 continue;
             }
-
             let path = dir.join(entry.file_name());
             if is_dir {
-                Box::pin(Self::search_dir_content_depth_guarded(
-                    ctx,
-                    &path,
-                    &real,
-                    found,
-                    depth + 1,
-                ))
-                .await;
+                let next =
+                    Self::search_dir_content_depth_guarded(ctx, &path, &real, found, depth + 1);
+                Box::pin(next).await;
             } else {
-                if let Some(glob) = ctx.file_glob {
-                    if !glob.is_match(name) {
-                        continue;
-                    }
-                }
-                let size = entry.metadata().await.map_or(0, |meta| meta.len());
-                if size > MAX_SEARCH_FILE_BYTES as u64 {
-                    found.skipped.large_files += 1;
-                    continue;
-                }
-
-                // The reader refuses anything but a regular file. Read off the async worker.
-                if let Ok(Ok(Some(content))) = tokio::task::spawn_blocking(move || {
-                    read_regular_string_nofollow_bounded(&real, MAX_SEARCH_FILE_BYTES)
-                })
-                .await
-                {
-                    found.add_file(&path, &content, ctx.re, ctx.context, ctx.fetch_limit);
-                }
+                Self::search_single_file_content(ctx, &path, &real, found).await;
             }
         }
+    }
+
+    async fn search_single_file_content(
+        ctx: &ContentSearchCtx<'_>,
+        path: &std::path::Path,
+        real: &std::path::Path,
+        found: &mut ContentMatches,
+    ) {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if ctx.file_glob.is_some_and(|glob| !glob.is_match(name)) {
+            return;
+        }
+        let size = tokio::fs::symlink_metadata(real)
+            .await
+            .map_or(0, |meta| meta.len());
+        if size > MAX_SEARCH_FILE_BYTES as u64 {
+            found.skipped.large_files += 1;
+            return;
+        }
+        // The reader refuses anything but a regular file. Read off the async worker.
+        let real_owned = real.to_path_buf();
+        if let Ok(Ok(Some(content))) = tokio::task::spawn_blocking(move || {
+            read_regular_string_nofollow_bounded(&real_owned, MAX_SEARCH_FILE_BYTES)
+        })
+        .await
+        {
+            found.add_file(path, &content, ctx.re, ctx.context, ctx.fetch_limit);
+        }
+    }
+
+    fn search_symlink_allowed(
+        link: &std::path::Path,
+        guard: &CredentialGuard,
+        safety: &hermes_config::file_safety::ReadSafetyGuard,
+        budget: &mut hermes_config::file_safety::ReadChainBudget,
+    ) -> bool {
+        let (block_error, chain, _exhausted) = safety.check_read_chain_with_budget(link, budget);
+        block_error.is_none()
+            && chain.iter().all(|hop| {
+                !guard.is_protected_file(hop)
+                    && !is_protected_dir(hop, guard)
+                    && !is_blocked_device_path(hop)
+            })
     }
 
     #[cfg(test)]
@@ -855,76 +885,111 @@ impl LocalSearchBackend {
         let guard = CredentialGuard::new();
         let safety = hermes_config::file_safety::ReadSafetyGuard::new();
         let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+        let mut budget =
+            hermes_config::file_safety::ReadChainBudget::new(SEARCH_MAX_HOPS, SEARCH_MAX_PROBES);
+        let mut ctx = NameSearchCtx {
+            pattern,
+            guard: &guard,
+            safety: &safety,
+            budget: &mut budget,
+        };
         let mut found = NameMatches::default();
-        Self::search_dir_names_depth_guarded(
-            pattern, dir, &real, &guard, &safety, &mut found, depth,
-        )
-        .await;
+        Self::search_dir_names_depth_guarded(&mut ctx, dir, &real, &mut found, depth).await;
         results.extend(found.files);
     }
 
-    async fn search_dir_names_depth_guarded(
-        pattern: &Regex,
-        dir: &std::path::Path,
+    async fn search_path_names(
+        glob: &Regex,
+        base: &std::path::Path,
         real: &std::path::Path,
+        is_dir: bool,
         guard: &CredentialGuard,
         safety: &hermes_config::file_safety::ReadSafetyGuard,
+        found: &mut NameMatches,
+    ) {
+        if is_dir {
+            let mut budget = hermes_config::file_safety::ReadChainBudget::new(
+                SEARCH_MAX_HOPS,
+                SEARCH_MAX_PROBES,
+            );
+            let mut ctx = NameSearchCtx {
+                pattern: glob,
+                guard,
+                safety,
+                budget: &mut budget,
+            };
+            Self::search_dir_names_depth_guarded(&mut ctx, base, real, found, 0).await;
+            return;
+        }
+        let name = base.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if glob.is_match(name) {
+            found.files.push(json!({
+                "path": base.display().to_string(),
+                "name": name,
+                "is_dir": false,
+            }));
+        }
+    }
+
+    fn record_name_entry(
+        pattern: &Regex,
+        path: &std::path::Path,
+        name: &str,
+        is_dir: bool,
+        is_link: bool,
+        found: &mut NameMatches,
+    ) {
+        if pattern.is_match(name) {
+            let mut file = json!({
+                "path": path.display().to_string(),
+                "name": name,
+                "is_dir": is_dir,
+            });
+            if is_link {
+                file["is_link"] = json!(true);
+            }
+            found.files.push(file);
+        }
+    }
+
+    async fn search_dir_names_depth_guarded(
+        ctx: &mut NameSearchCtx<'_>,
+        dir: &std::path::Path,
+        real: &std::path::Path,
         found: &mut NameMatches,
         depth: u32,
     ) {
         if depth >= MAX_SEARCH_DEPTH {
             return;
         }
-
-        let entries = match tokio::fs::read_dir(real).await {
-            Ok(e) => e,
-            Err(_) => return,
+        let Ok(mut entries) = tokio::fs::read_dir(real).await else {
+            return;
         };
-
-        let mut entries = entries;
         while let Ok(Some(entry)) = entries.next_entry().await {
             let real = entry.path();
             let name = real.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-            if name.starts_with('.') || name == "node_modules" || name == "target" {
+            if Self::skip_search_name(name, false) {
                 continue;
             }
-
-            // A link is listed by name, but not followed.
+            // A link is listed by name only when its target chain is safe, and never followed.
             let unlinked = unlinked_is_dir(&entry).await;
-            let is_dir = unlinked.unwrap_or(false);
-            if unlinked.is_none() {
+            let (is_dir, is_link) = (unlinked.unwrap_or(false), unlinked.is_none());
+            if is_link {
                 found.skipped.links += 1;
             }
-            if !Self::search_entry_allowed(&real, is_dir, guard, safety) {
+            let allowed = (!is_link
+                || Self::search_symlink_allowed(&real, ctx.guard, ctx.safety, ctx.budget))
+                && Self::search_entry_allowed(&real, is_dir, ctx.guard, ctx.safety);
+            if !allowed {
                 found.skipped.protected += 1;
                 continue;
             }
-
             let path = dir.join(entry.file_name());
-            if pattern.is_match(name) {
-                let mut file = json!({
-                    "path": path.display().to_string(),
-                    "name": name,
-                    "is_dir": is_dir,
-                });
-                if unlinked.is_none() {
-                    file["is_link"] = json!(true);
-                }
-                found.files.push(file);
-            }
-
+            Self::record_name_entry(ctx.pattern, &path, name, is_dir, is_link, found);
             if is_dir {
-                Box::pin(Self::search_dir_names_depth_guarded(
-                    pattern,
-                    &path,
-                    &real,
-                    guard,
-                    safety,
-                    found,
-                    depth + 1,
-                ))
-                .await;
+                let next =
+                    Self::search_dir_names_depth_guarded(ctx, &path, &real, found, depth + 1);
+                Box::pin(next).await;
             }
         }
     }
@@ -1748,54 +1813,227 @@ mod tests {
                 .is_err(),
             "search_files must refuse protected .ssh directory"
         );
+    }
 
-        #[cfg(unix)]
-        {
-            let work = tmp.path().join("work");
-            std::fs::create_dir_all(&work).unwrap();
-            std::fs::write(work.join("safe.txt"), "SAFE_MARKER").unwrap();
-            std::os::unix::fs::symlink(&key_file, work.join("linked_key.txt")).unwrap();
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_search_backend_skips_symlinked_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ssh_dir = tmp.path().join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        let key_file = ssh_dir.join("id_rsa");
+        std::fs::write(&key_file, "SECRET_PRIVATE_KEY").unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("safe.txt"), "SAFE_MARKER").unwrap();
+        std::os::unix::fs::symlink(&key_file, work.join("linked_key.txt")).unwrap();
+        let backend = LocalSearchBackend::new();
 
-            let out = backend
-                .search_content(
-                    "SECRET_PRIVATE_KEY|SAFE_MARKER",
-                    work.to_str().unwrap(),
-                    None,
-                    Some(10),
-                    Some(0),
-                    None,
-                    None,
-                )
-                .await
-                .unwrap();
-            let parsed: Value = serde_json::from_str(&out).unwrap();
-            assert_eq!(parsed["total"], 1, "{out}");
-            assert_eq!(parsed["matches"][0]["content"], "SAFE_MARKER", "{out}");
+        let root = work.to_str().unwrap();
+        let pat = "SECRET_PRIVATE_KEY|SAFE_MARKER";
+        let out = backend
+            .search_content(pat, root, None, Some(10), Some(0), None, None)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["total"], 1, "{out}");
+        assert_eq!(parsed["matches"][0]["content"], "SAFE_MARKER", "{out}");
 
-            let names = backend
-                .search_files("*.txt", work.to_str().unwrap(), Some(10), Some(0))
-                .await
-                .unwrap();
-            let parsed: Value = serde_json::from_str(&names).unwrap();
-            let mut files = parsed["files"].as_array().unwrap().clone();
-            files.sort_by_key(|file| file["name"].to_string());
-            assert_eq!(
-                files,
-                [
-                    json!({
-                        "path": work.join("linked_key.txt"),
-                        "name": "linked_key.txt",
-                        "is_dir": false,
-                        "is_link": true,
-                    }),
-                    json!({
-                        "path": work.join("safe.txt"),
-                        "name": "safe.txt",
-                        "is_dir": false,
-                    }),
-                ]
-            );
+        let names = backend
+            .search_files("*.txt", root, Some(10), Some(0))
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&names).unwrap();
+        let want = json!({ "path": work.join("safe.txt"), "name": "safe.txt", "is_dir": false });
+        assert_eq!(parsed["files"].as_array().unwrap(), &[want], "{names}");
+        assert_eq!(parsed["skipped_links"], 1, "{names}");
+        assert_eq!(parsed["skipped_protected"], 1, "{names}");
+    }
+
+    #[tokio::test]
+    async fn direct_file_search_matches_content_and_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("notes.rs");
+        std::fs::write(&file, "alpha\nneedle_value\nomega\n").unwrap();
+        let backend = LocalSearchBackend::new();
+        let target = file.to_str().unwrap();
+
+        let hit = backend
+            .search_content("needle_value", target, Some("*.rs"), None, None, None, None)
+            .await
+            .unwrap();
+        let hit: Value = serde_json::from_str(&hit).unwrap();
+        assert_eq!(hit["total"], 1, "{hit}");
+        assert_eq!(hit["matches"][0]["line"], 2, "{hit}");
+
+        let miss = backend
+            .search_content("needle_value", target, Some("*.md"), None, None, None, None)
+            .await
+            .unwrap();
+        let miss: Value = serde_json::from_str(&miss).unwrap();
+        assert_eq!(miss["total"], 0, "{miss}");
+
+        let found = backend
+            .search_files("*.rs", target, Some(10), Some(0))
+            .await
+            .unwrap();
+        let found: Value = serde_json::from_str(&found).unwrap();
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["files"][0]["name"], "notes.rs", "{found}");
+        assert_eq!(found["files"][0]["is_dir"], false, "{found}");
+
+        let no_name = backend
+            .search_files("*.txt", target, Some(10), Some(0))
+            .await
+            .unwrap();
+        let no_name: Value = serde_json::from_str(&no_name).unwrap();
+        assert_eq!(no_name["total"], 0, "{no_name}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_file_symlink_alias_matches_caller_basename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("notes.rs");
+        let alias = tmp.path().join("alias.txt");
+        std::fs::write(&real, "needle_value\n").unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let backend = LocalSearchBackend::new();
+        let target = alias.to_str().unwrap();
+
+        let hit = backend
+            .search_content(
+                "needle_value",
+                target,
+                Some("*.txt"),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&hit).unwrap()["total"], 1);
+        let miss = backend
+            .search_content("needle_value", target, Some("*.rs"), None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&miss).unwrap()["total"], 0);
+
+        let found = backend
+            .search_files("*.txt", target, Some(10), Some(0))
+            .await
+            .unwrap();
+        let found: Value = serde_json::from_str(&found).unwrap();
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["files"][0]["path"], target, "{found}");
+        assert_eq!(found["files"][0]["name"], "alias.txt", "{found}");
+
+        let no_name = backend
+            .search_files("*.rs", target, Some(10), Some(0))
+            .await
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&no_name).unwrap()["total"], 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resolved_root_and_symlink_names_block_env_credential_and_device_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("work");
+        let ssh = tmp.path().join(".ssh");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&ssh).unwrap();
+        let safe = work.join("safe.txt");
+        let env_file = work.join(".env");
+        let key_file = ssh.join("id_rsa");
+        std::fs::write(&safe, "safe").unwrap();
+        std::fs::write(&env_file, "SECRET=1").unwrap();
+        std::fs::write(&key_file, "KEY").unwrap();
+
+        let alias_env = work.join("alias_env.txt");
+        let alias_key = work.join("alias_key.txt");
+        let alias_dev = work.join("alias_dev.txt");
+        std::os::unix::fs::symlink(&env_file, &alias_env).unwrap();
+        std::os::unix::fs::symlink(&key_file, &alias_key).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", &alias_dev).unwrap();
+
+        let safe_str = safe.to_str().unwrap();
+        for blocked in [&env_file, &key_file] {
+            let blocked = blocked.clone();
+            let err = LocalSearchBackend::resolved_root(safe_str, |_| Ok(blocked))
+                .map(|(_, _, real, _)| real)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("Access denied"), "{err}");
         }
+        assert!(LocalSearchBackend::resolved_root(safe_str, |_| Ok(safe.clone())).is_ok());
+
+        let names = LocalSearchBackend::new()
+            .search_files("*.txt", work.to_str().unwrap(), Some(10), Some(0))
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&names).unwrap();
+        let files = parsed["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{names}");
+        assert_eq!(files[0]["name"], "safe.txt", "{names}");
+        assert_eq!(parsed["skipped_links"], 3, "{names}");
+        assert_eq!(parsed["skipped_protected"], 3, "{names}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_to_gcloud_config_dir_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gcloud = tmp.path().join(".config").join("gcloud");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&gcloud).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::os::unix::fs::symlink(&gcloud, work.join("gcp")).unwrap();
+
+        let names = LocalSearchBackend::new()
+            .search_files("*", work.to_str().unwrap(), Some(10), Some(0))
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&names).unwrap();
+        assert_eq!(parsed["files"], json!([]), "{names}");
+        assert_eq!(parsed["skipped_links"], 1, "{names}");
+        assert_eq!(parsed["skipped_protected"], 1, "{names}");
+    }
+
+    #[tokio::test]
+    async fn search_stops_at_depth_limit_and_skips_target_and_pycache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("hit.txt"), "NEEDLE").unwrap();
+        let re = Regex::new("NEEDLE").unwrap();
+        let glob = LocalSearchBackend::compile_glob("*.txt").unwrap();
+        let depth = MAX_SEARCH_DEPTH - 1;
+
+        let mut content = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            tmp.path(),
+            None,
+            0,
+            10,
+            &mut content,
+            depth,
+        )
+        .await;
+        assert!(content.matches.is_empty(), "depth + 1 must stop recursion");
+
+        let mut names = Vec::new();
+        LocalSearchBackend::search_dir_names_depth(&glob, tmp.path(), &mut names, depth).await;
+        assert!(
+            names.is_empty(),
+            "name search depth + 1 must stop recursion"
+        );
+
+        assert!(LocalSearchBackend::skip_search_name("target", false));
+        assert!(LocalSearchBackend::skip_search_name("__pycache__", true));
+        assert!(!LocalSearchBackend::skip_search_name("__pycache__", false));
     }
 
     /// Searches the files that match `glob` below `root` for `needle`, and for names that match
@@ -1924,7 +2162,7 @@ mod tests {
         let root = tmp.path().to_str().unwrap();
         let resolved_to = |real: &str| {
             let real = std::path::PathBuf::from(real);
-            LocalSearchBackend::resolved_root(root, |_| Ok(real)).map(|(_, _, real)| real)
+            LocalSearchBackend::resolved_root(root, |_| Ok(real)).map(|(_, _, real, _)| real)
         };
         assert_eq!(resolved_to(root).unwrap(), tmp.path());
         let refused = resolved_to(r"\\?\UNC\server\share\")

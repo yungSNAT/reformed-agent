@@ -1455,6 +1455,8 @@ function applySessionHistory(history, toEnd = true) {
     return;
   }
   appState.activeSessionId = history.session_id;
+  // Another program's reply in this chat can end first, and a waiting message does not follow that one.
+  if (history.recovered_admission_id) appState.admissions.set(history.session_id, history.recovered_admission_id);
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   if (history.running) listStartedChat(history.session_id, appState.messages);
   else listRestoredChat(history.session_id, appState.messages);

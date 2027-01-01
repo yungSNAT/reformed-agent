@@ -914,10 +914,21 @@ fn setup_provider_requires_api_key(provider: &str) -> bool {
     )
 }
 
+fn read_setup_env_for_update(path: &Path) -> Result<String, AgentError> {
+    let target = hermes_config::loader::resolve_credential_link_target(path)
+        .map_err(|e| AgentError::Io(format!("read {}: {e}", path.display())))?;
+    match target.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => hermes_config::read_regular_file_no_follow(&target)
+            .map(|file| file.content)
+            .map_err(|e| AgentError::Io(format!("read {}: {e}", path.display()))),
+    }
+}
+
 fn merge_missing_env_keys(src: &Path, dst: &Path, label: &str) -> Result<usize, AgentError> {
     let src_content =
         read_env_text(src).map_err(|e| AgentError::Io(format!("read {}: {}", src.display(), e)))?;
-    let existing = read_env_text(dst).unwrap_or_default();
+    let existing = read_setup_env_for_update(dst)?;
 
     let existing_keys: std::collections::HashSet<String> = existing
         .lines()
@@ -951,13 +962,13 @@ fn merge_missing_env_keys(src: &Path, dst: &Path, label: &str) -> Result<usize, 
         out.push_str(line);
         out.push('\n');
     }
-    std::fs::write(dst, out)
+    hermes_config::atomic_write_owner_only(dst, out.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", dst.display(), e)))?;
     Ok(to_import.len())
 }
 
 fn upsert_env_key(path: &Path, key: &str, value: &str) -> Result<(), AgentError> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let existing = read_setup_env_for_update(path)?;
     let mut updated_lines = Vec::new();
     let mut replaced = false;
     for line in existing.lines() {
@@ -977,7 +988,7 @@ fn upsert_env_key(path: &Path, key: &str, value: &str) -> Result<(), AgentError>
     if !updated.ends_with('\n') {
         updated.push('\n');
     }
-    std::fs::write(path, updated)
+    hermes_config::atomic_write_owner_only(path, updated.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -1034,6 +1045,188 @@ fn maybe_import_legacy_env(
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+struct SetupConfigSnapshot {
+    id: Option<hermes_config::FileIdentity>,
+    bytes: Option<Vec<u8>>,
+}
+
+impl SetupConfigSnapshot {
+    fn capture(path: &Path) -> Self {
+        Self {
+            id: hermes_config::file_identity(path),
+            bytes: std::fs::read(path).ok(),
+        }
+    }
+}
+
+fn open_setup_config(
+    path: &Path,
+    expected: Option<&SetupConfigSnapshot>,
+) -> Result<
+    (
+        GatewayConfig,
+        hermes_config::UserConfigEdit,
+        SetupConfigSnapshot,
+    ),
+    AgentError,
+> {
+    let (config, edit) =
+        hermes_config::UserConfigEdit::open(path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let snapshot = SetupConfigSnapshot::capture(path);
+    if expected.is_some_and(|previous| previous != &snapshot) {
+        return Err(AgentError::Config(
+            "Settings changed during setup. Run `reformed setup` again.".into(),
+        ));
+    }
+    Ok((config, edit, snapshot))
+}
+
+enum PendingOAuthState {
+    Codex(hermes_cli::auth::CodexAuthState),
+    OpenAi(hermes_cli::auth::CodexAuthState),
+    Provider {
+        provider: &'static str,
+        label: &'static str,
+        state: serde_json::Value,
+    },
+}
+
+struct PendingOAuthSave {
+    auth_state: PendingOAuthState,
+    credential: OAuthCredential,
+}
+
+impl PendingOAuthSave {
+    async fn persist(self, config_dir: &Path) -> Result<(), AgentError> {
+        let (label, auth_path) = match self.auth_state {
+            PendingOAuthState::Codex(state) => ("OpenAI Codex", save_codex_auth_state(&state)?),
+            PendingOAuthState::OpenAi(state) => ("OpenAI", save_openai_auth_state(&state)?),
+            PendingOAuthState::Provider {
+                provider,
+                label,
+                state,
+            } => (label, save_provider_auth_state(provider, state)?),
+        };
+        println!("  ✓ Saved {label} OAuth state: {}", auth_path.display());
+        let store = FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
+        AuthManager::new(store)
+            .save_credential(self.credential)
+            .await?;
+        Ok(())
+    }
+}
+
+const SETUP_PROFILE_HEADER: &str = "# Default Hermes Profile\nname: default\n";
+
+fn setup_profile_yaml(model: &str, personality: &str) -> Result<String, AgentError> {
+    #[derive(serde::Serialize)]
+    struct Choices<'a> {
+        model: &'a str,
+        personality: &'a str,
+    }
+    let yaml = serde_yaml::to_string(&Choices { model, personality })
+        .map_err(|e| AgentError::Config(e.to_string()))?;
+    Ok(format!("{SETUP_PROFILE_HEADER}{yaml}"))
+}
+
+struct SetupProfile {
+    directory: hermes_config::FileIdentity,
+    existing: Option<(hermes_config::FileIdentity, hermes_config::NoFollowRead)>,
+}
+
+impl SetupProfile {
+    fn directory_id(dir: &Path) -> Option<hermes_config::FileIdentity> {
+        // A new default.yaml would shadow a user's default.yml.
+        hermes_config::pinned_dir::PinnedDir::open_tree(dir).ok()??;
+        match dir.join("default.yml").symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => hermes_config::file_identity(dir),
+            _ => None,
+        }
+    }
+
+    fn read_owned_template(
+        path: &Path,
+        config: &GatewayConfig,
+    ) -> Option<(hermes_config::FileIdentity, hermes_config::NoFollowRead)> {
+        let model = config.model.as_deref()?;
+        let personality = config.personality.as_deref()?;
+        // The original wizard emitted both values verbatim. Quoting, comments
+        // or an ambiguous YAML scalar cannot establish template ownership.
+        let expected =
+            format!("{SETUP_PROFILE_HEADER}model: {model}\npersonality: {personality}\n");
+        if expected != setup_profile_yaml(model, personality).ok()? {
+            return None;
+        }
+        let id = hermes_config::file_identity(path)?;
+        let read = hermes_config::read_regular_file_no_follow(path).ok()?;
+        if id.links != 1 || read.content != expected {
+            return None;
+        }
+        Some((id, read))
+    }
+
+    fn open(dir: &Path, config: &GatewayConfig) -> Option<Self> {
+        let directory = Self::directory_id(dir)?;
+        let path = dir.join("default.yaml");
+        let existing = match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(meta) if meta.is_file() => Some(Self::read_owned_template(&path, config)?),
+            _ => return None,
+        };
+        Some(Self {
+            directory,
+            existing,
+        })
+    }
+
+    fn update_existing(
+        path: &Path,
+        id: hermes_config::FileIdentity,
+        before: hermes_config::NoFollowRead,
+        yaml: &str,
+    ) -> Result<(), AgentError> {
+        // An in-place edit keeps its file identity. A replacement can keep the same bytes.
+        if yaml == before.content
+            || hermes_config::file_identity(path) != Some(id)
+            || !hermes_config::read_regular_file_no_follow(path)
+                .is_ok_and(|now| now.content == before.content)
+        {
+            return Ok(());
+        }
+        hermes_config::atomic_write_bytes_no_follow(path, yaml.as_bytes(), Some(before))
+            .map_err(|e| AgentError::Io(format!("Failed to update profile: {e}")))?;
+        println!("  ✓ Updated default profile");
+        Ok(())
+    }
+
+    fn save(self, dir: &Path, model: &str, personality: &str) -> Result<(), AgentError> {
+        use std::io::Write;
+
+        if Self::directory_id(dir) != Some(self.directory) {
+            return Ok(());
+        }
+        let path = dir.join("default.yaml");
+        let yaml = setup_profile_yaml(model, personality)?;
+        if let Some((id, before)) = self.existing {
+            Self::update_existing(&path, id, before, &yaml)
+        } else {
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            temp.write_all(yaml.as_bytes())?;
+            Self::publish_new(temp, &path)
+        }
+    }
+
+    fn publish_new(temp: tempfile::NamedTempFile, path: &Path) -> Result<(), AgentError> {
+        match temp.persist_noclobber(path) {
+            Ok(_) => println!("  ✓ Created default profile"),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(AgentError::Io(format!("Failed to write profile: {e}"))),
+        }
+        Ok(())
+    }
+}
+
 /// Handle `hermes setup`.
 async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     use std::io::{self, Write};
@@ -1043,6 +1236,8 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
 
     let config_dir = hermes_state_root(&cli);
     println!("Config directory: {}", config_dir.display());
+    let config_path = config_dir.join("config.yaml");
+    let (mut disk, edit, initial_config) = open_setup_config(&config_path, None)?;
 
     // 1. Create directory structure
     let subdirs = ["profiles", "sessions", "logs", "skills"];
@@ -1060,7 +1255,8 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         }
     }
 
-    let config_path = config_dir.join("config.yaml");
+    let profiles = config_dir.join("profiles");
+    let default_profile = SetupProfile::open(&profiles, &disk);
     let env_path = config_dir.join(".env");
     let stdin = io::stdin();
 
@@ -1159,12 +1355,14 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     let mut selected_nous_managed_tools_enabled: Option<bool> = None;
     let mut selected_vertex_config: Option<hermes_config::VertexConfig> = None;
 
+    let mut pending_oauth: Option<PendingOAuthSave> = None;
     let oauth_flow = selected_option.prompt_oauth_flow(&mut stdin.lock());
     if let Some(flow) = oauth_flow {
-        let store = FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
-        let manager = AuthManager::new(store);
         match flow {
             SetupOAuth::Nous => {
+                let store =
+                    FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
+                let manager = AuthManager::new(store);
                 let (resolved, auth_path, _imported_existing, state) =
                     resolve_or_fresh_login_nous(&manager, true).await?;
                 println!("  ✓ Saved Nous OAuth state: {}", auth_path.display());
@@ -1190,25 +1388,22 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 } else {
                     login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await?
                 };
-                let auth_path = save_codex_auth_state(&state)?;
-                println!(
-                    "  ✓ Saved OpenAI Codex OAuth state: {}",
-                    auth_path.display()
-                );
-                manager
-                    .save_credential(OAuthCredential {
-                        provider: "openai-codex".to_string(),
-                        access_token: state.tokens.access_token.clone(),
-                        refresh_token: state.tokens.refresh_token.clone(),
-                        token_type: "bearer".to_string(),
-                        scope: None,
-                        expires_at: state
-                            .tokens
-                            .expires_in
-                            .filter(|secs| *secs > 0)
-                            .map(hermes_core::time::now_plus_secs),
-                    })
-                    .await?;
+                let credential = OAuthCredential {
+                    provider: "openai-codex".to_string(),
+                    access_token: state.tokens.access_token.clone(),
+                    refresh_token: state.tokens.refresh_token.clone(),
+                    token_type: "bearer".to_string(),
+                    scope: None,
+                    expires_at: state
+                        .tokens
+                        .expires_in
+                        .filter(|secs| *secs > 0)
+                        .map(hermes_core::time::now_plus_secs),
+                };
+                pending_oauth = Some(PendingOAuthSave {
+                    auth_state: PendingOAuthState::Codex(state),
+                    credential,
+                });
                 selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
                 selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
@@ -1224,22 +1419,22 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 } else {
                     login_openai_device_code(CodexDeviceCodeOptions::default()).await?
                 };
-                let auth_path = save_openai_auth_state(&state)?;
-                println!("  ✓ Saved OpenAI OAuth state: {}", auth_path.display());
-                manager
-                    .save_credential(OAuthCredential {
-                        provider: "openai".to_string(),
-                        access_token: state.tokens.access_token.clone(),
-                        refresh_token: state.tokens.refresh_token.clone(),
-                        token_type: "bearer".to_string(),
-                        scope: None,
-                        expires_at: state
-                            .tokens
-                            .expires_in
-                            .filter(|secs| *secs > 0)
-                            .map(hermes_core::time::now_plus_secs),
-                    })
-                    .await?;
+                let credential = OAuthCredential {
+                    provider: "openai".to_string(),
+                    access_token: state.tokens.access_token.clone(),
+                    refresh_token: state.tokens.refresh_token.clone(),
+                    token_type: "bearer".to_string(),
+                    scope: None,
+                    expires_at: state
+                        .tokens
+                        .expires_in
+                        .filter(|secs| *secs > 0)
+                        .map(hermes_core::time::now_plus_secs),
+                };
+                pending_oauth = Some(PendingOAuthSave {
+                    auth_state: PendingOAuthState::OpenAi(state),
+                    credential,
+                });
                 selected_oauth_token_url = Some(CODEX_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(CODEX_OAUTH_CLIENT_ID.to_string());
                 selected_base_url_override = Some(DEFAULT_CODEX_BASE_URL.to_string());
@@ -1264,18 +1459,22 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                     "expires_at_ms": state.expires_at_ms,
                     "source": source_label,
                 });
-                let auth_path = save_provider_auth_state("anthropic", auth_state)?;
-                println!("  ✓ Saved Anthropic OAuth state: {}", auth_path.display());
-                manager
-                    .save_credential(OAuthCredential {
-                        provider: "anthropic".to_string(),
-                        access_token: state.access_token.clone(),
-                        refresh_token: state.refresh_token.clone(),
-                        token_type: "bearer".to_string(),
-                        scope: None,
-                        expires_at: parse_unix_millis_utc(state.expires_at_ms),
-                    })
-                    .await?;
+                let credential = OAuthCredential {
+                    provider: "anthropic".to_string(),
+                    access_token: state.access_token.clone(),
+                    refresh_token: state.refresh_token.clone(),
+                    token_type: "bearer".to_string(),
+                    scope: None,
+                    expires_at: parse_unix_millis_utc(state.expires_at_ms),
+                };
+                pending_oauth = Some(PendingOAuthSave {
+                    auth_state: PendingOAuthState::Provider {
+                        provider: "anthropic",
+                        label: "Anthropic",
+                        state: auth_state,
+                    },
+                    credential,
+                });
                 selected_oauth_token_url = Some(ANTHROPIC_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(ANTHROPIC_OAUTH_CLIENT_ID.to_string());
             }
@@ -1288,18 +1487,22 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 .await?;
                 let auth_state = serde_json::to_value(&creds.tokens)
                     .map_err(|e| AgentError::Config(format!("encode state: {}", e)))?;
-                let auth_path = save_provider_auth_state("qwen-oauth", auth_state)?;
-                println!("  ✓ Saved Qwen OAuth state: {}", auth_path.display());
-                manager
-                    .save_credential(OAuthCredential {
-                        provider: "qwen-oauth".to_string(),
-                        access_token: creds.api_key.clone(),
-                        refresh_token: creds.refresh_token.clone(),
-                        token_type: creds.token_type.clone(),
-                        scope: None,
-                        expires_at: parse_unix_millis_utc(creds.expires_at_ms),
-                    })
-                    .await?;
+                let credential = OAuthCredential {
+                    provider: "qwen-oauth".to_string(),
+                    access_token: creds.api_key.clone(),
+                    refresh_token: creds.refresh_token.clone(),
+                    token_type: creds.token_type.clone(),
+                    scope: None,
+                    expires_at: parse_unix_millis_utc(creds.expires_at_ms),
+                };
+                pending_oauth = Some(PendingOAuthSave {
+                    auth_state: PendingOAuthState::Provider {
+                        provider: "qwen-oauth",
+                        label: "Qwen",
+                        state: auth_state,
+                    },
+                    credential,
+                });
                 selected_base_url_override = Some(creds.base_url.clone());
                 selected_oauth_token_url = Some(QWEN_OAUTH_TOKEN_URL.to_string());
                 selected_oauth_client_id = Some(QWEN_OAUTH_CLIENT_ID.to_string());
@@ -1315,21 +1518,22 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                     "project_id": creds.project_id.clone(),
                     "source": creds.source.clone(),
                 });
-                let auth_path = save_provider_auth_state("google-gemini-cli", auth_state)?;
-                println!(
-                    "  ✓ Saved Google Gemini OAuth state: {}",
-                    auth_path.display()
-                );
-                manager
-                    .save_credential(OAuthCredential {
-                        provider: "google-gemini-cli".to_string(),
-                        access_token: creds.api_key.clone(),
-                        refresh_token: creds.refresh_token.clone(),
-                        token_type: "bearer".to_string(),
-                        scope: None,
-                        expires_at: parse_unix_millis_utc(creds.expires_at_ms),
-                    })
-                    .await?;
+                let credential = OAuthCredential {
+                    provider: "google-gemini-cli".to_string(),
+                    access_token: creds.api_key.clone(),
+                    refresh_token: creds.refresh_token.clone(),
+                    token_type: "bearer".to_string(),
+                    scope: None,
+                    expires_at: parse_unix_millis_utc(creds.expires_at_ms),
+                };
+                pending_oauth = Some(PendingOAuthSave {
+                    auth_state: PendingOAuthState::Provider {
+                        provider: "google-gemini-cli",
+                        label: "Google Gemini",
+                        state: auth_state,
+                    },
+                    credential,
+                });
                 selected_base_url_override = Some(creds.base_url.clone());
             }
         }
@@ -1360,10 +1564,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             "\nAWS Bedrock uses AWS credential chain (env/profile/role). Skipping API key prompt."
         );
     } else if selected_provider == "vertex" {
-        let current = load_user_config_file(&config_path)
-            .map(|cfg| cfg.vertex)
-            .unwrap_or_default();
-        selected_vertex_config = Some(prompt_vertex_setup(&stdin, &env_path, current));
+        selected_vertex_config = Some(prompt_vertex_setup(&stdin, &env_path, disk.vertex.clone()));
     } else if !setup_provider_requires_api_key(&selected_provider) {
         println!(
             "\n{} is a local/self-host OpenAI-compatible backend. API key is optional.",
@@ -1509,10 +1710,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     }
 
     // 7. Prompt for personality (full setup only). The one in config.yaml is the default.
-    let saved_personality = load_user_config_file(&config_path)
-        .ok()
-        .and_then(|cfg| cfg.personality);
-    let current_personality = saved_personality.as_deref().unwrap_or("default");
+    let current_personality = disk.personality.as_deref().unwrap_or("default");
     let personality = if full_setup {
         let builtin_personalities = hermes_agent::builtin_personality_names();
         let builtin_descriptions = hermes_agent::builtin_personality_descriptions();
@@ -1545,7 +1743,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             personality.to_string()
         }
     } else {
-        if saved_personality.is_none() {
+        if disk.personality.is_none() {
             println!("\nQuick setup: using default personality.");
         }
         current_personality.to_string()
@@ -1566,19 +1764,11 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             );
     }
 
-    // Preserve existing fields (including platform_toolsets) instead of
-    // rewriting config.yaml from scratch.
-    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_path)
-        .map_err(|e| AgentError::Config(e.to_string()))?;
     if save_choices {
+        // Check before storing provider settings. The original edit still guards the final save.
+        open_setup_config(&config_path, Some(&initial_config))?;
         disk.model = Some(model.clone());
         disk.personality = Some(personality.to_string());
-
-        let _ = upsert_env_key(
-            &env_path,
-            "HERMES_AUTH_DEFAULT_PROVIDER",
-            selected_provider.as_str(),
-        );
 
         if !api_key.is_empty() && !stored_provider_secret_in_vault {
             let provider = disk
@@ -1586,33 +1776,6 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
                 .entry(selected_provider.clone())
                 .or_insert_with(hermes_config::LlmProviderConfig::default);
             provider.api_key = Some(api_key.clone());
-        } else if stored_provider_secret_in_vault {
-            if save_api_key_in_vault {
-                let store =
-                    FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
-                let manager = AuthManager::new(store);
-                manager
-                    .save_credential(OAuthCredential {
-                        provider: selected_provider.clone(),
-                        access_token: api_key.clone(),
-                        refresh_token: None,
-                        token_type: "bearer".to_string(),
-                        scope: None,
-                        expires_at: None,
-                    })
-                    .await?;
-            }
-            println!(
-                "  ✓ Stored {} key in encrypted vault: {}",
-                selected_provider_label,
-                config_dir.join("auth").join("tokens.json").display()
-            );
-        } else if has_selected_provider_env_key {
-            println!(
-                "  ✓ Keeping {} from environment/{} for runtime auth",
-                env_keys_display,
-                env_path.display(),
-            );
         }
         let provider = disk
             .llm_providers
@@ -1636,10 +1799,55 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
             disk.vertex = vertex;
         }
         validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
+
+        upsert_env_key(
+            &env_path,
+            "HERMES_AUTH_DEFAULT_PROVIDER",
+            selected_provider.as_str(),
+        )?;
+        if let Some(pending) = pending_oauth {
+            pending.persist(&config_dir).await?;
+        }
+        if stored_provider_secret_in_vault {
+            if save_api_key_in_vault {
+                let store =
+                    FileTokenStore::new(config_dir.join("auth").join("tokens.json")).await?;
+                let manager = AuthManager::new(store);
+                manager
+                    .save_credential(OAuthCredential {
+                        provider: selected_provider.clone(),
+                        access_token: api_key.clone(),
+                        refresh_token: None,
+                        token_type: "bearer".to_string(),
+                        scope: None,
+                        expires_at: None,
+                    })
+                    .await?;
+            }
+            println!(
+                "  ✓ Stored {} key in encrypted vault: {}",
+                selected_provider_label,
+                config_dir.join("auth").join("tokens.json").display()
+            );
+        } else if has_selected_provider_env_key && api_key.is_empty() {
+            println!(
+                "  ✓ Keeping {} from environment/{} for runtime auth",
+                env_keys_display,
+                env_path.display(),
+            );
+        }
+        let _profile_lock = if default_profile.is_some() {
+            lock_profiles_dir_if_exists(&profiles).await?
+        } else {
+            None
+        };
         edit.save(&disk)
             .map_err(|e| AgentError::Config(e.to_string()))?;
         println!("\n  ✓ Wrote config.yaml");
 
+        if let Some(profile) = default_profile {
+            profile.save(&profiles, &model, &personality)?;
+        }
         if let Some(enabled) = selected_nous_managed_tools_enabled {
             let flag = if enabled { "1" } else { "0" };
             upsert_env_key(&env_path, HERMES_ENABLE_NOUS_MANAGED_TOOLS_ENV_KEY, flag)?;
@@ -1647,25 +1855,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
         }
     }
 
-    // 6. Write default profile
-    let default_profile = config_dir.join("profiles").join("default.yaml");
-    if !default_profile.exists() {
-        let profile_model = disk.model.clone().unwrap_or_else(|| model.clone());
-        let profile_personality = disk
-            .personality
-            .clone()
-            .unwrap_or_else(|| personality.to_string());
-        let profile_content = format!(
-            "# Default Hermes Profile\nname: default\nmodel: {}\npersonality: {}\n",
-            profile_model, profile_personality,
-        );
-        tokio::fs::write(&default_profile, profile_content)
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to write profile: {}", e)))?;
-        println!("  ✓ Created default profile");
-    }
-
-    // 7. Ensure SOUL.md contains a real default persona. Exact legacy
+    // Ensure SOUL.md contains a real default persona. Exact legacy
     // comment-only scaffolds are safe to upgrade; customized files are kept.
     match hermes_agent::ensure_default_soul_md(&config_dir)
         .map_err(|e| AgentError::Io(format!("Failed to initialize SOUL.md: {}", e)))?
@@ -1700,6 +1890,45 @@ mod coverage_gen_main_setup_flow;
 #[cfg(test)]
 mod setup_flow_cov_tests {
     use super::*;
+
+    #[test]
+    fn setup_notices_settings_created_during_the_first_run() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.yaml");
+        let (_, _, initial) = open_setup_config(&path, None).unwrap();
+        std::fs::write(&path, "max_turns: 7\n").unwrap();
+        let result = open_setup_config(&path, Some(&initial));
+        assert!(matches!(result, Err(AgentError::Config(message)) if message.contains("changed")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_env_writes_follow_a_valid_symlink_and_reject_a_broken_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.env");
+        let link = dir.path().join("linked.env");
+        std::fs::write(&target, "OTHER=1\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        upsert_env_key(&link, "THEME", "dark").unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(read_env_key(&target, "OTHER").as_deref(), Some("1"));
+        assert_eq!(read_env_key(&target, "THEME").as_deref(), Some("dark"));
+
+        let broken = dir.path().join("broken.env");
+        std::os::unix::fs::symlink(dir.path().join("missing/target.env"), &broken).unwrap();
+        assert!(upsert_env_key(&broken, "THEME", "dark").is_err());
+    }
+
+    #[test]
+    fn a_missing_profile_directory_is_a_write_error() {
+        let home = tempfile::tempdir().unwrap();
+        let staged = tempfile::NamedTempFile::new_in(home.path()).unwrap();
+        let profile = home.path().join("profiles/default.yaml");
+        let result = SetupProfile::publish_new(staged, &profile);
+        assert!(matches!(result, Err(AgentError::Io(_))));
+        assert!(!profile.exists());
+    }
 
     #[test]
     fn setup_offers_a_login_flow_for_every_oauth_provider() {
@@ -1765,6 +1994,53 @@ mod setup_flow_cov_tests {
                 .any(|source| source.ends_with("clone/hermes-agent/.env")),
             "{sources:?}"
         );
+    }
+
+    #[test]
+    fn setup_env_writes_replace_the_file_and_keep_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("settings");
+        std::fs::write(&src, "THEME=light\n").unwrap();
+        std::fs::write(&dst, "OTHER=1\n").unwrap();
+
+        for theme in ["light", "dark"] {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let before = std::fs::read_to_string(&dst).unwrap();
+            let open = std::fs::File::open(&dst).unwrap();
+            if theme == "light" {
+                assert_eq!(merge_missing_env_keys(&src, &dst, "source").unwrap(), 1);
+            } else {
+                upsert_env_key(&dst, "THEME", theme).unwrap();
+            }
+            assert_eq!(std::io::read_to_string(open).unwrap(), before);
+            assert_eq!(read_env_key(&dst, "OTHER").as_deref(), Some("1"));
+            assert_eq!(read_env_key(&dst, "THEME").as_deref(), Some(theme));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(dst.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+    }
+
+    #[test]
+    fn setup_env_writes_preserve_a_file_that_cannot_be_decoded() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("settings");
+        std::fs::write(&src, "THEME=light\n").unwrap();
+        let original = b"OTHER=\xff\n";
+        std::fs::write(&dst, original).unwrap();
+
+        assert!(merge_missing_env_keys(&src, &dst, "source").is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), original);
+        assert!(upsert_env_key(&dst, "THEME", "dark").is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), original);
     }
 
     #[test]
