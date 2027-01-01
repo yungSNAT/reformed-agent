@@ -19,3 +19,6 @@ tracing = { workspace = true }
 async-trait = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true }
+
+[lints]
+workspace = true

@@ -168,9 +168,12 @@ fn supervised_profile_action(
         "stop" => park(home).and_then(|()| {
             writeln!(out, "Gateway stop: parked '{name}'; {host} stops its gateway. `reformed --profile {name} gateway start` serves it again.")
         }),
-        "start" => unpark(home).and_then(|was_parked| match was_parked {
-            true => writeln!(out, "Gateway start: unparked '{name}'; {host} starts its gateway."),
-            false => writeln!(out, "Gateway start: '{name}' is served by {host}: {}.", state.describe()),
+        "start" => unpark(home).and_then(|was_parked| {
+            if was_parked {
+                writeln!(out, "Gateway start: unparked '{name}'; {host} starts its gateway.")
+            } else {
+                writeln!(out, "Gateway start: '{name}' is served by {host}: {}.", state.describe())
+            }
         }),
         "restart" if *state == ChildState::Parked => writeln!(out, "Gateway restart: '{name}' is parked; `reformed --profile {name} gateway start` serves it again."),
         "restart" => request_restart(home).and_then(|()| {

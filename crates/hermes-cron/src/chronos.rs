@@ -84,25 +84,26 @@ impl Default for ChronosConfig {
 impl ChronosConfig {
     pub fn load() -> Self {
         let yaml = load_config_yaml();
-        let provider = env_or_yaml("HERMES_CRON_PROVIDER", &yaml, &["cron", "provider"]);
+        let yaml_ref = yaml.as_ref();
+        let provider = env_or_yaml("HERMES_CRON_PROVIDER", yaml_ref, &["cron", "provider"]);
         let portal_url = env_or_yaml_raw(
             "HERMES_CHRONOS_PORTAL_URL",
-            &yaml,
+            yaml_ref,
             &["cron", "chronos", "portal_url"],
         );
         let callback_url = env_or_yaml(
             "HERMES_CHRONOS_CALLBACK_URL",
-            &yaml,
+            yaml_ref,
             &["cron", "chronos", "callback_url"],
         );
         let expected_audience = env_or_yaml(
             "HERMES_CHRONOS_EXPECTED_AUDIENCE",
-            &yaml,
+            yaml_ref,
             &["cron", "chronos", "expected_audience"],
         );
         let nas_jwks_url = env_or_yaml_raw(
             "HERMES_CHRONOS_NAS_JWKS_URL",
-            &yaml,
+            yaml_ref,
             &["cron", "chronos", "nas_jwks_url"],
         );
 
@@ -114,13 +115,13 @@ impl ChronosConfig {
             nas_jwks_url,
             token_leeway_seconds: env_or_yaml_u64(
                 "HERMES_CHRONOS_TOKEN_LEEWAY_SECONDS",
-                &yaml,
+                yaml_ref,
                 &["cron", "chronos", "token_leeway_seconds"],
                 DEFAULT_LEEWAY_SECONDS,
             ),
             request_timeout_seconds: env_or_yaml_u64(
                 "HERMES_CHRONOS_REQUEST_TIMEOUT_SECONDS",
-                &yaml,
+                yaml_ref,
                 &["cron", "chronos", "request_timeout_seconds"],
                 DEFAULT_TIMEOUT_SECONDS,
             ),
@@ -159,8 +160,8 @@ fn load_config_yaml() -> Option<Value> {
     hermes_config::load_effective_config_yaml_value(&hermes_config::config_path())
 }
 
-fn yaml_string(root: &Option<Value>, path: &[&str]) -> Option<String> {
-    let mut cursor = root.as_ref()?;
+fn yaml_string(root: Option<&Value>, path: &[&str]) -> Option<String> {
+    let mut cursor = root?;
     for key in path {
         cursor = cursor.get(*key)?;
     }
@@ -175,8 +176,8 @@ fn yaml_string(root: &Option<Value>, path: &[&str]) -> Option<String> {
     }
 }
 
-fn yaml_raw_string(root: &Option<Value>, path: &[&str]) -> Option<String> {
-    let mut cursor = root.as_ref()?;
+fn yaml_raw_string(root: Option<&Value>, path: &[&str]) -> Option<String> {
+    let mut cursor = root?;
     for key in path {
         cursor = cursor.get(*key)?;
     }
@@ -186,7 +187,7 @@ fn yaml_raw_string(root: &Option<Value>, path: &[&str]) -> Option<String> {
     }
 }
 
-fn env_or_yaml_raw(env: &str, yaml: &Option<Value>, path: &[&str]) -> String {
+fn env_or_yaml_raw(env: &str, yaml: Option<&Value>, path: &[&str]) -> String {
     std::env::var(env)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -194,7 +195,7 @@ fn env_or_yaml_raw(env: &str, yaml: &Option<Value>, path: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn env_or_yaml(env: &str, yaml: &Option<Value>, path: &[&str]) -> String {
+fn env_or_yaml(env: &str, yaml: Option<&Value>, path: &[&str]) -> String {
     std::env::var(env)
         .ok()
         .map(|value| value.trim().to_string())
@@ -203,7 +204,7 @@ fn env_or_yaml(env: &str, yaml: &Option<Value>, path: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn env_or_yaml_u64(env: &str, yaml: &Option<Value>, path: &[&str], default: u64) -> u64 {
+fn env_or_yaml_u64(env: &str, yaml: Option<&Value>, path: &[&str], default: u64) -> u64 {
     env_or_yaml(env, yaml, path)
         .parse::<u64>()
         .ok()
@@ -542,7 +543,7 @@ pub async fn verify_nas_fire_token(
         ));
     }
 
-    let key = decoding_key_for_token(&header.kid, &config.nas_jwks_url).await?;
+    let key = decoding_key_for_token(header.kid.as_deref(), &config.nas_jwks_url).await?;
     let mut validation = Validation::new(header.alg);
     validation.leeway = config.token_leeway_seconds;
     validation.validate_nbf = true;
@@ -571,7 +572,7 @@ pub async fn verify_nas_fire_token(
 }
 
 async fn decoding_key_for_token(
-    kid: &Option<String>,
+    kid: Option<&str>,
     jwks_or_key: &str,
 ) -> Result<DecodingKey, CronError> {
     if looks_like_http_url(jwks_or_key) {
@@ -620,7 +621,7 @@ async fn decoding_key_for_token(
         })
 }
 
-fn select_jwk<'a>(set: &'a JwkSet, kid: &Option<String>) -> Result<&'a Jwk, CronError> {
+fn select_jwk<'a>(set: &'a JwkSet, kid: Option<&str>) -> Result<&'a Jwk, CronError> {
     let jwk = if let Some(kid) = kid {
         set.find(kid).ok_or_else(|| {
             CronError::Scheduler("Chronos JWKS did not contain matching kid".to_string())
@@ -723,13 +724,13 @@ mod tests {
             }
         }));
         assert_eq!(
-            yaml_string(&root, &["cron", "chronos", "portal_url"]).as_deref(),
+            yaml_string(root.as_ref(), &["cron", "chronos", "portal_url"]).as_deref(),
             Some("https://portal.example")
         );
         assert_eq!(
             env_or_yaml_u64(
                 "HERMES_TEST_CHRONOS_NONE",
-                &root,
+                root.as_ref(),
                 &["cron", "chronos", "token_leeway_seconds"],
                 30
             ),
@@ -821,7 +822,7 @@ cron:
             (None, "fixture PEM".into(), "Chronos PEM key invalid:"),
         ];
         for (kid, source, diagnostic) in cases {
-            let Err(error) = decoding_key_for_token(&kid.map(str::to_string), &source).await else {
+            let Err(error) = decoding_key_for_token(kid, &source).await else {
                 panic!("unexpectedly accepted {source}");
             };
             assert!(
@@ -1017,13 +1018,13 @@ cron:
             }
         }));
         assert_eq!(
-            yaml_string(&root, &["chronos", "enabled"]).as_deref(),
+            yaml_string(root.as_ref(), &["chronos", "enabled"]).as_deref(),
             Some("true")
         );
-        assert_eq!(yaml_string(&root, &["chronos", "blank"]), None);
-        assert_eq!(yaml_string(&root, &["chronos", "nested"]), None);
-        assert_eq!(yaml_string(&root, &["chronos", "list"]), None);
-        assert_eq!(yaml_string(&None, &["chronos"]), None);
+        assert_eq!(yaml_string(root.as_ref(), &["chronos", "blank"]), None);
+        assert_eq!(yaml_string(root.as_ref(), &["chronos", "nested"]), None);
+        assert_eq!(yaml_string(root.as_ref(), &["chronos", "list"]), None);
+        assert_eq!(yaml_string(None, &["chronos"]), None);
     }
 
     #[test]
@@ -1091,7 +1092,7 @@ cron:
             }]
         })
         .to_string();
-        let err = decoding_key_for_token(&Some("sym".to_string()), &oct_jwks)
+        let err = decoding_key_for_token(Some("sym"), &oct_jwks)
             .await
             .expect_err("symmetric jwk");
         assert!(err.to_string().contains("asymmetric signing keys"), "{err}");

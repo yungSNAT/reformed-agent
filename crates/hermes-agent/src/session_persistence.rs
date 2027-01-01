@@ -1276,8 +1276,8 @@ impl SessionPersistence {
         Ok(())
     }
 
-    fn is_pooled_schema_current(&self, guard: &Option<PooledDb>) -> bool {
-        let Some(pooled) = guard.as_ref() else {
+    fn is_pooled_schema_current(&self, guard: Option<&PooledDb>) -> bool {
+        let Some(pooled) = guard else {
             return false;
         };
         let Some(verified_dv) = pooled.schema_data_version else {
@@ -1338,7 +1338,7 @@ impl SessionPersistence {
         &self,
         guard: &'a mut Option<PooledDb>,
     ) -> Result<&'a mut PooledDb, AgentError> {
-        if !self.is_pooled_schema_current(guard) {
+        if !self.is_pooled_schema_current(guard.as_ref()) {
             *guard = None;
         }
         match guard {

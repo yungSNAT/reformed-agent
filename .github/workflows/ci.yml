@@ -88,17 +88,17 @@ jobs:
                 ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|clippy.toml|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
                 rust_changed=true
                 if [ "$f" = ".github/workflows/ci.yml" ]; then
                   ci_script_changed=true
                   ui_tui=true
                 fi
                 ;;
-              scripts/*|tests/*|skills/*|optional-skills/*|plugins/*|.github/rust-only-allow)
+              sgconfig.yml|.ast-grep/*|scripts/*|tests/*|skills/*|optional-skills/*|plugins/*|.github/rust-only-allow)
                 ci_script_changed=true
                 case "$f" in
-                  scripts/clippy-warning-gate.sh|scripts/check-runtime-placeholders.sh)
+                  scripts/clippy-warning-gate.sh|scripts/check-runtime-placeholders.sh|scripts/check-ai-lints.sh)
                     rust_changed=true
                     ;;
                 esac
@@ -311,7 +311,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+      - name: AI lint checks (ast-grep)
+        env:
+          AST_GREP_VERSION: "0.51.4"
+          AST_GREP_SHA256: "d45e3e09868fe7feda84a8d3ea507529c651b5a251e4a39b628a4030180b02e1"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          url="https://github.com/ast-grep/ast-grep/releases/download/${AST_GREP_VERSION}/app-x86_64-unknown-linux-gnu.zip"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$url" -o "$tmp/ast-grep.zip"
+          echo "${AST_GREP_SHA256}  $tmp/ast-grep.zip" | sha256sum -c -
+          unzip -q "$tmp/ast-grep.zip" -d "$tmp/bin"
+          chmod +x "$tmp/bin/ast-grep"
+          base_args=()
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+              base_args=(--base HEAD^1)
+            else
+              git fetch --no-tags --depth=1 origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+              base_args=(--base "origin/${DEFAULT_BRANCH}")
+            fi
+          fi
+          AST_GREP_BIN="$tmp/bin/ast-grep" bash scripts/check-ai-lints.sh "${base_args[@]}"
       - name: Install mold linker
         run: |
           sudo apt-get update -qq

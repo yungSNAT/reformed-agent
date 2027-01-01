@@ -276,7 +276,7 @@ fn pooled_db_file_identity_invalidation_and_corrupt_db() {
 
     if let Some(id) = before_id {
         store.lock_pool().as_mut().unwrap().file_id = Some(altered_file_identity(id));
-        assert!(!store.is_pooled_schema_current(&store.lock_pool()));
+        assert!(!store.is_pooled_schema_current(store.lock_pool().as_ref()));
         assert!(store.with_existing_conn("reopen", |_| Ok(true)).unwrap());
         assert!(store
             .lock_pool()
@@ -288,7 +288,7 @@ fn pooled_db_file_identity_invalidation_and_corrupt_db() {
     {
         store.ensure_db().unwrap();
         std::fs::remove_file(store.db_path()).unwrap();
-        assert!(!store.is_pooled_schema_current(&store.lock_pool()));
+        assert!(!store.is_pooled_schema_current(store.lock_pool().as_ref()));
     }
 
     store.evict_pooled_connection();

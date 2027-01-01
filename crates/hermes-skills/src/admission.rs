@@ -186,9 +186,9 @@ struct RawAdmissionPolicy {
 /// Positive admission outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionDecision {
-    AllowedNoPolicy,
-    AllowedPinned,
-    AllowedUnpinned,
+    NoPolicy,
+    Pinned,
+    Unpinned,
 }
 
 /// Returns the default OS-trusted path for `skill-admission.json` alongside managed `policy.json`.
@@ -422,17 +422,17 @@ pub fn evaluate_admission(
     let canon_id = canonicalize_skill_id(skill_id)?;
     verify_provenance_binding(policy, &canon_id, bundle, provenance)?;
     let Some(policy) = policy else {
-        return Ok(AdmissionDecision::AllowedNoPolicy);
+        return Ok(AdmissionDecision::NoPolicy);
     };
     check_revocations(policy, &canon_id, bundle.content_sha256(), provenance)?;
     if let Some(pin) = policy.pins.iter().find(|p| p.skill_id == canon_id) {
         match_pin(pin, bundle.content_sha256(), provenance)?;
-        return Ok(AdmissionDecision::AllowedPinned);
+        return Ok(AdmissionDecision::Pinned);
     }
     if policy.require_pinned {
         return Err(AdmissionError::UnpinnedSkill(canon_id));
     }
-    Ok(AdmissionDecision::AllowedUnpinned)
+    Ok(AdmissionDecision::Unpinned)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -1,0 +1,41 @@
+id: no-blocking-io-in-async
+language: Rust
+severity: error
+message: >-
+  Use tokio::fs / tokio::net / tokio::process or tokio::task::spawn_blocking;
+  prevents Sonar rust:S7493.
+files:
+  - crates/*/src/**/*.rs
+rule:
+  all:
+    - any:
+        - kind: call_expression
+          has:
+            field: function
+            kind: scoped_identifier
+            regex: ^std::(fs::|net::TcpListener::|process::Command::)
+        - kind: call_expression
+          all:
+            - has:
+                field: function
+                kind: field_expression
+                has:
+                  field: field
+                  kind: field_identifier
+                  regex: ^(exists|is_dir|is_file)$
+            - has:
+                field: arguments
+                regex: ^\(\s*\)$
+            - not:
+                regex: metadata\s*\(
+    - inside:
+        any:
+          - kind: function_item
+            has:
+              kind: function_modifiers
+              regex: \basync\b
+          - kind: async_block
+        stopBy:
+          any:
+            - kind: closure_expression
+            - kind: function_item

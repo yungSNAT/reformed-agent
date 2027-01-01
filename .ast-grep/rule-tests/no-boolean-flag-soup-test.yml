@@ -1,0 +1,29 @@
+id: no-boolean-flag-soup
+valid:
+  - |
+    struct TwoBools {
+        enabled: bool,
+        name: String,
+        verbose: bool,
+    }
+  - |
+    fn two_flags(enabled: bool, name: &str, verbose: bool) {}
+  - |
+    enum Mode {
+        Fast,
+        Strict,
+    }
+    struct TypedConfig {
+        mode: Mode,
+        verbose: bool,
+    }
+invalid:
+  - |
+    struct ThreeBools {
+        a: bool,
+        name: String,
+        b: bool,
+        c: bool,
+    }
+  - |
+    fn three_flags(a: bool, x: usize, b: bool, c: bool) {}

@@ -1,0 +1,82 @@
+id: no-boolean-flag-soup
+snapshots:
+  "fn three_flags(a: bool, x: usize, b: bool, c: bool) {}\n":
+    labels:
+    - source: "fn three_flags(a: bool, x: usize, b: bool, c: bool) {}"
+      style: primary
+      start: 0
+      end: 54
+    - source: bool
+      style: secondary
+      start: 37
+      end: 41
+    - source: bool
+      style: secondary
+      start: 18
+      end: 22
+    - source: "a: bool"
+      style: secondary
+      start: 15
+      end: 22
+    - source: bool
+      style: secondary
+      start: 46
+      end: 50
+    - source: "c: bool"
+      style: secondary
+      start: 43
+      end: 50
+    - source: "b: bool"
+      style: secondary
+      start: 34
+      end: 41
+    - source: "(a: bool, x: usize, b: bool, c: bool)"
+      style: secondary
+      start: 14
+      end: 51
+  "struct ThreeBools {\n    a: bool,\n    name: String,\n    b: bool,\n    c: bool,\n}\n":
+    labels:
+    - source: |-
+        struct ThreeBools {
+            a: bool,
+            name: String,
+            b: bool,
+            c: bool,
+        }
+      style: primary
+      start: 0
+      end: 78
+    - source: bool
+      style: secondary
+      start: 58
+      end: 62
+    - source: bool
+      style: secondary
+      start: 27
+      end: 31
+    - source: "a: bool"
+      style: secondary
+      start: 24
+      end: 31
+    - source: bool
+      style: secondary
+      start: 71
+      end: 75
+    - source: "c: bool"
+      style: secondary
+      start: 68
+      end: 75
+    - source: "b: bool"
+      style: secondary
+      start: 55
+      end: 62
+    - source: |-
+        {
+            a: bool,
+            name: String,
+            b: bool,
+            c: bool,
+        }
+      style: secondary
+      start: 18
+      end: 78

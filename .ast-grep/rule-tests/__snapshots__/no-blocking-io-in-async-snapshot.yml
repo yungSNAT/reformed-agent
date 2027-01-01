@@ -1,0 +1,174 @@
+id: no-blocking-io-in-async
+snapshots:
+  "async fn bad_cmd() {\n    let _ = std::process::Command::new(\"echo\");\n}\n":
+    labels:
+    - source: std::process::Command::new("echo")
+      style: primary
+      start: 33
+      end: 67
+    - source: std::process::Command::new
+      style: secondary
+      start: 33
+      end: 59
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_cmd() {
+            let _ = std::process::Command::new("echo");
+        }
+      style: secondary
+      start: 0
+      end: 70
+  "async fn bad_exists(p: &std::path::Path) -> bool {\n    p.exists()\n}\n":
+    labels:
+    - source: p.exists()
+      style: primary
+      start: 55
+      end: 65
+    - source: exists
+      style: secondary
+      start: 57
+      end: 63
+    - source: p.exists
+      style: secondary
+      start: 55
+      end: 63
+    - source: ()
+      style: secondary
+      start: 63
+      end: 65
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_exists(p: &std::path::Path) -> bool {
+            p.exists()
+        }
+      style: secondary
+      start: 0
+      end: 67
+  "async fn bad_fs(p: &std::path::Path) {\n    let _ = std::fs::read(p);\n}\n":
+    labels:
+    - source: std::fs::read(p)
+      style: primary
+      start: 51
+      end: 67
+    - source: std::fs::read
+      style: secondary
+      start: 51
+      end: 64
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_fs(p: &std::path::Path) {
+            let _ = std::fs::read(p);
+        }
+      style: secondary
+      start: 0
+      end: 70
+  "async fn bad_is_dir(p: &std::path::Path) -> bool {\n    p.is_dir()\n}\n":
+    labels:
+    - source: p.is_dir()
+      style: primary
+      start: 55
+      end: 65
+    - source: is_dir
+      style: secondary
+      start: 57
+      end: 63
+    - source: p.is_dir
+      style: secondary
+      start: 55
+      end: 63
+    - source: ()
+      style: secondary
+      start: 63
+      end: 65
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_is_dir(p: &std::path::Path) -> bool {
+            p.is_dir()
+        }
+      style: secondary
+      start: 0
+      end: 67
+  "async fn bad_is_file(p: &std::path::Path) -> bool {\n    p.is_file()\n}\n":
+    labels:
+    - source: p.is_file()
+      style: primary
+      start: 56
+      end: 67
+    - source: is_file
+      style: secondary
+      start: 58
+      end: 65
+    - source: p.is_file
+      style: secondary
+      start: 56
+      end: 65
+    - source: ()
+      style: secondary
+      start: 65
+      end: 67
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_is_file(p: &std::path::Path) -> bool {
+            p.is_file()
+        }
+      style: secondary
+      start: 0
+      end: 69
+  "async fn bad_tcp() {\n    let _ = std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n":
+    labels:
+    - source: std::net::TcpListener::bind("127.0.0.1:0")
+      style: primary
+      start: 33
+      end: 75
+    - source: std::net::TcpListener::bind
+      style: secondary
+      start: 33
+      end: 60
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_tcp() {
+            let _ = std::net::TcpListener::bind("127.0.0.1:0");
+        }
+      style: secondary
+      start: 0
+      end: 78
+  "fn bad_async_block(p: std::path::PathBuf) {\n    let _fut = async move { p.exists() };\n}\n":
+    labels:
+    - source: p.exists()
+      style: primary
+      start: 72
+      end: 82
+    - source: exists
+      style: secondary
+      start: 74
+      end: 80
+    - source: p.exists
+      style: secondary
+      start: 72
+      end: 80
+    - source: ()
+      style: secondary
+      start: 80
+      end: 82
+    - source: async move { p.exists() }
+      style: secondary
+      start: 59
+      end: 84

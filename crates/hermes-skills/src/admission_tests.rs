@@ -190,7 +190,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
     let verified = VerifiedSkillProvenance::verify(&valid_att, &bundle, &policy).expect("verify");
     assert_eq!(
         evaluate_admission(Some(&policy), "demo", Some(&verified), &bundle).unwrap(),
-        AdmissionDecision::AllowedPinned
+        AdmissionDecision::Pinned
     );
 
     // Forged signature (wrong key) or tampered field is rejected fail-closed.
@@ -220,7 +220,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
         cache
             .evaluate_cached(Some(&policy), "demo", Some(&verified), &bundle)
             .unwrap(),
-        AdmissionDecision::AllowedPinned
+        AdmissionDecision::Pinned
     );
 
     // Cross-policy provenance reuse & trusted-key removal MUST fail closed even with a populated cache!
@@ -254,7 +254,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
         cache
             .evaluate_cached(Some(&policy), "demo", Some(&verified), &bundle)
             .unwrap(),
-        AdmissionDecision::AllowedPinned
+        AdmissionDecision::Pinned
     );
     let diff_sub_att = sign_provenance_attestation(
         &sk,
@@ -301,7 +301,7 @@ fn authenticated_provenance_enforces_signature_pins_revocations_and_cache_separa
     );
     assert_eq!(
         evaluate_admission(None, "demo", None, &bundle).unwrap(),
-        AdmissionDecision::AllowedNoPolicy
+        AdmissionDecision::NoPolicy
     );
     let _ = default_skill_admission_policy_path();
 
@@ -528,29 +528,29 @@ fn covers_error_display_policy_validation_cache_eviction_and_json_visitor_paths(
     ));
     assert_eq!(
         evaluate_admission(None, "demo", Some(&verified), &bundle).unwrap(),
-        AdmissionDecision::AllowedNoPolicy
+        AdmissionDecision::NoPolicy
     );
     assert_eq!(
         evaluate_admission(Some(&empty_keys_pol), "demo", None, &bundle).unwrap(),
-        AdmissionDecision::AllowedUnpinned
+        AdmissionDecision::Unpinned
     );
 
     // Cache hit + policy=None + eviction at MAX_ADMISSION_CACHE_ENTRIES.
     let mut cache = AdmissionCache::new();
     assert_eq!(
         cache.evaluate_cached(None, "demo", None, &bundle).unwrap(),
-        AdmissionDecision::AllowedNoPolicy
+        AdmissionDecision::NoPolicy
     );
     assert_eq!(
         cache.evaluate_cached(None, "demo", None, &bundle).unwrap(),
-        AdmissionDecision::AllowedNoPolicy
+        AdmissionDecision::NoPolicy
     );
     for i in 0..=1024 {
         assert_eq!(
             cache
                 .evaluate_cached(None, &format!("s{i}"), None, &bundle)
                 .unwrap(),
-            AdmissionDecision::AllowedNoPolicy
+            AdmissionDecision::NoPolicy
         );
     }
 }

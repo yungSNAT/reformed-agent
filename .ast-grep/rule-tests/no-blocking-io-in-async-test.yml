@@ -1,0 +1,57 @@
+id: no-blocking-io-in-async
+valid:
+  - |
+    fn sync_reader(p: &std::path::Path) -> bool {
+        let _ = std::fs::read(p);
+        let _ = std::net::TcpListener::bind("127.0.0.1:0");
+        let _ = std::process::Command::new("echo");
+        p.exists() && p.is_dir() && p.is_file()
+    }
+  - |
+    async fn async_ok(p: &std::path::Path) {
+        let _ = tokio::fs::read(p).await;
+        let _ = tokio::fs::try_exists(p).await;
+        let _ = tokio::fs::metadata(p).await.unwrap().is_dir();
+        let _ = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let _ = tokio::process::Command::new("echo");
+    }
+  - |
+    async fn async_spawn_blocking(p: std::path::PathBuf) {
+        let _ = tokio::task::spawn_blocking(move || std::fs::read(&p)).await;
+    }
+  - |
+    async fn nested_sync_helper() {
+        fn helper(p: &std::path::Path) -> bool {
+            p.exists()
+        }
+        let _ = helper(std::path::Path::new("."));
+    }
+invalid:
+  - |
+    async fn bad_fs(p: &std::path::Path) {
+        let _ = std::fs::read(p);
+    }
+  - |
+    async fn bad_exists(p: &std::path::Path) -> bool {
+        p.exists()
+    }
+  - |
+    async fn bad_is_dir(p: &std::path::Path) -> bool {
+        p.is_dir()
+    }
+  - |
+    async fn bad_is_file(p: &std::path::Path) -> bool {
+        p.is_file()
+    }
+  - |
+    async fn bad_tcp() {
+        let _ = std::net::TcpListener::bind("127.0.0.1:0");
+    }
+  - |
+    async fn bad_cmd() {
+        let _ = std::process::Command::new("echo");
+    }
+  - |
+    fn bad_async_block(p: std::path::PathBuf) {
+        let _fut = async move { p.exists() };
+    }
