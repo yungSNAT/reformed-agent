@@ -46,7 +46,7 @@ const MAX_PENDING: usize = 1024;
 const DISABLE_ENV: &str = "HERMES_DISABLE_FILE_STATE_GUARD";
 
 /// A file's bytes: their length and SHA-256.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Version {
     len: usize,
     sha256: [u8; 32],
@@ -221,6 +221,98 @@ pub async fn tracked_file(path: &str) -> Option<PathBuf> {
     Some(hermes_core::file_edit::edited_file(&path).await)
 }
 
+/// Returns whether `params` carries a call id that can settle a read.
+pub fn has_call(params: &Value) -> bool {
+    call(params).is_some()
+}
+
+fn insert_pending(
+    params: &Value,
+    call_id: &str,
+    file: PathBuf,
+    version: Version,
+    lines: usize,
+    start: usize,
+    end: usize,
+) {
+    let key = (session(params).to_string(), call_id.to_string());
+    let mut state = state();
+    state.pending.remove(&key);
+    if state.pending.len() >= MAX_PENDING {
+        forget_least_used(&mut state.pending, |p| p.used);
+    }
+    let used = state.tick();
+    let read = Pending {
+        session: key.0.clone(),
+        file,
+        version,
+        lines,
+        start,
+        end,
+        delivered: None,
+        used,
+    };
+    state.pending.insert(key, read);
+}
+
+fn match_read_slice(
+    text: &str,
+    offset: Option<u64>,
+    limit: Option<u64>,
+    content: &str,
+) -> (usize, usize, usize, bool) {
+    if offset.is_none() && limit.is_none() {
+        let total = text.lines().count();
+        return (total, 0, total, content == text);
+    }
+    let req_start = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+    let req_end = limit.map_or(usize::MAX, |l| {
+        usize::try_from(l).map_or(usize::MAX, |n| req_start.saturating_add(n))
+    });
+    let (mut total, mut rest, mut matches, mut emitted) = (0usize, content, true, false);
+    for line in text.lines() {
+        if matches && total >= req_start && total < req_end {
+            if emitted {
+                match rest.strip_prefix('\n') {
+                    Some(after_nl) => rest = after_nl,
+                    None => matches = false,
+                }
+            }
+            if matches {
+                match rest.strip_prefix(line) {
+                    Some(after_line) => rest = after_line,
+                    None => matches = false,
+                }
+            }
+            emitted = true;
+        }
+        total += 1;
+    }
+    (
+        total,
+        req_start.min(total),
+        req_end.min(total),
+        matches && rest.is_empty(),
+    )
+}
+
+/// Records a pending read directly from bytes already read from `file`,
+/// avoiding a redundant second disk read while preserving exact version,
+/// line-span, and external-modification detection semantics.
+pub fn note_read_snapshot(
+    params: &Value,
+    file: PathBuf,
+    bytes: &[u8],
+    lines: usize,
+    start: usize,
+    end: usize,
+) {
+    hermes_core::file_edit::set_view_settler(settle_view);
+    if let Some(call_id) = call(params) {
+        insert_pending(params, call_id, file, Version::of(bytes), lines, start, end);
+    }
+}
+
 /// Notes that `read_file` call `params` returned `content` from `file`, read
 /// from line `offset` (from 0) for `limit` lines. It counts only once settled,
 /// and only if `content` is exactly the file's current text, or those lines.
@@ -233,7 +325,7 @@ pub async fn note_read(
 ) {
     // Installed here, lazily: a read can be pending only once this has run.
     hermes_core::file_edit::set_view_settler(settle_view);
-    let Some(call) = call(params) else {
+    let Some(call_id) = call(params) else {
         return;
     };
     let Ok(bytes) = tokio::fs::read(file).await else {
@@ -242,39 +334,22 @@ pub async fn note_read(
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return;
     };
-    let lines: Vec<&str> = text.lines().collect();
-    // The local backend's slicing: whole text, or lines joined by '\n'.
-    let (start, end, matches) = if offset.is_none() && limit.is_none() {
-        (0, lines.len(), content == text)
-    } else {
-        let start =
-            usize::try_from(offset.unwrap_or(0)).map_or(lines.len(), |s| s.min(lines.len()));
-        let end = limit.map_or(lines.len(), |limit| {
-            usize::try_from(limit).map_or(lines.len(), |l| start.saturating_add(l).min(lines.len()))
-        });
-        (start, end, content == lines[start..end].join("\n"))
-    };
-    let key = (session(params).to_string(), call.to_string());
-    let mut state = state();
-    // Otherwise the file changed between the backend's read and this one: the
-    // version the model saw is unknown, so the read counts for nothing.
-    state.pending.remove(&key);
+    let (lines, start, end, matches) = match_read_slice(text, offset, limit, content);
     if matches {
-        if state.pending.len() >= MAX_PENDING {
-            forget_least_used(&mut state.pending, |p| p.used);
-        }
-        let used = state.tick();
-        let read = Pending {
-            session: key.0.clone(),
-            file: file.to_path_buf(),
-            version: Version::of(&bytes),
-            lines: lines.len(),
+        insert_pending(
+            params,
+            call_id,
+            file.to_path_buf(),
+            Version::of(&bytes),
+            lines,
             start,
             end,
-            delivered: None,
-            used,
-        };
-        state.pending.insert(key, read);
+        );
+    } else {
+        // Otherwise the file changed between the backend's read and this one:
+        // the version the model saw is unknown, so the read counts for nothing.
+        let key = (session(params).to_string(), call_id.to_string());
+        state().pending.remove(&key);
     }
 }
 
@@ -424,109 +499,5 @@ pub async fn note_patch(params: &Value, file: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn params(session: &str, call: &str) -> Value {
-        let mut params = serde_json::json!({});
-        params[SESSION_PARAM] = Value::from(session);
-        params[CALL_PARAM] = Value::from(call);
-        params
-    }
-
-    #[tokio::test]
-    async fn a_reused_call_id_does_not_credit_another_sessions_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
-        std::fs::write(&a, "x's file\n").unwrap();
-        std::fs::write(&b, "y's file\n").unwrap();
-        let (x, y) = (
-            params("reused-id-x", "reused-call"),
-            params("reused-id-y", "reused-call"),
-        );
-
-        note_read(&x, &a, None, None, "x's file\n").await;
-        note_read(&y, &b, None, None, "y's file\n").await;
-        delivered("read_file", &x, true, "x's view", true);
-        settle_view(Some("reused-id-x"), "reused-call", "x's view");
-
-        assert!(state().peek("reused-id-y", &b) == (None, None));
-        assert!(state().peek("reused-id-x", &a).0.is_some());
-    }
-
-    #[tokio::test]
-    async fn a_reused_call_id_settles_only_its_own_sessions_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("shared.txt");
-        std::fs::write(&file, "same text\n").unwrap();
-        let (a, b) = (
-            params("reused-settle-a", "reused-settle"),
-            params("reused-settle-b", "reused-settle"),
-        );
-
-        note_read(&a, &file, None, None, "same text\n").await;
-        delivered("read_file", &a, true, "same view", true);
-        note_read(&b, &file, None, None, "same text\n").await;
-        delivered("read_file", &b, true, "same view", true);
-        // A's model is given its read whole; B's budget cuts B's.
-        settle_view(Some("reused-settle-a"), "reused-settle", "same view");
-        settle_view(Some("reused-settle-b"), "reused-settle", "same [cut]");
-
-        assert!(state().peek("reused-settle-a", &file).0.is_some());
-        assert!(state().peek("reused-settle-b", &file).0.is_none());
-    }
-
-    #[tokio::test]
-    async fn eviction_and_note_read_or_delivered_guard_edges() {
-        // Local State eviction for MAX_SESSIONS and MAX_FILES.
-        let mut local = State::default();
-        for i in 0..=MAX_SESSIONS {
-            local.seen(&format!("evict-s-{i}"), PathBuf::from("a"));
-        }
-        assert_eq!(local.sessions.len(), MAX_SESSIONS);
-        for i in 0..=MAX_FILES {
-            local.seen("evict-files", PathBuf::from(format!("f-{i}")));
-        }
-        assert_eq!(local.sessions["evict-files"].files.len(), MAX_FILES);
-
-        let dir = tempfile::tempdir().unwrap();
-        let p = params("edge-sess", "edge-call");
-        // Missing file -> line 237.
-        note_read(&p, &dir.path().join("missing.txt"), None, None, "").await;
-        // Non-UTF-8 file -> line 240.
-        let bin = dir.path().join("bin.dat");
-        std::fs::write(&bin, [0xff, 0xfe]).unwrap();
-        note_read(&p, &bin, None, None, "").await;
-        // Mismatched content -> line 275.
-        let txt = dir.path().join("ok.txt");
-        std::fs::write(&txt, "actual\n").unwrap();
-        note_read(&p, &txt, None, None, "stale").await;
-        // delivered without call id -> line 287.
-        delivered("read_file", &serde_json::json!({}), true, "", false);
-
-        // Pending cap eviction -> line 261.
-        let dummy_prefix = "evict-pending-sess";
-        {
-            let mut st = state();
-            for i in 0..MAX_PENDING {
-                st.pending.insert(
-                    (dummy_prefix.to_string(), format!("c-{i}")),
-                    Pending {
-                        session: dummy_prefix.to_string(),
-                        file: txt.clone(),
-                        version: Version::of(b"actual\n"),
-                        lines: 1,
-                        start: 0,
-                        end: 1,
-                        delivered: None,
-                        used: 0,
-                    },
-                );
-            }
-        }
-        note_read(&p, &txt, None, None, "actual\n").await;
-        state()
-            .pending
-            .retain(|(s, _), _| s != dummy_prefix && s != "edge-sess");
-    }
-}
+#[path = "file_state_tests.rs"]
+mod tests;

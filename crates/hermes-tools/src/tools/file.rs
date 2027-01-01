@@ -16,6 +16,15 @@ use std::sync::Arc;
 use crate::credential_guard::CredentialGuard;
 pub(crate) use hermes_core::file_edit::file_edit_lock;
 
+#[path = "file_cache.rs"]
+pub(crate) mod cache;
+#[path = "file_read_fast.rs"]
+mod read_fast;
+
+use read_fast::{
+    exceeds_unbounded_read_limit, execute_local_read_blocking, FallbackRead, LocalReadOutcome,
+};
+
 const DEFAULT_READ_OFFSET: i64 = 1;
 const DEFAULT_READ_LIMIT: i64 = 500;
 const DEFAULT_SEARCH_OFFSET: i64 = 0;
@@ -44,26 +53,26 @@ fn normalize_read_pagination(
     offset_raw: Option<&Value>,
     limit_raw: Option<&Value>,
 ) -> (Option<u64>, Option<u64>) {
-    normalize_read_pagination_with_max_lines(offset_raw, limit_raw, configured_max_read_limit(None))
+    let max_lines = if limit_raw.is_some() {
+        configured_max_read_limit(None)
+    } else {
+        i64::MAX
+    };
+    normalize_read_pagination_with_max_lines(offset_raw, limit_raw, max_lines)
 }
 
 fn configured_hashline_edit_enabled(home_dir: Option<&str>) -> bool {
     let home = home_dir
         .map(PathBuf::from)
         .unwrap_or_else(hermes_config::paths::hermes_home);
-    load_tool_output_config_without_env_side_effects(&home)
-        .tools_config
-        .hashline_edit
+    read_fast::cached_file_tool_config(&home).hashline_edit
 }
 
 fn configured_max_read_limit(home_dir: Option<&str>) -> i64 {
     let home = home_dir
         .map(PathBuf::from)
         .unwrap_or_else(hermes_config::paths::hermes_home);
-    let config = load_tool_output_config_without_env_side_effects(&home);
-    i64::try_from(config.tool_output.max_lines)
-        .unwrap_or(i64::MAX)
-        .max(1)
+    read_fast::cached_file_tool_config(&home).max_lines
 }
 
 fn load_tool_output_config_without_env_side_effects(home: &Path) -> hermes_config::GatewayConfig {
@@ -329,6 +338,11 @@ fn local_directory_listing_for_guards(
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
 ) -> Result<Option<String>, ToolError> {
+    // Callers already ran `check_read_path_access_with`; skip redundant
+    // canonicalization and `read_dir` when the target is not a directory.
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
+        return Ok(None);
+    }
     local_directory_listing_with_guards(path, guard, safety, |p| std::fs::canonicalize(p))
 }
 
@@ -630,6 +644,9 @@ async fn note_read_credit(
     limit: Option<u64>,
     content: &str,
 ) {
+    if !crate::file_state::has_call(params) {
+        return;
+    }
     if let Some(file) = crate::file_state::tracked_file(path).await {
         crate::file_state::note_read(params, &file, offset, limit, content).await;
     }
@@ -743,11 +760,16 @@ impl ReadFileHandler {
         let raw_path = path.to_owned();
         tokio::task::spawn_blocking(move || {
             let guard = CredentialGuard::new();
-            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-            let effective_path =
-                check_read_path_access_with(&raw_path, is_local, cfg!(windows), &guard, &safety)?;
+            let safety = cache::cached_read_safety();
+            let effective_path = check_read_path_access_with(
+                &raw_path,
+                is_local,
+                cfg!(windows),
+                &guard,
+                &safety.guard,
+            )?;
             let listing = if is_local {
-                lister(&effective_path, &guard, &safety)?
+                lister(&effective_path, &guard, &safety.guard)?
             } else {
                 None
             };
@@ -755,6 +777,17 @@ impl ReadFileHandler {
         })
         .await
         .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
+    }
+
+    async fn run_local_read_fast(
+        path: &str,
+        params: Value,
+        lister: impl LocalDirLister,
+    ) -> Result<LocalReadOutcome, ToolError> {
+        let raw_path = path.to_owned();
+        tokio::task::spawn_blocking(move || execute_local_read_blocking(&raw_path, params, lister))
+            .await
+            .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
     }
 
     #[cfg(test)]
@@ -796,6 +829,72 @@ impl ReadFileHandler {
         .await
     }
 
+    async fn prepare_fallback_read(
+        &self,
+        path: &str,
+        is_local: bool,
+        params: Value,
+        lister: impl LocalDirLister,
+    ) -> Result<LocalReadOutcome, ToolError> {
+        if is_local && self.backend.is_local_backend() {
+            return Self::run_local_read_fast(path, params, lister).await;
+        }
+        let (effective_path, listing) = Self::run_read_preflight(path, is_local, lister).await?;
+        if let Some(listing) = listing {
+            return Ok(LocalReadOutcome::Done(listing));
+        }
+        let unbounded = params.get("limit").is_none();
+        let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
+        let tail = tail_spec(&params, limit, unbounded);
+        let extract = is_local && params.get("raw").and_then(Value::as_bool) != Some(true);
+        Ok(LocalReadOutcome::Fallback(Box::new(FallbackRead {
+            params,
+            effective_path,
+            offset,
+            limit,
+            tail,
+            unbounded,
+            extract,
+        })))
+    }
+
+    async fn finish_fallback_read(
+        &self,
+        raw_path: &str,
+        is_local: bool,
+        req: FallbackRead,
+    ) -> Result<String, ToolError> {
+        let document = read_local_document(req.extract, &req.effective_path, raw_path).await?;
+        let content = match (&document, req.tail) {
+            (Some(text), _) => document_window(text, req.tail, req.offset, req.limit),
+            (None, Some(spec)) => {
+                self.read_tail_content(&req.effective_path, raw_path, is_local, spec)
+                    .await?
+            }
+            (None, None) => self
+                .backend
+                .read_file(&req.effective_path, req.offset, req.limit)
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?,
+        };
+        if exceeds_unbounded_read_limit(req.unbounded, &content) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Read safety limit exceeded for '{raw_path}'; use offset and limit to read smaller chunks"
+            )));
+        }
+        if req.tail.is_none() && document.is_none() {
+            note_read_credit(
+                &req.params,
+                &req.effective_path,
+                req.offset,
+                req.limit,
+                &content,
+            )
+            .await;
+        }
+        Ok(content)
+    }
+
     async fn execute_with(
         &self,
         params: Value,
@@ -818,40 +917,16 @@ impl ReadFileHandler {
             )
             .await;
         }
-        let (effective_path, listing) = Self::run_read_preflight(path, is_local, lister).await?;
-        if let Some(listing) = listing {
-            return Ok(listing);
-        }
-        let unbounded = params.get("limit").is_none();
-        let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
-        // A negative offset asks for the last N lines; limit still bounds the page.
-        let tail = tail_spec(&params, limit, unbounded);
-        // `raw` reads a document's file as it is, such as a notebook's JSON.
-        let extract = is_local && params.get("raw").and_then(Value::as_bool) != Some(true);
-        let document = read_local_document(extract, &effective_path, path).await?;
-        let content = match (&document, tail) {
-            (Some(text), _) => document_window(text, tail, offset, limit),
-            (None, Some(spec)) => {
-                self.read_tail_content(&effective_path, path, is_local, spec)
-                    .await?
+        let raw_path = path.to_owned();
+        match self
+            .prepare_fallback_read(&raw_path, is_local, params, lister)
+            .await?
+        {
+            LocalReadOutcome::Done(content) => Ok(content),
+            LocalReadOutcome::Fallback(req) => {
+                self.finish_fallback_read(&raw_path, is_local, *req).await
             }
-            (None, None) => self
-                .backend
-                .read_file(&effective_path, offset, limit)
-                .await
-                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?,
-        };
-        if unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Read safety limit exceeded for '{path}'; use offset and limit to read smaller chunks"
-            )));
         }
-        // A tail earns no read credit: checking its view would load the whole file.
-        // Nor does extracted text, so write_file cannot replace a document with it.
-        if tail.is_none() && document.is_none() {
-            note_read_credit(&params, &effective_path, offset, limit, &content).await;
-        }
-        Ok(content)
     }
 }
 
