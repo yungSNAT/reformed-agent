@@ -142,6 +142,23 @@ fn delete_session_reports_an_unwritable_transcript_path() {
 }
 
 #[test]
+fn delete_session_waits_for_another_writer() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    store
+        .persist_session("s", &[Message::user("hi")], None, None, None, None)
+        .unwrap();
+    let writer = rusqlite::Connection::open(store.db_path()).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        writer.execute_batch("COMMIT").unwrap();
+    });
+    assert!(store.delete_session("s").unwrap());
+    release.join().unwrap();
+}
+
+#[test]
 fn refused_session_delete_preserves_messages_child_link_and_transcript() {
     let home = tempfile::tempdir().unwrap();
     let store = SessionPersistence::new(home.path());
