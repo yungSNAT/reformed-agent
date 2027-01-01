@@ -682,3 +682,68 @@ fn remove_session_and_schema_upgrade_propagate_non_ignored_sqlite_errors() {
     // Once writable again, the same pre-M1 database upgrades cleanly via ALTER TABLE.
     bad_store.with(|_| Ok(())).unwrap();
 }
+
+#[test]
+fn workspace_policy_distinguishes_allowed_restricted_legacy_and_errors() {
+    use admissions::WorkspacePolicy;
+
+    let home = tempfile::tempdir().unwrap();
+    let store = admissions::Admissions::claim(home.path()).unwrap();
+    assert_eq!(
+        store.workspace_policy("legacy-missing"),
+        WorkspacePolicy::LegacyMissing
+    );
+    store.set_workspace_policy("allowed-session", true);
+    store.set_workspace_policy("restricted-session", false);
+    assert_eq!(
+        store.workspace_policy("allowed-session"),
+        WorkspacePolicy::Allowed
+    );
+    assert_eq!(
+        store.workspace_policy("restricted-session"),
+        WorkspacePolicy::Restricted
+    );
+    store
+        .with(|db| {
+            db.execute(
+                "INSERT OR REPLACE INTO desktop_session_policy (session_id, allow_workspace_instructions)
+                 VALUES (?1, 'corrupt')",
+                ["corrupt-session"],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store.workspace_policy("corrupt-session"),
+        WorkspacePolicy::Restricted
+    );
+}
+
+#[test]
+fn live_session_policy_states_and_missing_store_fail_closed() {
+    use admissions::WorkspacePolicy;
+
+    assert_eq!(WorkspacePolicy::from_u8(0), WorkspacePolicy::Restricted);
+    assert_eq!(WorkspacePolicy::from_u8(1), WorkspacePolicy::LegacyMissing);
+    assert_eq!(WorkspacePolicy::from_u8(2), WorkspacePolicy::Allowed);
+    assert_eq!(WorkspacePolicy::from_u8(99), WorkspacePolicy::Restricted);
+
+    let live = crate::chat::session::LiveSession::new(std::sync::Arc::default());
+    assert!(!live.allows_workspace_instructions());
+    assert!(!live.allows_prompt_hydration());
+    live.set_workspace_policy(WorkspacePolicy::LegacyMissing);
+    assert!(!live.allows_workspace_instructions());
+    assert!(live.allows_prompt_hydration());
+    live.set_workspace_policy(WorkspacePolicy::Allowed);
+    assert!(live.allows_workspace_instructions());
+    assert!(live.allows_prompt_hydration());
+    live.set_workspace_policy(WorkspacePolicy::Restricted);
+    assert!(!live.allows_workspace_instructions());
+    assert!(!live.allows_prompt_hydration());
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir(elsewhere.path().join("desktop_admissions.db")).unwrap();
+    let no_store = gateway(elsewhere.path(), CLOSED);
+    let restored = no_store.restore_session("legacy-missing");
+    assert_eq!(restored.workspace_policy(), WorkspacePolicy::Restricted);
+    assert!(!restored.allows_prompt_hydration());
+}
