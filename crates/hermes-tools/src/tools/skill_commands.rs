@@ -152,13 +152,13 @@ impl Default for SkillCommandRegistry {
     }
 }
 
-/// Default installed skill roots shared by CLI and gateway surfaces.
+/// Default installed skill roots shared by CLI and gateway surfaces. The first copy of a skill
+/// wins, so this home comes before the older Hermes one.
 pub fn default_skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![hermes_config::skills_dir()];
     if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".hermes").join("skills"));
     }
-    roots.sort();
     roots.dedup();
     roots
 }
@@ -631,7 +631,10 @@ mod tests {
             ],
             default_skill_roots,
         );
-        assert!(roots.contains(&sandbox.path().join(".hermes").join("skills")));
+        assert_eq!(
+            roots.last(),
+            Some(&sandbox.path().join(".hermes").join("skills"))
+        );
     }
 
     #[test]
