@@ -1345,8 +1345,7 @@ async function loadChatSettings(error = "") {
   return error;
 }
 
-function chatSettingOutcome(setting, source, choice, update) {
-  const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
+function chatSettingOutcome(setting, source, choice, restoring, update) {
   let error = "";
   if (restoring && update.session.override.model !== choice) {
     error = "The gateway did not select your saved model. Try again or choose another model.";
@@ -1400,7 +1399,8 @@ async function changeChatSetting(setting, value, source = "saving") {
       if (generation !== appState.chatSettingsGen) return null;
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
-      error = chatSettingOutcome(setting, source, choice, update);
+      const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
+      error = chatSettingOutcome(setting, source, choice, restoring, update);
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
       // The gateway may hold the change even so. Show what it holds.
