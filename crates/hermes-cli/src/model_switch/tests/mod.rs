@@ -363,6 +363,7 @@ fn provider_picker_descriptions_and_catalog_strategies_resolve_consistently() {
     );
     assert!(provider_picker_description("xai").contains("Grok"));
     assert!(provider_picker_description("qwen-oauth").contains("Reuses local Qwen CLI login"));
+    assert_eq!(provider_picker_description("   "), "Provider catalog entry");
     assert_eq!(
         provider_picker_description("unknown-provider-xyz"),
         "Provider catalog entry"

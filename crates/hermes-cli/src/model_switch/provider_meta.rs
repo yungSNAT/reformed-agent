@@ -33,85 +33,94 @@ pub(super) enum CatalogStrategy {
     CuratedOnly,
 }
 
-pub(super) const LOCAL_SERVERS: &[LocalServerMeta] = &[
-    LocalServerMeta {
-        slug: "ollama-local",
-        default_base_url: "http://127.0.0.1:11434/v1",
-        base_url_env: "OLLAMA_BASE_URL",
-        api_key_envs: &["OLLAMA_LOCAL_API_KEY", "OLLAMA_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "llama-cpp",
-        default_base_url: "http://127.0.0.1:8080/v1",
-        base_url_env: "LLAMA_CPP_BASE_URL",
-        api_key_envs: &["LLAMA_CPP_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "vllm",
-        default_base_url: "http://127.0.0.1:8000/v1",
-        base_url_env: "VLLM_BASE_URL",
-        api_key_envs: &["VLLM_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "mlx",
-        default_base_url: "http://127.0.0.1:8080/v1",
-        base_url_env: "MLX_BASE_URL",
-        api_key_envs: &["MLX_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "apple-ane",
-        default_base_url: "http://127.0.0.1:8081/v1",
-        base_url_env: "APPLE_ANE_BASE_URL",
-        api_key_envs: &["APPLE_ANE_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "sglang",
-        default_base_url: "http://127.0.0.1:30000/v1",
-        base_url_env: "SGLANG_BASE_URL",
-        api_key_envs: &["SGLANG_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "tgi",
-        default_base_url: "http://127.0.0.1:8082/v1",
-        base_url_env: "TGI_BASE_URL",
-        api_key_envs: &["TGI_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "lmstudio",
-        default_base_url: "http://127.0.0.1:1234/v1",
-        base_url_env: "LMSTUDIO_BASE_URL",
-        api_key_envs: &["LMSTUDIO_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "lmdeploy",
-        default_base_url: "http://127.0.0.1:23333/v1",
-        base_url_env: "LMDEPLOY_BASE_URL",
-        api_key_envs: &["LMDEPLOY_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "localai",
-        default_base_url: "http://127.0.0.1:8080/v1",
-        base_url_env: "LOCALAI_BASE_URL",
-        api_key_envs: &["LOCALAI_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "koboldcpp",
-        default_base_url: "http://127.0.0.1:5001/v1",
-        base_url_env: "KOBOLDCPP_BASE_URL",
-        api_key_envs: &["KOBOLDCPP_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "text-generation-webui",
-        default_base_url: "http://127.0.0.1:5000/v1",
-        base_url_env: "TEXT_GENERATION_WEBUI_BASE_URL",
-        api_key_envs: &["TEXT_GENERATION_WEBUI_API_KEY"],
-    },
-    LocalServerMeta {
-        slug: "tabbyapi",
-        default_base_url: "http://127.0.0.1:5000/v1",
-        base_url_env: "TABBYAPI_BASE_URL",
-        api_key_envs: &["TABBYAPI_API_KEY"],
-    },
+const LOCAL_8080_BASE_URL: &str = "http://127.0.0.1:8080/v1";
+const LOCAL_5000_BASE_URL: &str = "http://127.0.0.1:5000/v1";
+
+macro_rules! local_servers {
+    ($(($slug:expr, $url:expr, $env:expr, [$($key:expr),+])),* $(,)?) => {
+        &[$(LocalServerMeta {
+            slug: $slug,
+            default_base_url: $url,
+            base_url_env: $env,
+            api_key_envs: &[$($key),+],
+        }),*]
+    };
+}
+
+pub(super) const LOCAL_SERVERS: &[LocalServerMeta] = local_servers![
+    (
+        "ollama-local",
+        "http://127.0.0.1:11434/v1",
+        "OLLAMA_BASE_URL",
+        ["OLLAMA_LOCAL_API_KEY", "OLLAMA_API_KEY"]
+    ),
+    (
+        "llama-cpp",
+        LOCAL_8080_BASE_URL,
+        "LLAMA_CPP_BASE_URL",
+        ["LLAMA_CPP_API_KEY"]
+    ),
+    (
+        "vllm",
+        "http://127.0.0.1:8000/v1",
+        "VLLM_BASE_URL",
+        ["VLLM_API_KEY"]
+    ),
+    ("mlx", LOCAL_8080_BASE_URL, "MLX_BASE_URL", ["MLX_API_KEY"]),
+    (
+        "apple-ane",
+        "http://127.0.0.1:8081/v1",
+        "APPLE_ANE_BASE_URL",
+        ["APPLE_ANE_API_KEY"]
+    ),
+    (
+        "sglang",
+        "http://127.0.0.1:30000/v1",
+        "SGLANG_BASE_URL",
+        ["SGLANG_API_KEY"]
+    ),
+    (
+        "localai",
+        LOCAL_8080_BASE_URL,
+        "LOCALAI_BASE_URL",
+        ["LOCALAI_API_KEY"]
+    ),
+    (
+        "tgi",
+        "http://127.0.0.1:8082/v1",
+        "TGI_BASE_URL",
+        ["TGI_API_KEY"]
+    ),
+    (
+        "lmstudio",
+        "http://127.0.0.1:1234/v1",
+        "LMSTUDIO_BASE_URL",
+        ["LMSTUDIO_API_KEY"]
+    ),
+    (
+        "text-generation-webui",
+        LOCAL_5000_BASE_URL,
+        "TEXT_GENERATION_WEBUI_BASE_URL",
+        ["TEXT_GENERATION_WEBUI_API_KEY"]
+    ),
+    (
+        "lmdeploy",
+        "http://127.0.0.1:23333/v1",
+        "LMDEPLOY_BASE_URL",
+        ["LMDEPLOY_API_KEY"]
+    ),
+    (
+        "koboldcpp",
+        "http://127.0.0.1:5001/v1",
+        "KOBOLDCPP_BASE_URL",
+        ["KOBOLDCPP_API_KEY"]
+    ),
+    (
+        "tabbyapi",
+        LOCAL_5000_BASE_URL,
+        "TABBYAPI_BASE_URL",
+        ["TABBYAPI_API_KEY"]
+    ),
 ];
 
 /// Direct OpenAI-compatible provider catalogue endpoints. Upstream's CoreWeave
