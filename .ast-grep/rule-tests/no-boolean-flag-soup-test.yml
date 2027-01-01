@@ -27,3 +27,7 @@ invalid:
     }
   - |
     fn three_flags(a: bool, x: usize, b: bool, c: bool) {}
+  - |
+    trait Runner {
+        fn run(&self, a: bool, b: bool, c: bool);
+    }

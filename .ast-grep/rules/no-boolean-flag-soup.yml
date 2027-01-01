@@ -34,7 +34,9 @@ rule:
                   kind: primitive_type
                   regex: ^bool$
                 stopBy: end
-    - kind: function_item
+    - any:
+        - kind: function_item
+        - kind: function_signature_item
       has:
         field: parameters
         kind: parameters

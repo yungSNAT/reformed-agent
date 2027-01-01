@@ -80,3 +80,37 @@ snapshots:
       style: secondary
       start: 18
       end: 78
+  "trait Runner {\n    fn run(&self, a: bool, b: bool, c: bool);\n}\n":
+    labels:
+    - source: "fn run(&self, a: bool, b: bool, c: bool);"
+      style: primary
+      start: 19
+      end: 60
+    - source: bool
+      style: secondary
+      start: 45
+      end: 49
+    - source: bool
+      style: secondary
+      start: 36
+      end: 40
+    - source: "a: bool"
+      style: secondary
+      start: 33
+      end: 40
+    - source: bool
+      style: secondary
+      start: 54
+      end: 58
+    - source: "c: bool"
+      style: secondary
+      start: 51
+      end: 58
+    - source: "b: bool"
+      style: secondary
+      start: 42
+      end: 49
+    - source: "(&self, a: bool, b: bool, c: bool)"
+      style: secondary
+      start: 25
+      end: 59

@@ -88,7 +88,7 @@ jobs:
                 ;;
               *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|clippy.toml|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|clippy.toml|*/clippy.toml|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
                 rust_changed=true
                 if [ "$f" = ".github/workflows/ci.yml" ]; then
                   ci_script_changed=true
@@ -329,11 +329,12 @@ jobs:
           chmod +x "$tmp/bin/ast-grep"
           base_args=()
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            if git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
               base_args=(--base HEAD^1)
             else
-              git fetch --no-tags --depth=1 origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
-              base_args=(--base "origin/${DEFAULT_BRANCH}")
+              base_branch="${GITHUB_BASE_REF:-$DEFAULT_BRANCH}"
+              git fetch --no-tags --depth=1 origin "+refs/heads/${base_branch}:refs/remotes/origin/${base_branch}"
+              base_args=(--base "origin/${base_branch}")
             fi
           fi
           AST_GREP_BIN="$tmp/bin/ast-grep" bash scripts/check-ai-lints.sh "${base_args[@]}"

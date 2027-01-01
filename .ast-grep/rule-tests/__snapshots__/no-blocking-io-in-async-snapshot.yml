@@ -129,6 +129,48 @@ snapshots:
       style: secondary
       start: 0
       end: 69
+  "async fn bad_rooted_fs(p: &std::path::Path) {\n    let _ = ::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));\n}\n":
+    labels:
+    - source: "::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))"
+      style: primary
+      start: 58
+      end: 127
+    - source: "::std::fs::set_permissions"
+      style: secondary
+      start: 58
+      end: 84
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_rooted_fs(p: &std::path::Path) {
+            let _ = ::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+        }
+      style: secondary
+      start: 0
+      end: 130
+  "async fn bad_sleep() {\n    std::thread::sleep(std::time::Duration::from_millis(10));\n}\n":
+    labels:
+    - source: std::thread::sleep(std::time::Duration::from_millis(10))
+      style: primary
+      start: 27
+      end: 83
+    - source: std::thread::sleep
+      style: secondary
+      start: 27
+      end: 45
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_sleep() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+      style: secondary
+      start: 0
+      end: 86
   "async fn bad_tcp() {\n    let _ = std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n":
     labels:
     - source: std::net::TcpListener::bind("127.0.0.1:0")
@@ -150,6 +192,132 @@ snapshots:
       style: secondary
       start: 0
       end: 78
+  "async fn bad_tcp_stream() {\n    let _ = std::net::TcpStream::connect(\"127.0.0.1:80\");\n}\n":
+    labels:
+    - source: std::net::TcpStream::connect("127.0.0.1:80")
+      style: primary
+      start: 40
+      end: 84
+    - source: std::net::TcpStream::connect
+      style: secondary
+      start: 40
+      end: 68
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_tcp_stream() {
+            let _ = std::net::TcpStream::connect("127.0.0.1:80");
+        }
+      style: secondary
+      start: 0
+      end: 87
+  "async fn bad_udp() {\n    let _ = std::net::UdpSocket::bind(\"127.0.0.1:0\");\n}\n":
+    labels:
+    - source: std::net::UdpSocket::bind("127.0.0.1:0")
+      style: primary
+      start: 33
+      end: 73
+    - source: std::net::UdpSocket::bind
+      style: secondary
+      start: 33
+      end: 58
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_udp() {
+            let _ = std::net::UdpSocket::bind("127.0.0.1:0");
+        }
+      style: secondary
+      start: 0
+      end: 76
+  "async fn bad_ufcs_exists(p: &std::path::Path) -> bool {\n    std::path::Path::exists(p)\n}\n":
+    labels:
+    - source: std::path::Path::exists(p)
+      style: primary
+      start: 60
+      end: 86
+    - source: std::path::Path::exists
+      style: secondary
+      start: 60
+      end: 83
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_ufcs_exists(p: &std::path::Path) -> bool {
+            std::path::Path::exists(p)
+        }
+      style: secondary
+      start: 0
+      end: 88
+  "async fn bad_unix_net(p: &std::path::Path) {\n    let _ = std::os::unix::net::UnixStream::connect(p);\n}\n":
+    labels:
+    - source: std::os::unix::net::UnixStream::connect(p)
+      style: primary
+      start: 57
+      end: 99
+    - source: std::os::unix::net::UnixStream::connect
+      style: secondary
+      start: 57
+      end: 96
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_unix_net(p: &std::path::Path) {
+            let _ = std::os::unix::net::UnixStream::connect(p);
+        }
+      style: secondary
+      start: 0
+      end: 102
+  "async fn bad_unix_symlink(a: &std::path::Path, b: &std::path::Path) {\n    let _ = std::os::unix::fs::symlink(a, b);\n}\n":
+    labels:
+    - source: std::os::unix::fs::symlink(a, b)
+      style: primary
+      start: 82
+      end: 114
+    - source: std::os::unix::fs::symlink
+      style: secondary
+      start: 82
+      end: 108
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_unix_symlink(a: &std::path::Path, b: &std::path::Path) {
+            let _ = std::os::unix::fs::symlink(a, b);
+        }
+      style: secondary
+      start: 0
+      end: 117
+  "async fn bad_windows_symlink(a: &std::path::Path, b: &std::path::Path) {\n    let _ = std::os::windows::fs::symlink_file(a, b);\n}\n":
+    labels:
+    - source: std::os::windows::fs::symlink_file(a, b)
+      style: primary
+      start: 85
+      end: 125
+    - source: std::os::windows::fs::symlink_file
+      style: secondary
+      start: 85
+      end: 119
+    - source: async
+      style: secondary
+      start: 0
+      end: 5
+    - source: |-
+        async fn bad_windows_symlink(a: &std::path::Path, b: &std::path::Path) {
+            let _ = std::os::windows::fs::symlink_file(a, b);
+        }
+      style: secondary
+      start: 0
+      end: 128
   "fn bad_async_block(p: std::path::PathBuf) {\n    let _fut = async move { p.exists() };\n}\n":
     labels:
     - source: p.exists()

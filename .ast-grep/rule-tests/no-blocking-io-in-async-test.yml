@@ -5,12 +5,23 @@ valid:
         let _ = std::fs::read(p);
         let _ = std::net::TcpListener::bind("127.0.0.1:0");
         let _ = std::process::Command::new("echo");
+        let _ = std::thread::sleep(std::time::Duration::from_millis(1));
         p.exists() && p.is_dir() && p.is_file()
     }
   - |
     async fn async_ok(p: &std::path::Path) {
         let _ = tokio::fs::read(p).await;
         let _ = tokio::fs::try_exists(p).await;
+        let _ = tokio::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).await;
+        let meta = tokio::fs::metadata(p).await.unwrap();
+        let _ = meta.is_file();
+        let _ = meta.file_type().is_file();
+        let metadata = tokio::fs::symlink_metadata(p).await.unwrap();
+        let _ = metadata.is_dir();
+        let file_type = metadata.file_type();
+        let _ = file_type.is_dir();
+        let kind = metadata.file_type();
+        let _ = kind.is_dir();
         let _ = tokio::fs::metadata(p).await.unwrap().is_dir();
         let _ = tokio::net::TcpListener::bind("127.0.0.1:0").await;
         let _ = tokio::process::Command::new("echo");
@@ -32,8 +43,28 @@ invalid:
         let _ = std::fs::read(p);
     }
   - |
+    async fn bad_rooted_fs(p: &std::path::Path) {
+        let _ = ::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+    }
+  - |
+    async fn bad_unix_symlink(a: &std::path::Path, b: &std::path::Path) {
+        let _ = std::os::unix::fs::symlink(a, b);
+    }
+  - |
+    async fn bad_windows_symlink(a: &std::path::Path, b: &std::path::Path) {
+        let _ = std::os::windows::fs::symlink_file(a, b);
+    }
+  - |
+    async fn bad_unix_net(p: &std::path::Path) {
+        let _ = std::os::unix::net::UnixStream::connect(p);
+    }
+  - |
     async fn bad_exists(p: &std::path::Path) -> bool {
         p.exists()
+    }
+  - |
+    async fn bad_ufcs_exists(p: &std::path::Path) -> bool {
+        std::path::Path::exists(p)
     }
   - |
     async fn bad_is_dir(p: &std::path::Path) -> bool {
@@ -48,8 +79,20 @@ invalid:
         let _ = std::net::TcpListener::bind("127.0.0.1:0");
     }
   - |
+    async fn bad_tcp_stream() {
+        let _ = std::net::TcpStream::connect("127.0.0.1:80");
+    }
+  - |
+    async fn bad_udp() {
+        let _ = std::net::UdpSocket::bind("127.0.0.1:0");
+    }
+  - |
     async fn bad_cmd() {
         let _ = std::process::Command::new("echo");
+    }
+  - |
+    async fn bad_sleep() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
   - |
     fn bad_async_block(p: std::path::PathBuf) {

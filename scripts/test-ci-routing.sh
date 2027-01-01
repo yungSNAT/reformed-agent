@@ -38,12 +38,14 @@ classify() {
 classify docs/agents/guide.md
 grep -qx rust_changed=false "$GITHUB_OUTPUT"
 grep -qx ci_script_changed=false "$GITHUB_OUTPUT"
-for path in README.md crates/foo/src/lib.rs clippy.toml sgconfig.yml .ast-grep/rules/no-ai-stubs.yml scripts/check-ai-lints.sh scripts/tool.sh ui-tui/index.ts unknown badref baddiff; do
+for path in README.md crates/foo/src/lib.rs clippy.toml crates/hermes-agent/clippy.toml sgconfig.yml .ast-grep/rules/no-ai-stubs.yml scripts/check-ai-lints.sh scripts/tool.sh ui-tui/index.ts unknown badref baddiff; do
     classify "$path"
     grep -Eq '^(rust_changed|ci_script_changed)=true$' "$GITHUB_OUTPUT"
 done
-classify clippy.toml
-grep -qx rust_changed=true "$GITHUB_OUTPUT"
+for path in clippy.toml crates/hermes-agent/clippy.toml scripts/check-ai-lints.sh; do
+    classify "$path"
+    grep -qx rust_changed=true "$GITHUB_OUTPUT"
+done
 for path in sgconfig.yml .ast-grep/rules/no-ai-stubs.yml scripts/check-ai-lints.sh; do
     classify "$path"
     grep -qx ci_script_changed=true "$GITHUB_OUTPUT"

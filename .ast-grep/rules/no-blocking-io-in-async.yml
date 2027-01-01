@@ -6,14 +6,23 @@ message: >-
   prevents Sonar rust:S7493.
 files:
   - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+ignores:
+  - "**/*_coverage_gen.rs"
 rule:
   all:
     - any:
         - kind: call_expression
-          has:
-            field: function
-            kind: scoped_identifier
-            regex: ^std::(fs::|net::TcpListener::|process::Command::)
+          all:
+            - has:
+                field: function
+                kind: scoped_identifier
+                regex: '^(::)?std::(fs::|os::(unix|windows)::fs::|os::unix::net::|net::(TcpListener|TcpStream|UdpSocket)::|process::Command::|path::Path::(exists|is_dir|is_file)$|thread::sleep$)'
+            - not:
+                has:
+                  field: function
+                  kind: scoped_identifier
+                  regex: '^(::)?std::fs::Permissions::'
         - kind: call_expression
           all:
             - has:
@@ -22,12 +31,27 @@ rule:
                 has:
                   field: field
                   kind: field_identifier
-                  regex: ^(exists|is_dir|is_file)$
+                  regex: ^exists$
             - has:
                 field: arguments
                 regex: ^\(\s*\)$
-            - not:
-                regex: metadata\s*\(
+        - kind: call_expression
+          all:
+            - has:
+                field: function
+                kind: field_expression
+                all:
+                  - has:
+                      field: field
+                      kind: field_identifier
+                      regex: ^(is_dir|is_file)$
+                  - not:
+                      has:
+                        field: value
+                        regex: (^|\.)(meta|metadata|file_type|ft|kind|stat|entry_type)$|(\b(symlink_)?metadata|\bfile_type)\s*\(
+            - has:
+                field: arguments
+                regex: ^\(\s*\)$
     - inside:
         any:
           - kind: function_item
