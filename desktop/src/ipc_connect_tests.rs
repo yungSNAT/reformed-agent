@@ -319,3 +319,75 @@ fn a_stale_damaged_record_is_not_held_after_removal_or_replacement() {
     assert!(ledger.apply_recovery(replaced).is_none());
     assert!(ledger.view(true).lines.iter().any(|l| l.contains("cannot")));
 }
+
+#[test]
+fn a_replaced_turn_during_the_switch_keeps_a_fallback_chat() {
+    let home = TempDir::new().expect("tempdir");
+    write_record(home.path(), SEEDED_SESSION);
+    let faults = MockFaults {
+        submitted: Some("started"),
+        ..MockFaults::default()
+    };
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, faults, true);
+    let webview = attached_app(home.path(), &server);
+    let state = webview.state::<AppState>();
+    let app = webview.app_handle();
+    let opened = tauri::async_runtime::block_on(async {
+        let (url, client, _events, _) = super::dial_candidate(&state, None, None)
+            .await
+            .expect("dials");
+        let mut hydrated = super::hydrate_candidate(app, &client).await.expect("asks");
+        assert!(hydrated.active_session.is_none());
+        let fallback = client.clone();
+        // Without a rejected recovery, fallback leaves active_session untouched.
+        super::fallback_active_session(&state, &fallback, &mut hydrated).await;
+        assert!(hydrated.active_session.is_none());
+        // Previous connection finishes turn A and starts turn B before commit.
+        let newer = json!({
+            "sessionId": SEEDED_SESSION,
+            "submissionId": "sub-newer",
+            "prompt": "newer turn",
+            "startedAt": 2
+        });
+        fs::write(home.path().join(SHARED_RECORD), newer.to_string()).expect("replaced");
+        super::commit_connected_client(app, &state, client, url, None, &mut hydrated)
+            .await
+            .expect("switches");
+        assert!(hydrated.needs_fallback);
+        assert!(hydrated.active_session.is_none());
+        super::fallback_active_session(&state, &fallback, &mut hydrated).await;
+        hydrated.active_session
+    });
+    let chat = opened.expect("fallback chat retained when stale recovery is rejected");
+    assert_eq!(chat.session_id, SEEDED_SESSION);
+    assert!(
+        fs::read_to_string(home.path().join(SHARED_RECORD))
+            .expect("newer record preserved")
+            .contains("sub-newer")
+    );
+}
+
+#[test]
+fn a_rejected_damaged_record_keeps_its_loaded_chat_without_fallback() {
+    let home = TempDir::new().expect("tempdir");
+    let path = home.path().join(SHARED_RECORD);
+    fs::write(&path, "not valid json").expect("damaged record");
+    let server = BlockingMockGateway::start(None, SetupMode::Ready, MockFaults::default(), true);
+    let webview = attached_app(home.path(), &server);
+    let state = webview.state::<AppState>();
+    let app = webview.app_handle();
+    let (needs_fallback, opened) = tauri::async_runtime::block_on(async {
+        let (url, client, _events, _) = super::dial_candidate(&state, None, None)
+            .await
+            .expect("dials");
+        let mut hydrated = super::hydrate_candidate(app, &client).await.expect("asks");
+        assert!(hydrated.active_session.is_some());
+        fs::remove_file(&path).expect("cleared elsewhere");
+        super::commit_connected_client(app, &state, client, url, None, &mut hydrated)
+            .await
+            .expect("switches");
+        (hydrated.needs_fallback, hydrated.active_session)
+    });
+    assert!(!needs_fallback);
+    assert_eq!(opened.expect("loaded chat").session_id, SEEDED_SESSION);
+}

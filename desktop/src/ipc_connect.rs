@@ -37,6 +37,7 @@ struct HydratedGateway {
     page: SessionListPage,
     active_session: Option<SessionHistory>,
     recovery: Option<PendingRecovery>,
+    needs_fallback: bool,
 }
 
 pub(super) async fn connect_gateway_core<R: Runtime>(
@@ -50,6 +51,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
         dial_candidate(&state, url, credential).await?;
     let (mut hydrated, pending) = hydrate_or_close(&app, &client, &mut events).await?;
     let so_far = client.replies_so_far().clone();
+    let fallback_client = client.clone();
     let Some((generation, status, onboarding)) = commit_connected_client(
         &app,
         &state,
@@ -70,6 +72,7 @@ pub(super) async fn connect_gateway_core<R: Runtime>(
         replay_epoch.clone(),
         so_far,
     );
+    fallback_active_session(&state, &fallback_client, &mut hydrated).await;
     Ok(Some((
         generation,
         ConnectOutcome {
@@ -183,6 +186,7 @@ async fn hydrate_candidate<R: Runtime>(
         page,
         active_session,
         recovery,
+        needs_fallback: false,
     })
 }
 
@@ -208,11 +212,14 @@ async fn commit_connected_client<R: Runtime>(
                     None => retired_supervisor = crate::owned::retire_for_explicit_connect(app),
                     Some(_) => {}
                 }
-                if let Some(check) = hydrated.recovery.take()
-                    && let Some(history) = app.state::<TurnLedger>().apply_recovery(check)
-                {
-                    client.set_recovery(&history.session_id);
-                    hydrated.active_session = Some(history);
+                if let Some(check) = hydrated.recovery.take() {
+                    let had_history = check.history.is_some();
+                    if let Some(history) = app.state::<TurnLedger>().apply_recovery(check) {
+                        client.set_recovery(&history.session_id);
+                        hydrated.active_session = Some(history);
+                    } else if had_history {
+                        hydrated.needs_fallback = true;
+                    }
                 }
                 true
             },
@@ -222,6 +229,19 @@ async fn commit_connected_client<R: Runtime>(
         let _ = tokio::task::spawn_blocking(move || sup.stop()).await;
     }
     committed
+}
+
+async fn fallback_active_session(
+    state: &AppState,
+    client: &RpcClient,
+    hydrated: &mut HydratedGateway,
+) {
+    if hydrated.needs_fallback {
+        hydrated.active_session = load_latest_session(state, client, &hydrated.page.sessions)
+            .await
+            .ok()
+            .flatten();
+    }
 }
 
 fn resolve_connect_url(
