@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: MIT
+// See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
+
+//! Unit tests for the synthetic session-scaling benchmark.
+
+use std::ffi::OsString;
+use std::time::Duration;
+
+use hermes_core::{AgentError, MessageRole, ToolError};
+use tokio::sync::{Mutex, MutexGuard};
+
+use super::*;
+
+/// Serialises tests that touch the process environment, the temp directory or timings.
+static SERIAL: Mutex<()> = Mutex::const_new(());
+
+async fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().await
+}
+
+fn serial_blocking() -> MutexGuard<'static, ()> {
+    SERIAL.blocking_lock()
+}
+
+fn config(
+    session_counts: Vec<usize>,
+    trials: usize,
+    messages_per_session: usize,
+) -> SessionBenchConfig {
+    SessionBenchConfig {
+        session_counts,
+        trials,
+        messages_per_session,
+    }
+}
+
+fn summary(samples: usize, min_us: u64, p50_us: u64, p95_us: u64, max_us: u64) -> LatencySummary {
+    LatencySummary {
+        samples,
+        min_us,
+        p50_us,
+        p95_us,
+        max_us,
+    }
+}
+
+fn assert_config_error(error: EvalError, expected: &str) {
+    assert_eq!(error.to_string(), format!("{CONFIG_PREFIX}{expected}"));
+}
+
+fn live_bench_dirs() -> usize {
+    LIVE_BENCH_DIRS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+fn parse_session_counts_accepts_positive_comma_lists() {
+    assert_eq!(parse_session_counts("1").unwrap(), vec![1]);
+    assert_eq!(
+        parse_session_counts(" 1 , 100 ,500 ").unwrap(),
+        vec![1, 100, 500]
+    );
+}
+
+#[test]
+fn parse_session_counts_rejects_empty_zero_and_non_numeric_input() {
+    for (raw, expected) in [
+        ("", "session counts must not be empty"),
+        (" ", "session counts must not be empty"),
+        ("1,,2", "session counts must not be empty"),
+        ("0", "session counts must be at least 1"),
+        ("1,0", "session counts must be at least 1"),
+        ("abc", "invalid session count `abc`"),
+        ("1,-2", "invalid session count `-2`"),
+    ] {
+        assert_config_error(parse_session_counts(raw).unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn config_validation_rejects_empty_and_zero_work() {
+    assert_eq!(config(vec![1], 1, 1).validate().unwrap(), ());
+    for (bad, expected) in [
+        (config(vec![], 1, 1), "session_counts must not be empty"),
+        (
+            config(vec![1, 0], 1, 1),
+            "session_counts must be at least 1",
+        ),
+        (config(vec![1], 0, 1), "trials must be at least 1"),
+        (
+            config(vec![1], 1, 0),
+            "messages_per_session must be at least 1",
+        ),
+    ] {
+        assert_config_error(bad.validate().unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn latency_summary_handles_empty_and_single_samples() {
+    assert_eq!(LatencySummary::from_samples(vec![]), summary(0, 0, 0, 0, 0));
+    assert_eq!(
+        LatencySummary::from_samples(vec![42]),
+        summary(1, 42, 42, 42, 42)
+    );
+}
+
+#[test]
+fn latency_summary_uses_nearest_rank_on_unsorted_samples() {
+    assert_eq!(
+        LatencySummary::from_samples(vec![90, 10, 70, 30, 50]),
+        summary(5, 10, 50, 90, 90)
+    );
+    assert_eq!(
+        LatencySummary::from_samples(vec![40, 10, 30, 20]),
+        summary(4, 10, 20, 40, 40)
+    );
+    assert_eq!(
+        LatencySummary::from_samples(vec![30, 10, 20]),
+        summary(3, 10, 20, 30, 30)
+    );
+    assert_eq!(
+        LatencySummary::from_samples((1..=20).rev().collect()),
+        summary(20, 1, 10, 19, 20)
+    );
+}
+
+#[test]
+fn search_payloads_map_to_session_ids() {
+    let raw = r#"{"results":[{"session_id":"a"},{"session_id":"b"},{"summary":"skip"}]}"#;
+    assert_eq!(
+        search_hit_ids(raw).unwrap(),
+        vec!["a".to_string(), "b".to_string()]
+    );
+    assert_eq!(search_hit_ids("{}").unwrap(), Vec::<String>::new());
+    assert!(matches!(
+        search_hit_ids("not json"),
+        Err(EvalError::Serde(_))
+    ));
+}
+
+#[test]
+fn verification_helpers_report_exact_counts_and_errors() {
+    assert_eq!(verify_count(2, 2, "hits").unwrap(), 2);
+    assert_eq!(
+        verify_count(2, 3, "list count").unwrap_err().to_string(),
+        "task execution failed: list count: observed 2, expected 3"
+    );
+    let target = "bench-00005".to_string();
+    assert_eq!(
+        require_target_hit(&[target.clone(), "other".to_string()], &target).unwrap(),
+        ()
+    );
+    assert_eq!(
+        require_target_hit(&["other".to_string()], &target)
+            .unwrap_err()
+            .to_string(),
+        "task execution failed: keyword search missed planted session bench-00005"
+    );
+    let loaded = Some(vec![Message::user("a"), Message::assistant("b")]);
+    assert_eq!(local_transcript_len("s", loaded).unwrap(), 2);
+    assert_eq!(
+        local_transcript_len("s", None).unwrap_err().to_string(),
+        "task execution failed: session s is not a local conversation"
+    );
+    assert_eq!(
+        bench_error("boom").to_string(),
+        "task execution failed: session benchmark failed: boom"
+    );
+    assert_eq!(
+        bench_error(ToolError::ExecutionFailed("disk".into())).to_string(),
+        "task execution failed: session benchmark failed: Tool execution failed: disk"
+    );
+    assert_eq!(
+        bench_error(AgentError::Io("full".into())).to_string(),
+        "task execution failed: session benchmark failed: I/O error: full"
+    );
+}
+
+#[test]
+fn synthetic_messages_alternate_roles_and_plant_one_needle() {
+    let planted = synthetic_messages(7, 4, Some("zqneedle"));
+    let roles: Vec<MessageRole> = planted.iter().map(|message| message.role).collect();
+    assert_eq!(
+        roles,
+        vec![
+            MessageRole::User,
+            MessageRole::Assistant,
+            MessageRole::User,
+            MessageRole::Assistant
+        ]
+    );
+    for (turn, message) in planted.iter().enumerate() {
+        let text = message.content.as_deref().unwrap();
+        let prefix = format!("Synthetic session 7 turn {turn}");
+        assert!(text.contains(prefix.as_str()), "{text}");
+        let kind = if turn % 2 == 0 { "question" } else { "reply" };
+        assert!(text.contains(kind), "{text}");
+        assert_eq!(text.contains("zqneedle"), turn == 0, "{text}");
+    }
+    let plain = synthetic_messages(2, 3, None);
+    let plain_roles: Vec<MessageRole> = plain.iter().map(|message| message.role).collect();
+    assert_eq!(
+        plain_roles,
+        vec![MessageRole::User, MessageRole::Assistant, MessageRole::User]
+    );
+    for message in &plain {
+        let text = message.content.as_deref().unwrap();
+        assert!(!text.contains("zqneedle"), "{text}");
+    }
+    assert_eq!(session_id(7), "bench-00007");
+}
+
+#[test]
+fn temp_bench_dir_removes_itself_when_dropped() {
+    let _guard = serial_blocking();
+    let before = live_bench_dirs();
+    let dir = TempBenchDir::new();
+    assert_eq!(live_bench_dirs(), before + 1);
+    let path = dir.path.clone();
+    assert!(path.starts_with(std::env::temp_dir()));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with(TEMP_PREFIX));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("sessions.db"), b"synthetic").unwrap();
+    drop(dir);
+    assert_eq!(live_bench_dirs(), before);
+    assert!(!path.exists());
+    let absent = TempBenchDir::new();
+    let absent_path = absent.path.clone();
+    drop(absent);
+    assert_eq!(live_bench_dirs(), before);
+    assert!(!absent_path.exists());
+}
+
+#[test]
+fn seed_scale_plants_the_midpoint_session() {
+    let _guard = serial_blocking();
+    let dir = TempBenchDir::new();
+    let store = SessionPersistence::new(&dir.path);
+    let (target_id, needle, _) = seed_scale(&store, 10, 2).unwrap();
+    assert_eq!(target_id, "bench-00005");
+    assert_eq!(needle, "zqbenchneedle10");
+    let planted = store.load_local_session(&target_id).unwrap().unwrap();
+    let text = planted[0].content.as_deref().unwrap();
+    assert!(text.contains("zqbenchneedle10"), "{text}");
+    let other = store.load_local_session("bench-00004").unwrap().unwrap();
+    assert!(!other[0]
+        .content
+        .as_deref()
+        .unwrap()
+        .contains("zqbenchneedle10"));
+    let (target_id, _, _) = seed_scale(&store, 1, 2).unwrap();
+    assert_eq!(target_id, "bench-00000");
+}
+
+#[test]
+fn elapsed_helpers_measure_elapsed_time() {
+    let past = Instant::now() - Duration::from_millis(25);
+    assert!(elapsed_ms(past) >= 25);
+    assert!(elapsed_us(past) >= 25_000);
+}
+
+#[test]
+fn model_free_env_hides_and_restores_credentials() {
+    let _guard = serial_blocking();
+    let originals: Vec<(&str, Option<OsString>)> = SUMMARY_KEY_VARS
+        .iter()
+        .map(|name| (*name, std::env::var_os(name)))
+        .collect();
+    std::env::set_var(SUMMARY_KEY_VARS[0], "dummy-hermes");
+    std::env::set_var(SUMMARY_KEY_VARS[2], "dummy-openai");
+    std::env::remove_var(SUMMARY_KEY_VARS[1]);
+    std::env::remove_var(SUMMARY_KEY_VARS[3]);
+    let cleared = ModelFreeSearchEnv::clear();
+    for name in SUMMARY_KEY_VARS {
+        assert!(std::env::var_os(name).is_none(), "{name} must stay hidden");
+    }
+    drop(cleared);
+    assert_eq!(
+        std::env::var_os(SUMMARY_KEY_VARS[0]),
+        Some(OsString::from("dummy-hermes"))
+    );
+    assert_eq!(std::env::var_os(SUMMARY_KEY_VARS[1]), None);
+    assert_eq!(
+        std::env::var_os(SUMMARY_KEY_VARS[2]),
+        Some(OsString::from("dummy-openai"))
+    );
+    assert_eq!(std::env::var_os(SUMMARY_KEY_VARS[3]), None);
+    for (name, value) in originals {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
+#[test]
+fn verify_observations_checks_every_surface() {
+    let good = Observations {
+        listed_first: 10,
+        listed_deep: 5,
+        keyword_ids: vec!["bench-00005".to_string()],
+        recent_ids: vec!["s".to_string(); 5],
+        transcript_messages: 6,
+    };
+    assert_eq!(
+        verify_observations(10, 6, "bench-00005", &good).unwrap(),
+        (10, 1, 6)
+    );
+    type SurfaceBreak = (&'static str, fn(&mut Observations));
+    let breaks: [SurfaceBreak; 6] = [
+        ("list first", |o| o.listed_first = 9),
+        ("list deep", |o| o.listed_deep = 4),
+        ("keyword search missed planted session bench-00005", |o| {
+            o.keyword_ids = vec!["other".to_string()]
+        }),
+        ("keyword hits: observed 2, expected 1", |o| {
+            o.keyword_ids.push("bench-00005".to_string());
+        }),
+        ("recent hits", |o| o.recent_ids.clear()),
+        ("load: observed 5, expected 6", |o| {
+            o.transcript_messages = 5;
+        }),
+    ];
+    for (expected, break_surface) in breaks {
+        let mut observed = Observations {
+            listed_first: good.listed_first,
+            listed_deep: good.listed_deep,
+            keyword_ids: good.keyword_ids.clone(),
+            recent_ids: good.recent_ids.clone(),
+            transcript_messages: good.transcript_messages,
+        };
+        break_surface(&mut observed);
+        let error = verify_observations(10, 6, "bench-00005", &observed)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+}
+
+#[test]
+fn format_table_prints_a_header_and_one_row_per_scale() {
+    let report = SessionBenchReport {
+        results: vec![SessionScaleResult {
+            session_count: 25,
+            messages_per_session: 8,
+            trials: 3,
+            seed_ms: 17,
+            list_first_page: summary(2, 1, 2, 3, 4),
+            list_deep_page: summary(2, 5, 6, 7, 8),
+            search_keyword: summary(2, 9, 10, 11, 12),
+            search_recent: summary(2, 13, 14, 15, 16),
+            transcript_load: summary(2, 17, 18, 19, 20),
+            observed_list_count: 20,
+            observed_search_hits: 1,
+            observed_transcript_messages: 8,
+        }],
+    };
+    assert_eq!(
+        format_table(&report),
+        format!("{TABLE_HEADER}25 8 3 17 2 3 6 7 10 11 14 15 18 19 20 1 8\n")
+    );
+    assert_eq!(
+        format_table(&SessionBenchReport { results: vec![] }),
+        TABLE_HEADER
+    );
+}
+
+#[tokio::test]
+async fn run_session_bench_reports_scales_and_cleans_up_temp_dirs() {
+    let _guard = serial().await;
+    let before = live_bench_dirs();
+    let report = run_session_bench(&config(vec![1, 10], 2, 6)).await.unwrap();
+    assert_eq!(live_bench_dirs(), before);
+    assert_eq!(report.results.len(), 2);
+    for (result, count) in report.results.iter().zip([1usize, 10]) {
+        assert_eq!(result.session_count, count);
+        assert_eq!(result.messages_per_session, 6);
+        assert_eq!(result.trials, 2);
+        assert_eq!(result.observed_list_count, count.min(LIST_LIMIT));
+        assert_eq!(result.observed_search_hits, 1);
+        assert_eq!(result.observed_transcript_messages, 6);
+        for surface in [
+            &result.list_first_page,
+            &result.list_deep_page,
+            &result.search_keyword,
+            &result.search_recent,
+            &result.transcript_load,
+        ] {
+            assert_eq!(surface.samples, 2);
+            assert!(surface.min_us <= surface.p50_us, "{surface:?}");
+            assert!(surface.p50_us <= surface.p95_us, "{surface:?}");
+            assert!(surface.p95_us <= surface.max_us, "{surface:?}");
+        }
+    }
+    let table = format_table(&report);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].starts_with("1 6 2 "), "{}", lines[1]);
+    assert!(lines[1].ends_with(" 1 1 6"), "{}", lines[1]);
+    assert!(lines[2].starts_with("10 6 2 "), "{}", lines[2]);
+    assert!(lines[2].ends_with(" 10 1 6"), "{}", lines[2]);
+    let json = serde_json::to_string(&report).unwrap();
+    let round_trip: SessionBenchReport = serde_json::from_str(&json).unwrap();
+    assert_eq!(round_trip, report);
+}
+
+#[tokio::test]
+async fn run_session_bench_rejects_invalid_config_before_working() {
+    let error = run_session_bench(&config(vec![], 1, 1)).await.unwrap_err();
+    assert_config_error(error, "session_counts must not be empty");
+}
