@@ -671,6 +671,8 @@ pub(in crate::tui) async fn process_modal_confirm(
 pub(in crate::tui) const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
 /// What the activity list says of a stopped turn, before its duration.
 pub(in crate::tui) const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
+/// Matches `STREAM_RECONNECT_MARKER` emitted by `hermes-agent` before replaying a dropped stream.
+const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
 fn run_error_message(error: String) -> String {
     let detail = error.trim_start_matches("LLM API error: ");
@@ -728,6 +730,16 @@ fn status_activity_message(message: &str) -> String {
         .to_string()
 }
 
+fn finish_failed_direct_run(app: &mut App, state: &mut TuiState, error: String) {
+    if let Some(unsaved_user) = app
+        .messages
+        .pop_if(|msg| msg.role == hermes_core::MessageRole::User)
+    {
+        app.push_ui_message(unsaved_user);
+    }
+    finish_failed_run(app, state, error);
+}
+
 fn finish_failed_run(app: &mut App, state: &mut TuiState, error: String) {
     let message = run_error_message(error);
     state.finish_processing_cycle("✖ failed after");
@@ -772,7 +784,7 @@ fn handle_agent_run_complete(
                 }
             }
         }
-        Err(err) => finish_failed_run(app, state, err),
+        Err(err) => finish_failed_direct_run(app, state, err),
     }
     state.stream_buffer.clear();
     state.stream_muted = false;
@@ -888,6 +900,39 @@ pub(in crate::tui) fn stream_chunk_has_progress(chunk: &StreamChunk) -> bool {
         || chunk.usage.is_some()
 }
 
+fn apply_stream_chunk_content(state: &mut TuiState, content: &str) {
+    if state.stream_muted {
+        return;
+    }
+    if content == STREAM_RECONNECT_MARKER {
+        state.stream_buffer.clear();
+        state.stream_needs_break = false;
+        state.push_activity("connection dropped mid tool-call; reconnecting...".to_string());
+        return;
+    }
+    if content.is_empty() {
+        return;
+    }
+    if state.stream_needs_break {
+        if !state.stream_buffer.is_empty() && !content.starts_with("\n\n") {
+            state.stream_buffer.push_str("\n\n");
+        }
+        state.stream_needs_break = false;
+    }
+    state.stream_buffer.push_str(content);
+    if !state.saw_first_token {
+        state.saw_first_token = true;
+        let first_token_ms = state
+            .processing_started_at
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or_default();
+        state.push_activity(format!("↧ first token in {}ms", first_token_ms));
+    }
+    if state.auto_follow_transcript {
+        state.scroll_offset = 0;
+    }
+}
+
 pub(in crate::tui) fn process_stream_lane_event(
     app: &mut App,
     state: &mut TuiState,
@@ -917,7 +962,11 @@ pub(in crate::tui) fn process_stream_lane_event(
                 state.stream_chunk_count = state.stream_chunk_count.saturating_add(1);
             }
             if let Some(delta) = chunk.delta {
-                if let Some(content) = delta.content.as_ref().filter(|text| !text.is_empty()) {
+                if let Some(content) = delta
+                    .content
+                    .as_ref()
+                    .filter(|text| text.as_str() != STREAM_RECONNECT_MARKER)
+                {
                     state.stream_char_count = state
                         .stream_char_count
                         .saturating_add(content.chars().count());
@@ -1075,24 +1124,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                     }
                 }
                 if let Some(content) = delta.content {
-                    if !state.stream_muted {
-                        if state.stream_needs_break {
-                            state.stream_buffer.push_str("\n\n");
-                            state.stream_needs_break = false;
-                        }
-                        state.stream_buffer.push_str(&content);
-                        if !state.saw_first_token {
-                            state.saw_first_token = true;
-                            let first_token_ms = state
-                                .processing_started_at
-                                .map(|t| t.elapsed().as_millis())
-                                .unwrap_or_default();
-                            state.push_activity(format!("↧ first token in {}ms", first_token_ms));
-                        }
-                        if state.auto_follow_transcript {
-                            state.scroll_offset = 0;
-                        }
-                    }
+                    apply_stream_chunk_content(state, &content);
                 }
             }
             if let Some(usage) = chunk.usage {

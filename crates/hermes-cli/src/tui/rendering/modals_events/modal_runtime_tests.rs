@@ -190,3 +190,216 @@ fn provider_status_events_omit_response_snippets_before_completion() {
         .all(|s| !s.contains("Response:") && !s.contains("private")));
     assert!(!state.status_message.contains("private"));
 }
+
+fn stream_text_event(content: &str) -> Event {
+    Event::StreamChunk(hermes_core::StreamChunk {
+        delta: Some(hermes_core::StreamDelta {
+            content: Some(content.to_string()),
+            tool_calls: None,
+            extra: None,
+        }),
+        finish_reason: None,
+        usage: None,
+    })
+}
+
+fn fail_direct_run(app: &mut App, state: &mut TuiState, err: &str) {
+    assert!(process_stream_lane_event(
+        app,
+        state,
+        Event::AgentRunComplete {
+            result: Err(err.into()),
+            elapsed_secs: 0.25,
+        }
+    ));
+}
+
+fn last_transcript_contents(app: &App, count: usize) -> Vec<Option<String>> {
+    app.transcript_messages()
+        .into_iter()
+        .rev()
+        .take(count)
+        .map(|msg| msg.content)
+        .collect()
+}
+
+fn send_text(app: &mut App, state: &mut TuiState, text: &str) {
+    assert!(process_stream_lane_event(
+        app,
+        state,
+        stream_text_event(text)
+    ));
+}
+
+fn last_ui_entry(app: &App, offset_from_end: usize) -> (usize, hermes_core::MessageRole, String) {
+    let entry = &app.ui_messages[app.ui_messages.len() - 1 - offset_from_end];
+    let text = entry.message.content.clone().unwrap_or_default();
+    (entry.insert_at, entry.message.role, text)
+}
+
+#[test]
+fn failed_direct_run_rolls_back_trailing_unsaved_user_message() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::failed_direct_run_rolls_back_trailing_unsaved_user_message",
+    ) {
+        return;
+    }
+    use hermes_core::{Message, MessageRole};
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    app.messages.extend([
+        Message::user("saved prompt"),
+        Message::assistant("saved reply"),
+    ]);
+    let saved_len = app.messages.len();
+    app.messages.push(Message::user("failed prompt"));
+    let mut state = TuiState {
+        processing: true,
+        awaiting_run_complete: true,
+        ..TuiState::default()
+    };
+
+    fail_direct_run(&mut app, &mut state, "Local session error");
+
+    assert_eq!(app.messages.len(), saved_len);
+    assert_eq!(
+        app.messages.last().and_then(|m| m.content.as_deref()),
+        Some("saved reply")
+    );
+    assert_eq!(
+        last_ui_entry(&app, 0),
+        (
+            saved_len,
+            MessageRole::Assistant,
+            "Error: Local session error".into()
+        )
+    );
+    assert_eq!(
+        last_ui_entry(&app, 1),
+        (saved_len, MessageRole::User, "failed prompt".into())
+    );
+    let want =
+        ["Error: Local session error", "failed prompt", "saved reply"].map(|s| Some(s.into()));
+    assert_eq!(last_transcript_contents(&app, 3), want);
+}
+
+#[test]
+fn failed_direct_run_preserves_assistant_tail_and_empty_history() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::failed_direct_run_preserves_assistant_tail_and_empty_history",
+    ) {
+        return;
+    }
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    app.messages
+        .push(hermes_core::Message::assistant("saved reply"));
+    let saved_len = app.messages.len();
+    let mut state = TuiState::default();
+
+    fail_direct_run(&mut app, &mut state, "Second error");
+    assert_eq!(app.messages.len(), saved_len);
+    assert_eq!(
+        app.messages.last().and_then(|m| m.content.as_deref()),
+        Some("saved reply")
+    );
+
+    app.messages.clear();
+    fail_direct_run(&mut app, &mut state, "Empty history error");
+    assert!(app.messages.is_empty());
+}
+
+fn send_stream_break(app: &mut App, state: &mut TuiState) {
+    let ev = stream_extra_event(serde_json::json!({ "control": "stream_break" }));
+    assert!(process_stream_lane_event(app, state, ev));
+}
+
+#[test]
+fn stream_break_deduplicates_paragraph_prefix_and_updates_follow_state() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::stream_break_deduplicates_paragraph_prefix_and_updates_follow_state",
+    ) {
+        return;
+    }
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState {
+        processing: true,
+        processing_started_at: Some(std::time::Instant::now()),
+        auto_follow_transcript: true,
+        scroll_offset: 5,
+        stream_needs_break: true,
+        ..TuiState::default()
+    };
+
+    send_text(&mut app, &mut state, "");
+    assert!(state.stream_buffer.is_empty());
+    assert!(state.stream_needs_break);
+    assert!(!state.saw_first_token);
+
+    send_text(&mut app, &mut state, "Intro");
+    assert_eq!(state.stream_buffer, "Intro");
+    assert!(!state.stream_needs_break);
+    assert_eq!(state.stream_char_count, 5);
+    assert!(state.saw_first_token);
+    assert_eq!(state.scroll_offset, 0);
+
+    send_stream_break(&mut app, &mut state);
+    state.auto_follow_transcript = false;
+    state.scroll_offset = 4;
+    send_text(&mut app, &mut state, "\n\nSecond");
+    assert_eq!(state.stream_buffer, "Intro\n\nSecond");
+    assert!(!state.stream_needs_break);
+    assert_eq!(state.scroll_offset, 4);
+    let first_tokens = state
+        .recent_activity
+        .iter()
+        .filter(|l| l.contains("first token"))
+        .count();
+    assert_eq!(first_tokens, 1);
+
+    send_stream_break(&mut app, &mut state);
+    send_text(&mut app, &mut state, "Third");
+    assert_eq!(state.stream_buffer, "Intro\n\nSecond\n\nThird");
+    assert!(!state.stream_needs_break);
+}
+
+#[test]
+fn stream_reconnect_marker_resets_unmuted_buffer_and_respects_mute() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::stream_reconnect_marker_resets_unmuted_buffer_and_respects_mute",
+    ) {
+        return;
+    }
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState {
+        processing: true,
+        stream_buffer: "Turn 1 answer".into(),
+        stream_muted: true,
+        stream_needs_break: true,
+        ..TuiState::default()
+    };
+
+    send_text(&mut app, &mut state, "Hidden");
+    assert_eq!(state.stream_buffer, "Turn 1 answer");
+    assert_eq!(state.stream_char_count, 6);
+    assert!(!state.saw_first_token);
+
+    send_text(&mut app, &mut state, STREAM_RECONNECT_MARKER);
+    assert_eq!(state.stream_buffer, "Turn 1 answer");
+    assert!(state.stream_needs_break);
+    assert_eq!(state.stream_char_count, 6);
+    assert!(state.recent_activity.is_empty());
+
+    state.stream_muted = false;
+    send_text(&mut app, &mut state, STREAM_RECONNECT_MARKER);
+    assert!(state.stream_buffer.is_empty());
+    assert!(!state.stream_needs_break);
+    assert!(!state.saw_first_token);
+    assert_eq!(state.stream_char_count, 6);
+    assert!(state
+        .recent_activity
+        .last()
+        .is_some_and(|line| line.contains("connection dropped mid tool-call; reconnecting...")));
+
+    send_text(&mut app, &mut state, "Fresh reply");
+    assert_eq!(state.stream_buffer, "Fresh reply");
+    assert_eq!(state.stream_char_count, 17);
+}
