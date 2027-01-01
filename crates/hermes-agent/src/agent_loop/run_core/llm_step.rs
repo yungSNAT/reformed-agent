@@ -121,13 +121,10 @@ impl AgentLoop {
         runtime: &GovernorRuntimeState,
         governor: &TurnGovernor,
     ) {
-        let degraded = runtime.consecutive_error_turns >= 2
-            || runtime
-                .avg_llm_latency_ms
-                .is_some_and(|v| v >= governor_latency_warn_ms());
+        // A slow reply is still a good one, so only failures move the turn to another model.
         if state.forced_runtime_route.is_some()
-            || !degraded
-            || !(governor.error_degraded || governor.latency_degraded)
+            || runtime.consecutive_error_turns < 2
+            || !governor.error_degraded
         {
             return;
         }
