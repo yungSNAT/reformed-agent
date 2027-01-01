@@ -21,6 +21,7 @@
                 ],
                 oauth_token_url: None,
                 oauth_client_id: None,
+                model_context_windows: HashMap::new(),
             },
         );
         runtime_providers.insert(
@@ -134,6 +135,7 @@
                 args: Vec::new(),
                 oauth_token_url: None,
                 oauth_client_id: None,
+                model_context_windows: HashMap::new(),
             },
         );
 
@@ -191,6 +193,7 @@
                 args: Vec::new(),
                 oauth_token_url: None,
                 oauth_client_id: None,
+                model_context_windows: HashMap::new(),
             },
         );
 
@@ -239,6 +242,7 @@
                 args: Vec::new(),
                 oauth_token_url: None,
                 oauth_client_id: None,
+                model_context_windows: HashMap::new(),
             },
         );
 
@@ -298,6 +302,7 @@
                 args: Vec::new(),
                 oauth_token_url: None,
                 oauth_client_id: None,
+                model_context_windows: HashMap::new(),
             },
         );
 
@@ -377,6 +382,7 @@
                 args: Vec::new(),
                 oauth_token_url: None,
                 oauth_client_id: None,
+                model_context_windows: HashMap::new(),
             },
         );
 
