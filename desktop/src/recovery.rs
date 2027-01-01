@@ -485,18 +485,7 @@ impl TurnLedger {
             Saved::Unreadable => (None, Outcome::Unreadable),
         };
         let Some(known) = check.known else {
-            if held.as_ref().is_some_and(|turn| turn.live) {
-                return None;
-            }
-            if is_absent(&target.path) {
-                *held = None;
-                return None;
-            }
-            let (bytes, lost) = match bytes {
-                Some(saved) if !record_matches(&target.path, &saved) => (None, Outcome::Unreadable),
-                other => (other, lost),
-            };
-            return self.settle(&mut held, target, bytes, None, (lost, None));
+            return self.settle_untracked(&mut held, target, bytes, lost);
         };
         let turn = held
             .as_mut()
@@ -510,6 +499,27 @@ impl TurnLedger {
         // The reply may still run, so what is in the file waits until it ends.
         self.show(notice_for(check.outcome));
         check.history
+    }
+
+    fn settle_untracked(
+        &self,
+        held: &mut Option<Held>,
+        target: Target,
+        bytes: Option<Vec<u8>>,
+        lost: Outcome,
+    ) -> Option<SessionHistory> {
+        if held.as_ref().is_some_and(|turn| turn.live) {
+            return None;
+        }
+        if is_absent(&target.path) {
+            *held = None;
+            return None;
+        }
+        let (bytes, lost) = match bytes {
+            Some(saved) if !record_matches(&target.path, &saved) => (None, Outcome::Unreadable),
+            other => (other, lost),
+        };
+        self.settle(held, target, bytes, None, (lost, None))
     }
 
     fn settle(
