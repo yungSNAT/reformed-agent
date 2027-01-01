@@ -2,44 +2,24 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 #[test]
-fn write_deny_matches_upstream_sensitive_paths() {
+fn write_deny_matches_upstream_sensitive_system_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let hermes_home = tmp.path().join("profile");
     std::fs::create_dir_all(&home).expect("home");
     std::fs::create_dir_all(&hermes_home).expect("profile");
 
-    for path in ["/etc/shadow", "/etc/passwd", "/etc/sudoers"] {
-        assert!(is_write_denied_with_roots(
-            Path::new(path),
-            Some(&home),
-            Some(&hermes_home)
-        ));
-    }
     for path in [
+        "/etc/shadow",
+        "/etc/passwd",
+        "/etc/sudoers",
         "/etc/hosts",
         "/private/etc/hosts",
         "/private/etc/passwd",
         "/private/etc/shadow",
         "/private/etc/sudoers",
-    ] {
-        assert!(is_write_denied_with_roots(
-            Path::new(path),
-            Some(&home),
-            Some(&hermes_home)
-        ));
-    }
-    assert!(is_write_denied_with_roots(
-        Path::new("/etc/sudoers.d/custom"),
-        Some(&home),
-        Some(&hermes_home)
-    ));
-    assert!(is_write_denied_with_roots(
-        Path::new("/etc/systemd/system/evil.service"),
-        Some(&home),
-        Some(&hermes_home)
-    ));
-    for path in [
+        "/etc/sudoers.d/custom",
+        "/etc/systemd/system/evil.service",
         "/private/etc/ssh/sshd_config",
         "/private/etc/sudoers.d/custom",
         "/private/var/db/something",
@@ -51,6 +31,15 @@ fn write_deny_matches_upstream_sensitive_paths() {
             Some(&hermes_home)
         ));
     }
+}
+
+#[test]
+fn write_deny_matches_upstream_sensitive_home_and_safe_paths() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = tmp.path().join("profile");
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::create_dir_all(&hermes_home).expect("profile");
 
     for rel in [
         ".ssh/authorized_keys",
@@ -83,21 +72,17 @@ fn write_deny_matches_upstream_sensitive_paths() {
         Some(&home),
         Some(&hermes_home)
     ));
-    assert!(!is_write_denied_with_roots(
-        &hermes_home.join("config.yaml"),
-        Some(&home),
-        Some(&hermes_home)
-    ));
-    assert!(!is_write_denied_with_roots(
-        Path::new("/tmp/safe_file.txt"),
-        Some(&home),
-        Some(&hermes_home)
-    ));
-    assert!(!is_write_denied_with_roots(
-        Path::new("/home/user/project/main.py"),
-        Some(&home),
-        Some(&hermes_home)
-    ));
+    for safe in [
+        hermes_home.join("config.yaml"),
+        PathBuf::from("/tmp/safe_file.txt"),
+        PathBuf::from("/home/user/project/main.py"),
+    ] {
+        assert!(!is_write_denied_with_roots(
+            &safe,
+            Some(&home),
+            Some(&hermes_home)
+        ));
+    }
 }
 
 #[test]
