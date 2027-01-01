@@ -496,6 +496,19 @@ fn disarm_and_missing_metadata_scan_paths_are_safe() {
     };
     account_scanned_file(&tmp.path().join("vanished.part"), None, None, &mut stats);
     assert_eq!((stats.removed_files, stats.remaining_bytes), (0, 7));
+
+    let exact_ttl_file = tmp.path().join("exact_ttl.bin");
+    std::fs::write(&exact_ttl_file, b"12345").unwrap();
+    let meta = std::fs::metadata(&exact_ttl_file).unwrap();
+    let now = meta.modified().unwrap() + Duration::from_secs(60);
+    account_scanned_file(
+        &exact_ttl_file,
+        Some(meta),
+        Some((60, now, Metadata::modified)),
+        &mut stats,
+    );
+    assert!(exact_ttl_file.exists());
+    assert_eq!((stats.removed_files, stats.remaining_bytes), (0, 12));
 }
 
 #[test]
