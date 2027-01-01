@@ -2,7 +2,7 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 //! Real web tool backends: Exa/Tavily/Firecrawl/xAI/SearXNG/Brave/DDG/Keenable/Perplexity search,
-//! Firecrawl/Tavily extract, Tavily crawl, and local fallbacks.
+//! keyless search, Firecrawl/Tavily extract, Tavily crawl, and local fallbacks.
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -26,18 +26,21 @@ use super::web_search_guard::{extract_search_result_objects, read_success_body};
 mod hosted_mcp;
 mod hosted_search;
 mod keenable;
+mod keyless;
 mod perplexity;
 mod search_rows;
 
 use self::hosted_search::{HostedExaSearch, HostedParallelSearch};
 use self::keenable::KeenableSearchBackend;
+use self::keyless::KeylessSearchBackend;
 use self::perplexity::PerplexitySearchBackend;
 
 // ---------------------------------------------------------------------------
-// FallbackSearchBackend (no API key needed)
+// FallbackSearchBackend (web search turned off)
 // ---------------------------------------------------------------------------
 
-/// A search backend that returns a helpful message when no API key is configured.
+/// A search backend that only says how to configure web search. It serves when search is turned off
+/// (`HERMES_WEB_SEARCH_BACKEND=fallback`) or the chosen provider lacks its key.
 pub struct FallbackSearchBackend;
 
 impl FallbackSearchBackend {
@@ -63,7 +66,8 @@ impl WebSearchBackend for FallbackSearchBackend {
         Ok(json!({
             "error": "no_api_key",
             "message": format!(
-                "Web search is not configured. To enable, set one of the following environment variables:\n\
+                "Web search is turned off, or the chosen provider is missing its key. To enable, set one of the following environment variables:\n\
+                 - HERMES_WEB_SEARCH_BACKEND=keyless to search Keenable, Exa and Parallel without a key\n\
                  - EXA_API_KEY (https://exa.ai)\n\
                  - TAVILY_API_KEY (https://tavily.com)\n\
                  - FIRECRAWL_API_KEY or FIRECRAWL_API_URL (https://firecrawl.dev)\n\

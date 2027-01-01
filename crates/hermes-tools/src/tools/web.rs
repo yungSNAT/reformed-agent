@@ -49,7 +49,7 @@ pub trait WebCrawlBackend: Send + Sync {
 // WebSearchHandler
 // ---------------------------------------------------------------------------
 
-/// Web search tool using the configured backend (Exa/Tavily/SearXNG).
+/// Web search tool using the configured backend, or keyless search when none is configured.
 pub struct WebSearchHandler {
     backend: Box<dyn WebSearchBackend>,
 }
@@ -104,7 +104,7 @@ impl ToolHandler for WebSearchHandler {
 
         tool_schema(
             "web_search",
-            "Search the web using the configured provider (Exa/Tavily/SearXNG). Returns titles, URLs, and snippets. For research tasks, gather primary/official/repository/community sources first and follow the best results with web_extract when detail matters.",
+            "Search the web. Works without an API key. Returns titles, URLs, and snippets. For research tasks, gather primary/official/repository/community sources first and follow the best results with web_extract when detail matters.",
             JsonSchema::object(props, vec!["query".into()]),
         )
     }

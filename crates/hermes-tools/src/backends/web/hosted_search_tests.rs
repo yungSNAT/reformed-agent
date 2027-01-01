@@ -226,7 +226,9 @@ fn each_choice_without_a_key_reaches_its_provider() {
     std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:0");
     let runtime = tokio::runtime::Runtime::new().unwrap();
     for (choice, asked) in [
-        (Some("keenable"), &["Keenable"][..]),
+        (None, &["Keenable", "Exa", "Parallel"][..]),
+        (Some("keyless"), &["Keenable", "Exa", "Parallel"]),
+        (Some("keenable"), &["Keenable"]),
         (Some("exa"), &["Exa"]),
         (Some("parallel"), &["Parallel"]),
     ] {
