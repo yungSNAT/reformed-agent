@@ -394,7 +394,7 @@ fn a_disconnected_fallback_fails_instead_of_returning_connected() {
         assert_eq!(
             super::fallback_active_session(&state, &client, &mut hydrated)
                 .await
-                .unwrap_err(),
+                .expect_err("closed client"),
             rpc::RpcError::Closed.to_string()
         );
     });
