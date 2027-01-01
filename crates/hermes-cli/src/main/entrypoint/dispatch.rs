@@ -211,36 +211,11 @@ async fn try_dispatch_diagnostics_and_routes(cli: Cli, command: CliCommand) -> C
 }
 
 async fn dispatch_profile_command(cli: Cli, args: ProfileArgs) -> Result<(), AgentError> {
-    run_profile(
-        cli,
-        args.action,
-        args.name,
-        args.secondary,
-        args.output,
-        args.import_name,
-        args.alias_name,
-        args.remove,
-        args.yes,
-        args.clone,
-        args.clone_all,
-        args.clone_from,
-        args.no_alias,
-        args.no_skills,
-    )
-    .await
+    run_profile(cli, args).await
 }
 
 async fn dispatch_debug_command(cli: Cli, args: DebugArgs) -> Result<(), AgentError> {
-    run_debug(
-        cli,
-        args.action,
-        args.url,
-        args.lines,
-        args.expire,
-        args.local,
-        args.yes,
-    )
-    .await
+    run_debug(cli, args).await
 }
 
 async fn dispatch_auth_command(cli: Cli, args: AuthArgs) -> Result<(), AgentError> {

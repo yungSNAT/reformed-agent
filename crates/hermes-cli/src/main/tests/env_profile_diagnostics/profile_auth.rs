@@ -180,8 +180,8 @@ fn provenance_verify_detects_missing_sidecar_with_code() {
         .contains(".sig.json"));
 }
 
-#[tokio::test]
-async fn rotate_provenance_key_archives_previous_key_and_rekeys() {
+#[test]
+fn rotate_provenance_key_archives_previous_key_and_rekeys() {
     use clap::Parser;
 
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -233,61 +233,53 @@ fn upsert_env_key_rewrites_existing_and_appends_missing() {
     assert!(!raw.contains("HERMES_AUTH_DEFAULT_PROVIDER=openai"));
 }
 
+fn profile_args(action: &str, name: &str) -> ProfileArgs {
+    ProfileArgs {
+        action: Some(action.to_owned()),
+        name: Some(name.to_owned()),
+        secondary: None,
+        output: None,
+        import_name: None,
+        alias_name: None,
+        remove: false,
+        yes: false,
+        clone: false,
+        clone_all: false,
+        clone_from: None,
+        no_alias: true,
+        no_skills: false,
+    }
+}
+
 #[tokio::test]
 async fn profile_create_no_skills_strips_cloned_skill_overrides() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cli = cli_for_temp_state_root(tmp.path());
     let profiles_dir = tmp.path().join("profiles");
-    std::fs::create_dir_all(&profiles_dir).expect("create profiles dir");
-
-    let source_profile = profiles_dir.join("source.yaml");
-    std::fs::write(
-        &source_profile,
-        r#"
-name: source
-model: openai:gpt-4o
-personality: technical
-max_turns: 50
-skills:
-  enabled:
-  - contextlattice-agent-contract
-  disabled:
-  - noisy-skill
-"#,
+    tokio::fs::create_dir_all(&profiles_dir)
+        .await
+        .expect("create profiles dir");
+    tokio::fs::write(
+        profiles_dir.join("source.yaml"),
+        "name: source\nmodel: openai:gpt-4o\npersonality: technical\nmax_turns: 50\nskills:\n  enabled:\n  - contextlattice-agent-contract\n  disabled:\n  - noisy-skill\n",
     )
+    .await
     .expect("write source profile");
     write_active_profile_name(&profiles_dir, "source").expect("set active profile");
 
-    run_profile(
-        cli,
-        Some("create".to_string()),
-        Some("target".to_string()),
-        None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        true,
-        true,
-        Some("source".to_string()),
-        true,
-        true,
-    )
-    .await
-    .expect("create profile");
+    let mut args = profile_args("create", "target");
+    args.clone = true;
+    args.clone_all = true;
+    args.clone_from = Some("source".to_owned());
+    args.no_skills = true;
+    run_profile(cli, args).await.expect("create profile");
 
-    let target_profile = profiles_dir.join("target.yaml");
-    let parsed: serde_yaml::Value = serde_yaml::from_str(
-        &std::fs::read_to_string(&target_profile).expect("read target profile"),
-    )
-    .expect("parse target profile");
+    let raw = tokio::fs::read_to_string(profiles_dir.join("target.yaml"))
+        .await
+        .expect("read");
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&raw).expect("parse");
     let map = parsed.as_mapping().expect("mapping profile");
-    let skills_key = serde_yaml::Value::String("skills".to_string());
-    assert!(
-        !map.contains_key(&skills_key),
-        "skills key should be stripped"
-    );
+    assert!(!map.contains_key(serde_yaml::Value::String("skills".to_owned())));
 }
 
 #[tokio::test]
@@ -295,57 +287,37 @@ async fn profile_create_clone_from_implies_config_clone() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cli = cli_for_temp_state_root(tmp.path());
     let profiles_dir = tmp.path().join("profiles");
-    std::fs::create_dir_all(&profiles_dir).expect("create profiles dir");
-
-    let source_profile = profiles_dir.join("coder.yaml");
-    std::fs::write(
-        &source_profile,
-        r#"
-name: coder
-model: anthropic/claude-sonnet-4
-personality: focused
-max_turns: 77
-"#,
-    )
-    .expect("write source profile");
-
-    run_profile(
-        cli,
-        Some("create".to_string()),
-        Some("target".to_string()),
-        None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        false,
-        false,
-        Some("coder".to_string()),
-        true,
-        false,
+    tokio::fs::create_dir_all(&profiles_dir)
+        .await
+        .expect("create profiles dir");
+    tokio::fs::write(
+        profiles_dir.join("coder.yaml"),
+        "name: coder\nmodel: anthropic/claude-sonnet-4\npersonality: focused\nmax_turns: 77\n",
     )
     .await
-    .expect("create profile");
+    .expect("write source profile");
 
-    let target_profile = profiles_dir.join("target.yaml");
-    let parsed: serde_yaml::Value = serde_yaml::from_str(
-        &std::fs::read_to_string(&target_profile).expect("read target profile"),
-    )
-    .expect("parse target profile");
+    let mut args = profile_args("create", "target");
+    args.clone_from = Some("coder".to_owned());
+    run_profile(cli, args).await.expect("create profile");
+
+    let raw = tokio::fs::read_to_string(profiles_dir.join("target.yaml"))
+        .await
+        .expect("read");
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&raw).expect("parse");
     let map = parsed.as_mapping().expect("mapping profile");
     assert_eq!(
-        map.get(serde_yaml::Value::String("model".to_string()))
+        map.get(serde_yaml::Value::String("model".into()))
             .and_then(|v| v.as_str()),
         Some("anthropic/claude-sonnet-4")
     );
     assert_eq!(
-        map.get(serde_yaml::Value::String("personality".to_string()))
+        map.get(serde_yaml::Value::String("personality".into()))
             .and_then(|v| v.as_str()),
         Some("focused")
     );
     assert_eq!(
-        map.get(serde_yaml::Value::String("max_turns".to_string()))
+        map.get(serde_yaml::Value::String("max_turns".into()))
             .and_then(|v| v.as_i64()),
         Some(77)
     );
@@ -393,42 +365,27 @@ async fn profile_import_refuses_directory_clobber_target() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cli = cli_for_temp_state_root(tmp.path());
     let profiles_dir = tmp.path().join("profiles");
-    std::fs::create_dir_all(&profiles_dir).expect("create profiles dir");
+    tokio::fs::create_dir_all(&profiles_dir)
+        .await
+        .expect("create profiles dir");
 
     let source_profile = tmp.path().join("source.yaml");
-    std::fs::write(
+    tokio::fs::write(
         &source_profile,
-        r#"
-name: source
-model: openai:gpt-4o
-personality: default
-max_turns: 50
-"#,
-    )
-    .expect("write source profile");
-
-    let clobber_target_dir = profiles_dir.join("target.yaml");
-    std::fs::create_dir_all(&clobber_target_dir).expect("create clobber directory");
-
-    let err = run_profile(
-        cli,
-        Some("import".to_string()),
-        Some(source_profile.to_string_lossy().into_owned()),
-        None,
-        None,
-        Some("target".to_string()),
-        None,
-        false,
-        true,
-        false,
-        false,
-        None,
-        true,
-        false,
+        "name: source\nmodel: openai:gpt-4o\npersonality: default\nmax_turns: 50\n",
     )
     .await
-    .expect_err("directory clobber should be rejected");
+    .expect("write source profile");
+    tokio::fs::create_dir_all(profiles_dir.join("target.yaml"))
+        .await
+        .expect("create clobber dir");
 
+    let mut args = profile_args("import", &source_profile.to_string_lossy());
+    args.import_name = Some("target".to_owned());
+    args.yes = true;
+    let err = run_profile(cli, args)
+        .await
+        .expect_err("directory clobber should be rejected");
     assert!(
         err.to_string().contains("target path is a directory"),
         "unexpected error: {err}"
@@ -441,37 +398,34 @@ async fn profile_import_over_a_symlinked_profile_keeps_the_link() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cli = cli_for_temp_state_root(tmp.path());
     let profiles_dir = tmp.path().join("profiles");
-    std::fs::create_dir_all(&profiles_dir).expect("create profiles dir");
+    tokio::fs::create_dir_all(&profiles_dir)
+        .await
+        .expect("create profiles dir");
     let source_profile = tmp.path().join("source.yaml");
-    std::fs::write(&source_profile, "name: source\nmodel: openai:gpt-4o\n")
+    tokio::fs::write(&source_profile, "name: source\nmodel: openai:gpt-4o\n")
+        .await
         .expect("write source profile");
     let real = tmp.path().join("dotfiles").join("target.yaml");
-    std::fs::create_dir_all(real.parent().expect("parent")).expect("dotfiles dir");
-    std::fs::write(&real, "name: target\nmodel: old\n").expect("seed target");
+    tokio::fs::create_dir_all(real.parent().expect("parent"))
+        .await
+        .expect("dotfiles dir");
+    tokio::fs::write(&real, "name: target\nmodel: old\n")
+        .await
+        .expect("seed target");
     let link = profiles_dir.join("target.yaml");
-    std::os::unix::fs::symlink(&real, &link).expect("link");
+    tokio::fs::symlink(&real, &link).await.expect("link");
 
-    run_profile(
-        cli,
-        Some("import".to_string()),
-        Some(source_profile.to_string_lossy().into_owned()),
-        None,
-        None,
-        Some("target".to_string()),
-        None,
-        false,
-        true,
-        false,
-        false,
-        None,
-        true,
-        false,
-    )
-    .await
-    .expect("import over the linked profile");
+    let mut args = profile_args("import", &source_profile.to_string_lossy());
+    args.import_name = Some("target".to_owned());
+    args.yes = true;
+    run_profile(cli, args)
+        .await
+        .expect("import over the linked profile");
 
     assert!(link.is_symlink(), "the profile link was replaced");
-    let saved = std::fs::read_to_string(&real).expect("target written");
+    let saved = tokio::fs::read_to_string(&real)
+        .await
+        .expect("target written");
     assert!(saved.contains("openai:gpt-4o"), "{saved}");
 }
 
@@ -489,8 +443,7 @@ fn qqbot_decrypt_secret_roundtrip() {
     let nonce = [3u8; 12];
     let key_b64 = BASE64_STANDARD.encode(key);
 
-    let cipher =
-        <Aes256Gcm as aes_gcm::aead::KeyInit>::new_from_slice(&key).expect("cipher init");
+    let cipher = <Aes256Gcm as aes_gcm::aead::KeyInit>::new_from_slice(&key).expect("cipher init");
     let ciphertext = cipher
         .encrypt(aes_gcm::Nonce::from_slice(&nonce), b"qq-secret".as_ref())
         .expect("encrypt");

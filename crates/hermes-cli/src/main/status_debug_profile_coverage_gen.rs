@@ -85,19 +85,21 @@ struct ProfileArgs {
 async fn profile(dir: &Path, action: &str, a: ProfileArgs) -> Result<(), AgentError> {
     run_profile(
         cli_for(dir),
-        Some(action.to_string()),
-        a.name,
-        a.secondary,
-        a.output,
-        a.import_name,
-        a.alias_name,
-        a.remove,
-        a.yes,
-        a.clone,
-        a.clone_all,
-        a.clone_from,
-        a.no_alias,
-        a.no_skills,
+        hermes_cli::cli::ProfileArgs {
+            action: Some(action.to_string()),
+            name: a.name,
+            secondary: a.secondary,
+            output: a.output,
+            import_name: a.import_name,
+            alias_name: a.alias_name,
+            remove: a.remove,
+            yes: a.yes,
+            clone: a.clone,
+            clone_all: a.clone_all,
+            clone_from: a.clone_from,
+            no_alias: a.no_alias,
+            no_skills: a.no_skills,
+        },
     )
     .await
 }
@@ -293,14 +295,18 @@ async fn profile_list_variants() {
         .unwrap();
     assert!(!pdir(tmp.path()).exists());
 
-    std::fs::create_dir_all(pdir(tmp.path())).unwrap();
+    tokio::fs::create_dir_all(pdir(tmp.path())).await.unwrap();
     profile(tmp.path(), "list", ProfileArgs::default())
         .await
         .unwrap();
 
     write_profile(tmp.path(), "a", "name: a\n");
-    std::fs::write(pdir(tmp.path()).join("b.yml"), "name: b\n").unwrap();
-    std::fs::write(pdir(tmp.path()).join("notes.txt"), "x").unwrap();
+    tokio::fs::write(pdir(tmp.path()).join("b.yml"), "name: b\n")
+        .await
+        .unwrap();
+    tokio::fs::write(pdir(tmp.path()).join("notes.txt"), "x")
+        .await
+        .unwrap();
     write_active_profile_name(&pdir(tmp.path()), "a").unwrap();
     write_aliases(tmp.path(), &[("x", "a")]);
     profile(tmp.path(), "list", ProfileArgs::default())
