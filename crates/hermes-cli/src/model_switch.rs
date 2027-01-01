@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use hermes_agent::bedrock::{
     curated_bedrock_models_for_region, discover_bedrock_model_ids, has_aws_credentials,
     resolve_bedrock_region,
 };
 use hermes_config::{GatewayConfig, LlmProviderConfig, StaleAuxiliaryAssignment};
+use hermes_core::sync::MutexExt;
 use hermes_core::AgentError;
 use hermes_intelligence::models_dev::{default_client, ModelsDevClient};
 use hmac::{Hmac, Mac};
@@ -374,9 +376,98 @@ pub fn provider_slugs_for_config(config: &GatewayConfig) -> Vec<String> {
     providers
 }
 
-async fn provider_model_ids_for_config_with_probe<F, Fut>(
+struct CatalogFetchBatch<'a> {
+    models_dev: &'a ModelsDevClient,
+    models_dev_primed: tokio::sync::OnceCell<()>,
+    probes: CatalogProbeCache,
+}
+
+impl<'a> CatalogFetchBatch<'a> {
+    fn new(models_dev: &'a ModelsDevClient) -> Self {
+        Self {
+            models_dev,
+            models_dev_primed: tokio::sync::OnceCell::new(),
+            probes: CatalogProbeCache::default(),
+        }
+    }
+
+    async fn prime_models_dev(&self) {
+        let _ = self
+            .models_dev_primed
+            .get_or_init(|| async {
+                let _ = self.models_dev.fetch(false).await;
+            })
+            .await;
+    }
+
+    async fn fetch_openai_compatible(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Vec<String> {
+        let endpoint = openai_compatible_models_endpoint(provider, base_url);
+        self.probes
+            .fetch_validated(provider, endpoint, api_key)
+            .await
+    }
+
+    async fn fetch_local_override(
+        &self,
+        provider: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+    ) -> Vec<String> {
+        let endpoint = local_override_models_endpoint(base_url).await;
+        self.probes
+            .fetch_validated(provider, endpoint, api_key)
+            .await
+    }
+}
+
+async fn resolve_configured_provider_models<F, Fut>(
+    catalog_provider: &str,
+    provider_cfg: &LlmProviderConfig,
+    probe: F,
+) -> Option<Vec<String>>
+where
+    F: FnOnce(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Vec<String>>,
+{
+    let configured_models = dedup_model_ids(provider_cfg.models.clone());
+    if !provider_cfg.discover_models && !configured_models.is_empty() {
+        return Some(configured_models);
+    }
+
+    if let Some(base_url) = provider_cfg
+        .base_url
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        let api_key = resolve_configured_api_key(provider_cfg);
+        let should_probe = provider_cfg.discover_models
+            && (api_key.is_some() || configured_models.is_empty())
+            && is_safe_configured_catalog_base_url(catalog_provider, base_url);
+        if should_probe {
+            let live = probe(catalog_provider.to_string(), base_url.to_string(), api_key).await;
+            if !live.is_empty() {
+                let curated = provider_curated_models(catalog_provider);
+                return Some(if curated.is_empty() {
+                    live
+                } else {
+                    merge_provider_live_models(catalog_provider, live, curated)
+                });
+            }
+        }
+    }
+
+    (!configured_models.is_empty()).then_some(configured_models)
+}
+
+async fn provider_model_ids_for_config_inner<F, Fut>(
     provider: &str,
     config: &GatewayConfig,
+    batch: &CatalogFetchBatch<'_>,
     probe: F,
 ) -> Vec<String>
 where
@@ -389,83 +480,258 @@ where
     } else {
         canonical.as_str()
     };
-    let configured = configured_llm_provider(config, provider)
+    if let Some(provider_cfg) = configured_llm_provider(config, provider)
         .or_else(|| configured_llm_provider(config, catalog_provider))
-        .map(|(_, cfg)| cfg);
-    if let Some(provider_cfg) = configured {
-        let configured_models = dedup_model_ids(provider_cfg.models.clone());
-        if !provider_cfg.discover_models && !configured_models.is_empty() {
-            return configured_models;
-        }
-
-        if let Some(base_url) = provider_cfg
-            .base_url
-            .as_deref()
-            .filter(|value| !value.is_empty())
+        .map(|(_, cfg)| cfg)
+    {
+        if let Some(models) =
+            resolve_configured_provider_models(catalog_provider, provider_cfg, probe).await
         {
-            let api_key = resolve_configured_api_key(provider_cfg);
-            let should_probe = provider_cfg.discover_models
-                && (api_key.is_some() || configured_models.is_empty())
-                && is_safe_configured_catalog_base_url(catalog_provider, base_url);
-            if should_probe {
-                let live = probe(catalog_provider.to_string(), base_url.to_string(), api_key).await;
-                if !live.is_empty() {
-                    let curated = provider_curated_models(catalog_provider);
-                    if curated.is_empty() {
-                        return live;
-                    }
-                    return merge_provider_live_models(catalog_provider, live, curated);
-                }
-            }
-        }
-
-        if !configured_models.is_empty() {
-            return configured_models;
+            return models;
         }
     }
 
-    provider_model_ids(provider).await
+    provider_model_ids_in_batch(provider, batch).await
 }
 
-pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
-    provider_model_ids_for_config_with_probe(
+#[cfg(test)]
+async fn provider_model_ids_for_config_with_probe<F, Fut>(
+    provider: &str,
+    config: &GatewayConfig,
+    probe: F,
+) -> Vec<String>
+where
+    F: FnOnce(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Vec<String>>,
+{
+    let batch = CatalogFetchBatch::new(default_client());
+    provider_model_ids_for_config_inner(provider, config, &batch, probe).await
+}
+
+async fn provider_model_ids_for_config_in_batch(
+    provider: &str,
+    config: &GatewayConfig,
+    batch: &CatalogFetchBatch<'_>,
+) -> Vec<String> {
+    provider_model_ids_for_config_inner(
         provider,
         config,
+        batch,
         |catalog_provider, base_url, api_key| async move {
-            fetch_openai_compatible_live_models(&catalog_provider, &base_url, api_key.as_deref())
+            batch
+                .fetch_openai_compatible(&catalog_provider, &base_url, api_key.as_deref())
                 .await
         },
     )
     .await
 }
 
+pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
+    let batch = CatalogFetchBatch::new(default_client());
+    provider_model_ids_for_config_in_batch(provider, config, &batch).await
+}
+
+fn collect_non_empty_catalog_entries(
+    resolved: Vec<(String, Vec<String>)>,
+) -> Vec<ProviderCatalogEntry> {
+    resolved
+        .into_iter()
+        .filter_map(|(provider, models)| {
+            (!models.is_empty()).then(|| {
+                let total_models = models.len();
+                ProviderCatalogEntry {
+                    provider,
+                    models,
+                    total_models,
+                }
+            })
+        })
+        .collect()
+}
+
+async fn provider_catalog_entries_for_config_with_client(
+    config: &GatewayConfig,
+    client: &ModelsDevClient,
+) -> Vec<ProviderCatalogEntry> {
+    let providers = provider_slugs_for_config(config);
+    let batch = CatalogFetchBatch::new(client);
+    let resolved = futures::future::join_all(providers.into_iter().map(|provider| {
+        let batch = &batch;
+        async move {
+            let models = provider_model_ids_for_config_in_batch(&provider, config, batch).await;
+            (provider, models)
+        }
+    }))
+    .await;
+    collect_non_empty_catalog_entries(resolved)
+}
+
 pub async fn provider_catalog_entries_for_config(
     config: &GatewayConfig,
 ) -> Vec<ProviderCatalogEntry> {
-    let providers = provider_slugs_for_config(config);
-    let mut entries = Vec::new();
-
-    for provider in providers {
-        let models = provider_model_ids_for_config(&provider, config).await;
-        if models.is_empty() {
-            continue;
-        }
-        let total_models = models.len();
-        entries.push(ProviderCatalogEntry {
-            provider,
-            models,
-            total_models,
-        });
-    }
-
-    entries
+    provider_catalog_entries_for_config_with_client(config, default_client()).await
 }
 
 include!("model_switch/live_catalog.rs");
-pub async fn provider_model_ids_with_client(
-    provider: &str,
-    client: &ModelsDevClient,
+
+async fn resolve_bedrock_catalog(curated: &[&str]) -> Vec<String> {
+    let region = resolve_bedrock_region();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut merged: Vec<String> = Vec::new();
+    if has_aws_credentials() {
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            discover_bedrock_model_ids(region.as_str()).await,
+        );
+    }
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        curated_bedrock_models_for_region(region.as_str()),
+    );
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        curated.iter().map(|model| (*model).to_string()),
+    );
+    merged
+}
+
+async fn resolve_nous_catalog(curated: &[&str], batch: &CatalogFetchBatch<'_>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut merged: Vec<String> = Vec::new();
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        curated.iter().map(|model| (*model).to_string()),
+    );
+    let (live, ()) = tokio::join!(
+        fetch_nous_live_models_in(&batch.probes),
+        batch.prime_models_dev()
+    );
+    push_unique_models(&mut seen, &mut merged, live);
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        batch.models_dev.list_agentic_models("openrouter"),
+    );
+    merged
+}
+
+async fn resolve_huggingface_live(batch: &CatalogFetchBatch<'_>) -> Vec<String> {
+    let Some((base_url, token)) = (!huggingface_live_catalog_disabled())
+        .then(resolve_huggingface_catalog_endpoint_and_token)
+        .flatten()
+    else {
+        return Vec::new();
+    };
+    batch
+        .fetch_openai_compatible("huggingface", &base_url, token.as_deref())
+        .await
+        .into_iter()
+        .take(huggingface_catalog_limit())
+        .collect()
+}
+
+async fn resolve_huggingface_catalog(
+    curated: &[&str],
+    batch: &CatalogFetchBatch<'_>,
 ) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut merged: Vec<String> = Vec::new();
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        curated.iter().map(|model| (*model).to_string()),
+    );
+    let (live, ()) = tokio::join!(resolve_huggingface_live(batch), batch.prime_models_dev());
+    push_unique_models(&mut seen, &mut merged, live);
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        batch.models_dev.list_agentic_models("huggingface"),
+    );
+    merged
+}
+
+async fn resolve_local_provider_catalog(
+    catalog_provider: &str,
+    base_url: &str,
+    curated: &[&str],
+    batch: &CatalogFetchBatch<'_>,
+) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut merged: Vec<String> = Vec::new();
+    let live = batch
+        .fetch_local_override(
+            catalog_provider,
+            base_url,
+            local_provider_api_key(catalog_provider).as_deref(),
+        )
+        .await;
+    push_unique_models(&mut seen, &mut merged, live);
+    push_unique_models(
+        &mut seen,
+        &mut merged,
+        curated.iter().map(|model| (*model).to_string()),
+    );
+    merged
+}
+
+async fn resolve_models_dev_catalog(
+    catalog_provider: &str,
+    curated: &[&str],
+    batch: &CatalogFetchBatch<'_>,
+) -> Vec<String> {
+    // Best-effort refresh: if fetch/list fails or returns empty, curated stays as fallback.
+    batch.prime_models_dev().await;
+    let models_dev = batch.models_dev.list_agentic_models(catalog_provider);
+    if models_dev.is_empty() {
+        curated.iter().map(|model| (*model).to_string()).collect()
+    } else {
+        merge_with_models_dev(&models_dev, curated)
+    }
+}
+
+async fn compute_provider_model_ids(
+    catalog_provider: &str,
+    curated: &[&str],
+    batch: &CatalogFetchBatch<'_>,
+) -> Vec<String> {
+    if catalog_provider == "bedrock" {
+        return resolve_bedrock_catalog(curated).await;
+    }
+    if catalog_provider == "nous" {
+        return resolve_nous_catalog(curated, batch).await;
+    }
+    if catalog_provider == "huggingface" {
+        return resolve_huggingface_catalog(curated, batch).await;
+    }
+    if openai_compatible_catalog_endpoint(catalog_provider).is_some() {
+        let live = match openai_compatible_catalog_credentials(catalog_provider) {
+            Some((base_url, token)) => {
+                batch
+                    .fetch_openai_compatible(catalog_provider, base_url.as_str(), Some(&token))
+                    .await
+            }
+            None => Vec::new(),
+        };
+        return merge_provider_live_models(catalog_provider, live, curated);
+    }
+    if let Some(base_url) = is_local_openai_compatible_provider(catalog_provider)
+        .then(|| local_provider_resolved_base_url(catalog_provider))
+        .flatten()
+    {
+        return resolve_local_provider_catalog(catalog_provider, &base_url, curated, batch).await;
+    }
+    if !is_models_dev_preferred_provider(catalog_provider) {
+        return curated.iter().map(|model| (*model).to_string()).collect();
+    }
+    resolve_models_dev_catalog(catalog_provider, curated, batch).await
+}
+
+async fn provider_model_ids_in_batch(provider: &str, batch: &CatalogFetchBatch<'_>) -> Vec<String> {
     let normalized = canonical_provider_id(provider);
     let catalog_provider = if normalized == "nous-api" {
         "nous"
@@ -482,171 +748,48 @@ pub async fn provider_model_ids_with_client(
         return Vec::new();
     }
     if catalog_provider == MOA_PROVIDER {
-        return curated.iter().map(|model| model.to_string()).collect();
+        return curated.iter().map(|model| (*model).to_string()).collect();
     }
     if let Some(cached) = load_provider_catalog_cache(catalog_provider) {
         if !cached.is_empty() {
             return cached;
         }
     }
-
-    let computed = if catalog_provider == "bedrock" {
-        let region = resolve_bedrock_region();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        if has_aws_credentials() {
-            push_unique_models(
-                &mut seen,
-                &mut merged,
-                discover_bedrock_model_ids(region.as_str()).await,
-            );
-        }
-        push_unique_models(
-            &mut seen,
-            &mut merged,
-            curated_bedrock_models_for_region(region.as_str()),
-        );
-        push_unique_models(
-            &mut seen,
-            &mut merged,
-            curated.iter().map(|model| (*model).to_string()),
-        );
-        merged
-    } else if catalog_provider == "nous" {
-        // Nous model picker should always include curated compatibility picks
-        // (including kimi-k2.6), then append live/models.dev discoveries.
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
-
-        let live = fetch_nous_live_models().await;
-        for model in live {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-
-        // Nous Portal fronts a large OpenRouter-compatible catalog.
-        // Keep curated picks first, then append dynamic agentic models.
-        client.fetch(false).await;
-        let models_dev = client.list_agentic_models("openrouter");
-        for model in models_dev {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-
-        merged
-    } else if catalog_provider == "huggingface" {
-        // For Hugging Face, prefer curated stable picks first, then append live
-        // router models and models.dev-discovered agentic entries.
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
-
-        if let Some((base_url, token)) = (!huggingface_live_catalog_disabled())
-            .then(resolve_huggingface_catalog_endpoint_and_token)
-            .flatten()
-        {
-            let live =
-                fetch_openai_compatible_live_models(catalog_provider, &base_url, token.as_deref())
-                    .await;
-            for model in live.into_iter().take(huggingface_catalog_limit()) {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
-        }
-
-        client.fetch(false).await;
-        let models_dev = client.list_agentic_models("huggingface");
-        for model in models_dev {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-        merged
-    } else if openai_compatible_catalog_endpoint(catalog_provider).is_some() {
-        let live = if let Some((base_url, token)) =
-            openai_compatible_catalog_credentials(catalog_provider)
-        {
-            fetch_openai_compatible_live_models(catalog_provider, base_url.as_str(), Some(&token))
-                .await
-        } else {
-            Vec::new()
-        };
-        merge_provider_live_models(catalog_provider, live, curated)
-    } else if let Some(base_url) = is_local_openai_compatible_provider(catalog_provider)
-        .then(|| local_provider_resolved_base_url(catalog_provider))
-        .flatten()
-    {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        let live = fetch_local_override_live_models(
-            catalog_provider,
-            base_url.as_str(),
-            local_provider_api_key(catalog_provider).as_deref(),
-        )
-        .await;
-        push_unique_models(&mut seen, &mut merged, live);
-        push_unique_models(
-            &mut seen,
-            &mut merged,
-            curated.iter().map(|model| (*model).to_string()),
-        );
-        merged
-    } else if !is_models_dev_preferred_provider(catalog_provider) {
-        curated.iter().map(|model| model.to_string()).collect()
-    } else {
-        // Best-effort refresh: if fetch/list fails or returns empty, curated stays as fallback.
-        client.fetch(false).await;
-        let models_dev = client.list_agentic_models(catalog_provider);
-        if models_dev.is_empty() {
-            curated.iter().map(|model| model.to_string()).collect()
-        } else {
-            merge_with_models_dev(&models_dev, curated)
-        }
-    };
+    let computed = compute_provider_model_ids(catalog_provider, curated, batch).await;
     persist_provider_catalog_cache(catalog_provider, &computed);
     computed
+}
+
+pub async fn provider_model_ids_with_client(
+    provider: &str,
+    client: &ModelsDevClient,
+) -> Vec<String> {
+    let batch = CatalogFetchBatch::new(client);
+    provider_model_ids_in_batch(provider, &batch).await
 }
 
 pub async fn provider_model_ids(provider: &str) -> Vec<String> {
     provider_model_ids_with_client(provider, default_client()).await
 }
 
-pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalogEntry> {
-    let client = default_client();
-    let mut entries = Vec::new();
-
-    for provider in providers {
-        let models = provider_model_ids_with_client(provider, client).await;
-        if models.is_empty() {
-            continue;
+async fn provider_catalog_entries_with_client(
+    providers: &[&str],
+    client: &ModelsDevClient,
+) -> Vec<ProviderCatalogEntry> {
+    let batch = CatalogFetchBatch::new(client);
+    let resolved = futures::future::join_all(providers.iter().copied().map(|provider| {
+        let batch = &batch;
+        async move {
+            let models = provider_model_ids_in_batch(provider, batch).await;
+            (provider.to_string(), models)
         }
-        let total_models = models.len();
-        entries.push(ProviderCatalogEntry {
-            provider: (*provider).to_string(),
-            models,
-            total_models,
-        });
-    }
+    }))
+    .await;
+    collect_non_empty_catalog_entries(resolved)
+}
 
-    entries
+pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalogEntry> {
+    provider_catalog_entries_with_client(providers, default_client()).await
 }
 
 /// Upstream's Reka plugin adopts a good listing as its whole model list, so a
@@ -1969,6 +2112,15 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn seed_catalog_cache_for_test(provider: &str, models: &[String]) {
+    persist_provider_catalog_cache(provider, models);
+}
+
+#[cfg(test)]
+#[path = "model_switch/catalog_batch_tests.rs"]
+mod catalog_batch_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "model_switch_coverage_gen.rs"]

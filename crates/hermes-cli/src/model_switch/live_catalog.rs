@@ -279,11 +279,15 @@ const LIVE_CATALOG_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// its text models alone come close to the usual limit.
 const TRUSTEDROUTER_CATALOG_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const LIVE_CATALOG_USER_AGENT: &str = concat!("hermes-agent/", env!("CARGO_PKG_VERSION"));
+const LIVE_CATALOG_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const LIVE_CATALOG_LOOPBACK_CONNECT_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(250);
+const LIVE_CATALOG_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
 fn live_catalog_http_policy() -> crate::auth_http::AuthHttpPolicy {
     crate::auth_http::AuthHttpPolicy::new(
-        std::time::Duration::from_secs(3),
-        std::time::Duration::from_secs(8),
+        LIVE_CATALOG_CONNECT_TIMEOUT,
+        LIVE_CATALOG_TOTAL_TIMEOUT,
         LIVE_CATALOG_MAX_BODY_BYTES,
         LIVE_CATALOG_USER_AGENT,
     )
@@ -295,6 +299,82 @@ fn live_catalog_http_policy_for(provider: &str) -> crate::auth_http::AuthHttpPol
         policy.max_response_bytes = TRUSTEDROUTER_CATALOG_MAX_BODY_BYTES;
     }
     policy
+}
+
+fn is_strict_loopback_endpoint(endpoint: &crate::auth_http::ValidatedHttpEndpoint) -> bool {
+    let host = endpoint.host_str();
+    endpoint.is_loopback()
+        && (matches!(host, "127.0.0.1" | "[::1]")
+            || host.eq_ignore_ascii_case("localhost")
+            || host.eq_ignore_ascii_case("localhost."))
+}
+
+fn live_catalog_http_policy_for_endpoint(
+    provider: &str,
+    endpoint: &crate::auth_http::ValidatedHttpEndpoint,
+) -> crate::auth_http::AuthHttpPolicy {
+    let mut policy = live_catalog_http_policy_for(provider);
+    if is_strict_loopback_endpoint(endpoint) {
+        policy.connect_timeout = LIVE_CATALOG_LOOPBACK_CONNECT_TIMEOUT;
+    }
+    policy
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CatalogProbeKey {
+    url: String,
+    bearer: Option<String>,
+    profile: &'static str,
+}
+
+fn catalog_probe_profile(provider: &str) -> &'static str {
+    match provider {
+        "together" => "together",
+        "reka" => "reka",
+        "trustedrouter" => "trustedrouter",
+        "coreweave" | "bf16" => "exact",
+        _ => "default",
+    }
+}
+
+#[derive(Default)]
+struct CatalogProbeCache {
+    probes: Mutex<HashMap<CatalogProbeKey, Arc<tokio::sync::OnceCell<Vec<String>>>>>,
+}
+
+impl CatalogProbeCache {
+    fn probe_cell(&self, key: CatalogProbeKey) -> Arc<tokio::sync::OnceCell<Vec<String>>> {
+        let mut guard = self.probes.lock_or_recover();
+        Arc::clone(
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new())),
+        )
+    }
+
+    async fn fetch_validated(
+        &self,
+        provider: &str,
+        endpoint: Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>,
+        api_key: Option<&str>,
+    ) -> Vec<String> {
+        let Some((endpoint, bearer)) = prepare_live_catalog_request(provider, endpoint, api_key)
+        else {
+            return Vec::new();
+        };
+        let key = CatalogProbeKey {
+            url: endpoint.as_str().to_string(),
+            bearer: bearer.map(str::to_string),
+            profile: catalog_probe_profile(provider),
+        };
+        let cell = self.probe_cell(key);
+        cell.get_or_init(|| async {
+            let policy = live_catalog_http_policy_for_endpoint(provider, &endpoint);
+            fetch_model_catalog_ids_with_policy(provider, &endpoint, bearer, &policy).await
+        })
+        .await
+        .clone()
+    }
 }
 
 fn validated_catalog_endpoint(
@@ -434,6 +514,7 @@ fn validated_bearer_token(api_key: Option<&str>) -> Result<Option<&str>, ()> {
     Ok(Some(trimmed))
 }
 
+#[cfg(test)]
 async fn fetch_openai_compatible_live_models(
     provider: &str,
     base_url: &str,
@@ -443,6 +524,7 @@ async fn fetch_openai_compatible_live_models(
     fetch_validated_live_models(provider, endpoint, api_key).await
 }
 
+#[cfg(test)]
 async fn fetch_local_override_live_models(
     provider: &str,
     base_url: &str,
@@ -452,21 +534,33 @@ async fn fetch_local_override_live_models(
     fetch_validated_live_models(provider, endpoint, api_key).await
 }
 
+fn prepare_live_catalog_request<'a>(
+    provider: &str,
+    endpoint: Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>,
+    api_key: Option<&'a str>,
+) -> Option<(crate::auth_http::ValidatedHttpEndpoint, Option<&'a str>)> {
+    let endpoint = match endpoint {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            tracing::warn!("Live model discovery refused the base URL for {provider}: {err}");
+            return None;
+        }
+    };
+    let bearer = validated_bearer_token(api_key).ok()?;
+    Some((endpoint, bearer))
+}
+
+#[cfg(test)]
 async fn fetch_validated_live_models(
     provider: &str,
     endpoint: Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError>,
     api_key: Option<&str>,
 ) -> Vec<String> {
-    match endpoint {
-        Ok(endpoint) => {
-            let policy = live_catalog_http_policy_for(provider);
-            fetch_model_catalog_ids_with_policy(provider, &endpoint, api_key, &policy).await
-        }
-        Err(err) => {
-            tracing::warn!("Live model discovery refused the base URL for {provider}: {err}");
-            Vec::new()
-        }
-    }
+    let Some((endpoint, bearer)) = prepare_live_catalog_request(provider, endpoint, api_key) else {
+        return Vec::new();
+    };
+    let policy = live_catalog_http_policy_for_endpoint(provider, &endpoint);
+    fetch_model_catalog_ids_with_policy(provider, &endpoint, bearer, &policy).await
 }
 
 async fn fetch_model_catalog_ids_with_policy(
@@ -668,7 +762,7 @@ async fn resolve_nous_catalog_endpoint_and_token() -> Option<(String, String)> {
     Some((base_url, token))
 }
 
-async fn fetch_nous_live_models() -> Vec<String> {
+async fn fetch_nous_live_models_in(probes: &CatalogProbeCache) -> Vec<String> {
     // Tests list every provider, so a developer's saved sign-in must stay unread.
     #[cfg(test)]
     if crate::account_home().is_none_or(|home| !home.starts_with(std::env::temp_dir())) {
@@ -678,7 +772,15 @@ async fn fetch_nous_live_models() -> Vec<String> {
         return Vec::new();
     };
     let endpoint = validated_catalog_endpoint(&base_url, &[]);
-    fetch_validated_live_models("nous", endpoint, Some(token.as_str())).await
+    probes
+        .fetch_validated("nous", endpoint, Some(token.as_str()))
+        .await
+}
+
+#[cfg(test)]
+async fn fetch_nous_live_models() -> Vec<String> {
+    let probes = CatalogProbeCache::default();
+    fetch_nous_live_models_in(&probes).await
 }
 
 #[cfg(test)]

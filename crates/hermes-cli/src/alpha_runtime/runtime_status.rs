@@ -277,44 +277,44 @@ pub async fn contextlattice_status() -> ContextLatticeStatus {
     }
 }
 
-pub async fn provider_router_snapshot(limit: usize) -> Vec<ProviderRouteCandidate> {
-    let mut rows = Vec::new();
-    let client = default_client();
-    client.fetch(false).await;
-    let providers = curated_provider_slugs();
+fn build_provider_route_candidate(provider: &str, model_id: String) -> ProviderRouteCandidate {
+    let provider_model = format!("{provider}:{model_id}");
+    let info = get_model_info(&provider_model).or_else(|| get_model_info(&model_id));
+    let supports_tools = info.as_ref().is_none_or(|i| i.supports_tools);
+    let supports_reasoning = info.as_ref().is_some_and(|i| i.supports_reasoning);
+    let context_window = get_model_context_length(&provider_model);
+    let mut score = 0.0f64;
+    if supports_tools {
+        score += 1.0;
+    }
+    if supports_reasoning {
+        score += 1.0;
+    }
+    if context_window >= 128_000 {
+        score += 1.0;
+    }
+    if provider.eq_ignore_ascii_case("nous") {
+        score += 0.25;
+    }
+    ProviderRouteCandidate {
+        provider: provider.to_string(),
+        model: model_id,
+        score,
+        supports_tools,
+        supports_reasoning,
+        context_window,
+    }
+}
 
-    for provider in providers {
-        let models = provider_model_ids(provider).await;
-        for model_id in models.into_iter().take(3) {
-            let provider_model = format!("{}:{}", provider, model_id);
-            let info = get_model_info(&provider_model).or_else(|| get_model_info(&model_id));
-            let supports_tools = info.as_ref().map(|i| i.supports_tools).unwrap_or(true);
-            let supports_reasoning = info.as_ref().map(|i| i.supports_reasoning).unwrap_or(false);
-            let context_window = get_model_context_length(&provider_model);
-            let mut score = 0.0f64;
-            if supports_tools {
-                score += 1.0;
-            }
-            if supports_reasoning {
-                score += 1.0;
-            }
-            if context_window >= 128_000 {
-                score += 1.0;
-            }
-            if provider.eq_ignore_ascii_case("nous") {
-                score += 0.25;
-            }
-            rows.push(ProviderRouteCandidate {
-                provider: provider.to_string(),
-                model: model_id,
-                score,
-                supports_tools,
-                supports_reasoning,
-                context_window,
-            });
+pub async fn provider_router_snapshot(limit: usize) -> Vec<ProviderRouteCandidate> {
+    let providers = curated_provider_slugs();
+    let entries = provider_catalog_entries(&providers).await;
+    let mut rows = Vec::new();
+    for entry in entries {
+        for model_id in entry.models.into_iter().take(3) {
+            rows.push(build_provider_route_candidate(&entry.provider, model_id));
         }
     }
-
     rows.sort_by(|a, b| b.score.total_cmp(&a.score));
     rows.truncate(limit.max(1));
     rows
@@ -428,3 +428,7 @@ mod coverage_gen_alpha_runtime_runtime_status;
 #[cfg(test)]
 #[path = "runtime_status_sec_tests.rs"]
 mod runtime_status_sec_tests;
+
+#[cfg(test)]
+#[path = "runtime_status_catalog_tests.rs"]
+mod runtime_status_catalog_tests;
