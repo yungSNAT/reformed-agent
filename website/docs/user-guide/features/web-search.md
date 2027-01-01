@@ -1,6 +1,6 @@
 ---
 title: Web Search & Extract
-description: Search the web, extract page content, and crawl websites with multiple backend providers — including search that needs no API key and free self-hosted SearXNG.
+description: Search the web, extract page content and crawl websites with multiple backend providers, including search that needs no API key and free self-hosted SearXNG.
 sidebar_label: Web Search
 sidebar_position: 6
 ---
@@ -20,7 +20,7 @@ Both are configured through a single backend selection. Providers are chosen via
 
 | Provider | Env Var | Search | Extract | Crawl | Free tier |
 |----------|---------|--------|---------|-------|-----------|
-| **Keyless search** (used when nothing is configured) | — | ✔ | — | — | ✔ Free, rate-limited |
+| **Keyless search** (used when nothing is configured) | None | ✔ | — | — | ✔ Free, rate-limited |
 | **Firecrawl** | `FIRECRAWL_API_KEY` | ✔ | ✔ | ✔ | 500 credits/mo |
 | **SearXNG** | `SEARXNG_URL` | ✔ | — | — | ✔ Free (self-hosted) |
 | **Tavily** | `TAVILY_API_KEY` | ✔ | ✔ | ✔ | 1 000 searches/mo |
@@ -52,11 +52,11 @@ hermes tools
 
 With no search provider configured, `web_search` asks public services that need no API key, in this order:
 
-1. **Keenable** — its public search endpoint, or the authenticated one when `KEENABLE_API_KEY` is set
-2. **Exa** — its hosted MCP server, `mcp.exa.ai`
-3. **Parallel** — its hosted MCP server, `search.parallel.ai`
+1. **Keenable**: its public search endpoint, or the authenticated one when `KEENABLE_API_KEY` is set
+2. **Exa**: its hosted MCP server, `mcp.exa.ai`
+3. **Parallel**: its hosted MCP server, `search.parallel.ai`
 
-The first one with results answers, and the `provider` field of the output names it. A rate limit, an outage, a timeout (20 seconds each), an unreadable answer or an empty one moves on to the next. If all three fail, the error lists the reason for each.
+The first one with results answers, and the `provider` field of the output names it. A rate limit, an outage, a timeout (20 seconds each), an unreadable answer or an empty one moves on to the next. If all 3 fail, the error lists the reason for each.
 
 A `category`, such as `news`, goes along as part of what the search is for. These services have no filter for it, but rank by it.
 
@@ -350,7 +350,7 @@ This prints the active backend and its status:
 - If you get HTTP 403, JSON format is disabled — add `json` to the `formats` list in `settings.yml` and restart
 - If you get a connection error, the container may not be running: `docker ps | grep searxng`
 
-### "No keyless search provider answered"
+### `web_search` says 'No keyless search provider answered'
 
 Each free service has its own quota for your network address, and the message names why each one failed. Wait for a quota to reset, or configure a provider with a key or your own SearXNG instance.
 

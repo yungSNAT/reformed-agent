@@ -1413,7 +1413,7 @@ Environment scrubbing (strips `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, 
 
 ## Web Search Backends
 
-The `web_search`, `web_extract`, and `web_crawl` tools support five main backend providers, and `web_search` also works with none of them configured. Configure the backend in `config.yaml` or via `hermes tools`:
+The `web_search`, `web_extract`, and `web_crawl` tools support 5 main backend providers, and `web_search` also works with none of them configured. Configure the backend in `config.yaml` or via `hermes tools`:
 
 ```yaml
 web:
