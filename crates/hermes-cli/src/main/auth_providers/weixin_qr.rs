@@ -141,9 +141,6 @@ fn weixin_redirect_host_allowed(
     candidate: &hermes_cli::auth_http::ValidatedHttpEndpoint,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
 ) -> bool {
-    if weixin_endpoint_allowed(candidate, initial_base) {
-        return true;
-    }
     #[cfg(test)]
     if TEST_WEIXIN_REDIRECT_ORIGIN
         .try_with(|opt| {
@@ -156,17 +153,14 @@ fn weixin_redirect_host_allowed(
     {
         return true;
     }
-    false
+    weixin_endpoint_allowed(candidate, initial_base)
 }
 
 fn validate_weixin_redirect_host(
     raw: &str,
     initial_base: &hermes_cli::auth_http::ValidatedHttpEndpoint,
 ) -> Result<hermes_cli::auth_http::ValidatedHttpEndpoint, AgentError> {
-    if raw.is_empty()
-        || raw.trim() != raw
-        || raw.contains(['/', '?', '#', '@', '%', '\\'])
-    {
+    if raw.is_empty() || raw.trim() != raw || raw.contains(['/', '?', '#', '@', '%', '\\']) {
         return Err(AgentError::Config(
             "weixin qr redirect_host rejected".to_string(),
         ));
@@ -370,8 +364,13 @@ async fn refresh_weixin_qr_state(state: &mut WeixinPollState<'_>) -> Result<(), 
     }
     println!("二维码已过期，正在刷新... ({}/3)", state.refresh_count);
     state.current_base = state.initial_base.clone();
-    let next_qr =
-        fetch_weixin_qr(state.initial_base, state.start_ep, state.policy, state.deadline).await?;
+    let next_qr = fetch_weixin_qr(
+        state.initial_base,
+        state.start_ep,
+        state.policy,
+        state.deadline,
+    )
+    .await?;
     state.qrcode_value = parse_and_display_weixin_qr(
         &next_qr,
         state.initial_base,
@@ -418,8 +417,11 @@ async fn send_weixin_poll(
     state: &WeixinPollState<'_>,
     poll_ep: &str,
 ) -> Result<Option<serde_json::Value>, AgentError> {
-    let poll_endpoint =
-        weixin_join_ep(&state.current_base, poll_ep, &[("qrcode", &state.qrcode_value)])?;
+    let poll_endpoint = weixin_join_ep(
+        &state.current_base,
+        poll_ep,
+        &[("qrcode", &state.qrcode_value)],
+    )?;
     let req_deadline = weixin_request_deadline(state.policy, state.deadline);
     match hermes_cli::auth_http::send_bounded_json(
         &poll_endpoint,

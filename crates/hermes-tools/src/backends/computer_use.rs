@@ -213,9 +213,6 @@ pub fn command_available(command: &str) -> bool {
 }
 
 fn executable_candidate_exists(path: &Path) -> bool {
-    if path.is_file() {
-        return true;
-    }
     #[cfg(windows)]
     {
         for ext in ["exe", "cmd", "bat", "ps1"] {
@@ -224,7 +221,7 @@ fn executable_candidate_exists(path: &Path) -> bool {
             }
         }
     }
-    false
+    path.is_file()
 }
 
 pub async fn resolve_mcp_invocation(driver_cmd: &str) -> (String, Vec<String>) {
@@ -347,6 +344,8 @@ mod tests {
     fn command_available_accepts_existing_absolute_path() {
         let current = std::env::current_exe().expect("current exe");
         assert!(command_available(&current.to_string_lossy()));
+        assert!(executable_candidate_exists(&current));
+        assert!(!executable_candidate_exists(&current.join("missing")));
         #[cfg(windows)]
         {
             let tmp = tempfile::tempdir().expect("tempdir");

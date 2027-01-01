@@ -369,6 +369,47 @@ fn ci_ready_reuses_coverage_only_on_non_rust_base_drift() {
 }
 
 #[test]
+fn rust_builds_use_the_workspace_toolchain() {
+    let toolchain = read("rust-toolchain.toml");
+    let version = toolchain
+        .lines()
+        .find_map(|line| line.strip_prefix("channel = \"")?.strip_suffix('"'))
+        .expect("workspace Rust channel");
+    assert_eq!(version.split('.').count(), 3);
+    assert!(version.split('.').all(|part| part.parse::<u32>().is_ok()));
+    assert_eq!(read("desktop/rust-toolchain.toml"), toolchain);
+    assert!(read("desktop/Cargo.toml").contains(&format!("rust-version = \"{version}\"")));
+    assert!(
+        read(".github/assets/badges/rust.svg").contains(&format!("<title>rust: {version}</title>"))
+    );
+
+    let dockerfile = read("Dockerfile");
+    let image = format!("FROM rust:{version}-bookworm@sha256:");
+    let digest = dockerfile
+        .lines()
+        .find_map(|line| line.strip_prefix(&image)?.strip_suffix(" AS builder"))
+        .expect("pinned Rust builder");
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+    let flake = read("flake.nix");
+    assert!(flake.contains("fromRustupToolchainFile ./rust-toolchain.toml"));
+    assert!(flake.contains("rustc = rustToolchain;"));
+    assert!(flake.contains("cargo = rustToolchain;"));
+    assert!(!flake.contains("darwin.apple_sdk"));
+
+    for job in ["audit", "mutation-score", "sonar"] {
+        let workflow = read(&format!(".github/workflows/{job}.yml"));
+        let pins: Vec<_> = workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("RUSTUP_TOOLCHAIN: "))
+            .collect();
+        assert_eq!(pins, [format!("'{version}'")], "{job}");
+        assert!(workflow.contains("rustup toolchain install \"$RUSTUP_TOOLCHAIN\""));
+    }
+}
+
+#[test]
 fn cross_images_are_pinned_by_digest_for_every_built_target() {
     let workflow = read(".github/workflows/ci-ready.yml");
     let cross = read("Cross.toml");
