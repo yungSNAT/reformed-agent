@@ -500,6 +500,7 @@ impl CodexProvider {
     ) -> Result<LlmResponse, AgentError> {
         let mut events = SseEvents::open(resp, api_key).await?;
         let mut content_text = String::new();
+        let mut items: Vec<Value> = Vec::new();
         let mut completed_response: Option<Value> = None;
 
         while let Some(event_block) = events.next().await {
@@ -514,7 +515,8 @@ impl CodexProvider {
                         content_text.push_str(delta);
                     }
                 }
-                "response.completed" => {
+                "response.output_item.done" => items.push(json["item"].clone()),
+                "response.completed" | "response.incomplete" => {
                     completed_response = json.get("response").cloned();
                 }
                 "response.failed" => {
@@ -527,14 +529,21 @@ impl CodexProvider {
             }
         }
 
-        if let Some(parsed) = completed_response
-            .and_then(|response| Self::parse_response(&response).ok())
-            .filter(|parsed| {
-                parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
-            })
-        {
-            return Ok(parsed);
+        // The last event may leave out what the finished items already gave.
+        if let Some(Value::Object(response)) = &mut completed_response {
+            let output = response.get("output").and_then(Value::as_array);
+            if output.is_none_or(Vec::is_empty) {
+                response.insert("output".to_string(), Value::Array(items));
+            }
         }
+        let parsed = completed_response.and_then(|response| Self::parse_response(&response).ok());
+        if let Some(parsed) = parsed.as_ref().filter(|parsed| {
+            parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
+        }) {
+            return Ok(parsed.clone());
+        }
+        let (usage, finish_reason) =
+            parsed.map_or((None, None), |reply| (reply.usage, reply.finish_reason));
 
         Ok(LlmResponse {
             message: Message {
@@ -551,9 +560,9 @@ impl CodexProvider {
                 anthropic_content_blocks: None,
                 cache_control: None,
             },
-            usage: None,
+            usage,
             model: effective_model.to_string(),
-            finish_reason: Some("stop".to_string()),
+            finish_reason: finish_reason.or_else(|| Some("stop".to_string())),
         })
     }
 }
@@ -697,7 +706,8 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
-            let mut calls = 0;
+            // Where each unfinished call is in the output, and whether its arguments came in pieces.
+            let mut calls: Vec<(Option<Value>, bool)> = Vec::new();
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
                     Ok(block) => block,
@@ -724,18 +734,33 @@ impl LlmProvider for CodexProvider {
                             });
                         }
                     }
-                    // Only the finished item has the call's name, id and whole arguments.
-                    "response.output_item.done" if json["item"]["type"] == "function_call" => {
-                        let text = |key: &str| json["item"][key].as_str().map(str::to_string);
+                    // Only the finished item has the call's name and id.
+                    "response.function_call_arguments.delta" | "response.output_item.done"
+                        if json.get("delta").is_some() || json["item"]["type"] == "function_call" =>
+                    {
+                        let text = |path: &str| json.pointer(path).and_then(Value::as_str).map(str::to_string);
+                        let place = Some(json["output_index"].clone());
+                        let index = calls.iter().position(|(at, _)| *at == place).unwrap_or(calls.len());
+                        if index == calls.len() {
+                            calls.push((place, false));
+                        }
+                        let piece = text("/delta");
+                        let arguments = if piece.is_some() {
+                            calls[index].1 |= piece.as_deref() != Some("");
+                            piece
+                        } else {
+                            calls[index].0 = None;
+                            text("/item/arguments").filter(|_| !calls[index].1)
+                        };
                         yield Ok(StreamChunk {
                             delta: Some(StreamDelta {
                                 content: None,
                                 tool_calls: Some(vec![ToolCallDelta {
-                                    index: calls,
-                                    id: text("call_id"),
+                                    index: index as u32,
+                                    id: text("/item/call_id"),
                                     function: Some(FunctionCallDelta {
-                                        name: text("name"),
-                                        arguments: text("arguments"),
+                                        name: text("/item/name"),
+                                        arguments,
                                     }),
                                 }]),
                                 extra: None,
@@ -743,7 +768,6 @@ impl LlmProvider for CodexProvider {
                             finish_reason: None,
                             usage: None,
                         });
-                        calls += 1;
                     }
                     "response.completed" | "response.incomplete" => {
                         let reason = json.pointer("/response/incomplete_details/reason");
@@ -836,24 +860,31 @@ mod tests {
     async fn streamed_tool_calls_keep_their_names_and_stay_apart() {
         use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
-        // As OpenAI sends them: an argument delta names only its item, and item 0 is reasoning.
-        let item = |n: u32, name: &str| {
-            let call = serde_json::json!({"type": "function_call", "id": format!("fc_{n}"),
-                "call_id": format!("call_{n}"), "name": name, "arguments": "{}"});
-            let delta = serde_json::json!({"item_id": format!("fc_{n}"), "output_index": n,
-                "delta": "{}"});
-            let done = serde_json::json!({"output_index": n, "item": call});
-            format!(
-                "event: response.function_call_arguments.delta\ndata: {delta}\n\n\
-                 event: response.output_item.done\ndata: {done}\n\n"
-            )
+        // As OpenAI sends them: a piece names only its place in the output, and item 0 is reasoning.
+        let piece = |n: u32, text: &str| {
+            let data = serde_json::json!({"output_index": n, "delta": text});
+            format!("event: response.function_call_arguments.delta\ndata: {data}\n\n")
         };
-        let body = format!(
-            "event: response.output_item.done\ndata: {{\"item\":{{\"type\":\"reasoning\"}}}}\n\n\
-             {}{}event: response.completed\ndata: {{\"response\":{{}}}}\n\n",
-            item(1, "read_file"),
-            item(2, "list_dir")
-        );
+        let done = |n: u32, name: &str| {
+            let data = serde_json::json!({"output_index": n, "item": {"type": "function_call",
+                "call_id": format!("call_{n}"), "name": name, "arguments": "{\"n\":1}"}});
+            format!("event: response.output_item.done\ndata: {data}\n\n")
+        };
+        let body = [
+            "event: response.output_item.done\ndata: {\"item\":{\"type\":\"reasoning\"}}\n\n"
+                .into(),
+            // 2 calls whose pieces arrive in turn, then one that arrives whole after an empty piece.
+            piece(1, "{\"n\""),
+            piece(2, "{\"n\""),
+            piece(1, ":1}"),
+            done(1, "read_file"),
+            piece(2, ":1}"),
+            done(2, "list_dir"),
+            piece(3, ""),
+            done(3, "terminal"),
+            "event: response.completed\ndata: {\"response\":{}}\n\n".into(),
+        ]
+        .concat();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
@@ -865,25 +896,58 @@ mod tests {
             .chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None)
             .collect()
             .await;
-        let calls: Vec<_> = chunks
+        let pieces: Vec<_> = chunks
             .into_iter()
             .filter_map(|chunk| chunk.ok()?.delta?.tool_calls)
             .flatten()
-            .map(|call| {
-                let function = call.function.unwrap();
-                let text = |s: Option<String>| s.unwrap_or_default();
-                let arguments = text(function.arguments);
-                (call.index, text(call.id), text(function.name), arguments)
-            })
             .collect();
-        let call = |n, id: &str, name: &str| (n, id.into(), name.into(), "{}".into());
-        assert_eq!(
-            calls,
-            [
-                call(0, "call_1", "read_file"),
-                call(1, "call_2", "list_dir")
-            ]
-        );
+        // A piece is passed on at once, so a dropped connection is known to have cut a call.
+        assert!(pieces[0].id.is_none());
+        let mut calls = vec![[String::new(), String::new(), String::new()]; 3];
+        for piece in pieces {
+            let [id, name, arguments] = &mut calls[piece.index as usize];
+            let function = piece.function.unwrap();
+            id.push_str(&piece.id.unwrap_or_default());
+            name.push_str(&function.name.unwrap_or_default());
+            arguments.push_str(&function.arguments.unwrap_or_default());
+        }
+        let expected = [
+            ["call_1", "read_file", "{\"n\":1}"],
+            ["call_2", "list_dir", "{\"n\":1}"],
+            ["call_3", "terminal", "{\"n\":1}"],
+        ];
+        assert_eq!(calls, expected);
+    }
+
+    #[tokio::test]
+    async fn a_collected_reply_keeps_its_calls_cost_and_reason_when_cut() {
+        let usage = serde_json::json!({"input_tokens": 7, "output_tokens": 5});
+        let response = serde_json::json!({"response": {"status": "incomplete", "output": [],
+            "incomplete_details": {"reason": "max_output_tokens"}, "usage": usage}});
+        let end = format!("event: response.incomplete\ndata: {response}\n\n");
+        let item = serde_json::json!({"item": {"type": "function_call", "call_id": "call_1",
+            "name": "read_file", "arguments": "{}"}});
+        let call = format!("event: response.output_item.done\ndata: {item}\n\n");
+        let text = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n";
+
+        for (body, content, calls) in [
+            (format!("{call}{end}"), None, 1),
+            (format!("{text}{end}"), Some("Hi"), 0),
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{body}");
+            let url = serve_once(Box::leak(raw.into_bytes().into_boxed_slice())).await;
+            let reply = CodexProvider::new("k")
+                .collect_streaming_response(reqwest::get(&url).await.unwrap(), "k", "gpt-5")
+                .await
+                .unwrap();
+            assert_eq!(reply.message.content.as_deref(), content);
+            assert_eq!(
+                reply.message.tool_calls.map_or(0, |calls| calls.len()),
+                calls
+            );
+            assert_eq!(reply.finish_reason.as_deref(), Some("length"));
+            assert_eq!(reply.usage.unwrap().total_tokens, 12);
+        }
     }
 
     #[tokio::test]
@@ -1029,6 +1093,7 @@ mod tests {
         let messages = vec![Message::system("Be exact"), Message::user("Say ok")];
         let extra_body = serde_json::json!({
             "strict_api": true,
+            "supports_vision": true,
             "strict_tool_calls": true,
             "provider_strict": true,
             "service_tier": "fast"
@@ -1049,6 +1114,7 @@ mod tests {
         assert_eq!(body["store"], false);
         assert_eq!(body["service_tier"], "fast");
         assert!(body.get("strict_api").is_none());
+        assert!(body.get("supports_vision").is_none());
         assert!(body.get("strict_tool_calls").is_none());
         assert!(body.get("provider_strict").is_none());
         assert_eq!(body["input"].as_array().unwrap().len(), 1);
