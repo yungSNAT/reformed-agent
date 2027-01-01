@@ -1681,6 +1681,7 @@ async function changeChatSetting(setting, value, source = "saving") {
         value: choice,
       });
       if (generation !== appState.chatSettingsGen) return null;
+      if (appState.activeSessionId === null) imageBox.move(null, update.session.session_id);
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
       const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
@@ -3005,16 +3006,22 @@ async function handleSendMessage(event) {
 
   // Do not create empty sessions just to show a preference. Keep the draft until it is accepted.
   const model = appState.chatSettings?.pendingModel;
-  if (model && ((await changeChatSetting("model", model)) !== "" ||
-      sendingIsOff() || inputEl.value.trim() !== text)) return;
+  if (model) {
+    const before = boxOf(activeSessionId).images.slice();
+    if ((await changeChatSetting("model", model)) !== "" ||
+        sendingIsOff() || inputEl.value.trim() !== text) return;
+    const after = boxOf(appState.activeSessionId).images;
+    if (before.length !== after.length || before.some((image, i) => image !== after[i])) return;
+  }
 
   if (inputEl) {
     inputEl.value = "";
     // In a new chat, Send turns off until the gateway answers, which would drop its focus.
     inputEl.focus();
   }
-  const images = imageBox.take(activeSessionId);
-  await deliverMessage({ ...userMessage(text), images }, activeSessionId, true);
+  const sessionId = appState.activeSessionId;
+  const images = imageBox.take(sessionId);
+  await deliverMessage({ ...userMessage(text), images }, sessionId, true);
 }
 
 // Keeps a message until the reply that it waits for ends. One that `waited` before stays where it is.

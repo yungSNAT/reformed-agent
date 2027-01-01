@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { openImages, PNG } from "./images.mjs";
 import { newProfile, openApp } from "./unsent.mjs";
 import { connected, history, openDesktop, outcome, settings, settle } from "./shell.mjs";
 
@@ -313,6 +314,72 @@ test("choosing a model keeps focus and blocks a second picker until the save set
   assert.equal(launch.getAttribute("aria-disabled"), "false");
   assert.equal(get("chat-model").value, "local:swift:8b");
   assert.equal(document.activeElement, launch);
+});
+
+async function newImageChat(t, change) {
+  const app = await openImages(t, newProfile(), {
+    session_settings: ({ sessionId }) => settings({
+      picker_scope: "first", providers, session: sessionId ? held() : null,
+    }),
+    update_session_settings: change,
+  });
+  app.window.localStorage.setItem("model-choice:first", storedChoice("local:swift:8b"));
+  app.get("new-chat-btn").click();
+  await settle();
+  await app.add("first.png");
+  return app;
+}
+
+test("the first picture and text go to the chat made for the saved model", async (t) => {
+  const app = await newImageChat(t, ({ value }) => ({ session: held(value), error: null }));
+  await app.send("Look");
+  assert.deepEqual(app.sent(), [["work", "Look", [PNG]]]);
+  assert.deepEqual(app.names(), []);
+  app.get("new-chat-btn").click();
+  await settle();
+  assert.deepEqual(app.names(), []);
+});
+
+test("a refused model keeps the picture with its draft for the next send", async (t) => {
+  let refused = true;
+  const app = await newImageChat(t, ({ value }) => refused
+    ? { session: held(), error: "model unavailable" }
+    : { session: held(value), error: null });
+  await app.send("Keep");
+  assert.deepEqual(app.sent(), []);
+  assert.deepEqual(app.names(), ["first.png"]);
+  assert.equal(app.get("chat-input").value, "Keep");
+  refused = false;
+  await app.send("Keep");
+  assert.deepEqual(app.sent(), [["work", "Keep", [PNG]]]);
+  assert.deepEqual(app.names(), []);
+});
+
+test("a picture added whilst the model changes waits for another send", async (t) => {
+  const change = Promise.withResolvers();
+  const app = await newImageChat(t, () => change.promise);
+  await app.send("Check first");
+  assert.equal(app.calls("update_session_settings").length, 1);
+  await app.add("second.png");
+  change.resolve({ session: held("local:swift:8b"), error: null });
+  await settle();
+  assert.deepEqual(app.sent(), []);
+  assert.deepEqual(app.names(), ["first.png", "second.png"]);
+  assert.equal(app.get("chat-input").value, "Check first");
+  await app.send("Check both");
+  assert.deepEqual(app.sent(), [["work", "Check both", [PNG, PNG]]]);
+});
+
+test("a picture removed whilst the model changes leaves the text unsent", async (t) => {
+  const change = Promise.withResolvers();
+  const app = await newImageChat(t, () => change.promise);
+  await app.send("Check first");
+  app.remove("first.png");
+  change.resolve({ session: held("local:swift:8b"), error: null });
+  await settle();
+  assert.deepEqual(app.sent(), []);
+  assert.deepEqual(app.names(), []);
+  assert.equal(app.get("chat-input").value, "Check first");
 });
 
 test("the last model applies on first send, without starting an empty chat or changing a saved one", async (t) => {
