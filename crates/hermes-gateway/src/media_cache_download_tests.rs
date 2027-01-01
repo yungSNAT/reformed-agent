@@ -82,7 +82,7 @@ async fn commit_errors_clean_temp_and_leak_zero_bytes() {
     let stats = scan_dir_async(tmp.path().to_path_buf(), None, HashSet::new())
         .await
         .expect("scan");
-    cache.size_tracker.apply_scan(stats.remaining_bytes, false);
+    cache.size_tracker.apply_scan(stats, false);
     assert_eq!(tracker_snapshot(&cache).1, 5);
 
     let res = cache.size_tracker.try_reserve(4, 64).expect("reserve");

@@ -324,11 +324,21 @@ async fn concurrent_writers_strictly_respect_max_size_under_contention() {
     }
 }
 
-fn spawn_tick_counter(stop: Arc<AtomicBool>, ticks: Arc<AtomicU64>) -> tokio::task::JoinHandle<()> {
+fn spawn_tick_counter(
+    stop: Arc<AtomicBool>,
+    ticks: Arc<AtomicU64>,
+    max_gap_ms: Arc<AtomicU64>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(2));
+        let mut interval = tokio::time::interval(Duration::from_millis(1));
+        // Discard Tokio's immediate first tick so only real elapsed intervals count.
+        interval.tick().await;
+        let mut last = tokio::time::Instant::now();
         while !stop.load(Ordering::Relaxed) {
             interval.tick().await;
+            let gap = last.elapsed().as_millis() as u64;
+            max_gap_ms.fetch_max(gap, Ordering::Relaxed);
+            last = tokio::time::Instant::now();
             ticks.fetch_add(1, Ordering::Relaxed);
         }
     })
@@ -351,7 +361,13 @@ async fn large_cache_writes_and_cleanup_keep_tokio_runtime_responsive() {
     ));
     let stop = Arc::new(AtomicBool::new(false));
     let ticks = Arc::new(AtomicU64::new(0));
-    let timer = spawn_tick_counter(Arc::clone(&stop), Arc::clone(&ticks));
+    let max_gap_ms = Arc::new(AtomicU64::new(0));
+    let timer = spawn_tick_counter(
+        Arc::clone(&stop),
+        Arc::clone(&ticks),
+        Arc::clone(&max_gap_ms),
+    );
+    tokio::task::yield_now().await;
 
     for i in 0..50usize {
         cache
@@ -364,8 +380,13 @@ async fn large_cache_writes_and_cleanup_keep_tokio_runtime_responsive() {
     stop.store(true, Ordering::Relaxed);
     timer.await.expect("join timer");
     assert!(
-        ticks.load(Ordering::Relaxed) > 0,
-        "timer must continue ticking"
+        ticks.load(Ordering::Relaxed) >= 1,
+        "timer must keep firing after initial tick"
+    );
+    assert!(
+        max_gap_ms.load(Ordering::Relaxed) < 2_000,
+        "timer gap stalled at {} ms",
+        max_gap_ms.load(Ordering::Relaxed)
     );
 
     let expected = 2000 * 64 + 50 * 128;

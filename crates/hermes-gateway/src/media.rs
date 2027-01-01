@@ -6,11 +6,12 @@
 //! Downloads and caches media files locally to avoid repeated downloads
 //! and to enable sending files through platform APIs that require local paths.
 
+#[cfg(test)]
 use std::collections::HashSet;
 use std::fs::Metadata;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -25,6 +26,7 @@ use hermes_config::paths::{
     SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
 };
 use hermes_core::errors::GatewayError;
+#[cfg(test)]
 use hermes_core::sync::MutexExt;
 use hermes_tools::tools::url_safety::{is_safe_url, CheckedFetchPolicy, SafePublicDnsResolver};
 
@@ -584,386 +586,17 @@ pub struct MediaCache {
     client: reqwest::Client,
 
     /// Lazily initialized byte-size tracker avoiding O(N) scans per write.
-    size_tracker: CacheSizeTracker,
+    size_tracker: Arc<CacheSizeTracker>,
 }
 
-struct WalkStats {
-    removed_files: u64,
-    remaining_bytes: u64,
-}
+#[path = "media_size_tracker.rs"]
+mod size_tracker;
 
-type TtlScanSpec = (
-    u64,
-    SystemTime,
-    fn(&Metadata) -> std::io::Result<SystemTime>,
-);
-
-fn account_scanned_file(
-    path: &Path,
-    metadata: Option<Metadata>,
-    ttl: Option<TtlScanSpec>,
-    stats: &mut WalkStats,
-) {
-    let Some(metadata) = metadata else {
-        return;
-    };
-    let expired = ttl.is_some_and(|(ttl_seconds, now, modified_of)| {
-        modified_of(&metadata).is_ok_and(|modified| {
-            now.duration_since(modified).unwrap_or_default().as_secs() > ttl_seconds
-        })
-    });
-    if expired && std::fs::remove_file(path).is_ok() {
-        stats.removed_files += 1;
-    } else {
-        stats.remaining_bytes = stats.remaining_bytes.saturating_add(metadata.len());
-    }
-}
-
-fn scan_dir_sync(
-    root: &Path,
-    ttl: Option<TtlScanSpec>,
-    exclude: &HashSet<PathBuf>,
-) -> Result<WalkStats, GatewayError> {
-    let mut stack = vec![root.to_path_buf()];
-    let mut stats = WalkStats {
-        removed_files: 0,
-        remaining_bytes: 0,
-    };
-
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
-        })?;
-        for entry_res in entries {
-            let entry = entry_res.map_err(cache_err("Failed to read directory entry"))?;
-            match entry.file_type() {
-                Ok(file_type) if file_type.is_dir() => stack.push(entry.path()),
-                Ok(file_type) if file_type.is_file() => {
-                    let path = entry.path();
-                    if !exclude.contains(&path) {
-                        account_scanned_file(&path, entry.metadata().ok(), ttl, &mut stats);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    Ok(stats)
-}
-
-async fn scan_dir_async(
-    root: PathBuf,
-    ttl: Option<TtlScanSpec>,
-    exclude: HashSet<PathBuf>,
-) -> Result<WalkStats, GatewayError> {
-    tokio::task::spawn_blocking(move || scan_dir_sync(&root, ttl, &exclude))
-        .await
-        .map_err(cache_err("Cache directory scan task failed"))?
-}
-
-#[derive(Default)]
-struct SizeState {
-    committed_bytes: u64,
-    in_flight_bytes: u64,
-    initialized: bool,
-    recount_epoch: u64,
-    cleanup_epoch: u64,
-    active_temp_files: HashSet<PathBuf>,
-}
-
-impl SizeState {
-    fn total_bytes(&self) -> u64 {
-        self.committed_bytes.saturating_add(self.in_flight_bytes)
-    }
-}
-
-struct CacheSizeTracker {
-    state: Arc<Mutex<SizeState>>,
-    /// Shared by writers during disk write/commit; held exclusively by directory
-    /// scans so a scan cannot race with concurrent file creation or commits.
-    io_lock: tokio::sync::RwLock<()>,
-}
-
-impl CacheSizeTracker {
-    fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(SizeState::default())),
-            io_lock: tokio::sync::RwLock::new(()),
-        }
-    }
-
-    fn is_initialized(&self) -> bool {
-        self.state.lock_or_recover().initialized
-    }
-
-    fn current_total(&self) -> u64 {
-        self.state.lock_or_recover().total_bytes()
-    }
-
-    fn snapshot_active_temp_files(&self) -> HashSet<PathBuf> {
-        self.state.lock_or_recover().active_temp_files.clone()
-    }
-
-    fn epoch(&self, want_cleanup: bool) -> u64 {
-        let state = self.state.lock_or_recover();
-        if want_cleanup {
-            state.cleanup_epoch
-        } else {
-            state.recount_epoch
-        }
-    }
-
-    fn apply_scan(&self, remaining_bytes: u64, did_cleanup: bool) {
-        let mut state = self.state.lock_or_recover();
-        state.committed_bytes = remaining_bytes;
-        state.initialized = true;
-        state.recount_epoch = state.recount_epoch.wrapping_add(1);
-        if did_cleanup {
-            state.cleanup_epoch = state.cleanup_epoch.wrapping_add(1);
-        }
-    }
-
-    fn record_commit_unreserved(&self, added: u64) {
-        let mut state = self.state.lock_or_recover();
-        if state.initialized {
-            state.committed_bytes = state.committed_bytes.saturating_add(added);
-        }
-    }
-
-    fn record_removed(&self, removed: u64) {
-        let mut state = self.state.lock_or_recover();
-        if state.initialized {
-            state.committed_bytes = state.committed_bytes.saturating_sub(removed);
-        }
-    }
-
-    fn new_empty_reservation(&self) -> SizeReservation<'_> {
-        SizeReservation {
-            tracker: self,
-            reserved: 0,
-            recounted: false,
-        }
-    }
-
-    fn try_reserve(&self, incoming: u64, max_size: u64) -> Option<SizeReservation<'_>> {
-        let mut state = self.state.lock_or_recover();
-        if state
-            .total_bytes()
-            .checked_add(incoming)
-            .is_none_or(|total| total > max_size)
-        {
-            return None;
-        }
-        state.in_flight_bytes = state.in_flight_bytes.saturating_add(incoming);
-        Some(SizeReservation {
-            tracker: self,
-            reserved: incoming,
-            recounted: false,
-        })
-    }
-
-    async fn ensure_initialized(&self, cache_dir: &Path) {
-        if self.is_initialized() {
-            return;
-        }
-        let _guard = self.io_lock.write().await;
-        if self.is_initialized() {
-            return;
-        }
-        let excluded = self.snapshot_active_temp_files();
-        if let Ok(stats) = scan_dir_async(cache_dir.to_path_buf(), None, excluded).await {
-            self.apply_scan(stats.remaining_bytes, false);
-        }
-    }
-
-    async fn rescan_if_stale(&self, cache_dir: &Path, epoch_before: u64, ttl_seconds: u64) {
-        let want_cleanup = ttl_seconds > 0;
-        let _guard = self.io_lock.write().await;
-        if self.epoch(want_cleanup) == epoch_before {
-            let ttl = want_cleanup.then(|| {
-                (
-                    ttl_seconds,
-                    SystemTime::now(),
-                    Metadata::modified as fn(&Metadata) -> std::io::Result<SystemTime>,
-                )
-            });
-            let excluded = self.snapshot_active_temp_files();
-            if let Ok(stats) = scan_dir_async(cache_dir.to_path_buf(), ttl, excluded).await {
-                self.apply_scan(stats.remaining_bytes, want_cleanup);
-            }
-        }
-    }
-
-    async fn reserve_for_write(
-        &self,
-        cache_dir: &Path,
-        incoming: u64,
-        max_size: u64,
-        ttl_seconds: u64,
-    ) -> Result<SizeReservation<'_>, u64> {
-        self.ensure_initialized(cache_dir).await;
-        if let Some(reservation) = self.try_reserve(incoming, max_size) {
-            return Ok(reservation);
-        }
-
-        let epoch_before = self.epoch(ttl_seconds > 0);
-        self.rescan_if_stale(cache_dir, epoch_before, ttl_seconds)
-            .await;
-        self.try_reserve(incoming, max_size)
-            .ok_or_else(|| self.current_total())
-    }
-
-    async fn grow_reservation(
-        &self,
-        reservation: &mut SizeReservation<'_>,
-        cache_dir: &Path,
-        delta: u64,
-        max_size: u64,
-    ) -> Result<(), u64> {
-        if reservation.try_grow(delta, max_size) {
-            return Ok(());
-        }
-        if !reservation.recounted {
-            reservation.recounted = true;
-            let epoch_before = self.epoch(false);
-            self.rescan_if_stale(cache_dir, epoch_before, 0).await;
-            if reservation.try_grow(delta, max_size) {
-                return Ok(());
-            }
-        }
-        Err(self.current_total().saturating_sub(reservation.reserved()))
-    }
-}
-
-struct SizeReservation<'a> {
-    tracker: &'a CacheSizeTracker,
-    reserved: u64,
-    recounted: bool,
-}
-
-impl SizeReservation<'_> {
-    fn reserved(&self) -> u64 {
-        self.reserved
-    }
-
-    fn try_grow(&mut self, delta: u64, max_size: u64) -> bool {
-        let mut state = self.tracker.state.lock_or_recover();
-        if state
-            .total_bytes()
-            .checked_add(delta)
-            .is_none_or(|total| total > max_size)
-        {
-            return false;
-        }
-        state.in_flight_bytes = state.in_flight_bytes.saturating_add(delta);
-        self.reserved = self.reserved.saturating_add(delta);
-        true
-    }
-
-    fn commit(mut self, written_bytes: u64) {
-        let mut state = self.tracker.state.lock_or_recover();
-        state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
-        if state.initialized {
-            state.committed_bytes = state.committed_bytes.saturating_add(written_bytes);
-        }
-        self.reserved = 0;
-    }
-}
-
-impl Drop for SizeReservation<'_> {
-    fn drop(&mut self) {
-        if self.reserved != 0 {
-            let mut state = self.tracker.state.lock_or_recover();
-            state.in_flight_bytes = state.in_flight_bytes.saturating_sub(self.reserved);
-            self.reserved = 0;
-        }
-    }
-}
-
-struct TempFileGuard {
-    path: Option<PathBuf>,
-    active_temps: Option<Arc<Mutex<SizeState>>>,
-}
-
-impl TempFileGuard {
-    #[cfg(test)]
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path: Some(path),
-            active_temps: None,
-        }
-    }
-
-    fn tracked_locked(path: PathBuf, tracker: &CacheSizeTracker) -> Self {
-        tracker
-            .state
-            .lock_or_recover()
-            .active_temp_files
-            .insert(path.clone());
-        Self {
-            path: Some(path),
-            active_temps: Some(Arc::clone(&tracker.state)),
-        }
-    }
-
-    async fn tracked(path: PathBuf, tracker: &CacheSizeTracker) -> Self {
-        let _io_guard = tracker.io_lock.read().await;
-        Self::tracked_locked(path, tracker)
-    }
-
-    fn path(&self) -> &Path {
-        self.path.as_deref().expect("temp file guard still armed")
-    }
-
-    fn disarm(&mut self) {
-        if let Some(path) = self.path.take() {
-            if let Some(state) = self.active_temps.take() {
-                state.lock_or_recover().active_temp_files.remove(&path);
-            }
-        }
-    }
-
-    async fn remove_now(mut self) {
-        if let Some(task) = self.start_removal() {
-            let _ = task.await;
-        }
-    }
-
-    fn start_removal(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        let removal = TempFileRemoval {
-            path: self.path.take()?,
-            active_temps: self.active_temps.take(),
-        };
-        let handle = tokio::runtime::Handle::try_current().ok()?;
-        Some(handle.spawn_blocking(move || drop(removal)))
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        drop(self.start_removal());
-    }
-}
-
-// A stopped runtime can discard a queued task without running its body.
-struct TempFileRemoval {
-    path: PathBuf,
-    active_temps: Option<Arc<Mutex<SizeState>>>,
-}
-
-impl Drop for TempFileRemoval {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-        if let Some(state) = &self.active_temps {
-            state.lock_or_recover().active_temp_files.remove(&self.path);
-        }
-    }
-}
-
-fn cache_err<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> GatewayError + '_ {
-    move |e| GatewayError::ConnectionFailed(format!("{context}: {e}"))
-}
+#[cfg(test)]
+use size_tracker::{account_scanned_file, fingerprint_matches_sync, DirFingerprint, WalkStats};
+use size_tracker::{
+    cache_err, dir_mtime, scan_dir_async, CacheSizeTracker, SizeReservation, TempFileGuard,
+};
 
 fn ensure_within(path: &Path, dir: &Path, safe_name: &str) -> Result<(), GatewayError> {
     if !is_path_within(path, dir) {
@@ -1109,6 +742,13 @@ impl MediaCache {
         }))
     }
 
+    fn cache_limit_err(&self, name: &str, current: u64, incoming: u64) -> GatewayError {
+        GatewayError::ConnectionFailed(format!(
+            "Cache size limit exceeded while caching {name} (current={current}, incoming={incoming}, max={})",
+            self.max_size
+        ))
+    }
+
     async fn write_bytes_to_cache(
         &self,
         subdir: &str,
@@ -1122,25 +762,22 @@ impl MediaCache {
                 self.size_tracker
                     .reserve_for_write(&self.cache_dir, incoming, self.max_size, self.ttl_seconds)
                     .await
-                    .map_err(|current_size| {
-                        GatewayError::ConnectionFailed(format!(
-                            "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                            display_name, current_size, data.len(), self.max_size
-                        ))
-                    })?,
+                    .map_err(|current| self.cache_limit_err(display_name, current, incoming))?,
             )
         } else {
             None
         };
 
         let dest_dir = self.cache_dir.join(subdir);
-        fs::create_dir_all(&dest_dir)
-            .await
-            .map_err(cache_err("Failed to create cache subdirectory"))?;
         let safe_name = safe_leaf_name(display_name, "media");
         let dest_path = dest_dir.join(format!("{}-{}", uuid::Uuid::new_v4(), safe_name));
         ensure_within(&dest_path, &dest_dir, &safe_name)?;
-        let _io_guard = self.size_tracker.io_lock.read().await;
+        let _io_guard = self.size_tracker.io_lock.write().await;
+        let root_before = dir_mtime(&self.cache_dir);
+        let dest_before = dir_mtime(&dest_dir);
+        fs::create_dir_all(&dest_dir)
+            .await
+            .map_err(cache_err("Failed to create cache subdirectory"))?;
         let mut file_guard = TempFileGuard::tracked_locked(dest_path.clone(), &self.size_tracker);
         if let Err(err) = fs::write(&dest_path, data).await {
             file_guard.remove_now().await;
@@ -1148,6 +785,12 @@ impl MediaCache {
         }
 
         file_guard.disarm();
+        self.size_tracker.record_own_dir_mutation(
+            &self.cache_dir,
+            &dest_dir,
+            root_before,
+            dest_before,
+        );
         match reservation {
             Some(res) => res.commit(incoming),
             None => self.size_tracker.record_commit_unreserved(incoming),
@@ -1241,7 +884,7 @@ impl MediaCache {
 
     async fn reserve_stream_bytes(
         &self,
-        reservation: &mut SizeReservation<'_>,
+        reservation: &mut SizeReservation,
         safe_name: &str,
         incoming_total: u64,
         delta: u64,
@@ -1249,23 +892,18 @@ impl MediaCache {
         self.size_tracker
             .grow_reservation(reservation, &self.cache_dir, delta, self.max_size)
             .await
-            .map_err(|current_size| {
-                GatewayError::ConnectionFailed(format!(
-                    "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                    safe_name, current_size, incoming_total, self.max_size
-                ))
-            })
+            .map_err(|current| self.cache_limit_err(safe_name, current, incoming_total))
     }
 
     async fn prepare_download_reservation(
         &self,
         content_length: Option<u64>,
         safe_name: &str,
-    ) -> Result<Option<SizeReservation<'_>>, GatewayError> {
+    ) -> Result<Option<SizeReservation>, GatewayError> {
         if self.max_size == 0 {
             return Ok(None);
         }
-        self.size_tracker.ensure_initialized(&self.cache_dir).await;
+        self.size_tracker.ensure_fresh(&self.cache_dir).await;
         let mut res = self.size_tracker.new_empty_reservation();
         if let Some(len) = content_length {
             self.reserve_stream_bytes(&mut res, safe_name, len, len)
@@ -1279,11 +917,24 @@ impl MediaCache {
         mut response: reqwest::Response,
         safe_name: &str,
         tmp_path: &Path,
-        reservation: &mut Option<SizeReservation<'_>>,
+        reservation: &mut Option<SizeReservation>,
     ) -> Result<u64, GatewayError> {
-        let mut file = fs::File::create(tmp_path)
-            .await
-            .map_err(cache_err("Failed to create file"))?;
+        let mut file = {
+            let _io_guard = self.size_tracker.io_lock.write().await;
+            let dest_dir = tmp_path.parent().unwrap_or(&self.cache_dir);
+            let root_before = dir_mtime(&self.cache_dir);
+            let dest_before = dir_mtime(dest_dir);
+            let file = fs::File::create(tmp_path)
+                .await
+                .map_err(cache_err("Failed to create file"))?;
+            self.size_tracker.record_own_dir_mutation(
+                &self.cache_dir,
+                dest_dir,
+                root_before,
+                dest_before,
+            );
+            file
+        };
         let mut total = 0u64;
         while let Some(chunk) = response
             .chunk()
@@ -1314,28 +965,39 @@ impl MediaCache {
         mut tmp_guard: TempFileGuard,
         dest_path: &Path,
         written_bytes: u64,
-        reservation: Option<SizeReservation<'_>>,
+        reservation: Option<SizeReservation>,
     ) -> Result<(), GatewayError> {
-        let _io_guard = self.size_tracker.io_lock.write().await;
-        if let Ok(meta) = fs::symlink_metadata(dest_path).await {
-            if let Err(err) = fs::remove_file(dest_path).await {
+        let tracker = Arc::clone(&self.size_tracker);
+        let cache_dir = self.cache_dir.clone();
+        let dest_path = dest_path.to_path_buf();
+        tokio::spawn(async move {
+            let _io_guard = tracker.io_lock.write().await;
+            let dest_dir = dest_path.parent().unwrap_or(&cache_dir);
+            let root_before = dir_mtime(&cache_dir);
+            let dest_before = dir_mtime(dest_dir);
+            if let Ok(meta) = fs::symlink_metadata(&dest_path).await {
+                if let Err(err) = fs::remove_file(&dest_path).await {
+                    tmp_guard.remove_now().await;
+                    return Err(cache_err("Failed to replace existing cached file")(err));
+                }
+                if meta.file_type().is_file() {
+                    tracker.record_removed(meta.len());
+                }
+            }
+            if let Err(err) = fs::rename(tmp_guard.path(), &dest_path).await {
                 tmp_guard.remove_now().await;
-                return Err(cache_err("Failed to replace existing cached file")(err));
+                return Err(cache_err("Failed to move cached file")(err));
             }
-            if meta.file_type().is_file() {
-                self.size_tracker.record_removed(meta.len());
+            tmp_guard.disarm();
+            tracker.record_own_dir_mutation(&cache_dir, dest_dir, root_before, dest_before);
+            match reservation {
+                Some(res) => res.commit(written_bytes),
+                None => tracker.record_commit_unreserved(written_bytes),
             }
-        }
-        if let Err(err) = fs::rename(tmp_guard.path(), dest_path).await {
-            tmp_guard.remove_now().await;
-            return Err(cache_err("Failed to move cached file")(err));
-        }
-        tmp_guard.disarm();
-        match reservation {
-            Some(res) => res.commit(written_bytes),
-            None => self.size_tracker.record_commit_unreserved(written_bytes),
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
+        .map_err(cache_err("Commit download task failed"))?
     }
 
     async fn cache_file_from_request_with_modified(
@@ -1409,8 +1071,9 @@ impl MediaCache {
             excluded,
         )
         .await?;
-        self.size_tracker.apply_scan(stats.remaining_bytes, true);
-        Ok(stats.removed_files)
+        let removed_files = stats.removed_files;
+        self.size_tracker.apply_scan(stats, true);
+        Ok(removed_files)
     }
 
     /// Clean up expired files in a directory off the async runtime.
