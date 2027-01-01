@@ -3,6 +3,7 @@
 
 //! An image goes once, with its own message and to its own chat, or it does not go.
 
+use std::fs;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -12,8 +13,11 @@ use tauri::WebviewWindow;
 use tauri::test::MockRuntime;
 use tempfile::TempDir;
 
+use super::FILE;
 use super::LEFT_BEHIND;
+use super::load;
 use super::submit;
+use super::write_file;
 use crate::ipc::tests::build_mock_webview;
 use crate::ipc::tests::invoke_raw;
 use crate::rpc::RpcClient;
@@ -89,6 +93,7 @@ fn a_message_goes_once_with_its_images_and_the_next_one_has_none() {
     send(&window, chat, "Two", &[]).expect("sent");
     assert_eq!(received(&window, chat), ["One + a + b", "Two"]);
     assert_eq!(asked(&server), ["+a", "+b"]);
+    assert!(!home.path().join(FILE).exists());
 }
 
 #[test]
@@ -247,4 +252,78 @@ fn a_message_sent_at_the_same_time_does_not_take_the_images() {
     });
     let chat = json!(chat);
     assert_eq!(received(&window, &chat), ["First", "One + a + b", "Two"]);
+}
+
+#[tokio::test]
+async fn a_restarted_window_clears_or_blocks_staged_images_left_by_an_earlier_launch() {
+    let home = TempDir::new().expect("profile");
+    let path = home.path().join(FILE);
+    let faults = MockFaults {
+        ignore_submit: true,
+        ..MockFaults::default()
+    };
+    let server = gateway(faults);
+    let first = AppState::with_home(false, false, None, Some(home.path().to_owned()));
+    let client = connect(&server).await;
+    assert_eq!(
+        submit_to(&client, &first, "chat", &["a"]).await,
+        Err(RpcError::Timeout)
+    );
+    assert!(path.is_file());
+    let server = gateway(MockFaults::default());
+    let second = AppState::with_home(false, false, None, Some(home.path().to_owned()));
+    let client = connect(&server).await;
+    let sent = submit_to(&client, &second, "chat", &[]).await;
+    assert_eq!(sent.expect("sent")["status"], "streaming");
+    assert_eq!(asked(&server), ["-a", "-none"]);
+    assert!(!path.exists());
+
+    let lost_server = gateway(MockFaults::default());
+    let client = connect(&lost_server).await;
+    let first = AppState::with_home(false, false, None, Some(home.path().to_owned()));
+    assert!(submit_to(&client, &first, "lost", &["lost"]).await.is_err());
+    assert!(path.is_file());
+    let second = AppState::with_home(false, false, None, Some(home.path().to_owned()));
+    let client = connect(&lost_server).await;
+    let left = Err(RpcError::Rpc {
+        code: 0,
+        message: LEFT_BEHIND.to_owned(),
+    });
+    assert_eq!(submit_to(&client, &second, "lost", &[]).await, left);
+}
+
+#[test]
+fn non_regular_or_damaged_staged_files_load_as_empty_and_empty_writes_clean_up() {
+    let home = TempDir::new().expect("profile");
+    let path = home.path().join(FILE);
+    assert!(load(None).is_empty());
+    assert!(load(Some(home.path())).is_empty());
+    write_file(home.path(), &super::Staged::new()).expect("missing file ok");
+
+    fs::write(&path, "not json").expect("damaged");
+    assert!(load(Some(home.path())).is_empty());
+
+    fs::remove_file(&path).expect("clear");
+    fs::create_dir(&path).expect("dir");
+    assert!(load(Some(home.path())).is_empty());
+    assert!(write_file(home.path(), &super::Staged::new()).is_err());
+    fs::remove_dir(&path).expect("clear dir");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let other = home.path().join("other");
+        fs::write(&other, r#"{"chat":["secret"]}"#).expect("other");
+        std::os::unix::fs::symlink(&other, &path).expect("link");
+        assert!(load(Some(home.path())).is_empty());
+        let mut staged = super::Staged::new();
+        staged.insert("chat".to_owned(), vec!["a".to_owned()]);
+        write_file(home.path(), &staged).expect("replace link");
+        let mode = fs::metadata(&path).expect("file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(
+            fs::read_to_string(&other).expect("other"),
+            r#"{"chat":["secret"]}"#
+        );
+    }
 }

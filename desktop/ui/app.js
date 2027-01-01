@@ -322,11 +322,17 @@ const MAX_IMAGES_SIZE = 64 * MEGABYTE;
 const MAX_IMAGE_SIZE = 11 * MEGABYTE;
 const IMAGES_STAY = "The images that you added stay in the chat where you added them.";
 
+function imageLimit(images) {
+  if (images.length > MAX_IMAGES) return "A message can have up to 16 images.";
+  const together = images.reduce((sum, image) => sum + image.size, 0);
+  return together > MAX_IMAGES_SIZE ? "The images in a message can have up to 64 MB together." : "";
+}
+
 function imageRefusal({ type, size }, images) {
   if (!IMAGE_TYPES.includes(type)) return "It is not a PNG, JPEG, GIF, WebP or BMP image.";
   if (size === 0) return "It is empty.";
   if (size > MAX_IMAGE_SIZE) return "It is larger than 11 MB.";
-  if (images.length === MAX_IMAGES) return "A message can have up to 16 images.";
+  if (images.length >= MAX_IMAGES) return "A message can have up to 16 images.";
   const together = images.reduce((sum, image) => sum + image.size, size);
   return together > MAX_IMAGES_SIZE ? "The images in a message can have up to 64 MB together." : "";
 }
@@ -368,7 +374,7 @@ function removeImage(image) {
   const box = boxOf(imagesShown);
   const at = box.images.indexOf(image);
   box.images.splice(at, 1);
-  box.note = "";
+  box.note = imageLimit(box.images);
   drawImages();
   saveUnsentSoon();
   const next = box.images[at] ?? box.images[at - 1];
@@ -482,6 +488,7 @@ const imageBox = {
   lostNote,
   holds: (id) => boxOf(id).images.length > 0,
   loading: (id) => boxOf(id).images.some(({ url }) => !url),
+  overLimit: (id) => imageLimit(boxOf(id).images),
   count: () => [...imageBoxes.values()].reduce((sum, { images }) => sum + images.length, lostImages),
   base64: (images) => images.map(({ url }) => url.slice(url.indexOf(",") + 1)),
 
@@ -507,7 +514,9 @@ const imageBox = {
 
   // Puts back the images of a message whose text is back in the message box.
   put(id, { images, imagesLost }) {
-    boxOf(id).images.push(...images);
+    const box = boxOf(id);
+    box.images.push(...images);
+    box.note = imageLimit(box.images);
     lostImages += imagesLost;
     drawImages();
   },
@@ -2986,6 +2995,14 @@ async function savePendingModel(sessionId, text, inputEl) {
   return before.length === after.length && before.every((image, i) => image === after[i]);
 }
 
+function sendBlocker(sessionId, text) {
+  if (imageBox.loading(sessionId)) return "The images are still loading. Send again in a moment.";
+  const over = imageBox.overLimit(sessionId);
+  if (over) return over;
+  if (text) return "";
+  return imageBox.holds(sessionId) ? "Write a message to go with the images." : "Enter a message before sending.";
+}
+
 async function handleSendMessage(event) {
   event.preventDefault();
   const inputEl = document.getElementById("chat-input");
@@ -3004,13 +3021,10 @@ async function handleSendMessage(event) {
     errorEl.textContent = "";
   }
   const { activeSessionId } = appState;
-  const loading = imageBox.loading(activeSessionId);
-  if (!text || loading) {
+  const blocked = sendBlocker(activeSessionId, text);
+  if (blocked) {
     if (errorEl) {
-      const missing = imageBox.holds(activeSessionId)
-        ? "Write a message to go with the images."
-        : "Enter a message before sending.";
-      errorEl.textContent = loading ? "The images are still loading. Send again in a moment." : missing;
+      errorEl.textContent = blocked;
       errorEl.hidden = false;
     }
     return;

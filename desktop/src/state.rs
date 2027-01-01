@@ -123,6 +123,7 @@ impl AppState {
             can_reattach: false,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
+        let staged = Box::new(Mutex::new(crate::images::load(home_dir.as_deref())));
         let (gateway_status, _) = watch::channel(initial_gateway);
         let (onboarding_tx, _) = watch::channel(initial_onboarding);
         let (active_handle, _) = watch::channel(None);
@@ -141,7 +142,7 @@ impl AppState {
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
             unsent: Box::default(),
-            staged: Box::default(),
+            staged,
         }
     }
 

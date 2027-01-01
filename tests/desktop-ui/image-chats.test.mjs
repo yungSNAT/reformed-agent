@@ -263,3 +263,65 @@ test("a draft for a new chat that comes back below another one says that its ima
   assert.equal(app.note(), "");
   assert.match(below(app)[0][2], /^The image that you added was not kept/);
 });
+
+async function openRefused(t) {
+  const answer = Promise.withResolvers();
+  let first = true;
+  const app = await openImages(t, newProfile(), {
+    send_message: () => first
+      ? (first = false, answer.promise)
+      : Promise.resolve({ session_id: "current", status: "streaming", admission_id: "adm-2" }),
+  });
+  return { app, answer };
+}
+
+test("editing a kept message over 16 images keeps all of them and blocks sending until trimmed", async (t) => {
+  const { app, answer } = await openRefused(t);
+  await app.add(...Array.from({ length: 16 }, (_, i) => `p${i}.png`));
+  await app.send("First");
+  await app.add("extra.png");
+  answer.reject(REFUSED);
+  await settle();
+  app.press("Edit message", "chat-transcript");
+  await settle();
+  const limit = "A message can have up to 16 images.";
+  assert.equal(app.names().length, 17);
+  assert.equal(app.note(), limit);
+  paste(app, [app.file("too-many.png")]);
+  await settle();
+  assert.equal(app.names().length, 17);
+  assert.match(app.note(), /was not added\. A message can have up to 16 images\./);
+  await app.send("First");
+  assert.equal(app.get("chat-error").textContent, limit);
+  assert.equal(app.sent().length, 1);
+  app.remove("extra.png");
+  assert.equal(app.note(), "");
+  await app.send("First");
+  assert.equal(app.sent().length, 2);
+  assert.equal(app.sent()[1][2].length, 16);
+});
+
+test("editing a kept message over 64 MB keeps all images and blocks sending until trimmed", async (t) => {
+  const { app, answer } = await openRefused(t);
+  const mb11 = 11 * 1024 * 1024;
+  paste(app, Array.from({ length: 5 }, (_, i) => app.file(`big${i}.png`, "image/png", mb11)));
+  await app.loaded();
+  await app.send("First");
+  paste(app, [app.file("big5.png", "image/png", mb11)]);
+  await app.loaded();
+  answer.reject(REFUSED);
+  await settle();
+  app.press("Edit message", "chat-transcript");
+  await settle();
+  const limit = "The images in a message can have up to 64 MB together.";
+  assert.equal(app.names().length, 6);
+  assert.equal(app.note(), limit);
+  await app.send("First");
+  assert.equal(app.get("chat-error").textContent, limit);
+  assert.equal(app.sent().length, 1);
+  app.remove("big5.png");
+  assert.equal(app.note(), "");
+  await app.send("First");
+  assert.equal(app.sent().length, 2);
+  assert.equal(app.sent()[1][2].length, 5);
+});
