@@ -168,7 +168,7 @@ async fn setup_filters_the_provider_and_model_before_saving_the_confirmed_choice
     read_until(&mut terminal, b"Select Ollama Local model").await;
     terminal.write_all(b"second").unwrap();
     read_until(&mut terminal, b"Search: second").await;
-    assert!(!config.exists());
+    assert!(!tokio::fs::try_exists(&config).await.unwrap());
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Setup complete").await;
     assert!(timeout(Duration::from_secs(5), child.wait())
@@ -220,12 +220,14 @@ async fn embedded_model_search_saves_only_a_confirmed_match() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("hermes");
     let config = home.join("config.yaml");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::write(&config, EMBEDDED_MODEL_FIXTURE).unwrap();
+    tokio::fs::create_dir(&home).await.unwrap();
+    tokio::fs::write(&config, EMBEDDED_MODEL_FIXTURE)
+        .await
+        .unwrap();
     let (child, mut terminal, flags) =
         super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
     read_until(&mut terminal, b"\x1b[?1049h").await;
-    let original = std::fs::read(&config).unwrap();
+    let original = tokio::fs::read(&config).await.unwrap();
 
     terminal
         .write_all(b"\x1b[200~/ops model second\x1b[201~\r")
@@ -236,7 +238,7 @@ async fn embedded_model_search_saves_only_a_confirmed_match() {
     tokio::time::sleep(Duration::from_millis(700)).await;
     terminal.write_all(b"\r\x1b[A\x1b[B\x03").unwrap();
     read_until(&mut terminal, b"Model switch cancelled.").await;
-    assert_eq!(std::fs::read(&config).unwrap(), original);
+    assert_eq!(tokio::fs::read(&config).await.unwrap(), original);
 
     terminal
         .write_all(b"\x1b[200~/model second\x1b[201~\r")
@@ -251,7 +253,7 @@ async fn embedded_model_search_saves_only_a_confirmed_match() {
     terminal.write_all(b"\r").unwrap();
     read_until(&mut terminal, b"Persisted default model").await;
     let saved: serde_yaml::Value =
-        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        serde_yaml::from_slice(&tokio::fs::read(&config).await.unwrap()).unwrap();
     assert_eq!(saved["model"]["provider"], "second");
     assert_eq!(saved["model"]["default"], "beta");
     super::interrupt_and_check_terminal(child, terminal, flags).await;

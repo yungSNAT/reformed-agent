@@ -605,15 +605,40 @@ impl<'a> SelectList<'a> {
         Some(result)
     }
 
+    fn draw_status_lines(
+        &self,
+        stdout: &mut impl Write,
+        colors: &RatatuiColors,
+        max_x: usize,
+    ) -> io::Result<bool> {
+        if let Some(query) = &self.query {
+            execute!(stdout, cursor::MoveTo(0, 2))?;
+            render_note(stdout, colors, &search_line(query, max_x))?;
+        }
+        execute!(stdout, cursor::MoveTo(0, 1))?;
+        let count = self.rows.len();
+        if count == 0 {
+            let hint = truncate_for_terminal("  No matches  Backspace edit  ESC cancel", max_x);
+            render_note(stdout, colors, &hint)?;
+            return Ok(false);
+        }
+        if self.query.is_some() && max_x < 60 {
+            let hint = truncate_for_terminal("  ↑↓ move  ENTER confirm  ESC cancel", max_x);
+            render_note(stdout, colors, &hint)?;
+        } else {
+            render_select_hint(stdout, colors, count)?;
+        }
+        Ok(true)
+    }
+
     fn draw(
         &mut self,
         stdout: &mut impl Write,
         colors: &RatatuiColors,
         title: &str,
-        (cols, rows): (u16, u16),
+        size: (u16, u16),
     ) -> io::Result<()> {
-        let max_x = cols as usize;
-        let max_y = rows as usize;
+        let (max_x, max_y) = (size.0 as usize, size.1 as usize);
         let visible_rows = max_y.saturating_sub(5);
         let count = self.rows.len();
         adjust_scroll(self.cursor, &mut self.offset, visible_rows);
@@ -621,20 +646,8 @@ impl<'a> SelectList<'a> {
         execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
         let title_text = format!("✦ {title}");
         render_header_line(stdout, colors, 0, &title_text, max_x)?;
-        if let Some(query) = &self.query {
-            execute!(stdout, cursor::MoveTo(0, 2))?;
-            render_note(stdout, colors, &search_line(query, max_x))?;
-        }
-        execute!(stdout, cursor::MoveTo(0, 1))?;
-        if count == 0 {
-            let hint = truncate_for_terminal("  No matches  Backspace edit  ESC cancel", max_x);
-            return render_note(stdout, colors, &hint);
-        }
-        if self.query.is_some() && max_x < 60 {
-            let hint = truncate_for_terminal("  ↑↓ move  ENTER confirm  ESC cancel", max_x);
-            render_note(stdout, colors, &hint)?;
-        } else {
-            render_select_hint(stdout, colors, count)?;
+        if !self.draw_status_lines(stdout, colors, max_x)? {
+            return Ok(());
         }
 
         let shown = (self.offset..count).take(visible_rows);
@@ -674,6 +687,22 @@ fn search_line(query: &str, width: usize) -> String {
     format!("{prefix}{}", &query[start..])
 }
 
+struct TerminalRestore {
+    manage_terminal: bool,
+}
+
+impl Drop for TerminalRestore {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        if self.manage_terminal {
+            let _ = execute!(stdout, cursor::Show, terminal::LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+        } else {
+            let _ = execute!(stdout, cursor::Show);
+        }
+    }
+}
+
 fn curses_select_inner(
     title: &str,
     mut list: SelectList<'_>,
@@ -683,12 +712,20 @@ fn curses_select_inner(
     let mut stdout = io::stdout();
     let mut usable_from = None;
 
-    if manage_terminal {
+    let _restore = if manage_terminal {
         enable_raw_mode()?;
+        let guard = TerminalRestore {
+            manage_terminal: true,
+        };
         execute!(stdout, terminal::EnterAlternateScreen, cursor::Hide)?;
+        guard
     } else {
+        let guard = TerminalRestore {
+            manage_terminal: false,
+        };
         execute!(stdout, cursor::Hide)?;
-    }
+        guard
+    };
 
     let result = loop {
         list.draw(
@@ -707,13 +744,6 @@ fn curses_select_inner(
             break done;
         }
     };
-
-    if manage_terminal {
-        execute!(stdout, cursor::Show, terminal::LeaveAlternateScreen)?;
-        disable_raw_mode()?;
-    } else {
-        execute!(stdout, cursor::Show)?;
-    }
 
     Ok(result)
 }
