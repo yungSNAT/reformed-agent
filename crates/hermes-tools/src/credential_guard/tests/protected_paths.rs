@@ -10,6 +10,16 @@ fn write_deny_matches_upstream_sensitive_paths() {
     std::fs::create_dir_all(&hermes_home).expect("profile");
     assert_upstream_sensitive_system_paths(&home, &hermes_home);
     assert_upstream_sensitive_home_and_safe_paths(&home, &hermes_home);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        // C:\boot\<unpaired surrogate> must still strip C: so prefix rules deny it.
+        let wide: Vec<u16> = "C:\\boot\\".encode_utf16().chain([0xD800]).collect();
+        let expected_wide: Vec<u16> = "\\boot\\".encode_utf16().chain([0xD800]).collect();
+        let wtf8 = PathBuf::from(std::ffi::OsString::from_wide(&wide));
+        let expected = PathBuf::from(std::ffi::OsString::from_wide(&expected_wide));
+        assert_eq!(strip_windows_disk_prefix(&wtf8), expected.as_path());
+    }
 }
 
 fn assert_upstream_sensitive_system_paths(home: &Path, hermes_home: &Path) {
@@ -360,16 +370,6 @@ fn strip_windows_disk_prefix_handles_disk_verbatim_and_non_disk_forms() {
         use std::os::unix::ffi::OsStringExt;
         let non_utf8 = PathBuf::from(std::ffi::OsString::from_vec(b"C:\\etc\\\xff".to_vec()));
         assert_eq!(strip_windows_disk_prefix(&non_utf8), non_utf8.as_path());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStringExt;
-        // C:\boot\<unpaired surrogate> must still strip C: so prefix rules deny it.
-        let wide: Vec<u16> = "C:\\boot\\".encode_utf16().chain([0xD800]).collect();
-        let expected_wide: Vec<u16> = "\\boot\\".encode_utf16().chain([0xD800]).collect();
-        let wtf8 = PathBuf::from(std::ffi::OsString::from_wide(&wide));
-        let expected = PathBuf::from(std::ffi::OsString::from_wide(&expected_wide));
-        assert_eq!(strip_windows_disk_prefix(&wtf8), expected.as_path());
     }
 }
 
