@@ -419,6 +419,57 @@ function Invoke-PostInstall {
     }
 }
 
+function Remove-TempDirectory {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    # PowerShell's Remove-Item -Recurse calls FindFirstFile on the item, which needs list
+    # access to its parent. A standard user cannot list C:\Windows\TEMP, so cleanup threw
+    # 'Access is denied' after a successful install. Delete through .NET with the rights
+    # the creator has on the directory, and never let cleanup replace an install error.
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try {
+            if ([IO.Directory]::Exists($Path)) {
+                [IO.Directory]::Delete($Path, $true)
+            } elseif ([IO.File]::Exists($Path)) {
+                [IO.File]::Delete($Path)
+            }
+            return
+        } catch {
+            if ($attempt -lt 2) { Start-Sleep -Milliseconds 100 }
+        }
+    }
+    $visited = [System.Collections.Generic.List[string]]::new()
+    try {
+        if (-not [IO.Directory]::Exists($Path)) { return }
+        $pending = [System.Collections.Generic.Stack[string]]::new()
+        $pending.Push($Path)
+        $visited.Add($Path)
+        while ($pending.Count -gt 0) {
+            $dir = $pending.Pop()
+            $entries = @()
+            try { $entries = @([IO.Directory]::GetFileSystemEntries($dir)) } catch { continue }
+            foreach ($entry in $entries) {
+                try {
+                    if ([IO.Directory]::Exists($entry)) {
+                        if (([IO.File]::GetAttributes($entry) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                            [IO.Directory]::Delete($entry, $false)
+                        } else {
+                            $visited.Add($entry)
+                            $pending.Push($entry)
+                        }
+                    } else {
+                        [IO.File]::SetAttributes($entry, [IO.FileAttributes]::Normal)
+                        [IO.File]::Delete($entry)
+                    }
+                } catch { }
+            }
+        }
+    } catch { }
+    for ($i = $visited.Count - 1; $i -ge 0; $i--) {
+        try { [IO.Directory]::Delete($visited[$i], $false) } catch { }
+    }
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     if ($Help) {
         Show-Usage
@@ -659,6 +710,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $savedProtocols
-        Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
+        Remove-TempDirectory -Path $tmp
     }
 }
