@@ -2,13 +2,17 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 #[test]
-fn write_deny_matches_upstream_sensitive_system_paths() {
+fn write_deny_matches_upstream_sensitive_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let hermes_home = tmp.path().join("profile");
     std::fs::create_dir_all(&home).expect("home");
     std::fs::create_dir_all(&hermes_home).expect("profile");
+    assert_upstream_sensitive_system_paths(&home, &hermes_home);
+    assert_upstream_sensitive_home_and_safe_paths(&home, &hermes_home);
+}
 
+fn assert_upstream_sensitive_system_paths(home: &Path, hermes_home: &Path) {
     for path in [
         "/etc/shadow",
         "/etc/passwd",
@@ -27,20 +31,13 @@ fn write_deny_matches_upstream_sensitive_system_paths() {
     ] {
         assert!(is_write_denied_with_roots(
             Path::new(path),
-            Some(&home),
-            Some(&hermes_home)
+            Some(home),
+            Some(hermes_home)
         ));
     }
 }
 
-#[test]
-fn write_deny_matches_upstream_sensitive_home_and_safe_paths() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let home = tmp.path().join("home");
-    let hermes_home = tmp.path().join("profile");
-    std::fs::create_dir_all(&home).expect("home");
-    std::fs::create_dir_all(&hermes_home).expect("profile");
-
+fn assert_upstream_sensitive_home_and_safe_paths(home: &Path, hermes_home: &Path) {
     for rel in [
         ".ssh/authorized_keys",
         ".ssh/id_ed25519",
@@ -62,15 +59,15 @@ fn write_deny_matches_upstream_sensitive_home_and_safe_paths() {
     ] {
         assert!(is_write_denied_with_roots(
             &home.join(rel),
-            Some(&home),
-            Some(&hermes_home)
+            Some(home),
+            Some(hermes_home)
         ));
     }
 
     assert!(is_write_denied_with_roots(
         &hermes_home.join(".env"),
-        Some(&home),
-        Some(&hermes_home)
+        Some(home),
+        Some(hermes_home)
     ));
     for safe in [
         hermes_home.join("config.yaml"),
@@ -79,8 +76,8 @@ fn write_deny_matches_upstream_sensitive_home_and_safe_paths() {
     ] {
         assert!(!is_write_denied_with_roots(
             &safe,
-            Some(&home),
-            Some(&hermes_home)
+            Some(home),
+            Some(hermes_home)
         ));
     }
 }
