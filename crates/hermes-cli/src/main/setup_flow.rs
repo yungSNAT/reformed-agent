@@ -1045,11 +1045,13 @@ fn maybe_import_legacy_env(
 
 fn open_setup_config(
     path: &Path,
-    expected: Option<&GatewayConfig>,
+    expected: Option<(&GatewayConfig, Option<hermes_config::FileIdentity>)>,
 ) -> Result<(GatewayConfig, hermes_config::UserConfigEdit), AgentError> {
     let (config, edit) =
         hermes_config::UserConfigEdit::open(path).map_err(|e| AgentError::Config(e.to_string()))?;
-    if expected.is_some_and(|previous| previous != &config) {
+    if expected.is_some_and(|(previous, previous_id)| {
+        previous != &config || hermes_config::file_identity(path) != previous_id
+    }) {
         return Err(AgentError::Config(
             "Settings changed during setup. Run `reformed setup` again.".into(),
         ));
@@ -1085,36 +1087,59 @@ impl SetupProfile {
         }
     }
 
+    fn read_owned_template(
+        path: &Path,
+        config: &GatewayConfig,
+    ) -> Option<(hermes_config::FileIdentity, hermes_config::NoFollowRead)> {
+        let model = config.model.as_deref()?;
+        let personality = config.personality.as_deref()?;
+        // The original wizard emitted both values verbatim. Quoting, comments
+        // or an ambiguous YAML scalar cannot establish template ownership.
+        let expected =
+            format!("{SETUP_PROFILE_HEADER}model: {model}\npersonality: {personality}\n");
+        if expected != setup_profile_yaml(model, personality).ok()? {
+            return None;
+        }
+        let id = hermes_config::file_identity(path)?;
+        let read = hermes_config::read_regular_file_no_follow(path).ok()?;
+        if id.links != 1 || read.content != expected {
+            return None;
+        }
+        Some((id, read))
+    }
+
     fn open(dir: &Path, config: &GatewayConfig) -> Option<Self> {
         let directory = Self::directory_id(dir)?;
         let path = dir.join("default.yaml");
         let existing = match path.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Ok(meta) if meta.is_file() => {
-                let model = config.model.as_deref()?;
-                let personality = config.personality.as_deref()?;
-                // The original wizard emitted both values verbatim. Quoting, comments
-                // or an ambiguous YAML scalar cannot establish template ownership.
-                let expected =
-                    format!("{SETUP_PROFILE_HEADER}model: {model}\npersonality: {personality}\n");
-                if meta.len() != expected.len() as u64
-                    || expected != setup_profile_yaml(model, personality).ok()?
-                {
-                    return None;
-                }
-                let id = hermes_config::file_identity(&path)?;
-                let read = hermes_config::read_regular_file_no_follow(&path).ok()?;
-                if id.links != 1 || read.content != expected {
-                    return None;
-                }
-                Some((id, read))
-            }
+            Ok(meta) if meta.is_file() => Some(Self::read_owned_template(&path, config)?),
             _ => return None,
         };
         Some(Self {
             directory,
             existing,
         })
+    }
+
+    fn update_existing(
+        path: &Path,
+        id: hermes_config::FileIdentity,
+        before: hermes_config::NoFollowRead,
+        yaml: &str,
+    ) -> Result<(), AgentError> {
+        // An in-place edit keeps its file identity. A replacement can keep the same bytes.
+        if yaml == before.content
+            || hermes_config::file_identity(path) != Some(id)
+            || !hermes_config::read_regular_file_no_follow(path)
+                .is_ok_and(|now| now.content == before.content)
+        {
+            return Ok(());
+        }
+        hermes_config::atomic_write_bytes_no_follow(path, yaml.as_bytes(), Some(before))
+            .map_err(|e| AgentError::Io(format!("Failed to update profile: {e}")))?;
+        println!("  ✓ Updated default profile");
+        Ok(())
     }
 
     fn save(self, dir: &Path, model: &str, personality: &str) -> Result<(), AgentError> {
@@ -1126,23 +1151,12 @@ impl SetupProfile {
         let path = dir.join("default.yaml");
         let yaml = setup_profile_yaml(model, personality)?;
         if let Some((id, before)) = self.existing {
-            // An in-place edit keeps its file identity. A replacement can keep the same bytes.
-            if yaml == before.content
-                || hermes_config::file_identity(&path) != Some(id)
-                || !hermes_config::read_regular_file_no_follow(&path)
-                    .is_ok_and(|now| now.content == before.content)
-            {
-                return Ok(());
-            }
-            hermes_config::atomic_write_bytes_no_follow(&path, yaml.as_bytes(), Some(before))
-                .map_err(|e| AgentError::Io(format!("Failed to update profile: {e}")))?;
-            println!("  ✓ Updated default profile");
+            Self::update_existing(&path, id, before, &yaml)
         } else {
             let mut temp = tempfile::NamedTempFile::new_in(dir)?;
             temp.write_all(yaml.as_bytes())?;
-            Self::publish_new(temp, &path)?;
+            Self::publish_new(temp, &path)
         }
-        Ok(())
     }
 
     fn publish_new(temp: tempfile::NamedTempFile, path: &Path) -> Result<(), AgentError> {
@@ -1166,6 +1180,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     println!("Config directory: {}", config_dir.display());
     let config_path = config_dir.join("config.yaml");
     let (mut disk, edit) = open_setup_config(&config_path, None)?;
+    let initial_config_id = hermes_config::file_identity(&config_path);
 
     // 1. Create directory structure
     let subdirs = ["profiles", "sessions", "logs", "skills"];
@@ -1674,7 +1689,7 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
 
     if save_choices {
         // Check before storing provider settings. The original edit still guards the final save.
-        open_setup_config(&config_path, Some(&disk))?;
+        open_setup_config(&config_path, Some((&disk, initial_config_id)))?;
         disk.model = Some(model.clone());
         disk.personality = Some(personality.to_string());
 
@@ -1800,8 +1815,9 @@ mod setup_flow_cov_tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("config.yaml");
         let (initial, _) = open_setup_config(&path, None).unwrap();
+        let initial_id = hermes_config::file_identity(&path);
         std::fs::write(&path, "max_turns: 7\n").unwrap();
-        let result = open_setup_config(&path, Some(&initial));
+        let result = open_setup_config(&path, Some((&initial, initial_id)));
         assert!(matches!(result, Err(AgentError::Config(message)) if message.contains("changed")));
     }
 
@@ -2054,9 +2070,9 @@ mod setup_flow_cov_tests {
         let openrouter_idx = provider_idx("openrouter");
         let default_model = setup_provider_defaults()[openrouter_idx - 1].model;
         for (custom_input, expected_model) in [
-            (Some("openrouter:custom-1"), "openrouter:custom-1"),
-            (Some(""), default_model),
-            (None, default_model),
+            (Some("openrouter:custom-1"), Some("openrouter:custom-1")),
+            (Some(""), Some(default_model)),
+            (None, None),
         ] {
             let home = tempfile::tempdir().unwrap();
             let config_dir = home.path().join(".hermes");
@@ -2139,8 +2155,13 @@ mod setup_flow_cov_tests {
                 custom_input.is_some(),
                 "{stdout}"
             );
+            assert_eq!(
+                stdout.contains("Setup cancelled."),
+                expected_model.is_none(),
+                "{stdout}"
+            );
             let config = load_user_config_file(&config_dir.join("config.yaml")).unwrap();
-            assert_eq!(config.model.as_deref(), Some(expected_model));
+            assert_eq!(config.model.as_deref(), expected_model);
         }
     }
 }

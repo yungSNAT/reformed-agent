@@ -1088,6 +1088,26 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
     );
 }
 
+async fn run_broken_setup(
+    root: &Path,
+    url: &str,
+    legacy: &Path,
+    answers: &Path,
+) -> std::process::Output {
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes::isolated_hermes(root)
+            .env("OLLAMA_BASE_URL", url)
+            .env("HERMES_SETUP_IMPORT_ENV_PATH", legacy)
+            .stdin(std::fs::File::open(answers).unwrap())
+            .arg("setup")
+            .output(),
+    )
+    .await
+    .expect("invalid settings must fail without waiting for input")
+    .unwrap()
+}
+
 #[tokio::test]
 async fn setup_rejects_broken_settings_before_import_or_provider_selection() {
     let catalogue = MockServer::start().await;
@@ -1108,35 +1128,23 @@ async fn setup_rejects_broken_settings_before_import_or_provider_selection() {
         "max_turns: 0\n",
     ] {
         std::fs::write(&config, invalid).unwrap();
-        let output = tokio::time::timeout(
-            Duration::from_secs(15),
-            isolated_hermes::isolated_hermes(root)
-                .env("OLLAMA_BASE_URL", &url)
-                .env("HERMES_SETUP_IMPORT_ENV_PATH", &legacy)
-                .stdin(std::fs::File::open(&answers).unwrap())
-                .arg("setup")
-                .output(),
-        )
-        .await
-        .expect("invalid settings must fail without waiting for input")
-        .unwrap();
+        let output = run_broken_setup(root, &url, &legacy, &answers).await;
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(!stdout.contains("Import missing keys"), "{stdout}");
         assert!(!stdout.contains("Choose setup mode"), "{stdout}");
         assert!(!output.status.success(), "{stdout}");
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("Configuration error"), "{error}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Configuration error"));
         assert_eq!(std::fs::read_to_string(&config).unwrap(), invalid);
-        assert!(!home.join(".env").exists());
-        assert!(!home.join("profiles/default.yaml").exists());
+        assert!(!home.join(".env").exists() && !home.join("profiles/default.yaml").exists());
     }
     assert!(catalogue.received_requests().await.unwrap().is_empty());
 
     Mock::given(method("GET"))
         .and(path("/v1/models"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [{"id": "fixed"}]
-        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"data": [{"id": "fixed"}]})),
+        )
         .mount(&catalogue)
         .await;
     std::fs::write(&config, "max_turns: 40\n").unwrap();
@@ -1150,23 +1158,26 @@ async fn setup_rejects_broken_settings_before_import_or_provider_selection() {
 const OLD_SETTINGS: &str = "model: ollama-local:old\npersonality: Original\n";
 const PROFILE_HEADER: &str = "# Default Hermes Profile\nname: default\n";
 
+async fn full_rerun(root: &Path, answers: &str) -> String {
+    run_setup(
+        root,
+        "fixture-invalid-url",
+        "Full setup",
+        "Custom model ID",
+        answers,
+        &[],
+    )
+    .await
+}
+
 #[tokio::test]
 async fn setup_refreshes_the_generated_default_after_an_accepted_rerun() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path();
     let home = root.join("hermes");
-    let url = "fixture-invalid-url";
-    run_setup(root, url, "Quick setup", "Custom model ID", "old\n", &[]).await;
+    quick_rerun(root, "old\n").await;
     let profile = home.join("profiles/default.yaml");
-    let saved = run_setup(
-        root,
-        url,
-        "Full setup",
-        "Custom model ID",
-        "new\nRevised persona\ny\nn\n",
-        &[],
-    )
-    .await;
+    let saved = full_rerun(root, "new\nRevised persona\ny\nn\n").await;
     assert!(saved.contains("Wrote config.yaml"), "{saved}");
     assert_eq!(
         std::fs::read_to_string(&profile).unwrap(),
@@ -1175,15 +1186,7 @@ async fn setup_refreshes_the_generated_default_after_an_accepted_rerun() {
     let id = hermes_config::file_identity(&profile).unwrap();
     quick_rerun(root, "new\ny\n").await;
     assert_eq!(hermes_config::file_identity(&profile), Some(id));
-    run_setup(
-        root,
-        url,
-        "Full setup",
-        "Custom model ID",
-        "latest\nRevised: user #1\ny\nn\n",
-        &[],
-    )
-    .await;
+    full_rerun(root, "latest\nRevised: user #1\ny\nn\n").await;
     let activated = tokio::time::timeout(
         Duration::from_secs(15),
         isolated_hermes::isolated_hermes(root)
@@ -1320,8 +1323,64 @@ async fn replacing_config_with_identical_bytes_still_blocks_the_profile_update()
     })
     .await;
     assert!(!status.success());
+    assert!(!home.join(".env").exists());
     assert_eq!(std::fs::read_to_string(config).unwrap(), OLD_SETTINGS);
     assert_eq!(std::fs::read_to_string(profile).unwrap(), generated);
+}
+
+fn apply_mid_setup_change(
+    change: &str,
+    home: &Path,
+    config: &Path,
+    profile: &Path,
+    generated: &str,
+) {
+    match change {
+        "config" => std::fs::write(config, "model: ollama-local:other\n").unwrap(),
+        "profile" | "created" => std::fs::write(profile, "model: personal\n").unwrap(),
+        "removed" => std::fs::remove_file(profile).unwrap(),
+        "alternate" => std::fs::write(profile.with_extension("yml"), "name: other\n").unwrap(),
+        "dir_replaced" => {
+            let profiles = home.join("profiles");
+            std::fs::rename(&profiles, home.join("profiles_old")).unwrap();
+            std::fs::create_dir(&profiles).unwrap();
+        }
+        _ => {
+            std::fs::rename(profile, home.join("previous.yaml")).unwrap();
+            std::fs::write(profile, generated).unwrap();
+        }
+    }
+}
+
+fn assert_mid_setup_outcome(
+    change: &str,
+    status: std::process::ExitStatus,
+    home: &Path,
+    config: &Path,
+    profile: &Path,
+    generated: &str,
+) {
+    if change == "config" {
+        assert!(!status.success() && !home.join(".env").exists());
+        assert_eq!(
+            std::fs::read_to_string(config).unwrap(),
+            "model: ollama-local:other\n"
+        );
+    } else {
+        assert!(status.success(), "{change}");
+        let saved = hermes_config::load_user_config_file(config).unwrap();
+        assert_eq!(saved.model.as_deref(), Some("ollama-local:new"));
+    }
+    match change {
+        "removed" | "dir_replaced" => assert!(!profile.exists()),
+        "profile" | "created" => {
+            assert_eq!(
+                std::fs::read_to_string(profile).unwrap(),
+                "model: personal\n"
+            );
+        }
+        _ => assert_eq!(std::fs::read_to_string(profile).unwrap(), generated),
+    }
 }
 
 #[tokio::test]
@@ -1334,48 +1393,52 @@ async fn setup_preserves_edits_made_during_the_prompts() {
         "replaced",
         "created",
         "alternate",
+        "dir_replaced",
     ] {
         let sandbox = tempfile::tempdir().unwrap();
         let home = sandbox.path().join("hermes");
         std::fs::create_dir_all(home.join("profiles")).unwrap();
         let profile = home.join("profiles/default.yaml");
         let config = home.join("config.yaml");
-        if change != "created" {
+        if !matches!(change, "created" | "dir_replaced") {
             std::fs::write(&profile, &generated).unwrap();
         }
         std::fs::write(&config, OLD_SETTINGS).unwrap();
-        let status = change_during_setup(sandbox.path(), || match change {
-            "config" => std::fs::write(&config, "model: ollama-local:other\n").unwrap(),
-            "profile" | "created" => std::fs::write(&profile, "model: personal\n").unwrap(),
-            "removed" => std::fs::remove_file(&profile).unwrap(),
-            "alternate" => std::fs::write(profile.with_extension("yml"), "name: other\n").unwrap(),
-            _ => {
-                std::fs::rename(&profile, home.join("previous.yaml")).unwrap();
-                std::fs::write(&profile, &generated).unwrap();
-            }
+        let status = change_during_setup(sandbox.path(), || {
+            apply_mid_setup_change(change, &home, &config, &profile, &generated);
         })
         .await;
-        if change == "config" {
-            assert!(!status.success());
-            assert!(!home.join(".env").exists());
-            assert_eq!(
-                std::fs::read_to_string(&config).unwrap(),
-                "model: ollama-local:other\n"
-            );
-        } else {
-            assert!(status.success(), "{change}");
-            let saved = hermes_config::load_user_config_file(&config).unwrap();
-            assert_eq!(saved.model.as_deref(), Some("ollama-local:new"));
-        }
-        match change {
-            "removed" => assert!(!profile.exists()),
-            "profile" | "created" => assert_eq!(
-                std::fs::read_to_string(profile).unwrap(),
-                "model: personal\n"
-            ),
-            _ => assert_eq!(std::fs::read_to_string(profile).unwrap(), generated),
-        }
+        assert_mid_setup_outcome(change, status, &home, &config, &profile, &generated);
     }
+}
+
+#[tokio::test]
+async fn setup_stops_without_writing_config_when_env_cannot_be_decoded() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let env_path = home.join(".env");
+    let invalid = b"OTHER=\xff\n";
+    std::fs::write(&env_path, invalid).unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut child = start_local_setup(sandbox.path(), "fixture-invalid-url");
+        let mut menu = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut input = child.stdin.take().unwrap();
+        select(&mut menu, &mut input, "Quick setup").await;
+        select(&mut menu, &mut input, "Ollama Local").await;
+        select(&mut menu, &mut input, "Custom model ID").await;
+        input.write_all(b"new\n").await.unwrap();
+        drop(input);
+        tokio::io::copy(&mut menu.into_inner(), &mut tokio::io::sink())
+            .await
+            .unwrap();
+        child.wait().await.unwrap()
+    })
+    .await
+    .expect("setup timed out");
+    assert!(!status.success());
+    assert_eq!(std::fs::read(&env_path).unwrap(), invalid);
+    assert!(!home.join("config.yaml").exists() && !home.join("profiles/default.yaml").exists());
 }
 
 #[tokio::test]
