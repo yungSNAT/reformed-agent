@@ -1448,13 +1448,18 @@ pub fn is_runtime_system_hint(message: &Message) -> bool {
         })
 }
 
+/// Whether `message` is the summary a compaction put in place of earlier turns.
+pub fn is_compaction_summary(message: &Message) -> bool {
+    message.role == MessageRole::System && message.name.as_deref() == Some(SUMMARY_NAME)
+}
+
 /// Whether `message` is a system prompt an agent run built. Every run adds its
 /// own, so one that comes back with the history is a stale copy.
 ///
 /// It must end like one: a host can merge the prompt and its own instructions
 /// into one message, and those must stay.
 pub fn is_built_system_prompt(message: &Message) -> bool {
-    if message.role != MessageRole::System || message.name.as_deref() == Some(SUMMARY_NAME) {
+    if message.role != MessageRole::System || is_compaction_summary(message) {
         return false;
     }
     let Some(content) = message.content.as_deref() else {

@@ -55,6 +55,8 @@ mod catalog_mcp_rpc_tests;
 mod cloud_policy;
 #[cfg(test)]
 mod code_index_tests;
+#[cfg(test)]
+mod compaction_tests;
 mod defaults;
 mod hello_catalog;
 #[cfg(test)]
@@ -1688,12 +1690,19 @@ impl Turn {
             .await?
             .map_err(|e| e.to_string())?
             .ok_or("session not found")?;
-        // The leading system rows hold the stored system prompt, which the agent adds itself.
+        // The leading system rows hold the stored system prompt, which the agent adds itself,
+        // and a compaction's summary, which only these rows keep.
         let prompt_rows = transcript
             .iter()
             .take_while(|m| m.role == MessageRole::System)
             .count();
-        let mut messages = transcript[prompt_rows..].to_vec();
+        let (leading, turns) = transcript.split_at(prompt_rows);
+        let mut messages: Vec<Message> = leading
+            .iter()
+            .filter(|m| hermes_agent::context::is_compaction_summary(m))
+            .chain(turns)
+            .cloned()
+            .collect();
         transcript.push(Message::user(text.clone()));
         // History numbers all transcript rows from 1. Publish the association before
         // the write so even a resume racing the save can recognise the prompt.

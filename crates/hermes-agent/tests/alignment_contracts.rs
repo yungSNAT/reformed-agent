@@ -3,6 +3,7 @@
 
 //! Phase A — contract scenarios (see `python_alignment` module docs in `hermes-agent`).
 
+use hermes_agent::context::{is_compaction_summary, ContextCompressor};
 use hermes_agent::{
     leading_system_prompt_for_persist, python_alignment, AgentConfig, AgentLoop, SessionPersistence,
 };
@@ -75,6 +76,22 @@ fn leading_system_prompt_for_persist_joins_prefix() {
     assert_eq!(
         leading_system_prompt_for_persist(&messages).as_deref(),
         Some("A\n\nB")
+    );
+}
+
+#[test]
+fn leading_system_prompt_for_persist_leaves_out_a_compaction_summary() {
+    let compacted = ContextCompressor::new(1).compress(&[
+        Message::system("A"),
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("hi"),
+    ]);
+    let summaries: Vec<bool> = compacted.iter().map(is_compaction_summary).collect();
+    assert_eq!(summaries, [false, true, false]);
+    assert_eq!(
+        leading_system_prompt_for_persist(&compacted).as_deref(),
+        Some("A")
     );
 }
 
