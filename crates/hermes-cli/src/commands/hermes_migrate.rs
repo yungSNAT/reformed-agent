@@ -22,11 +22,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hermes_agent::session_persistence::SessionPersistence;
-use hermes_core::AgentError;
+use hermes_core::{AgentError, Message};
 use tempfile::NamedTempFile;
 
 use super::hermes_history::{
-    create_private_profile, new_profile_path, HermesHistorySummary, SessionImporter,
+    add_prepared_to_store, create_private_profile, load_snapshot_messages, new_messages_to_append,
+    new_profile_path, write_snapshot, HermesHistorySummary, PreparedSession, SessionImporter,
 };
 
 /// Only a named MCP server map needs conversion. Never print file contents.
@@ -101,14 +102,7 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
                 .into(),
         ));
     }
-    let header = vec![
-        format!("Hermes home: {}", request.from.display()),
-        format!(
-            "Reformed home: {}{}",
-            request.to.display(),
-            if existing { " (existing)" } else { " (new)" }
-        ),
-    ];
+    let header = migration_header(request, existing);
     let plan = Run::new(&from, &to, None).items()?;
     if !request.apply || plan.failed {
         let mut report = with_header(header, plan);
@@ -119,13 +113,34 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
         });
         return Ok(report);
     }
+    apply_migration(&from, &to, existing, header)
+}
+
+fn migration_header(request: &MigrateRequest<'_>, existing: bool) -> Vec<String> {
+    vec![
+        format!("Hermes home: {}", request.from.display()),
+        format!(
+            "Reformed home: {}{}",
+            request.to.display(),
+            if existing { " (existing)" } else { " (new)" }
+        ),
+    ]
+}
+
+fn apply_migration(
+    from: &Path,
+    to: &Path,
+    existing: bool,
+    header: Vec<String>,
+) -> Result<MigrateReport, AgentError> {
     if !existing {
-        create_private_profile(&to).map_err(write_error)?;
+        create_private_profile(to).map_err(write_error)?;
     }
     let mut writer = Writer::default();
-    let outcome = Run::new(&from, &to, Some(&mut writer)).items();
+    let outcome = Run::new(from, to, Some(&mut writer)).items();
     match outcome {
         Ok(report) if !report.failed => {
+            writer.commit_backups();
             #[cfg_attr(not(windows), allow(unused_mut))]
             let mut report = with_header(header, report);
             #[cfg(windows)]
@@ -138,7 +153,7 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
         }
         outcome => {
             let mut left = writer.rollback();
-            rollback_created_dir(existing, &to, &mut left);
+            rollback_created_dir(existing, to, &mut left);
             finalize_failed_migration(header, outcome, left)
         }
     }
@@ -233,10 +248,11 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Every entry this run created, so a failure removes exactly those.
+/// Every entry this run created or replaced, so a failure restores prior state.
 #[derive(Default)]
 struct Writer {
     created: Vec<PathBuf>,
+    backups: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Writer {
@@ -301,7 +317,37 @@ impl Writer {
         Ok(())
     }
 
-    /// Removes what this run created, newest first; returns what it could not.
+    /// Replaces an existing regular file atomically after backing it up, or
+    /// links a brand-new file into place.
+    fn replace_file(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        if present(to) {
+            if !matches!(source(to), Source::File) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "target path is not a regular file",
+                ));
+            }
+            let backup_name = format!(
+                ".reformed-migrate-backup-{}-{}.tmp",
+                std::process::id(),
+                self.backups.len()
+            );
+            let backup = parent(to)?.join(backup_name);
+            fs::rename(to, &backup)?;
+            self.backups.push((to.to_path_buf(), backup));
+        }
+        self.link_new(from, to)
+    }
+
+    /// Removes temporary backup files once the migration succeeds.
+    fn commit_backups(&mut self) {
+        for (_, backup) in self.backups.drain(..) {
+            let _ = fs::remove_file(backup);
+        }
+    }
+
+    /// Removes what this run created, newest first, and restores any backed-up
+    /// files; returns entries that could not be cleaned up.
     fn rollback(self) -> Vec<PathBuf> {
         let mut left = Vec::new();
         for path in self.created.into_iter().rev() {
@@ -312,6 +358,11 @@ impl Writer {
             };
             if removed.is_err() {
                 left.push(path);
+            }
+        }
+        for (target, backup) in self.backups.into_iter().rev() {
+            if fs::rename(&backup, &target).is_err() {
+                left.push(backup);
             }
         }
         left
@@ -473,10 +524,16 @@ impl<'a> Run<'a> {
             }
             Source::File => {}
         }
-        if present(&self.to.join("sessions.db")) || present(&self.to.join("sessions")) {
+        let has_db = present(&self.to.join("sessions.db"));
+        let has_dir = present(&self.to.join("sessions"));
+        if has_db && !matches!(source(&self.to.join("sessions.db")), Source::File) {
             self.line(
-                "state.db: skipped, the Reformed home already has sessions, left unchanged".into(),
+                "state.db: skipped, sessions.db in the Reformed home is not a regular file".into(),
             );
+            return Ok(());
+        }
+        if has_dir && !matches!(source(&self.to.join("sessions")), Source::Dir) {
+            self.line("state.db: skipped, sessions in the Reformed home is not a folder".into());
             return Ok(());
         }
         let conn = match state_db::open(&from) {
@@ -486,12 +543,21 @@ impl<'a> Run<'a> {
                 return Ok(());
             }
         };
+        if has_db || has_dir {
+            self.merge_existing_sessions(&conn, has_db, has_dir);
+        } else {
+            self.import_fresh_sessions(&conn);
+        }
+        Ok(())
+    }
+
+    fn import_fresh_sessions(&mut self, conn: &rusqlite::Connection) {
         let read = match self.writer.as_deref_mut() {
             None => {
                 let mut importer = SessionImporter::new(None);
-                state_db::read(&conn, &mut importer).map(|orphans| (importer.summary, orphans))
+                state_db::read(conn, &mut importer).map(|orphans| (importer.summary, orphans))
             }
-            Some(writer) => import_sessions(&conn, self.to, writer),
+            Some(writer) => import_sessions(conn, self.to, writer),
         };
         match read {
             Ok((summary, orphans)) => {
@@ -508,7 +574,47 @@ impl<'a> Run<'a> {
             }
             Err(error) => self.record_state_db_error(error),
         }
-        Ok(())
+    }
+
+    fn merge_existing_sessions(
+        &mut self,
+        conn: &rusqlite::Connection,
+        has_db: bool,
+        has_dir: bool,
+    ) {
+        let plan = match plan_incremental_sessions(conn, self.to, has_db, has_dir) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.record_state_db_error(error);
+                return;
+            }
+        };
+        if let Some(writer) = self.writer.as_deref_mut() {
+            if let Err(error) = apply_incremental_sessions(&plan, self.to, has_db, has_dir, writer)
+            {
+                self.record_state_db_error(error);
+                return;
+            }
+        }
+        let verb = if self.writer.is_some() {
+            "merged"
+        } else {
+            "to merge"
+        };
+        self.line(format!(
+            "state.db: {verb} {} new and {} updated sessions ({} unchanged) with {} new active messages; {} inactive or metadata rows left out",
+            plan.new_sessions,
+            plan.updated_sessions,
+            plan.unchanged_sessions,
+            plan.added_messages,
+            plan.excluded_rows
+        ));
+        if plan.orphans > 0 {
+            self.line(format!(
+                "  {} message rows belong to no session and are left out",
+                plan.orphans
+            ));
+        }
     }
 
     fn record_state_db_error(&mut self, error: AgentError) {
@@ -517,6 +623,200 @@ impl<'a> Run<'a> {
             error => self.problem(format!("state.db: {error}")),
         }
     }
+}
+
+enum SessionPlan {
+    New(PreparedSession),
+    Update {
+        session: PreparedSession,
+        merged: Vec<Message>,
+    },
+    Unchanged,
+}
+
+struct MergePlan {
+    actions: Vec<SessionPlan>,
+    new_sessions: usize,
+    updated_sessions: usize,
+    unchanged_sessions: usize,
+    added_messages: usize,
+    excluded_rows: usize,
+    orphans: usize,
+}
+
+fn existing_session_messages(
+    to: &Path,
+    has_db: bool,
+    has_dir: bool,
+    id: &str,
+) -> Result<Option<Vec<Message>>, AgentError> {
+    if has_db {
+        let store = SessionPersistence::new(to);
+        if store.has_session(id)? {
+            return Ok(Some(store.load_session(id)?));
+        }
+    }
+    if has_dir {
+        let snapshot = to.join("sessions").join(format!("{id}.json"));
+        if matches!(source(&snapshot), Source::File) {
+            return Ok(Some(load_snapshot_messages(&snapshot)?));
+        }
+    }
+    Ok(None)
+}
+
+impl MergePlan {
+    fn push_session(&mut self, session: PreparedSession, existing: Option<Vec<Message>>) {
+        match existing {
+            None => {
+                self.new_sessions += 1;
+                self.added_messages += session.messages.len();
+                self.actions.push(SessionPlan::New(session));
+            }
+            Some(mut existing) => {
+                let incoming: Vec<Message> = session
+                    .messages
+                    .iter()
+                    .map(|(msg, _)| msg.clone())
+                    .collect();
+                let delta = new_messages_to_append(&existing, &incoming);
+                if delta.is_empty() {
+                    self.unchanged_sessions += 1;
+                    self.actions.push(SessionPlan::Unchanged);
+                } else {
+                    self.updated_sessions += 1;
+                    self.added_messages += delta.len();
+                    existing.extend_from_slice(delta);
+                    self.actions.push(SessionPlan::Update {
+                        session,
+                        merged: existing,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn plan_incremental_sessions(
+    conn: &rusqlite::Connection,
+    to: &Path,
+    has_db: bool,
+    has_dir: bool,
+) -> Result<MergePlan, AgentError> {
+    let mut importer = SessionImporter::collect();
+    let orphans = state_db::read(conn, &mut importer)?;
+    let (prepared, summary) = importer.into_collected();
+    let mut plan = MergePlan {
+        actions: Vec::with_capacity(prepared.len()),
+        new_sessions: 0,
+        updated_sessions: 0,
+        unchanged_sessions: 0,
+        added_messages: 0,
+        excluded_rows: summary.excluded_rows,
+        orphans,
+    };
+    for session in prepared {
+        let existing = existing_session_messages(to, has_db, has_dir, &session.id)?;
+        plan.push_session(session, existing);
+    }
+    Ok(plan)
+}
+
+fn stage_existing_db(to: &Path, stage_dir: &Path) -> Result<(), AgentError> {
+    SessionPersistence::new(to).truncate_wal_checkpoint()?;
+    let mut src = open_regular(&to.join("sessions.db")).map_err(write_error)?;
+    let mut dst = File::create_new(stage_dir.join("sessions.db")).map_err(write_error)?;
+    io::copy(&mut src, &mut dst).map_err(write_error)?;
+    dst.sync_all().map_err(write_error)
+}
+
+fn persist_updated_session(
+    store: &SessionPersistence,
+    session: &PreparedSession,
+    merged: &[Message],
+) -> Result<(), AgentError> {
+    store.persist_session(
+        &session.id,
+        merged,
+        session.model.as_deref(),
+        session.source.as_deref(),
+        session.title.as_deref(),
+        session.system_prompt.as_deref(),
+    )
+}
+
+fn write_staged_merge(
+    plan: &MergePlan,
+    stage_dir: &Path,
+    staged_sessions: &Path,
+) -> Result<Vec<String>, AgentError> {
+    let store = SessionPersistence::new(stage_dir);
+    let mut files = Vec::new();
+    store.import_sessions(|import| {
+        for action in &plan.actions {
+            if let SessionPlan::New(session) = action {
+                let messages: Vec<Message> = session
+                    .messages
+                    .iter()
+                    .map(|(msg, _)| msg.clone())
+                    .collect();
+                let name = format!("{}.json", session.id);
+                write_snapshot(&staged_sessions.join(&name), session, &messages)?;
+                add_prepared_to_store(import, session)?;
+                files.push(name);
+            }
+        }
+        Ok(())
+    })?;
+    for action in &plan.actions {
+        if let SessionPlan::Update { session, merged } = action {
+            persist_updated_session(&store, session, merged)?;
+            let name = format!("{}.json", session.id);
+            write_snapshot(&staged_sessions.join(&name), session, merged)?;
+            files.push(name);
+        }
+    }
+    store.truncate_wal_checkpoint()?;
+    files.sort();
+    Ok(files)
+}
+
+fn apply_incremental_sessions(
+    plan: &MergePlan,
+    to: &Path,
+    has_db: bool,
+    has_dir: bool,
+    writer: &mut Writer,
+) -> Result<(), AgentError> {
+    if plan.new_sessions == 0 && plan.updated_sessions == 0 {
+        return Ok(());
+    }
+    let stage = tempfile::tempdir_in(to).map_err(write_error)?;
+    let staged_sessions = stage.path().join("sessions");
+    fs::create_dir(&staged_sessions).map_err(write_error)?;
+    if has_db {
+        stage_existing_db(to, stage.path())?;
+    }
+    let files = write_staged_merge(plan, stage.path(), &staged_sessions)?;
+    writer
+        .replace_file(&stage.path().join("sessions.db"), &to.join("sessions.db"))
+        .map_err(write_error)?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = to.join(format!("sessions.db{suffix}"));
+        if matches!(source(&sidecar), Source::File) {
+            let _ = fs::remove_file(sidecar);
+        }
+    }
+    let sessions_dir = to.join("sessions");
+    if !has_dir {
+        writer.mkdir(&sessions_dir).map_err(write_error)?;
+    }
+    for name in files {
+        writer
+            .replace_file(&staged_sessions.join(&name), &sessions_dir.join(&name))
+            .map_err(write_error)?;
+    }
+    Ok(())
 }
 
 /// Converts the sessions in a staging folder inside the target, then links
@@ -612,5 +912,33 @@ mod hermes_migrate_unit_tests {
         run.record_state_db_error(AgentError::Io("disk".into()));
         assert!(run.report.failed);
         assert!(run.report.lines.iter().any(|line| line.contains("disk")));
+    }
+
+    #[test]
+    fn writer_replace_file_rejects_non_file_and_restores_on_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.dat");
+        let dst = dir.path().join("dst.dat");
+        let folder = dir.path().join("folder");
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dst, b"old").unwrap();
+        fs::create_dir(&folder).unwrap();
+
+        let mut writer = Writer::default();
+        assert_eq!(
+            writer.replace_file(&src, &folder).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        writer.replace_file(&src, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        let left = writer.rollback();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(fs::read(&dst).unwrap(), b"old");
+
+        let mut broken = Writer::default();
+        broken
+            .backups
+            .push((dir.path().join("dst.dat"), dir.path().join("missing.tmp")));
+        assert_eq!(broken.rollback(), vec![dir.path().join("missing.tmp")]);
     }
 }

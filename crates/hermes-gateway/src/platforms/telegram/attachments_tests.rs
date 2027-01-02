@@ -416,5 +416,52 @@ async fn media_cache_is_reused_until_cache_dir_changes() {
     assert!(!Arc::ptr_eq(&first, &third));
 }
 
+#[tokio::test]
+async fn incoming_telegram_audio_track_is_attached_instead_of_unsupported() {
+    let bot = Fixture::new(json!({})).await;
+    let payload = b"ID3-audio-fixture";
+    bot.serve_file(
+        "fa1",
+        "music/file_a1.mp3",
+        ResponseTemplate::new(200).set_body_bytes(payload.as_slice()),
+    )
+    .await;
+    let msg = message(
+        11,
+        json!({
+            "audio": {
+                "file_id": "fa1",
+                "file_unique_id": "ua1",
+                "duration": 42,
+                "performer": "Artist",
+                "title": "Demo",
+                "file_name": "memo.mp3",
+                "mime_type": "audio/mpeg",
+                "file_size": payload.len()
+            }
+        }),
+    );
+    let [prompt] = bot.receive(msg).await.try_into().expect("one prompt");
+    assert!(
+        prompt.starts_with("[transcription_candidate]\n[Attached audio track: memo.mp3 cached at "),
+        "{prompt}"
+    );
+    assert!(prompt.ends_with(" (audio/mpeg)]"), "{prompt}");
+    assert_eq!(
+        tokio::fs::read(stored_path(&prompt)).await.unwrap(),
+        payload
+    );
+
+    let huge = message(
+        12,
+        json!({ "audio": { "file_id": "fa2", "file_size": TELEGRAM_MAX_DOCUMENT_SIZE_BYTES + 1 } }),
+    );
+    let [oversized] = bot.receive(huge).await.try_into().expect("oversized");
+    assert!(
+        oversized.starts_with("[The user sent an audio track, but it is over the 20 MB"),
+        "{oversized}"
+    );
+}
+
 #[path = "attachments_policy_tests.rs"]
 mod policy_tests;

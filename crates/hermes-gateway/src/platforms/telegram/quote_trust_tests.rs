@@ -51,6 +51,7 @@ fn msg_with(id: i64, chat: Chat, from: Option<User>, text: Option<&str>) -> Tele
         sender_chat: None,
         text: text.map(str::to_string),
         voice: None,
+        audio: None,
         photo: None,
         caption: None,
         entities: Vec::new(),
@@ -522,6 +523,10 @@ fn parse_update_with_quote_trust_preserves_captionless_media_placeholders() {
             "[voice message]",
         ),
         (
+            json!({"audio": {"file_id": "a", "file_size": 1}}),
+            "[audio message]",
+        ),
+        (
             json!({"photo": [{"file_id": "p", "file_unique_id": "pu", "width": 1, "height": 1}]}),
             "[photo message]",
         ),
@@ -546,4 +551,30 @@ fn parse_update_with_quote_trust_preserves_captionless_media_placeholders() {
         let text = parsed.text.as_deref().expect("attached text");
         assert!(text.starts_with(expected_prefix), "{text}");
     }
+}
+
+#[test]
+fn quoted_audio_only_reply_marks_context_as_media_only() {
+    let adapter = adapter_with(&["42"], &[], None);
+    let mut reply = msg_with(
+        10,
+        chat(-1001, "supergroup", None, None),
+        Some(user(42, Some("alice"), None, false)),
+        None,
+    );
+    reply.audio = Some(crate::platforms::telegram::Audio {
+        file_id: "aud_quote".into(),
+        file_unique_id: None,
+        duration: None,
+        performer: None,
+        title: None,
+        file_name: Some("clip.mp3".into()),
+        mime_type: Some("audio/mpeg".into()),
+        file_size: Some(64),
+    });
+    let parsed = adapter
+        .parse_update_with_quote_trust(&reply_update(Some("what song?"), reply))
+        .expect("parsed");
+    let text = parsed.text.as_deref().expect("text");
+    assert!(text.contains("\"media_only\":true"), "{text}");
 }

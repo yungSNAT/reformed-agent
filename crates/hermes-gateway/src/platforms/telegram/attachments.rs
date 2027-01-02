@@ -50,6 +50,15 @@ impl<'a> Attachment<'a> {
         if let Some(voice) = &msg.voice {
             return Some(plain("voice message", &voice.file_id));
         }
+        if let Some(audio) = &msg.audio {
+            return Some(Self {
+                kind: "audio track",
+                file_id: &audio.file_id,
+                file_name: audio.file_name.as_deref(),
+                mime_type: audio.mime_type.as_deref(),
+                file_size: audio.file_size,
+            });
+        }
         if let Some(video) = &msg.video {
             return Some(Self {
                 kind: "video",
@@ -154,19 +163,20 @@ impl TelegramAdapter {
 
     async fn attachment_note(&self, attachment: &Attachment<'_>) -> String {
         let kind = attachment.kind;
+        let article = if kind == "audio track" { "an" } else { "a" };
         if attachment
             .file_size
             .is_some_and(|size| size > TELEGRAM_MAX_DOCUMENT_SIZE_BYTES)
         {
             return format!(
-                "[The user sent a {kind}, but it is over the 20 MB that a Telegram bot can download.]"
+                "[The user sent {article} {kind}, but it is over the 20 MB that a Telegram bot can download.]"
             );
         }
         match self.store_attachment(attachment).await {
             Ok(stored) => format!("[Attached {kind}: {stored}]"),
             Err(error) => {
                 tracing::warn!(kind, %error, "Could not store a file sent to the Telegram bot");
-                format!("[The user sent a {kind}, but it could not be downloaded.]")
+                format!("[The user sent {article} {kind}, but it could not be downloaded.]")
             }
         }
     }

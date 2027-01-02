@@ -246,6 +246,7 @@ fn quoted_sender_label(reply: &TelegramMessage) -> String {
 #[must_use]
 fn reply_has_media(reply: &TelegramMessage) -> bool {
     reply.voice.is_some()
+        || reply.audio.is_some()
         || reply.photo.is_some()
         || reply.sticker.is_some()
         || reply.document.is_some()
@@ -334,6 +335,8 @@ pub(in crate::platforms::telegram) fn format_quoted_context(
 fn media_placeholder(msg: &IncomingMessage) -> Option<&'static str> {
     if msg.is_voice {
         Some("[voice message]")
+    } else if msg.is_audio {
+        Some("[audio message]")
     } else if msg.is_photo {
         Some("[photo message]")
     } else if msg.is_video {

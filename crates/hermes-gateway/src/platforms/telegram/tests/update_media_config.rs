@@ -21,19 +21,15 @@ pub(super) fn make_user(id: i64, username: Option<&str>) -> User {
     }
 }
 
-pub(super) fn make_text_message(
-    msg_id: i64,
-    chat: Chat,
-    user: User,
-    text: &str,
-) -> TelegramMessage {
+fn make_empty_message(msg_id: i64, chat: Chat, from: Option<User>) -> TelegramMessage {
     TelegramMessage {
         message_id: msg_id,
         chat,
-        from: Some(user),
+        from,
         sender_chat: None,
-        text: Some(text.into()),
+        text: None,
         voice: None,
+        audio: None,
         photo: None,
         caption: None,
         entities: Vec::new(),
@@ -48,6 +44,18 @@ pub(super) fn make_text_message(
         forward_origin: None,
         forward_date: None,
         via_bot: None,
+    }
+}
+
+pub(super) fn make_text_message(
+    msg_id: i64,
+    chat: Chat,
+    user: User,
+    text: &str,
+) -> TelegramMessage {
+    TelegramMessage {
+        text: Some(text.into()),
+        ..make_empty_message(msg_id, chat, Some(user))
     }
 }
 
@@ -82,30 +90,12 @@ fn parse_update_voice_message() {
     let update = Update {
         update_id: 2,
         message: Some(TelegramMessage {
-            message_id: 43,
-            chat: make_chat(100, "private"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
-            text: None,
             voice: Some(Voice {
                 file_id: "voice123".into(),
                 file_unique_id: "unique123".into(),
                 duration: 5,
             }),
-            photo: None,
-            caption: None,
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
-            reply_to_message: None,
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(43, make_chat(100, "private"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -120,12 +110,6 @@ fn parse_update_photo_message() {
     let update = Update {
         update_id: 3,
         message: Some(TelegramMessage {
-            message_id: 44,
-            chat: make_chat(100, "group"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
-            text: None,
-            voice: None,
             photo: Some(vec![
                 PhotoSize {
                     file_id: "small".into(),
@@ -141,18 +125,7 @@ fn parse_update_photo_message() {
                 },
             ]),
             caption: Some("my photo".into()),
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
-            reply_to_message: None,
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(44, make_chat(100, "group"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -184,16 +157,6 @@ fn parse_update_sticker_message() {
     let update = Update {
         update_id: 10,
         message: Some(TelegramMessage {
-            message_id: 100,
-            chat: make_chat(300, "private"),
-            from: Some(make_user(400, Some("stickeruser"))),
-            sender_chat: None,
-            text: None,
-            voice: None,
-            photo: None,
-            caption: None,
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
             sticker: Some(Sticker {
                 file_id: "sticker_abc".into(),
                 file_unique_id: "su_abc".into(),
@@ -204,15 +167,11 @@ fn parse_update_sticker_message() {
                 emoji: Some("😀".into()),
                 set_name: Some("TestPack".into()),
             }),
-            document: None,
-            video: None,
-            reply_to_message: None,
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(
+                100,
+                make_chat(300, "private"),
+                Some(make_user(400, Some("stickeruser"))),
+            )
         }),
         callback_query: None,
     };
@@ -230,17 +189,7 @@ fn parse_update_document_message() {
     let update = Update {
         update_id: 11,
         message: Some(TelegramMessage {
-            message_id: 101,
-            chat: make_chat(301, "private"),
-            from: Some(make_user(401, Some("docuser"))),
-            sender_chat: None,
-            text: None,
-            voice: None,
-            photo: None,
             caption: Some("document caption".into()),
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
             document: Some(Document {
                 file_id: "doc_abc".into(),
                 file_unique_id: Some("du_abc".into()),
@@ -248,14 +197,11 @@ fn parse_update_document_message() {
                 mime_type: Some("text/markdown".into()),
                 file_size: Some(2048),
             }),
-            video: None,
-            reply_to_message: None,
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(
+                101,
+                make_chat(301, "private"),
+                Some(make_user(401, Some("docuser"))),
+            )
         }),
         callback_query: None,
     };
@@ -274,18 +220,7 @@ fn parse_update_video_message_exposes_bounded_video_metadata() {
     let update = Update {
         update_id: 12,
         message: Some(TelegramMessage {
-            message_id: 102,
-            chat: make_chat(301, "private"),
-            from: Some(make_user(401, Some("videouser"))),
-            sender_chat: None,
-            text: None,
-            voice: None,
-            photo: None,
             caption: Some("video caption".into()),
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
             video: Some(Video {
                 file_id: "video_abc".into(),
                 file_unique_id: Some("vu_abc".into()),
@@ -296,13 +231,11 @@ fn parse_update_video_message_exposes_bounded_video_metadata() {
                 mime_type: Some("video/mp4".into()),
                 file_size: Some(4096),
             }),
-            reply_to_message: None,
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(
+                102,
+                make_chat(301, "private"),
+                Some(make_user(401, Some("videouser"))),
+            )
         }),
         callback_query: None,
     };
@@ -314,6 +247,76 @@ fn parse_update_video_message_exposes_bounded_video_metadata() {
     assert_eq!(incoming.video_mime_type, Some("video/mp4".into()));
     assert_eq!(incoming.video_file_size, Some(4096));
     assert_eq!(incoming.text, Some("video caption".into()));
+}
+
+fn make_audio_fixture(id: &str, file_size: Option<u64>) -> Audio {
+    Audio {
+        file_id: id.into(),
+        file_unique_id: Some(format!("u-{id}")),
+        duration: Some(30),
+        performer: Some("Band".into()),
+        title: Some("Track".into()),
+        file_name: Some("track.mp3".into()),
+        mime_type: Some("audio/mpeg".into()),
+        file_size,
+    }
+}
+
+#[test]
+fn parse_update_audio_message_exposes_metadata_without_merging_reply() {
+    let replied_voice = TelegramMessage {
+        voice: Some(Voice {
+            file_id: "rv".into(),
+            file_unique_id: "rvu".into(),
+            duration: 3,
+        }),
+        ..make_empty_message(90, make_chat(301, "private"), Some(make_user(402, None)))
+    };
+    let audio = make_audio_fixture("aud_own", Some(1024));
+    assert!(format!("{:?}", audio.clone()).contains("aud_own"));
+    let own = TelegramAdapter::parse_update(&Update {
+        update_id: 13,
+        message: Some(TelegramMessage {
+            caption: Some("listen".into()),
+            audio: Some(audio),
+            reply_to_message: Some(Box::new(replied_voice)),
+            ..make_empty_message(103, make_chat(301, "private"), Some(make_user(401, None)))
+        }),
+        callback_query: None,
+    })
+    .unwrap();
+    assert!(own.is_audio && !own.is_voice && own.voice_file_id.is_none());
+    assert_eq!(own.audio_file_id.as_deref(), Some("aud_own"));
+    assert_eq!(own.audio_file_name.as_deref(), Some("track.mp3"));
+    assert_eq!(own.audio_mime_type.as_deref(), Some("audio/mpeg"));
+    assert_eq!(own.audio_file_size, Some(1024));
+    assert_eq!(own.text.as_deref(), Some("listen"));
+}
+
+#[test]
+fn parse_update_replied_audio_enforces_size_limit() {
+    for (size, expected_id) in [
+        (Some(TELEGRAM_MAX_AUDIO_SIZE_BYTES), Some("aud_rep")),
+        (None, Some("aud_rep")),
+        (Some(TELEGRAM_MAX_AUDIO_SIZE_BYTES + 1), None),
+    ] {
+        let reply = TelegramMessage {
+            audio: Some(make_audio_fixture("aud_rep", size)),
+            ..make_empty_message(91, make_chat(301, "private"), Some(make_user(402, None)))
+        };
+        let parsed = TelegramAdapter::parse_update(&Update {
+            update_id: 14,
+            message: Some(TelegramMessage {
+                text: Some("transcribe".into()),
+                reply_to_message: Some(Box::new(reply)),
+                ..make_empty_message(104, make_chat(301, "private"), Some(make_user(401, None)))
+            }),
+            callback_query: None,
+        })
+        .unwrap();
+        assert_eq!(parsed.is_audio, expected_id.is_some());
+        assert_eq!(parsed.audio_file_id.as_deref(), expected_id);
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -329,26 +332,8 @@ fn parse_update_callback_query() {
             id: "cq_123".into(),
             from: make_user(500, Some("cbuser")),
             message: Some(TelegramMessage {
-                message_id: 200,
-                chat: make_chat(600, "private"),
-                from: None,
-                sender_chat: None,
                 text: Some("Original message".into()),
-                voice: None,
-                photo: None,
-                caption: None,
-                entities: Vec::new(),
-                caption_entities: Vec::new(),
-                sticker: None,
-                document: None,
-                video: None,
-                reply_to_message: None,
-                rich_message: None,
-                message_thread_id: None,
-                is_topic_message: None,
-                forward_origin: None,
-                forward_date: None,
-                via_bot: None,
+                ..make_empty_message(200, make_chat(600, "private"), None)
             }),
             data: Some("btn_action_1".into()),
             chat_instance: Some("inst".into()),
@@ -391,51 +376,16 @@ fn parse_update_callback_query_no_message() {
 #[test]
 fn parse_update_with_reply_and_thread() {
     let reply_msg = TelegramMessage {
-        message_id: 10,
-        chat: make_chat(100, "supergroup"),
-        from: Some(make_user(50, None)),
-        sender_chat: None,
         text: Some("original".into()),
-        voice: None,
-        photo: None,
-        caption: None,
-        entities: Vec::new(),
-        caption_entities: Vec::new(),
-        sticker: None,
-        document: None,
-        video: None,
-        reply_to_message: None,
-        rich_message: None,
-        message_thread_id: None,
-        is_topic_message: None,
-        forward_origin: None,
-        forward_date: None,
-        via_bot: None,
+        ..make_empty_message(10, make_chat(100, "supergroup"), Some(make_user(50, None)))
     };
-
     let update = Update {
         update_id: 30,
         message: Some(TelegramMessage {
-            message_id: 55,
-            chat: make_chat(100, "supergroup"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
             text: Some("replying".into()),
-            voice: None,
-            photo: None,
-            caption: None,
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
             reply_to_message: Some(Box::new(reply_msg)),
-            rich_message: None,
             message_thread_id: Some(999),
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(55, make_chat(100, "supergroup"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -450,56 +400,21 @@ fn parse_update_with_reply_and_thread() {
 #[test]
 fn parse_update_text_reply_to_photo_exposes_replied_media() {
     let reply_msg = TelegramMessage {
-        message_id: 51,
-        chat: make_chat(100, "supergroup"),
-        from: Some(make_user(50, None)),
-        sender_chat: None,
-        text: None,
-        voice: None,
         photo: Some(vec![PhotoSize {
             file_id: "replied-large".into(),
             file_unique_id: "rp1".into(),
             width: 1280,
             height: 720,
         }]),
-        caption: None,
-        entities: Vec::new(),
-        caption_entities: Vec::new(),
-        sticker: None,
-        document: None,
-        video: None,
-        reply_to_message: None,
-        rich_message: None,
-        message_thread_id: None,
-        is_topic_message: None,
-        forward_origin: None,
-        forward_date: None,
-        via_bot: None,
+        ..make_empty_message(51, make_chat(100, "supergroup"), Some(make_user(50, None)))
     };
-
     let update = Update {
         update_id: 31,
         message: Some(TelegramMessage {
-            message_id: 56,
-            chat: make_chat(100, "supergroup"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
             text: Some("what is in this image?".into()),
-            voice: None,
-            photo: None,
-            caption: None,
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
             reply_to_message: Some(Box::new(reply_msg)),
-            rich_message: None,
             message_thread_id: Some(999),
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(56, make_chat(100, "supergroup"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -514,41 +429,16 @@ fn parse_update_text_reply_to_photo_exposes_replied_media() {
 #[test]
 fn parse_update_current_media_does_not_merge_replied_media() {
     let reply_msg = TelegramMessage {
-        message_id: 53,
-        chat: make_chat(100, "supergroup"),
-        from: Some(make_user(50, None)),
-        sender_chat: None,
-        text: None,
         voice: Some(Voice {
             file_id: "replied-voice".into(),
             file_unique_id: "voice-unique".into(),
             duration: 7,
         }),
-        photo: None,
-        caption: None,
-        entities: Vec::new(),
-        caption_entities: Vec::new(),
-        sticker: None,
-        document: None,
-        video: None,
-        reply_to_message: None,
-        rich_message: None,
-        message_thread_id: None,
-        is_topic_message: None,
-        forward_origin: None,
-        forward_date: None,
-        via_bot: None,
+        ..make_empty_message(53, make_chat(100, "supergroup"), Some(make_user(50, None)))
     };
-
     let update = Update {
         update_id: 33,
         message: Some(TelegramMessage {
-            message_id: 58,
-            chat: make_chat(100, "supergroup"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
-            text: None,
-            voice: None,
             photo: Some(vec![PhotoSize {
                 file_id: "current-photo".into(),
                 file_unique_id: "current-photo-unique".into(),
@@ -556,18 +446,8 @@ fn parse_update_current_media_does_not_merge_replied_media() {
                 height: 480,
             }]),
             caption: Some("caption".into()),
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
             reply_to_message: Some(Box::new(reply_msg)),
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(58, make_chat(100, "supergroup"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -582,17 +462,6 @@ fn parse_update_current_media_does_not_merge_replied_media() {
 #[test]
 fn parse_update_text_reply_ignores_oversized_replied_document() {
     let reply_msg = TelegramMessage {
-        message_id: 52,
-        chat: make_chat(100, "supergroup"),
-        from: Some(make_user(50, None)),
-        sender_chat: None,
-        text: None,
-        voice: None,
-        photo: None,
-        caption: None,
-        entities: Vec::new(),
-        caption_entities: Vec::new(),
-        sticker: None,
         document: Some(Document {
             file_id: "huge-doc".into(),
             file_unique_id: Some("huge-unique".into()),
@@ -600,39 +469,14 @@ fn parse_update_text_reply_ignores_oversized_replied_document() {
             mime_type: Some("application/pdf".into()),
             file_size: Some(TELEGRAM_MAX_DOCUMENT_SIZE_BYTES + 1),
         }),
-        video: None,
-        reply_to_message: None,
-        rich_message: None,
-        message_thread_id: None,
-        is_topic_message: None,
-        forward_origin: None,
-        forward_date: None,
-        via_bot: None,
+        ..make_empty_message(52, make_chat(100, "supergroup"), Some(make_user(50, None)))
     };
-
     let update = Update {
         update_id: 32,
         message: Some(TelegramMessage {
-            message_id: 57,
-            chat: make_chat(100, "supergroup"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
             text: Some("read this".into()),
-            voice: None,
-            photo: None,
-            caption: None,
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
             reply_to_message: Some(Box::new(reply_msg)),
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(57, make_chat(100, "supergroup"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -648,18 +492,7 @@ fn parse_update_ignores_oversized_current_video() {
     let update = Update {
         update_id: 34,
         message: Some(TelegramMessage {
-            message_id: 59,
-            chat: make_chat(100, "supergroup"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
-            text: None,
-            voice: None,
-            photo: None,
             caption: Some("huge clip".into()),
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
             video: Some(Video {
                 file_id: "huge-video".into(),
                 file_unique_id: Some("huge-video-unique".into()),
@@ -670,13 +503,7 @@ fn parse_update_ignores_oversized_current_video() {
                 mime_type: Some("video/mp4".into()),
                 file_size: Some(TELEGRAM_MAX_VIDEO_SIZE_BYTES + 1),
             }),
-            reply_to_message: None,
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(59, make_chat(100, "supergroup"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };
@@ -690,18 +517,6 @@ fn parse_update_ignores_oversized_current_video() {
 #[test]
 fn parse_update_text_reply_ignores_oversized_replied_video() {
     let reply_msg = TelegramMessage {
-        message_id: 60,
-        chat: make_chat(100, "supergroup"),
-        from: Some(make_user(50, None)),
-        sender_chat: None,
-        text: None,
-        voice: None,
-        photo: None,
-        caption: None,
-        entities: Vec::new(),
-        caption_entities: Vec::new(),
-        sticker: None,
-        document: None,
         video: Some(Video {
             file_id: "huge-replied-video".into(),
             file_unique_id: Some("huge-replied-video-unique".into()),
@@ -712,38 +527,14 @@ fn parse_update_text_reply_ignores_oversized_replied_video() {
             mime_type: Some("video/mp4".into()),
             file_size: Some(TELEGRAM_MAX_VIDEO_SIZE_BYTES + 1),
         }),
-        reply_to_message: None,
-        rich_message: None,
-        message_thread_id: None,
-        is_topic_message: None,
-        forward_origin: None,
-        forward_date: None,
-        via_bot: None,
+        ..make_empty_message(60, make_chat(100, "supergroup"), Some(make_user(50, None)))
     };
-
     let update = Update {
         update_id: 35,
         message: Some(TelegramMessage {
-            message_id: 61,
-            chat: make_chat(100, "supergroup"),
-            from: Some(make_user(200, None)),
-            sender_chat: None,
             text: Some("describe the clip".into()),
-            voice: None,
-            photo: None,
-            caption: None,
-            entities: Vec::new(),
-            caption_entities: Vec::new(),
-            sticker: None,
-            document: None,
-            video: None,
             reply_to_message: Some(Box::new(reply_msg)),
-            rich_message: None,
-            message_thread_id: None,
-            is_topic_message: None,
-            forward_origin: None,
-            forward_date: None,
-            via_bot: None,
+            ..make_empty_message(61, make_chat(100, "supergroup"), Some(make_user(200, None)))
         }),
         callback_query: None,
     };

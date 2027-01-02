@@ -298,10 +298,11 @@ impl Updater {
         let newest = match parse_version(&tag) {
             Some(version) if !release.prerelease => version,
             _ => {
+                let hint = install_hint_for_os(cfg!(windows), None);
                 return Err(refused(format!(
                     "{tag:?} is a prerelease or not a plain MAJOR.MINOR.PATCH release; \
-                     install it with scripts/install.sh if you want it"
-                )))
+                     install it with {hint} if you want it"
+                )));
             }
         };
         if newest == current {
@@ -311,17 +312,28 @@ impl Updater {
             )));
         }
         if newest < current {
+            let hint = install_hint_for_os(cfg!(windows), Some(&tag));
             return Err(refused(format!(
-                "{tag} is older than v{}; to downgrade, run scripts/install.sh {tag}",
+                "{tag} is older than v{}; to downgrade, run {hint}",
                 self.current
             )));
         }
         if newest[0] != current[0] {
+            let hint = install_hint_for_os(cfg!(windows), Some(&tag));
             return Err(refused(format!(
-                "{tag} is a new major version; read its release notes, then run scripts/install.sh {tag}"
+                "{tag} is a new major version; read its release notes, then run {hint}"
             )));
         }
         Ok(Ok(tag))
+    }
+}
+
+fn install_hint_for_os(is_windows: bool, tag: Option<&str>) -> String {
+    match (is_windows, tag) {
+        (true, Some(tag)) => format!("scripts/install.ps1 -Version {tag}"),
+        (true, None) => "scripts/install.ps1".to_string(),
+        (false, Some(tag)) => format!("scripts/install.sh {tag}"),
+        (false, None) => "scripts/install.sh".to_string(),
     }
 }
 

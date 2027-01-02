@@ -403,19 +403,24 @@ impl AgentLoop {
     }
 
     fn platform_hint_text(&self) -> Option<&'static str> {
+        const CHAT_PLATFORM_HINT: &str = "You are responding on a chat platform. Keep responses concise and avoid heavy formatting. \
+             To deliver a local file (such as generated audio, images, or documents) as a native attachment, \
+             put `MEDIA:/path/to/file` on its own line in your reply (add `[[audio_as_voice]]` for a voice note where supported).";
         let platform_key = self
             .config
             .platform
             .as_deref()
-            .map(|s| s.trim().to_lowercase())
+            .map(|s| s.trim().to_ascii_lowercase())
             .unwrap_or_default();
         match platform_key.as_str() {
             "cli" => Some(
                 "You are a CLI AI Agent. Prefer concise plain text output suitable for terminals.",
             ),
-            "telegram" | "discord" | "slack" => Some(
-                "You are responding on a chat platform. Keep responses concise and avoid heavy formatting.",
-            ),
+            "telegram" | "discord" | "slack" | "whatsapp" | "whatsapp_cloud" | "signal"
+            | "feishu" | "matrix" | "mattermost" | "dingtalk" | "wecom" | "wecom_callback"
+            | "weixin" | "line" | "qqbot" | "bluebubbles" | "google_chat" => {
+                Some(CHAT_PLATFORM_HINT)
+            }
             "email" => {
                 Some("You are responding over email. Use clear structure and complete sentences.")
             }
@@ -712,5 +717,62 @@ impl AgentLoop {
         } else {
             Some(sections.join("\n\n"))
         }
+    }
+}
+
+#[cfg(test)]
+mod platform_hint_tests {
+    use super::*;
+
+    fn prompt_for_platform(provider: &Arc<dyn LlmProvider>, platform: Option<&str>) -> String {
+        let cfg = AgentConfig {
+            platform: platform.map(str::to_string),
+            skip_memory: true,
+            skip_context_files: true,
+            ..Default::default()
+        };
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), Arc::clone(provider));
+        agent.build_system_prompt("", &[], "gpt-5.4")
+    }
+
+    #[test]
+    fn platform_hint_surfaces_media_delivery_guidance_on_chat_platforms() {
+        let provider: Arc<dyn LlmProvider> = Arc::new(OpenAiProvider::new(""));
+        for platform in [
+            "telegram",
+            "discord",
+            "slack",
+            "whatsapp",
+            "whatsapp_cloud",
+            "signal",
+            "feishu",
+            "matrix",
+            "mattermost",
+            "dingtalk",
+            "wecom",
+            "wecom_callback",
+            "weixin",
+            "line",
+            "qqbot",
+            "bluebubbles",
+            "google_chat",
+        ] {
+            let prompt = prompt_for_platform(&provider, Some(platform));
+            assert!(
+                prompt.contains("MEDIA:/path/to/file"),
+                "{platform}: {prompt}"
+            );
+            assert!(
+                prompt.contains("[[audio_as_voice]]"),
+                "{platform}: {prompt}"
+            );
+        }
+        for platform in [Some("cli"), Some("email"), Some("sms"), Some("http"), None] {
+            let prompt = prompt_for_platform(&provider, platform);
+            assert!(!prompt.contains("MEDIA:"), "{platform:?}: {prompt}");
+        }
+        assert!(prompt_for_platform(&provider, Some("cli")).contains("CLI AI Agent"));
+        assert!(prompt_for_platform(&provider, Some("email")).contains("over email"));
+        assert!(prompt_for_platform(&provider, Some("sms")).contains("over SMS"));
     }
 }

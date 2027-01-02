@@ -83,6 +83,7 @@ fn rollback_reports_entries_it_could_not_remove() {
     let missing = dir.path().join("never-created");
     let writer = Writer {
         created: vec![missing.clone()],
+        backups: Vec::new(),
     };
     assert_eq!(writer.rollback(), vec![missing]);
 }
@@ -100,17 +101,24 @@ fn state_db_folder_is_skipped() {
 }
 
 #[test]
-fn state_db_skipped_when_target_has_sessions() {
+fn state_db_skipped_when_target_sessions_or_db_has_wrong_kind() {
     let (_root, from, to) = homes();
     fs::write(from.join("state.db"), b"not a database").unwrap();
-    fs::create_dir(to.join("sessions")).unwrap();
+    fs::write(to.join("sessions"), b"not a folder").unwrap();
     let report = dry_run(&from, &to);
     assert!(!report.failed);
     assert!(report
         .lines
         .iter()
-        .any(|line| line
-            == "state.db: skipped, the Reformed home already has sessions, left unchanged"));
+        .any(|line| line == "state.db: skipped, sessions in the Reformed home is not a folder"));
+
+    fs::remove_file(to.join("sessions")).unwrap();
+    fs::create_dir(to.join("sessions.db")).unwrap();
+    let report2 = dry_run(&from, &to);
+    assert!(!report2.failed);
+    assert!(report2.lines.iter().any(|line| {
+        line == "state.db: skipped, sessions.db in the Reformed home is not a regular file"
+    }));
 }
 
 #[test]

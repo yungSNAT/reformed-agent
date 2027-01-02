@@ -842,6 +842,13 @@ fn plugin_git(cwd: &Path) -> tokio::process::Command {
 }
 
 include!("command_cli_plugins_memory_mcp/memory_setup.rs");
+
+async fn clear_memory_disabled_marker(marker: &Path) {
+    if tokio::fs::try_exists(marker).await.unwrap_or(false) {
+        let _ = tokio::fs::remove_file(marker).await;
+    }
+}
+
 /// Handle `hermes memory [action]`.
 pub async fn handle_cli_memory(
     action: Option<String>,
@@ -879,6 +886,7 @@ pub async fn handle_cli_memory(
                     );
                     println!("  Config: {}", result.config_path.display());
                 } else {
+                    clear_memory_disabled_marker(&disabled_marker).await;
                     println!("Configured memory provider '{}'.", provider);
                     println!("  Config: {}", result.config_path.display());
                     if let Some(env_path) = result.env_path {
@@ -911,9 +919,7 @@ pub async fn handle_cli_memory(
                 .await
                 .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
             }
-            if disabled_marker.exists() {
-                let _ = tokio::fs::remove_file(&disabled_marker).await;
-            }
+            clear_memory_disabled_marker(&disabled_marker).await;
             println!("Initialized file memory backend.");
             println!("  MEMORY.md: {}", memory_md.display());
             println!("  USER.md:   {}", user_md.display());

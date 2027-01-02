@@ -59,6 +59,9 @@ const TELEGRAM_MAX_DOCUMENT_SIZE_BYTES: u64 = 20 * 1024 * 1024;
 /// Maximum supported Telegram video size for processing (20 MB).
 const TELEGRAM_MAX_VIDEO_SIZE_BYTES: u64 = TELEGRAM_MAX_DOCUMENT_SIZE_BYTES;
 
+/// Maximum supported Telegram audio track size for processing (20 MB).
+const TELEGRAM_MAX_AUDIO_SIZE_BYTES: u64 = TELEGRAM_MAX_DOCUMENT_SIZE_BYTES;
+
 /// Later messages wait for a file download, so one that stalls is given up.
 const TELEGRAM_FILE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -333,6 +336,8 @@ pub struct TelegramMessage {
     #[serde(default)]
     pub voice: Option<Voice>,
     #[serde(default)]
+    pub audio: Option<Audio>,
+    #[serde(default)]
     pub photo: Option<Vec<PhotoSize>>,
     #[serde(default)]
     pub caption: Option<String>,
@@ -414,6 +419,26 @@ pub struct Voice {
     pub file_id: String,
     pub file_unique_id: String,
     pub duration: u32,
+}
+
+/// Telegram Audio object (music or audio track sent as an audio attachment).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Audio {
+    pub file_id: String,
+    #[serde(default)]
+    pub file_unique_id: Option<String>,
+    #[serde(default)]
+    pub duration: Option<u32>,
+    #[serde(default)]
+    pub performer: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
 }
 
 /// Telegram PhotoSize object.
@@ -530,7 +555,7 @@ struct TelegramBotCommand {
 // ---------------------------------------------------------------------------
 
 /// Incoming message parsed from a Telegram update.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct IncomingMessage {
     pub chat_id: i64,
     pub user_id: Option<i64>,
@@ -540,11 +565,16 @@ pub struct IncomingMessage {
     pub text: Option<String>,
     pub message_id: i64,
     pub is_voice: bool,
+    pub is_audio: bool,
     pub is_photo: bool,
     pub is_sticker: bool,
     pub is_document: bool,
     pub is_video: bool,
     pub voice_file_id: Option<String>,
+    pub audio_file_id: Option<String>,
+    pub audio_file_name: Option<String>,
+    pub audio_mime_type: Option<String>,
+    pub audio_file_size: Option<u64>,
     pub photo_file_id: Option<String>,
     pub sticker_file_id: Option<String>,
     pub document_file_id: Option<String>,
@@ -568,8 +598,9 @@ pub struct IncomingMessage {
 }
 
 /// The kind of chat a message originated from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ChatKind {
+    #[default]
     Private,
     Group,
     Supergroup,

@@ -933,3 +933,224 @@ fn jobs_json_layouts_and_case_colliding_ids() {
         "{text}"
     );
 }
+
+const THIRD: &str = "20261109_104000_c0ffeed2";
+
+fn append_hermes_follow_up(from: &Path) {
+    let conn = Connection::open(from.join("state.db")).unwrap();
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp, active)
+         VALUES (?1, 'user', 'Follow-up in Hermes.', 1794220400.0, 1)",
+        params![SECOND],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sessions (id, source, model, started_at, title)
+         VALUES (?1, 'cli', 'openai:gpt-4o-mini', 1794220410.0, 'Third')",
+        params![THIRD],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp, active)
+         VALUES (?1, 'user', 'Brand new session.', 1794220411.0, 1)",
+        params![THIRD],
+    )
+    .unwrap();
+}
+
+#[test]
+fn incremental_state_db_reimport_dry_run_leaves_target_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let from = hermes_home(root.path());
+    let to = root.path().join("reformed");
+    assert!(!run(&from, &to, true, false).failed);
+    append_hermes_follow_up(&from);
+
+    let before = tree(&to);
+    let plan = run(&from, &to, false, true);
+    assert!(!plan.failed, "{:#?}", plan.lines);
+    assert!(plan.lines[0].starts_with("Hermes home: "));
+    assert!(plan.lines[1].ends_with(" (existing)"));
+    let plan_text = plan.lines.join("\n");
+    assert!(
+        plan_text.contains(
+            "state.db: to merge 1 new and 1 updated sessions (1 unchanged) with 2 new active messages"
+        ),
+        "{plan_text}"
+    );
+    assert_eq!(tree(&to), before);
+}
+
+#[test]
+fn incremental_state_db_reimport_appends_new_messages_and_sessions_without_duplicates() {
+    let root = tempfile::tempdir().unwrap();
+    let from = hermes_home(root.path());
+    let to = root.path().join("reformed");
+    assert!(!run(&from, &to, true, false).failed);
+
+    let store = hermes_agent::session_persistence::SessionPersistence::new(&to);
+    let local = [hermes_core::Message::user("Local Reformed chat.")];
+    store
+        .persist_session("local_only", &local, None, Some("cli"), Some("Local"), None)
+        .unwrap();
+    append_hermes_follow_up(&from);
+    fs::write(to.join("sessions.db-wal"), b"").unwrap();
+
+    let applied = run(&from, &to, true, true);
+    assert!(!applied.failed, "{:#?}", applied.lines);
+    let applied_text = applied.lines.join("\n");
+    assert!(
+        applied_text.contains(
+            "state.db: merged 1 new and 1 updated sessions (1 unchanged) with 2 new active messages"
+        ),
+        "{applied_text}"
+    );
+    assert!(!applied_text.contains("belong to no session"));
+    let second_msgs = store.load_session(SECOND).unwrap();
+    assert_eq!(second_msgs.len(), 3);
+    assert_eq!(
+        second_msgs[2].content.as_deref(),
+        Some("Follow-up in Hermes.")
+    );
+    assert_eq!(store.load_session(THIRD).unwrap().len(), 1);
+    assert_eq!(store.load_session("local_only").unwrap().len(), 1);
+    assert!(!to.join("sessions.db-wal").exists());
+    assert!(!tree(&to)
+        .keys()
+        .any(|k| k.to_string_lossy().contains("reformed-migrate-backup")));
+    let snap: Value =
+        serde_json::from_slice(&fs::read(to.join(format!("sessions/{SECOND}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(snap["messages"].as_array().unwrap().len(), 3);
+
+    let again = run(&from, &to, true, true);
+    assert!(!again.failed, "{:#?}", again.lines);
+    assert!(again.lines.join("\n").contains(
+        "state.db: merged 0 new and 0 updated sessions (3 unchanged) with 0 new active messages"
+    ));
+    assert_eq!(store.load_session(SECOND).unwrap().len(), 3);
+}
+
+#[test]
+fn incremental_state_db_reimport_preserves_local_divergence_and_stays_idempotent() {
+    let root = tempfile::tempdir().unwrap();
+    let from = hermes_home(root.path());
+    let to = root.path().join("reformed");
+    assert!(!run(&from, &to, true, false).failed);
+
+    let store = hermes_agent::session_persistence::SessionPersistence::new(&to);
+    let mut local_msgs = store.load_session(SECOND).unwrap();
+    local_msgs.push(hermes_core::Message::user("Local Reformed turn."));
+    store
+        .persist_session(SECOND, &local_msgs, None, Some("cli"), Some("Second"), None)
+        .unwrap();
+    Connection::open(from.join("state.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO messages (session_id, role, content, timestamp, active)
+             VALUES (?1, 'user', 'Hermes parallel turn.', 1794220400.0, 1)",
+            params![SECOND],
+        )
+        .unwrap();
+
+    assert!(!run(&from, &to, true, true).failed);
+    let merged = store.load_session(SECOND).unwrap();
+    let contents: Vec<_> = merged.iter().map(|m| m.content.as_deref()).collect();
+    assert_eq!(
+        contents,
+        vec![
+            Some("Continue the notes."),
+            Some("Here is the second page."),
+            Some("Local Reformed turn."),
+            Some("Hermes parallel turn."),
+        ]
+    );
+    assert!(!run(&from, &to, true, true).failed);
+    assert_eq!(store.load_session(SECOND).unwrap().len(), 4);
+
+    let conn = Connection::open(from.join("state.db")).unwrap();
+    conn.execute(
+        "INSERT INTO sessions (id, source, model, started_at, title)
+         VALUES (?1, 'cli', 'openai:gpt-4o-mini', 1794220420.0, 'OnlyNew')",
+        params![THIRD],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(!run(&from, &to, true, true).failed);
+    assert!(store.has_session(THIRD).unwrap());
+}
+
+#[test]
+fn incremental_state_db_reimport_handles_snapshot_only_and_db_only_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let from = hermes_home(root.path());
+    let seed = root.path().join("seed");
+    assert!(!run(&from, &seed, true, false).failed);
+
+    let snap_only = root.path().join("snap-only");
+    fs::create_dir_all(snap_only.join("sessions")).unwrap();
+    fs::copy(
+        seed.join(format!("sessions/{SECOND}.json")),
+        snap_only.join(format!("sessions/{SECOND}.json")),
+    )
+    .unwrap();
+    append_hermes_follow_up(&from);
+    let conn = Connection::open(from.join("state.db")).unwrap();
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp, active)
+         VALUES ('ghost_session', 'user', 'Orphan row.', 1794220420.0, 1)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let report = run(&from, &snap_only, true, true);
+    assert!(!report.failed, "{:#?}", report.lines);
+    let text = report.lines.join("\n");
+    assert!(
+        text.contains("1 message rows belong to no session and are left out"),
+        "{text}"
+    );
+    let store = hermes_agent::session_persistence::SessionPersistence::new(&snap_only);
+    assert_eq!(store.load_session(SECOND).unwrap().len(), 3);
+    assert_eq!(store.load_session(THIRD).unwrap().len(), 1);
+
+    fs::remove_dir_all(seed.join("sessions")).unwrap();
+    let db_only = run(&from, &seed, true, true);
+    assert!(!db_only.failed, "{:#?}", db_only.lines);
+    assert!(seed.join(format!("sessions/{THIRD}.json")).is_file());
+    assert_eq!(
+        hermes_agent::session_persistence::SessionPersistence::new(&seed)
+            .load_session(SECOND)
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn incremental_state_db_reimport_reports_plan_and_apply_errors_with_rollback() {
+    let root = tempfile::tempdir().unwrap();
+    let from = hermes_home(root.path());
+    let bad_snap = root.path().join("bad-snap");
+    fs::create_dir_all(bad_snap.join("sessions")).unwrap();
+    fs::write(bad_snap.join(format!("sessions/{SECOND}.json")), b"{bad").unwrap();
+    let plan_err = run(&from, &bad_snap, false, true);
+    assert!(plan_err.failed, "{:#?}", plan_err.lines);
+    assert!(
+        plan_err.lines.iter().any(|l| l.contains("state.db:")),
+        "{:#?}",
+        plan_err.lines
+    );
+
+    let to = root.path().join("rollback-home");
+    assert!(!run(&from, &to, true, false).failed);
+    append_hermes_follow_up(&from);
+    fs::remove_file(to.join(format!("sessions/{SECOND}.json"))).unwrap();
+    fs::create_dir(to.join(format!("sessions/{SECOND}.json"))).unwrap();
+
+    let failed = run(&from, &to, true, true);
+    assert!(failed.failed, "{:#?}", failed.lines);
+    let store = hermes_agent::session_persistence::SessionPersistence::new(&to);
+    assert_eq!(store.load_session(SECOND).unwrap().len(), 2);
+}

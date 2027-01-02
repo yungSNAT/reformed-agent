@@ -32,6 +32,7 @@ fn telegram_should_batch_text(msg: &IncomingMessage) -> bool {
         .map(|text| !text.trim().is_empty())
         .unwrap_or(false)
         && !msg.is_voice
+        && !msg.is_audio
         && !msg.is_photo
         && !msg.is_sticker
         && !msg.is_document
@@ -68,6 +69,8 @@ fn telegram_gateway_message(msg: IncomingMessage) -> GatewayIncomingMessage {
     let text = msg.text.unwrap_or_else(|| {
         if msg.is_voice {
             "[voice message]".to_string()
+        } else if msg.is_audio {
+            "[audio message]".to_string()
         } else if msg.is_photo {
             "[photo message]".to_string()
         } else if msg.is_video {

@@ -304,28 +304,23 @@ fn extraction_takes_only_the_one_regular_hermes_file() {
 
 #[tokio::test]
 async fn apply_refuses_unsafe_releases_before_downloading_assets() {
-    for (tag, prerelease, expected) in [
-        ("v1.4.1", false, "v1.4.1 is older than v1.4.2"),
-        ("v2.0.0", false, "v2.0.0 is a new major version"),
-        ("v1.5.0", true, "\"v1.5.0\" is a prerelease"),
-        (
-            "v1.5.0-rc.1",
-            false,
-            "\"v1.5.0-rc.1\" is a prerelease or not a plain",
-        ),
-        (
-            "../../x",
-            false,
-            "\"../../x\" is a prerelease or not a plain",
-        ),
+    for (tag, prerelease, expected, hint_tag) in [
+        ("v1.4.1", false, "older than v1.4.2", Some("v1.4.1")),
+        ("v2.0.0", false, "a new major version", Some("v2.0.0")),
+        ("v1.5.0", true, "\"v1.5.0\" is a prerelease", None),
+        ("v1.5.0-rc.1", false, "is a prerelease or not a plain", None),
+        ("../../x", false, "is a prerelease or not a plain", None),
     ] {
         let server = serve(tag, prerelease, Vec::new()).await;
         let (dir, exe) = installed();
         let message = refusal(updater(&server, NO_COSIGN.into()).apply(&exe).await);
-        assert!(message.contains(expected), "{tag}: {message}");
+        let expected_hint = install_hint_for_os(cfg!(windows), hint_tag);
+        assert!(
+            message.contains(expected) && message.contains(&expected_hint),
+            "{tag}: {message}"
+        );
         assert_eq!(listing(dir.path()), ["hermes-agent-ultra"]);
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 1, "{tag}: only the release lookup");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1, "{tag}");
     }
 
     let server = serve("v1.4.2", false, Vec::new()).await;
@@ -492,5 +487,17 @@ fn each_release_target_maps_to_its_archive_and_windows_to_none() {
             want.as_deref(),
             "{os} {arch} musl={musl}"
         );
+    }
+}
+
+#[test]
+fn install_hint_matches_platform_and_optional_tag() {
+    for (is_windows, tag, want) in [
+        (true, None, "scripts/install.ps1"),
+        (true, Some("v1.5.0"), "scripts/install.ps1 -Version v1.5.0"),
+        (false, None, "scripts/install.sh"),
+        (false, Some("v1.5.0"), "scripts/install.sh v1.5.0"),
+    ] {
+        assert_eq!(install_hint_for_os(is_windows, tag), want);
     }
 }

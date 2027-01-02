@@ -714,6 +714,54 @@ mod tests {
     }
 
     #[test]
+    fn memory_setup_provider_clears_disabled_marker_unless_dry_run() {
+        let _guard = env_test_lock();
+        let tmp = tempdir().expect("tempdir");
+        let _home = TempHomeGuard::new(tmp.path());
+        let _api_key = EnvVarGuard::set("BRV_API_KEY", "brv-test-key");
+        let marker = tmp.path().join(".memory_disabled");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+
+        rt.block_on(async {
+            handle_cli_memory(Some("off".into()), None, MemorySetupCliOptions::default())
+                .await
+                .expect("memory off");
+            assert!(tokio::fs::try_exists(&marker).await.unwrap());
+
+            handle_cli_memory(
+                Some("setup".into()),
+                Some("mem0".into()),
+                MemorySetupCliOptions {
+                    yes: true,
+                    dry_run: true,
+                    api_key: Some("k".into()),
+                    ..MemorySetupCliOptions::default()
+                },
+            )
+            .await
+            .expect("dry run");
+            assert!(tokio::fs::try_exists(&marker).await.unwrap());
+
+            handle_cli_memory(
+                Some("setup".into()),
+                Some("byterover".into()),
+                MemorySetupCliOptions::yes_only(true),
+            )
+            .await
+            .expect("setup byterover");
+            assert!(!tokio::fs::try_exists(&marker).await.unwrap());
+
+            handle_cli_memory(Some("setup".into()), None, MemorySetupCliOptions::default())
+                .await
+                .expect("bare setup");
+        });
+        assert!(!render_memory_backend_status(tmp.path()).contains("disabled"));
+    }
+
+    #[test]
     fn memory_setup_prompt_classifies_secret_labels() {
         assert!(memory_setup_label_is_secret("Mem0 API key"));
         assert!(memory_setup_label_is_secret("Honcho local JWT/API key"));

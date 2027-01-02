@@ -62,6 +62,22 @@ fn load_auto_extract(hermes_home: &str) -> bool {
     coerce_bool(config.get("auto_extract"), true)
 }
 
+fn load_api_key(hermes_home: &str) -> Option<String> {
+    if let Ok(value) = std::env::var("BRV_API_KEY") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let config = config_io::read_json_object(&byterover_config_path_for_home(hermes_home));
+    config
+        .get("api_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 // ---------------------------------------------------------------------------
 // Tool schemas
 // ---------------------------------------------------------------------------
@@ -166,45 +182,106 @@ fn resolve_brv_path() -> Option<String> {
     resolve_brv_path_with(&BRV_PATH_CACHE, key, || probe_brv_path(&homes))
 }
 
-/// Run a `brv` CLI command. Returns `(success, output_or_error)`.
-fn run_brv(args: &[&str], _timeout_secs: u64, cwd: &str) -> (bool, String) {
-    let brv_path = match resolve_brv_path() {
-        Some(p) => p,
-        None => {
-            return (
-                false,
-                "brv CLI not found. Install: npm install -g byterover-cli".into(),
-            )
+fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    })
+}
+
+fn wait_with_timeout(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
         }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn format_brv_output(
+    status: std::process::ExitStatus,
+    stdout_bytes: &[u8],
+    stderr_bytes: &[u8],
+) -> (bool, String) {
+    let stdout = String::from_utf8_lossy(stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(stderr_bytes).trim().to_string();
+    if status.success() {
+        (true, stdout)
+    } else if !stderr.is_empty() {
+        (false, stderr)
+    } else if !stdout.is_empty() {
+        (false, stdout)
+    } else {
+        (false, format!("brv exited {}", status))
+    }
+}
+
+/// Run a `brv` CLI command with an optional saved `BRV_API_KEY` and enforced timeout.
+fn run_brv_with_key(
+    args: &[&str],
+    timeout_secs: u64,
+    cwd: &str,
+    api_key: Option<&str>,
+) -> (bool, String) {
+    let Some(brv_path) = resolve_brv_path() else {
+        return (
+            false,
+            "brv CLI not found. Install: npm install -g byterover-cli".into(),
+        );
     };
 
     let _ = std::fs::create_dir_all(cwd);
 
-    let result = Command::new(&brv_path)
+    let mut command = Command::new(&brv_path);
+    command
         .args(args)
         .current_dir(cwd)
-        .suppress_windows_console()
-        .output();
-
-    match result {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if output.status.success() {
-                (true, stdout)
-            } else {
-                let err = if !stderr.is_empty() {
-                    stderr
-                } else if !stdout.is_empty() {
-                    stdout
-                } else {
-                    format!("brv exited {}", output.status)
-                };
-                (false, err)
-            }
-        }
-        Err(e) => (false, format!("brv execution failed: {}", e)),
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .suppress_windows_console();
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        command.env("BRV_API_KEY", key);
     }
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return (false, format!("brv execution failed: {}", e)),
+    };
+    let stdout_reader = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_reader = child.stderr.take().map(spawn_pipe_reader);
+    let timeout = std::time::Duration::from_secs(timeout_secs);
+
+    match wait_with_timeout(&mut child, timeout) {
+        Some(status) => {
+            let stdout = stdout_reader
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_reader
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            format_brv_output(status, &stdout, &stderr)
+        }
+        None => (false, format!("brv timed out after {}s", timeout_secs)),
+    }
+}
+
+/// Run a `brv` CLI command. Returns `(success, output_or_error)`.
+#[cfg(all(test, unix))]
+fn run_brv(args: &[&str], timeout_secs: u64, cwd: &str) -> (bool, String) {
+    run_brv_with_key(args, timeout_secs, cwd, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -217,6 +294,7 @@ pub struct ByteRoverPlugin {
     session_id: Mutex<String>,
     turn_count: Mutex<u32>,
     auto_extract: Mutex<bool>,
+    api_key: Mutex<Option<String>>,
 }
 
 impl Default for ByteRoverPlugin {
@@ -232,6 +310,7 @@ impl ByteRoverPlugin {
             session_id: Mutex::new(String::new()),
             turn_count: Mutex::new(0),
             auto_extract: Mutex::new(true),
+            api_key: Mutex::new(None),
         }
     }
 
@@ -241,6 +320,10 @@ impl ByteRoverPlugin {
 
     fn auto_extract_enabled(&self) -> bool {
         *self.auto_extract.lock_or_recover()
+    }
+
+    fn saved_api_key(&self) -> Option<String> {
+        self.api_key.lock_or_recover().clone()
     }
 }
 
@@ -264,6 +347,7 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
         *self.session_id.lock_or_recover() = session_id.to_string();
         *self.turn_count.lock_or_recover() = 0;
         *self.auto_extract.lock_or_recover() = load_auto_extract(hermes_home);
+        *self.api_key.lock_or_recover() = load_api_key(hermes_home);
 
         tracing::info!(
             "ByteRover memory plugin initialized for session {}",
@@ -292,7 +376,13 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
             return String::new();
         }
         let truncated: String = query.chars().take(5000).collect();
-        let (ok, output) = run_brv(&["query", "--", &truncated], QUERY_TIMEOUT_SECS, &cwd);
+        let api_key = self.saved_api_key();
+        let (ok, output) = run_brv_with_key(
+            &["query", "--", &truncated],
+            QUERY_TIMEOUT_SECS,
+            &cwd,
+            api_key.as_deref(),
+        );
         if ok && output.len() > MIN_OUTPUT_LEN {
             format!("## ByteRover Context\n{}", output)
         } else {
@@ -324,8 +414,14 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
             &user_content[..user_content.floor_char_boundary(2000)],
             &assistant_content[..assistant_content.floor_char_boundary(2000)]
         );
+        let api_key = self.saved_api_key();
         std::thread::spawn(move || {
-            let (ok, _) = run_brv(&["curate", "--", &combined], CURATE_TIMEOUT_SECS, &cwd);
+            let (ok, _) = run_brv_with_key(
+                &["curate", "--", &combined],
+                CURATE_TIMEOUT_SECS,
+                &cwd,
+                api_key.as_deref(),
+            );
             if !ok {
                 tracing::debug!("ByteRover sync_turn curate failed");
             }
@@ -350,8 +446,14 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
             "Agent memory"
         };
         let tagged = format!("[{}] {}", label, content);
+        let api_key = self.saved_api_key();
         std::thread::spawn(move || {
-            let (ok, _) = run_brv(&["curate", "--", &tagged], CURATE_TIMEOUT_SECS, &cwd);
+            let (ok, _) = run_brv_with_key(
+                &["curate", "--", &tagged],
+                CURATE_TIMEOUT_SECS,
+                &cwd,
+                api_key.as_deref(),
+            );
             if !ok {
                 tracing::debug!("ByteRover memory mirror failed");
             }
@@ -387,8 +489,14 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
         }
 
         let combined = format!("[Pre-compression context]\n{}", parts.join("\n"));
+        let api_key = self.saved_api_key();
         std::thread::spawn(move || {
-            let _ = run_brv(&["curate", "--", &combined], CURATE_TIMEOUT_SECS, &cwd);
+            let _ = run_brv_with_key(
+                &["curate", "--", &combined],
+                CURATE_TIMEOUT_SECS,
+                &cwd,
+                api_key.as_deref(),
+            );
         });
         String::new()
     }
@@ -403,6 +511,7 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
             return json!({"error": "ByteRover not initialized"}).to_string();
         }
 
+        let api_key = self.saved_api_key();
         match tool_name {
             "brv_query" => {
                 let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -410,7 +519,12 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
                     return json!({"error": "query is required"}).to_string();
                 }
                 let truncated: String = query.chars().take(5000).collect();
-                let (ok, output) = run_brv(&["query", "--", &truncated], QUERY_TIMEOUT_SECS, &cwd);
+                let (ok, output) = run_brv_with_key(
+                    &["query", "--", &truncated],
+                    QUERY_TIMEOUT_SECS,
+                    &cwd,
+                    api_key.as_deref(),
+                );
                 if !ok {
                     return json!({"error": output}).to_string();
                 }
@@ -425,14 +539,19 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
                 if content.is_empty() {
                     return json!({"error": "content is required"}).to_string();
                 }
-                let (ok, output) = run_brv(&["curate", "--", content], CURATE_TIMEOUT_SECS, &cwd);
+                let (ok, output) = run_brv_with_key(
+                    &["curate", "--", content],
+                    CURATE_TIMEOUT_SECS,
+                    &cwd,
+                    api_key.as_deref(),
+                );
                 if !ok {
                     return json!({"error": output}).to_string();
                 }
                 json!({"result": "Memory curated successfully."}).to_string()
             }
             "brv_status" => {
-                let (ok, output) = run_brv(&["status"], 15, &cwd);
+                let (ok, output) = run_brv_with_key(&["status"], 15, &cwd, api_key.as_deref());
                 if !ok {
                     return json!({"error": output}).to_string();
                 }
@@ -634,6 +753,67 @@ mod tests {
         assert_eq!(resolve(None), None);
         assert_eq!(probes.get(), 2);
         assert_eq!(probe_brv_in_homes(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_byterover_passes_saved_api_key_and_enforces_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin_dir = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let fake_brv = bin_dir.join("brv");
+        let script = "#!/bin/sh\ncase \"$1\" in\n  status) printf 'key=%s\\n' \"$BRV_API_KEY\" ;;\n  slow) exec sleep 3 ;;\nesac\n";
+        std::fs::write(&fake_brv, script).unwrap();
+        std::fs::set_permissions(&fake_brv, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            tmp.path().join("byterover.json"),
+            r#"{"auto_extract": false, "api_key": "  brv-saved-key  "}"#,
+        )
+        .unwrap();
+
+        let path_val = format!("{}:/usr/bin:/bin", bin_dir.display());
+        let _path = EnvGuard::set("PATH", &path_val);
+        let _key = EnvGuard::remove("BRV_API_KEY");
+        let _home = EnvGuard::set("HERMES_HOME", tmp.path());
+
+        let plugin = ByteRoverPlugin::new();
+        plugin.initialize("s-key", tmp.path().to_str().unwrap());
+        let status = plugin.handle_tool_call("brv_status", &json!({}));
+        assert!(status.contains("key=brv-saved-key"), "got: {status}");
+
+        let cwd = tmp.path().join("byterover");
+        let start = std::time::Instant::now();
+        let (ok, msg) = run_brv(&["slow"], 1, cwd.to_str().unwrap());
+        assert!(!ok, "slow brv must time out, got ok: {msg}");
+        assert!(msg.contains("timed out"), "got: {msg}");
+        assert!(start.elapsed() < std::time::Duration::from_millis(2500));
+    }
+
+    #[test]
+    fn test_byterover_load_api_key_prefers_env_and_skips_blank_values() {
+        let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().to_str().unwrap();
+        let _clear = EnvGuard::remove("BRV_API_KEY");
+        assert_eq!(load_api_key(home), None);
+
+        std::fs::write(tmp.path().join("byterover.json"), r#"{"api_key": "   "}"#).unwrap();
+        assert_eq!(load_api_key(home), None);
+
+        std::fs::write(
+            tmp.path().join("byterover.json"),
+            r#"{"api_key": " cfg-key "}"#,
+        )
+        .unwrap();
+        assert_eq!(load_api_key(home).as_deref(), Some("cfg-key"));
+
+        let _blank_env = EnvGuard::set("BRV_API_KEY", "  ");
+        assert_eq!(load_api_key(home).as_deref(), Some("cfg-key"));
+
+        let _env_key = EnvGuard::set("BRV_API_KEY", " env-key ");
+        assert_eq!(load_api_key(home).as_deref(), Some("env-key"));
     }
 }
 

@@ -207,21 +207,243 @@ fn validate_tool_history(messages: &[Message]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A validated, converted Hermes session ready for fresh or incremental import.
+pub(crate) struct PreparedSession {
+    pub id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub ended_at: Option<String>,
+    pub end_reason: Option<String>,
+    pub parent_session_id: Option<String>,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub model_config: Option<String>,
+    pub source: Option<String>,
+    pub system_prompt: Option<String>,
+    pub modified: SystemTime,
+    pub messages: Vec<(Message, String)>,
+}
+
+enum ImporterMode<'a> {
+    DryRun,
+    Write(&'a Path, &'a SessionImport<'a>),
+    Collect,
+}
+
+fn collect_export_messages(
+    rows: Vec<Value>,
+    invalid: &dyn Fn(&str) -> AgentError,
+    activity: &mut Option<f64>,
+    excluded_rows: &mut usize,
+) -> Result<(Vec<Message>, Vec<Option<String>>), AgentError> {
+    let mut messages = Vec::with_capacity(rows.len());
+    let mut recorded = Vec::with_capacity(rows.len());
+    for row in rows {
+        let time = row
+            .get("timestamp")
+            .filter(|time| !time.is_null())
+            .map(|time| {
+                let seconds = time.as_f64();
+                seconds
+                    .zip(seconds.and_then(epoch_text))
+                    .ok_or_else(|| invalid("invalid message time"))
+            })
+            .transpose()?;
+        if let Some((seconds, _)) = &time {
+            *activity = Some(activity.map_or(*seconds, |latest| latest.max(*seconds)));
+        }
+        match convert_message(row).map_err(invalid)? {
+            Some(message) => {
+                messages.push(message);
+                recorded.push(time.map(|(_, text)| text));
+            }
+            None => *excluded_rows += 1,
+        }
+    }
+    validate_tool_history(&messages).map_err(invalid)?;
+    Ok((messages, recorded))
+}
+
+fn prepare_session(
+    exported: ExportSession,
+    invalid: &dyn Fn(&str) -> AgentError,
+    excluded_rows: &mut usize,
+) -> Result<PreparedSession, AgentError> {
+    let created_at =
+        epoch_text(exported.started_at).ok_or_else(|| invalid("invalid start time"))?;
+    let ended_at = exported
+        .ended_at
+        .map(|time| epoch_text(time).ok_or_else(|| invalid("invalid end time")))
+        .transpose()?;
+    if exported
+        .last_activity_at
+        .is_some_and(|time| epoch_time(time).is_none())
+    {
+        return Err(invalid("invalid activity time"));
+    }
+    let mut activity = exported.last_activity_at;
+    let (messages, recorded) =
+        collect_export_messages(exported.messages, invalid, &mut activity, excluded_rows)?;
+    let activity = activity.unwrap_or(exported.started_at);
+    let modified = epoch_time(activity).ok_or_else(|| invalid("invalid activity time"))?;
+    let updated_at = epoch_text(activity).ok_or_else(|| invalid("invalid activity time"))?;
+    let messages = messages
+        .into_iter()
+        .zip(recorded)
+        .map(|(message, time)| (message, time.unwrap_or_else(|| updated_at.clone())))
+        .collect();
+    Ok(PreparedSession {
+        id: exported.id,
+        created_at,
+        updated_at,
+        ended_at,
+        end_reason: exported.end_reason,
+        parent_session_id: exported.parent_session_id,
+        title: exported.title,
+        model: exported.model,
+        model_config: exported.model_config,
+        source: exported.source,
+        system_prompt: exported.system_prompt,
+        modified,
+        messages,
+    })
+}
+
+pub(crate) fn write_snapshot(
+    path: &Path,
+    session: &PreparedSession,
+    messages: &[Message],
+) -> Result<(), AgentError> {
+    let snapshot = json!({
+        "session_info": {
+            "session_id": session.id,
+            "created_at": session.created_at,
+            "model": session.model,
+            "title": session.title,
+            "source": session.source,
+            "parent_session_id": session.parent_session_id,
+            "message_count": messages.len()
+        },
+        "system_prompt": session.system_prompt,
+        "messages": messages,
+    });
+    let file = File::create_new(path).map_err(io_error)?;
+    let mut writer = BufWriter::new(&file);
+    serde_json::to_writer(&mut writer, &snapshot)
+        .map_err(|e| AgentError::Io(format!("Could not write session snapshot: {e}")))?;
+    writer.flush().map_err(io_error)?;
+    file.set_times(FileTimes::new().set_modified(session.modified))
+        .map_err(io_error)?;
+    Ok(())
+}
+
+pub(crate) fn add_prepared_to_store(
+    store: &SessionImport<'_>,
+    session: &PreparedSession,
+) -> Result<(), AgentError> {
+    store.add_session(&ImportedSession {
+        id: &session.id,
+        model: session.model.as_deref(),
+        platform: session.source.as_deref(),
+        title: session.title.as_deref(),
+        system_prompt: session.system_prompt.as_deref(),
+        model_config: session.model_config.as_deref(),
+        parent_session_id: session.parent_session_id.as_deref(),
+        created_at: &session.created_at,
+        updated_at: &session.updated_at,
+        ended_at: session.ended_at.as_deref(),
+        end_reason: session.end_reason.as_deref(),
+        messages: &session.messages,
+    })
+}
+
+/// Whether two messages hold identical persisted transcript fields.
+pub(crate) fn messages_match(a: &Message, b: &Message) -> bool {
+    a.role == b.role
+        && a.content == b.content
+        && a.tool_call_id == b.tool_call_id
+        && a.name == b.name
+        && a.tool_calls == b.tool_calls
+        && a.reasoning_content == b.reasoning_content
+}
+
+/// Newly added messages from `incoming` not already present in `existing`,
+/// preserving every local message and staying idempotent across re-imports.
+pub(crate) fn new_messages_to_append<'a>(
+    existing: &[Message],
+    incoming: &'a [Message],
+) -> &'a [Message] {
+    let prefix = existing
+        .iter()
+        .zip(incoming.iter())
+        .take_while(|(a, b)| messages_match(a, b))
+        .count();
+    let tail = &incoming[prefix..];
+    let mut search_from = prefix;
+    let mut matched = 0;
+    for msg in tail {
+        if let Some(rel) = existing[search_from..]
+            .iter()
+            .position(|cur| messages_match(cur, msg))
+        {
+            search_from += rel + 1;
+            matched += 1;
+        } else {
+            break;
+        }
+    }
+    &tail[matched..]
+}
+
+/// Loads the `messages` array from an existing regular session snapshot file.
+pub(crate) fn load_snapshot_messages(path: &Path) -> Result<Vec<Message>, AgentError> {
+    let raw = fs::read(path).map_err(io_error)?;
+    let value: Value = serde_json::from_slice(&raw)
+        .map_err(|e| AgentError::Config(format!("Existing session snapshot is invalid: {e}")))?;
+    let messages = value.get("messages").cloned().ok_or_else(|| {
+        AgentError::Config("Existing session snapshot is missing messages".into())
+    })?;
+    serde_json::from_value(messages).map_err(|e| {
+        AgentError::Config(format!(
+            "Existing session snapshot has invalid messages: {e}"
+        ))
+    })
+}
+
 /// Converts Hermes sessions one at a time and, given a target, writes each:
 /// its snapshot under the sessions folder and its rows through the import.
 pub(crate) struct SessionImporter<'a> {
-    target: Option<(&'a Path, &'a SessionImport<'a>)>,
+    mode: ImporterMode<'a>,
+    collected: Vec<PreparedSession>,
     ids: HashSet<String>,
     pub summary: HermesHistorySummary,
 }
 
 impl<'a> SessionImporter<'a> {
     pub(crate) fn new(target: Option<(&'a Path, &'a SessionImport<'a>)>) -> Self {
+        let mode = match target {
+            Some((sessions, store)) => ImporterMode::Write(sessions, store),
+            None => ImporterMode::DryRun,
+        };
         Self {
-            target,
+            mode,
+            collected: Vec::new(),
             ids: HashSet::new(),
             summary: HermesHistorySummary::default(),
         }
+    }
+
+    pub(crate) fn collect() -> Self {
+        Self {
+            mode: ImporterMode::Collect,
+            collected: Vec::new(),
+            ids: HashSet::new(),
+            summary: HermesHistorySummary::default(),
+        }
+    }
+
+    pub(crate) fn into_collected(self) -> (Vec<PreparedSession>, HermesHistorySummary) {
+        (self.collected, self.summary)
     }
 
     /// Converts and, with a target, writes one session; `invalid` names the
@@ -234,96 +456,23 @@ impl<'a> SessionImporter<'a> {
         if !safe_session_id(&exported.id) || !self.ids.insert(exported.id.to_ascii_lowercase()) {
             return Err(invalid("invalid or duplicate session ID"));
         }
-        let created_at =
-            epoch_text(exported.started_at).ok_or_else(|| invalid("invalid start time"))?;
-        let ended_at = exported
-            .ended_at
-            .map(|time| epoch_text(time).ok_or_else(|| invalid("invalid end time")))
-            .transpose()?;
-        if exported
-            .last_activity_at
-            .is_some_and(|time| epoch_time(time).is_none())
-        {
-            return Err(invalid("invalid activity time"));
-        }
-        // Like Hermes, last activity is the freshest of the rate-limited
-        // `last_activity_at` heartbeat and every row's time, else the start.
-        let mut activity = exported.last_activity_at;
-        let mut messages = Vec::with_capacity(exported.messages.len());
-        let mut recorded = Vec::with_capacity(exported.messages.len());
-        for row in exported.messages {
-            let time = row
-                .get("timestamp")
-                .filter(|time| !time.is_null())
-                .map(|time| {
-                    let seconds = time.as_f64();
-                    seconds
-                        .zip(seconds.and_then(epoch_text))
-                        .ok_or_else(|| invalid("invalid message time"))
-                })
-                .transpose()?;
-            if let Some((seconds, _)) = &time {
-                activity = Some(activity.map_or(*seconds, |latest| latest.max(*seconds)));
-            }
-            match convert_message(row).map_err(invalid)? {
-                Some(message) => {
-                    messages.push(message);
-                    recorded.push(time.map(|(_, text)| text));
-                }
-                None => self.summary.excluded_rows += 1,
-            }
-        }
-        validate_tool_history(&messages).map_err(invalid)?;
-        let activity = activity.unwrap_or(exported.started_at);
-        let modified = epoch_time(activity).ok_or_else(|| invalid("invalid activity time"))?;
-        let updated_at = epoch_text(activity).ok_or_else(|| invalid("invalid activity time"))?;
+        let prepared = prepare_session(exported, invalid, &mut self.summary.excluded_rows)?;
         self.summary.sessions += 1;
-        self.summary.messages += messages.len();
-        let Some((sessions, store)) = self.target else {
-            return Ok(());
-        };
-        let snapshot = json!({
-            "session_info": {
-                "session_id": exported.id,
-                "created_at": created_at,
-                "model": exported.model,
-                "title": exported.title,
-                "source": exported.source,
-                "parent_session_id": exported.parent_session_id,
-                "message_count": messages.len()
-            },
-            "system_prompt": exported.system_prompt,
-            "messages": messages,
-        });
-        let path = sessions.join(format!("{}.json", exported.id));
-        let file = File::create_new(path).map_err(io_error)?;
-        let mut writer = BufWriter::new(&file);
-        serde_json::to_writer(&mut writer, &snapshot)
-            .map_err(|e| AgentError::Io(format!("Could not write session snapshot: {e}")))?;
-        writer.flush().map_err(io_error)?;
-        file.set_times(FileTimes::new().set_modified(modified))
-            .map_err(io_error)?;
-        // A message without its own time takes the session's last activity.
-        let messages: Vec<(Message, String)> = messages
-            .into_iter()
-            .zip(recorded)
-            .map(|(message, time)| (message, time.unwrap_or_else(|| updated_at.clone())))
-            .collect();
-        // The session database is what `session_search` reads.
-        store.add_session(&ImportedSession {
-            id: &exported.id,
-            model: exported.model.as_deref(),
-            platform: exported.source.as_deref(),
-            title: exported.title.as_deref(),
-            system_prompt: exported.system_prompt.as_deref(),
-            model_config: exported.model_config.as_deref(),
-            parent_session_id: exported.parent_session_id.as_deref(),
-            created_at: &created_at,
-            updated_at: &updated_at,
-            ended_at: ended_at.as_deref(),
-            end_reason: exported.end_reason.as_deref(),
-            messages: &messages,
-        })
+        self.summary.messages += prepared.messages.len();
+        match &mut self.mode {
+            ImporterMode::DryRun => Ok(()),
+            ImporterMode::Collect => {
+                self.collected.push(prepared);
+                Ok(())
+            }
+            ImporterMode::Write(sessions, store) => {
+                let messages: Vec<Message> =
+                    prepared.messages.iter().map(|(m, _)| m.clone()).collect();
+                let path = sessions.join(format!("{}.json", prepared.id));
+                write_snapshot(&path, &prepared, &messages)?;
+                add_prepared_to_store(store, &prepared)
+            }
+        }
     }
 }
 
@@ -592,5 +741,165 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.to_string().contains("64 MiB record limit"), "{err}");
+    }
+
+    #[test]
+    fn messages_match_checks_every_persisted_field() {
+        let mut base = Message::assistant("answer");
+        base.tool_call_id = Some("call-1".into());
+        base.name = Some("search".into());
+        base.tool_calls = Some(vec![ToolCall {
+            id: "call-1".into(),
+            function: FunctionCall {
+                name: "search".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        }]);
+        base.reasoning_content = Some("step".into());
+        assert!(messages_match(&base, &base));
+
+        let mutations: [fn(&mut Message); 6] = [
+            |m| m.role = MessageRole::User,
+            |m| m.content = Some("other".into()),
+            |m| m.tool_call_id = Some("call-2".into()),
+            |m| m.name = Some("read".into()),
+            |m| m.tool_calls = None,
+            |m| m.reasoning_content = None,
+        ];
+        for mutate in mutations {
+            let mut copy = base.clone();
+            mutate(&mut copy);
+            assert!(!messages_match(&base, &copy));
+        }
+    }
+
+    #[test]
+    fn new_messages_to_append_handles_extension_and_divergence() {
+        let u1 = Message::user("one");
+        let a1 = Message::assistant("two");
+        let local = Message::user("local");
+        let h2 = Message::user("hermes-2");
+        let h3 = Message::assistant("hermes-3");
+
+        assert!(
+            new_messages_to_append(&[u1.clone(), a1.clone()], &[u1.clone(), a1.clone()]).is_empty()
+        );
+        assert_eq!(
+            new_messages_to_append(
+                &[u1.clone(), a1.clone()],
+                &[u1.clone(), a1.clone(), h2.clone()]
+            )
+            .len(),
+            1
+        );
+        assert!(new_messages_to_append(
+            &[u1.clone(), a1.clone(), local.clone()],
+            &[u1.clone(), a1.clone()]
+        )
+        .is_empty());
+
+        let diverged = [u1.clone(), a1.clone(), local.clone()];
+        let incoming_one = [u1.clone(), a1.clone(), h2.clone()];
+        let delta = new_messages_to_append(&diverged, &incoming_one);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].content.as_deref(), Some("hermes-2"));
+
+        let after_first_merge = [u1.clone(), a1.clone(), local.clone(), h2.clone()];
+        assert!(new_messages_to_append(&after_first_merge, &incoming_one).is_empty());
+        let short_merged = [u1.clone(), local, h2.clone()];
+        let repeated = [u1.clone(), h2.clone(), h2.clone()];
+        let dup_delta = new_messages_to_append(&short_merged, &repeated);
+        assert_eq!(dup_delta.len(), 1);
+        assert_eq!(dup_delta[0].content.as_deref(), Some("hermes-2"));
+        let incoming_two = [u1, a1, h2, h3];
+        let next = new_messages_to_append(&after_first_merge, &incoming_two);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].content.as_deref(), Some("hermes-3"));
+    }
+
+    #[test]
+    fn load_snapshot_messages_parses_valid_and_rejects_malformed() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("ok.json");
+        fs::write(
+            &valid,
+            json!({ "messages": [Message::user("hi")] }).to_string(),
+        )
+        .unwrap();
+        let loaded = load_snapshot_messages(&valid).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content.as_deref(), Some("hi"));
+
+        let bad_json = dir.path().join("bad.json");
+        fs::write(&bad_json, b"{not json").unwrap();
+        assert!(load_snapshot_messages(&bad_json)
+            .unwrap_err()
+            .to_string()
+            .contains("is invalid"));
+
+        let missing = dir.path().join("missing.json");
+        fs::write(&missing, b"{}").unwrap();
+        assert!(load_snapshot_messages(&missing)
+            .unwrap_err()
+            .to_string()
+            .contains("missing messages"));
+
+        let wrong_type = dir.path().join("wrong.json");
+        fs::write(&wrong_type, br#"{"messages": 42}"#).unwrap();
+        assert!(load_snapshot_messages(&wrong_type)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid messages"));
+    }
+
+    #[test]
+    fn session_importer_rejects_invalid_ids_and_timestamps() {
+        let invalid = |reason: &str| AgentError::Config(reason.into());
+        let mut importer = SessionImporter::new(None);
+        let bad_id: ExportSession = serde_json::from_value(json!({
+            "id": "con",
+            "started_at": 1700000000.0,
+            "messages": []
+        }))
+        .unwrap();
+        assert!(importer
+            .add(bad_id, &invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("session ID"));
+
+        let bad_activity: ExportSession = serde_json::from_value(json!({
+            "id": "ok_1",
+            "started_at": 1700000000.0,
+            "last_activity_at": -5.0,
+            "messages": []
+        }))
+        .unwrap();
+        assert!(importer
+            .add(bad_activity, &invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid activity time"));
+
+        let bad_msg_time: ExportSession = serde_json::from_value(json!({
+            "id": "ok_2",
+            "started_at": 1700000000.0,
+            "messages": [{"role": "user", "content": "hi", "timestamp": "bad"}]
+        }))
+        .unwrap();
+        assert!(importer
+            .add(bad_msg_time, &invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid message time"));
+
+        let no_msg_time: ExportSession = serde_json::from_value(json!({
+            "id": "ok_3",
+            "started_at": 1700000000.0,
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        importer.add(no_msg_time, &invalid).unwrap();
     }
 }

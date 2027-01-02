@@ -109,37 +109,34 @@ fn telegram_inbound_media_and_callbacks_are_never_text_batched() {
 }
 
 #[test]
+fn telegram_inbound_audio_message_is_not_batched_and_uses_audio_placeholder() {
+    let fixture = telegram_text_fixture();
+    let audio_with_caption = IncomingMessage {
+        is_audio: true,
+        audio_file_id: Some("aud-1".into()),
+        ..fixture.clone()
+    };
+    assert!(!telegram_should_batch_text(&audio_with_caption));
+    let audio_only = IncomingMessage {
+        text: None,
+        ..audio_with_caption
+    };
+    let routed = telegram_gateway_message(audio_only);
+    assert_eq!(routed.text, "[audio message]");
+}
+
+#[test]
 fn telegram_gateway_message_preserves_group_topic_in_chat_id() {
     let incoming = IncomingMessage {
         chat_id: -1001,
         user_id: Some(42),
-        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("topic hello".to_string()),
         message_id: 77,
-        is_voice: false,
-        is_photo: false,
-        is_sticker: false,
-        is_document: false,
-        is_video: false,
-        voice_file_id: None,
-        photo_file_id: None,
-        sticker_file_id: None,
-        document_file_id: None,
-        document_file_name: None,
-        document_mime_type: None,
-        document_file_size: None,
-        video_file_id: None,
-        video_file_name: None,
-        video_mime_type: None,
-        video_file_size: None,
-        reply_to_message_id: None,
         message_thread_id: Some(17585),
         chat_type: ChatKind::Supergroup,
         is_group: true,
-        is_forwarded: false,
-        callback_query_id: None,
-        callback_data: None,
+        ..telegram_text_fixture()
     };
 
     let routed = telegram_gateway_message(incoming);
@@ -153,33 +150,13 @@ fn telegram_gateway_message_preserves_private_topic_in_chat_id() {
     let incoming = IncomingMessage {
         chat_id: 208214988,
         user_id: Some(42),
-        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("topic hello".to_string()),
         message_id: 77,
-        is_voice: false,
-        is_photo: false,
-        is_sticker: false,
-        is_document: false,
-        is_video: false,
-        voice_file_id: None,
-        photo_file_id: None,
-        sticker_file_id: None,
-        document_file_id: None,
-        document_file_name: None,
-        document_mime_type: None,
-        document_file_size: None,
-        video_file_id: None,
-        video_file_name: None,
-        video_mime_type: None,
-        video_file_size: None,
-        reply_to_message_id: None,
         message_thread_id: Some(17585),
         chat_type: ChatKind::Private,
         is_group: false,
-        is_forwarded: false,
-        callback_query_id: None,
-        callback_data: None,
+        ..telegram_text_fixture()
     };
 
     let routed = telegram_gateway_message(incoming);
@@ -193,33 +170,13 @@ fn telegram_gateway_message_treats_general_topic_as_root_lobby() {
     let incoming = IncomingMessage {
         chat_id: 208214988,
         user_id: Some(42),
-        sender_chat_id: None,
         username: Some("alice".to_string()),
         text: Some("root lobby".to_string()),
         message_id: 77,
-        is_voice: false,
-        is_photo: false,
-        is_sticker: false,
-        is_document: false,
-        is_video: false,
-        voice_file_id: None,
-        photo_file_id: None,
-        sticker_file_id: None,
-        document_file_id: None,
-        document_file_name: None,
-        document_mime_type: None,
-        document_file_size: None,
-        video_file_id: None,
-        video_file_name: None,
-        video_mime_type: None,
-        video_file_size: None,
-        reply_to_message_id: None,
         message_thread_id: Some(1),
         chat_type: ChatKind::Private,
         is_group: false,
-        is_forwarded: false,
-        callback_query_id: None,
-        callback_data: None,
+        ..telegram_text_fixture()
     };
 
     let routed = telegram_gateway_message(incoming);

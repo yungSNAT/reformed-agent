@@ -130,6 +130,13 @@ impl TelegramAdapter {
             .unwrap_or(true)
     }
 
+    /// Return true if this Telegram audio track exceeds processing size limits.
+    pub fn audio_exceeds_size_limit(audio: &Audio) -> bool {
+        audio
+            .file_size
+            .is_some_and(|sz| sz > TELEGRAM_MAX_AUDIO_SIZE_BYTES)
+    }
+
     fn extract_extension(name: &str) -> Option<String> {
         std::path::Path::new(name)
             .extension()
