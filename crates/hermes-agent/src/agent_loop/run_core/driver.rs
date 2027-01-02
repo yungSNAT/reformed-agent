@@ -10,6 +10,8 @@ impl AgentLoop {
     ) -> Result<AgentResult, AgentError> {
         let mut state = self.init_run_state(messages, tools, &mode).await;
         let result = self.run_unified_loop(&mut state, &mode).await;
+        self.last_run_cost_usd
+            .store(state.run_cost_usd(self).to_bits(), Ordering::Relaxed);
         mode.unmute_if_muted();
         result
     }

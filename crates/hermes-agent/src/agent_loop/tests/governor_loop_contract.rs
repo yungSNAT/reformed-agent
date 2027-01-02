@@ -177,7 +177,10 @@ impl LlmProvider for GuardProvider {
                 return Err(AgentError::LlmApi("fixture summary failure".into()));
             }
             self.summaries.fetch_add(1, Ordering::Relaxed);
-            (Message::assistant(SUMMARY), "stop")
+            // The model may ask for a tool again although none is offered.
+            let call = self.call(self.complete_turns.load(Ordering::Relaxed));
+            let text = Some(SUMMARY.to_string());
+            (Message::assistant_with_tool_calls(text, vec![call]), "stop")
         } else {
             let index = self.complete_turns.fetch_add(1, Ordering::Relaxed);
             (
@@ -434,10 +437,9 @@ async fn tool_loop_guard_reports_repeated_failures_in_complete_and_streamed_turn
         assert!(result.tool_errors.iter().all(|error| {
             error.tool_name == tool && error.error.contains("fixture tool failure")
         }));
-        assert_eq!(
-            result.messages.last().unwrap().content.as_deref(),
-            Some(SUMMARY)
-        );
+        let last = result.messages.last().unwrap();
+        assert_eq!(last.content.as_deref(), Some(SUMMARY));
+        assert!(last.tool_calls.is_none(), "a call without a result");
         assert_eq!(
             provider.complete_turns.load(Ordering::Relaxed),
             if streaming { 0 } else { 2 },

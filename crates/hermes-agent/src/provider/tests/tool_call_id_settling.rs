@@ -53,7 +53,7 @@ fn blank_named_calls_return_none_and_keep_fallback_index_parity() {
             {"id": "call_0", "function": {"name": "   ", "arguments": "{}"}}
         ]
     });
-    assert!(parse_openai_tool_calls(&blank_only).is_none());
+    assert!(parse_openai_tool_calls(&blank_only, false).is_none());
 
     let prefixed = json!({
         "tool_calls": [
@@ -61,7 +61,7 @@ fn blank_named_calls_return_none_and_keep_fallback_index_parity() {
             {"function": {"name": "read_file", "arguments": "{}"}}
         ]
     });
-    let parsed = parse_openai_tool_calls(&prefixed).expect("named call parsed");
+    let parsed = parse_openai_tool_calls(&prefixed, false).expect("named call parsed");
     assert_eq!(parsed.len(), 1);
     assert_eq!(
         parsed[0].id,
@@ -208,9 +208,20 @@ fn streamed_calls_distinguish_retransmission_from_a_reused_id() {
 }
 
 #[test]
+fn a_cut_reply_keeps_only_its_last_call_blank() {
+    let first = json!({"id": "a", "function": {"name": "first", "arguments": ""}});
+    let last = json!({"id": "b", "function": {"name": "last", "arguments": ""}});
+    let calls = parse_openai_tool_calls(&json!({"tool_calls": [first, last]}), true).unwrap();
+    let arguments: Vec<_> = (calls.iter())
+        .map(|call| call.function.arguments.as_str())
+        .collect();
+    assert_eq!(arguments, ["{}", ""]);
+}
+
+#[test]
 fn tool_call_retry_in_a_pair_keeps_one_result_on_both_transports() {
     let call = json!({"id": "x", "function": {"name": "get", "arguments": "{}"}});
-    let mut calls = parse_openai_tool_calls(&json!({"tool_calls": [call, call]})).unwrap();
+    let mut calls = parse_openai_tool_calls(&json!({"tool_calls": [call, call]}), false).unwrap();
     assert_eq!(calls.len(), 1);
     calls.push(calls[0].clone());
     settle_tool_call_ids(&mut calls);
@@ -231,7 +242,7 @@ fn tool_call_retries_match_repaired_arguments_and_keep_the_first_metadata() {
             {"id": "x", "function": {"name": "get", "arguments": "{}"}}
         ]
     });
-    let calls = parse_openai_tool_calls(&msg).unwrap();
+    let calls = parse_openai_tool_calls(&msg, false).unwrap();
     let ids: Vec<_> = calls.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["x", "x_d2", "x_d3"]);
     assert_eq!(calls[0].extra_content, Some(json!({"trace": 1})));
@@ -254,7 +265,7 @@ fn tool_call_suffixes_skip_occupied_slots_on_both_transports() {
         .enumerate()
         .map(|(i, id)| json!({"id": id, "function": {"name": "get", "arguments": {"n": i}}}))
         .collect();
-    let parsed = parse_openai_tool_calls(&json!({"tool_calls": input})).unwrap();
+    let parsed = parse_openai_tool_calls(&json!({"tool_calls": input}), false).unwrap();
     let assigned: Vec<_> = parsed.iter().map(|call| call.id.as_str()).collect();
     assert_eq!(
         assigned,
@@ -276,7 +287,7 @@ fn tool_call_fallback_collisions_preserve_both_requests_in_either_order() {
         let explicit = json!({"id": id, "function": {"name": "get"}});
         let mut calls = vec![explicit; copies];
         calls.insert(index, json!({"function": {"name": "get"}}));
-        let parsed = parse_openai_tool_calls(&json!({"tool_calls": calls})).unwrap();
+        let parsed = parse_openai_tool_calls(&json!({"tool_calls": calls}), false).unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].id, id);
         assert_eq!(parsed[1].id, format!("{id}_d2"));
@@ -311,7 +322,7 @@ fn parse_openai_tool_calls_deduplicates_provider_calls_before_id_repair() {
         ]
     });
 
-    let calls = parse_openai_tool_calls(&msg).expect("tool_calls parsed");
+    let calls = parse_openai_tool_calls(&msg, false).expect("tool_calls parsed");
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].id, "call_same");
     assert_eq!(calls[1].id, "call_other");
@@ -348,8 +359,8 @@ fn parse_openai_tool_calls_settles_missing_blank_call_id_and_duplicates() {
         ]
     });
 
-    let first = parse_openai_tool_calls(&msg).expect("tool_calls parsed");
-    let second = parse_openai_tool_calls(&msg).expect("deterministic replay");
+    let first = parse_openai_tool_calls(&msg, false).expect("tool_calls parsed");
+    let second = parse_openai_tool_calls(&msg, false).expect("deterministic replay");
     assert_eq!(first.len(), 6);
     assert!(first[0].id.starts_with("call_") && first[0].id.len() == 21);
     assert_eq!(

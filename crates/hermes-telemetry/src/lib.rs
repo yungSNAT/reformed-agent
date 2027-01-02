@@ -389,7 +389,7 @@ fn trace_export_from_env() -> TraceExport {
                 .map(|raw| parse_otlp_headers(&raw))
                 .unwrap_or_default(),
             sample_rate: first_env(["HERMES_OTLP_SAMPLE_RATE", "OTEL_TRACES_SAMPLER_ARG"])
-                .and_then(|raw| parse_sample_rate(&raw)),
+                .map(|raw| parse_sample_rate(&raw)),
             resource_attributes: Vec::new(),
         };
     }
@@ -485,7 +485,7 @@ where
         &mut get_env,
         ["HERMES_LANGFUSE_SAMPLE_RATE", "LANGFUSE_SAMPLE_RATE"],
     )
-    .and_then(|raw| parse_sample_rate(&raw));
+    .map(|raw| parse_sample_rate(&raw));
 
     Ok(Some(LangfuseTraceConfig {
         public_key,
@@ -537,12 +537,15 @@ fn parse_otlp_headers(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn parse_sample_rate(raw: &str) -> Option<f64> {
-    raw.trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|value| value.is_finite())
-        .map(|value| value.clamp(0.0, 1.0))
+/// A rate that can't be read exports nothing: whoever set it meant to limit the export.
+fn parse_sample_rate(raw: &str) -> f64 {
+    match raw.trim().parse::<f64>() {
+        Ok(value) if value.is_finite() => value.clamp(0.0, 1.0),
+        _ => {
+            eprintln!("hermes-telemetry: no traces exported: the sample rate {raw:?} is not a number from 0 to 1");
+            0.0
+        }
+    }
 }
 
 fn redact_key_preview(value: &str) -> String {

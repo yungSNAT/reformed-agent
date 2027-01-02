@@ -258,7 +258,9 @@ class TurnController {
       this.reasoningSegmentIndex = this.segmentMessages.length
       this.segmentMessages = [...this.segmentMessages, msg]
     } else {
-      this.segmentMessages = this.segmentMessages.map((item, i) => (i === this.reasoningSegmentIndex ? msg : item))
+      this.segmentMessages = this.segmentMessages.map((item, i) =>
+        i === this.reasoningSegmentIndex ? { ...item, ...msg } : item
+      )
     }
 
     patchTurnState({ streamSegments: this.segmentMessages })

@@ -1510,9 +1510,9 @@ fn build_gateway_message_handlers(
                 .await;
                 let result = agent
                     .run(messages, Some(tool_schemas))
-                    .await
-                    .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                    .await;
+                ctx.add_session_spent_usd(agent.run_cost_usd(&result));
+                let result = result.map_err(gateway_turn_err)?;
                 let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
@@ -1551,9 +1551,9 @@ fn build_gateway_message_handlers(
 
                 let result = agent
                     .run_stream(messages, Some(tool_schemas), Some(stream_cb))
-                    .await
-                    .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                    .await;
+                ctx.add_session_spent_usd(agent.run_cost_usd(&result));
+                let result = result.map_err(gateway_turn_err)?;
                 let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),

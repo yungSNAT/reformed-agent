@@ -1211,11 +1211,11 @@ fn finish_gateway_run(
     agent: &AgentLoop,
     result: Result<hermes_core::AgentResult, AgentError>,
 ) -> Result<String, GatewayError> {
+    ctx.add_session_spent_usd(agent.run_cost_usd(&result));
     let result = result.map_err(|e| {
         hermes_telemetry::record_error();
         GatewayError::Platform(e.to_string())
     })?;
-    ctx.add_session_spent_usd(result.session_cost_usd);
     let (session_key, conversation) = ctx.stored_session();
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
