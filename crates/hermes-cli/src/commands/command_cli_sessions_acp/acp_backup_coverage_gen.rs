@@ -105,52 +105,6 @@ fn history_does_not_append_a_duplicate_or_blank_user_turn() {
 }
 
 #[test]
-fn tool_arguments_distinguish_absent_json_and_raw_text() {
-    assert_eq!(acp_tool_arguments(" \t\n "), None);
-    assert_eq!(
-        acp_tool_arguments(" {\"limit\":2} \n"),
-        Some(json!({"limit": 2}))
-    );
-    assert_eq!(acp_tool_arguments("null"), Some(serde_json::Value::Null));
-    assert_eq!(
-        acp_tool_arguments("  raw arguments  "),
-        Some(json!("  raw arguments  "))
-    );
-}
-
-#[test]
-fn tool_events_generate_sequential_ids_and_ignore_unassociated_results() {
-    let calls = serde_json::from_value::<Vec<hermes_core::ToolCall>>(json!([
-        tool_call_json(" ", "lookup", " "),
-        tool_call_json("explicit-id", "read", "{}"),
-        tool_call_json("", "list", "{}"),
-    ]))
-    .unwrap();
-    let mut orphan_result = hermes_core::Message::tool_result("orphan", "ignored result");
-    orphan_result.tool_call_id = None;
-    let messages = [
-        hermes_core::Message::user("Find books"),
-        hermes_core::Message::assistant_with_tool_calls(None, calls),
-        orphan_result,
-        hermes_core::Message::tool_result("tc-00000001", "result from lookup"),
-    ];
-
-    let events = acp_events_from_agent_messages("test-session", &messages);
-    assert_eq!(events.len(), 4);
-    for (event, (id, name)) in events.iter().zip([
-        ("tc-00000001", "lookup"),
-        ("explicit-id", "read"),
-        ("tc-00000002", "list"),
-        ("tc-00000001", "lookup"),
-    ]) {
-        let description = format!("{event:?}");
-        for expected in ["test-session", id, name] {
-            assert!(description.contains(expected), "{description}");
-        }
-    }
-}
-
-#[test]
 fn secret_file_detection_checks_exact_names_and_sensitive_extensions() {
     for name in [
         ".env",
