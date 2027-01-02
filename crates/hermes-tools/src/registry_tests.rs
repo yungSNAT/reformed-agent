@@ -523,6 +523,45 @@ fn multiline_foreground_guards_still_catch_wrappers_and_dev_servers() {
 }
 
 #[test]
+fn a_server_name_counts_only_as_the_program_that_runs() {
+    use crate::tools::terminal::long_lived_foreground_error;
+
+    for command in [
+        "npm install -D vite",
+        "pnpm add vite @vitejs/plugin-react",
+        "pip install uvicorn gunicorn",
+        "python -m pip install uvicorn",
+        "grep -rn uvicorn . | head -3",
+        "echo next dev server",
+        "which vite && npm view vite version",
+        "python tools/check.py uvicorn",
+    ] {
+        assert_eq!(long_lived_foreground_error(command), None, "{command}");
+    }
+    for command in [
+        "vite",
+        "uvicorn app:app",
+        "PORT=3000 vite --host",
+        "npx vite",
+        "npx --yes vite",
+        "sudo -u www uvicorn app:app",
+        "timeout 5m vite",
+        "poetry run gunicorn app",
+        "python -m uvicorn app:app",
+        ".venv/bin/python3.12 -m uvicorn app:app",
+        r".venv\Scripts\python.exe -m uvicorn app:app",
+        "/usr/bin/env uvicorn app:app",
+        r"C:\node\npx.exe vite",
+        "pipx run uvicorn app:app",
+        "if true; then vite; fi",
+        "npm install vite && vite",
+        "sudo python3 -m http.server 8000",
+    ] {
+        assert!(long_lived_foreground_error(command).is_some(), "{command}");
+    }
+}
+
+#[test]
 fn multiline_foreground_guards_scope_help_and_join_continuations() {
     use crate::tools::terminal::{
         long_lived_foreground_error, split_unquoted_commands, strip_unquoted_continuations,
