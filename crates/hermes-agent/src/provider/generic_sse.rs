@@ -235,6 +235,8 @@ enum SseLineAction {
     Skip,
     Done,
     Chunk(StreamChunk),
+    /// An event that says the reply failed part-way.
+    Failed(Value),
 }
 
 fn parse_openai_sse_line(line: &str) -> SseLineAction {
@@ -244,6 +246,12 @@ fn parse_openai_sse_line(line: &str) -> SseLineAction {
     let data = raw_data.trim();
     if data == "[DONE]" {
         return SseLineAction::Done;
+    }
+    // Text in a reply has its quotes escaped, so few events are parsed for this alone.
+    if data.contains("\"error\"") {
+        if let Some(event) = serde_json::from_str(data).ok().filter(super::reports_failed_reply) {
+            return SseLineAction::Failed(event);
+        }
     }
     match parse_openai_sse_chunk(data) {
         Ok(Some(chunk)) => SseLineAction::Chunk(chunk),
@@ -259,23 +267,33 @@ fn parse_openai_sse_line(line: &str) -> SseLineAction {
 pub(super) struct ParsedSseBlock {
     pub(super) chunks: Vec<StreamChunk>,
     pub(super) done: bool,
+    /// The event that says the reply failed, after which nothing is read.
+    pub(super) failed: Option<Value>,
 }
 
 /// Parses all `data:` lines within an SSE event block, accepting both
 /// `"data: "` and `"data:"` per WHATWG SSE.
 pub(super) fn parse_openai_sse_block(block: &str) -> ParsedSseBlock {
-    let mut chunks = Vec::new();
+    let mut parsed = ParsedSseBlock {
+        chunks: Vec::new(),
+        done: false,
+        failed: None,
+    };
     for line in block.lines() {
         match parse_openai_sse_line(line) {
             SseLineAction::Skip => {}
-            SseLineAction::Done => return ParsedSseBlock { chunks, done: true },
-            SseLineAction::Chunk(chunk) => chunks.push(chunk),
+            SseLineAction::Done => {
+                parsed.done = true;
+                break;
+            }
+            SseLineAction::Chunk(chunk) => parsed.chunks.push(chunk),
+            SseLineAction::Failed(event) => {
+                parsed.failed = Some(event);
+                break;
+            }
         }
     }
-    ParsedSseBlock {
-        chunks,
-        done: false,
-    }
+    parsed
 }
 
 /// Owned request parameters for opening a streaming completion.
@@ -311,10 +329,11 @@ impl GenericProvider {
     }
 }
 
+/// Returns the reply's events and the key that the request sent.
 async fn open_stream_events(
     provider: &GenericProvider,
     request: &StreamRequest,
-) -> Result<SseEvents, AgentError> {
+) -> Result<(SseEvents, String), AgentError> {
     provider.check_rate_limit().await;
 
     let api_key = provider.effective_api_key();
@@ -348,7 +367,7 @@ async fn open_stream_events(
     );
     provider.capture_nous_credits_headers(resp.headers());
 
-    SseEvents::open(resp, &api_key).await
+    Ok((SseEvents::open(resp, &api_key).await?, api_key))
 }
 
 /// Opens an OpenAI-compatible streaming request and yields typed `StreamChunk`s.
@@ -357,8 +376,8 @@ pub(super) fn stream_chat_completion(
     request: StreamRequest,
 ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
     async_stream::stream! {
-        let mut events = match open_stream_events(&provider, &request).await {
-            Ok(events) => events,
+        let (mut events, api_key) = match open_stream_events(&provider, &request).await {
+            Ok(opened) => opened,
             Err(err) => {
                 yield Err(err);
                 return;
@@ -378,6 +397,10 @@ pub(super) fn stream_chat_completion(
             for chunk in parsed.chunks {
                 yield Ok(scrubber.scrub(chunk));
             }
+            if let Some(event) = parsed.failed {
+                yield Err(super::failed_reply_error(&event, &api_key));
+                return;
+            }
             if parsed.done {
                 if let Some(chunk) = scrubber.tail_chunk() {
                     yield Ok(chunk);
@@ -389,6 +412,10 @@ pub(super) fn stream_chat_completion(
         let parsed = parse_openai_sse_block(&events.rest());
         for chunk in parsed.chunks {
             yield Ok(scrubber.scrub(chunk));
+        }
+        if let Some(event) = parsed.failed {
+            yield Err(super::failed_reply_error(&event, &api_key));
+            return;
         }
         if let Some(chunk) = scrubber.tail_chunk() {
             yield Ok(chunk);

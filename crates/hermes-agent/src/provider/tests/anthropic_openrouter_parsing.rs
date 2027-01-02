@@ -470,6 +470,42 @@ async fn last_streamed_anthropic_usage(delta_usage: &'static str) -> UsageStats 
 }
 
 #[tokio::test]
+async fn an_anthropic_error_event_ends_the_stream_with_that_error() {
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+    const CALL: &str = concat!(
+        "event: content_block_start\ndata: {\"index\":0,\"content_block\":",
+        "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"terminal\"}}\n\n",
+    );
+    for (kind, message, expected) in [
+        ("overloaded_error", "Overloaded", "API error 529 part-way"),
+        ("rate_limit_error", "Slow, sk-ant-api03-test", "API error 429 part-way"),
+        ("api_error", "Internal server error", "API error 500 part-way"),
+        ("invalid_request_error", "Bad field", "API error part-way"),
+    ] {
+        let error = serde_json::json!({
+            "type": "error", "error": {"type": kind, "message": message}
+        });
+        let server = MockServer::start().await;
+        let body = format!(
+            "{CALL}event: error\ndata: {error}\n\nevent: message_stop\ndata: {{}}\n\n"
+        );
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let provider = AnthropicProvider::new("sk-ant-api03-test").with_base_url(server.uri());
+        let mut stream =
+            provider.chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None);
+        assert!(stream.next().await.unwrap().is_ok(), "{kind}");
+        let error = stream.next().await.unwrap().unwrap_err().to_string();
+        assert!(error.contains(expected), "{kind}: {error}");
+        let reason = message.replace("sk-ant-api03-test", "***");
+        assert!(error.ends_with(&format!("the reply: {reason}")), "{error}");
+        assert!(stream.next().await.is_none(), "{kind}");
+    }
+}
+
+#[tokio::test]
 async fn a_streamed_anthropic_message_ends_with_its_whole_usage() {
     let usage = last_streamed_anthropic_usage("{\"output_tokens\":7}").await;
     assert_eq!(usage.prompt_tokens, 1210);

@@ -247,6 +247,14 @@ async fn a_stream_that_started_or_that_a_wait_cannot_fix_is_not_sent_again() {
     };
     for (error, first_chunk) in [
         ("API error 503 Service Unavailable: busy", Some(thinking)),
+        (
+            "API error 503 Service Unavailable: busy",
+            Some(stream_chunk_content("Back up")),
+        ),
+        (
+            "API error 503 Service Unavailable: busy",
+            Some(stream_chunk_tool_name(0, "call-1", "terminal")),
+        ),
         ("API error 400 Bad Request: bad field", None),
         ("API error 403 Forbidden: no access", None),
         ("API error 413 Payload Too Large: too long", None),
@@ -259,6 +267,34 @@ async fn a_stream_that_started_or_that_a_wait_cannot_fix_is_not_sent_again() {
         let failure = result.expect_err(error).to_string();
         assert!(failure.contains(error), "{failure}");
         assert_eq!(provider.requests().len(), 1, "{error}");
+    }
+}
+
+/// Some servers send the prompt's token count or an empty text before their error.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_fails_before_any_reply_is_sent_again() {
+    let usage = StreamChunk {
+        delta: None,
+        finish_reason: None,
+        usage: Some(hermes_core::UsageStats {
+            prompt_tokens: 10,
+            ..Default::default()
+        }),
+    };
+    for first_chunk in [usage, stream_chunk_content("")] {
+        let mut provider = RefusingProvider::new([
+            Err(api_error("API error 529 part-way through the reply: busy")),
+            Ok(Message::assistant("Recovered")),
+        ]);
+        provider.first_chunk = Some(first_chunk);
+        let provider = Arc::new(provider);
+        let (result, _) = run_refused_stream(&provider, ToolRegistry::new(), |_| {}).await;
+
+        let messages = result.expect("the turn goes on").messages;
+        let last = messages.last().and_then(|m| m.content.as_deref());
+        assert_eq!(last, Some("Recovered"));
+        let kinds: Vec<_> = provider.requests().iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, ["stream", "whole"]);
     }
 }
 
