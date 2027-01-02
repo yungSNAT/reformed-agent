@@ -1963,6 +1963,7 @@ include!("tests/llm_retry_stream.rs");
 include!("tests/stream_refusal.rs");
 include!("tests/oauth_unauthorized_refresh.rs");
 include!("tests/prompt_cache_prefix.rs");
+include!("tests/prompt_cache_diagnostics.rs");
 include!("tests/prompt_cache_requests.rs");
 include!("tests/error_in_ok_reply.rs");
 include!("tests/prompt_cache_lifecycle.rs");
