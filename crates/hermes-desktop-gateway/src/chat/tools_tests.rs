@@ -42,7 +42,7 @@ pub(super) struct Model {
 
 impl Model {
     /// The messages of request `n`.
-    fn messages(&self, n: usize) -> Vec<Value> {
+    pub(super) fn messages(&self, n: usize) -> Vec<Value> {
         let requests = self.requests.lock().unwrap();
         requests[n]["messages"]
             .as_array()

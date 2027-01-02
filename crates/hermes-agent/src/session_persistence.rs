@@ -29,11 +29,15 @@ pub use transcript_paging::{BackwardTranscriptPage, TranscriptMessageRow};
 // ---------------------------------------------------------------------------
 
 /// Join leading consecutive system messages (Python `_cached_system_prompt` / Anthropic prefix parity for persistence).
+/// A compaction's summary is left out: it belongs to the history, which outlives the prompt.
 pub fn leading_system_prompt_for_persist(messages: &[Message]) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     for m in messages {
         if m.role != MessageRole::System {
             break;
+        }
+        if crate::context::is_compaction_summary(m) {
+            continue;
         }
         if let Some(c) = m
             .content
