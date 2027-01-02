@@ -391,3 +391,9 @@ fn open_skips_mkdir_when_path_has_no_parent_directory() {
         InboxOwnerScope::from_validated_owner("p1", &CronJobOwner::local_cli(vec![])).unwrap();
     assert!(store.list_for_owner(&scope, 5).unwrap().is_empty());
 }
+
+#[path = "store_index_tests.rs"]
+mod index_tests;
+
+#[path = "store_open_tests.rs"]
+mod open_tests;
