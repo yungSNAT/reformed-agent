@@ -51,6 +51,8 @@ mod cli_route_reporting;
 mod cli_setup;
 #[path = "cli_skills.rs"]
 mod cli_skills;
+#[path = "cli_skills_check.rs"]
+mod cli_skills_check;
 #[path = "cli_teams_pipeline.rs"]
 mod cli_teams_pipeline;
 #[path = "cli_worktree.rs"]

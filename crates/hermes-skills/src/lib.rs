@@ -58,7 +58,7 @@ pub use revocation::{
     revoked_repo_refusal, RevokedInstalls, MAX_INSTALL_RECORD_BYTES,
 };
 pub use skill::{SkillError, SkillManager, MAX_SKILL_CONTENT_CHARS};
-pub use store::{FileSkillStore, SkillStore, MAX_SKILL_NAME_LENGTH};
+pub use store::{check_skill_text, FileSkillStore, SkillStore, MAX_SKILL_NAME_LENGTH};
 pub use sync::{
     bundled_skills_opt_out_marker, compute_relative_dest, dir_hash, discover_bundled_skills,
     files_hash, is_bundled_skills_opt_out, read_manifest, read_skill_name,

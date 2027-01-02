@@ -211,8 +211,22 @@ pub(super) fn render_skill_file(fm: &SkillFrontmatter, content: &str) -> String 
     format!("---\n{}\n---\n{}", yaml_body, content)
 }
 
+/// Whether the agent can open a `SKILL.md` with the text `raw`.
+///
+/// # Errors
+///
+/// Returns the reason that opening the skill would give.
+pub fn check_skill_text(raw: &str) -> Result<(), SkillError> {
+    parse_skill_file(raw).map(|_| ())
+}
+
 /// Parse a `SKILL.md` file, extracting frontmatter and body.
 pub(super) fn parse_skill_file(raw: &str) -> Result<(SkillFrontmatter, String), SkillError> {
+    if raw.starts_with('\u{feff}') {
+        return Err(SkillError::Parse(
+            "Skill file starts with a byte order mark. Save it as UTF-8 without one".to_string(),
+        ));
+    }
     // We expect the file to start with "---\n" and end the frontmatter
     // with another "---\n".
     if !raw.starts_with("---") {

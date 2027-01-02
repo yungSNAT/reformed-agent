@@ -1120,6 +1120,9 @@ pub async fn handle_cli_skills(
                         if content.trim().is_empty() {
                             println!("  ⚠ {} — SKILL.md is empty", dir_name);
                             issues += 1;
+                        } else if let Err(error) = hermes_skills::check_skill_text(&content) {
+                            println!("  ✗ {} — the agent cannot open it: {}", dir_name, error);
+                            issues += 1;
                         } else {
                             println!("  ✓ {}", dir_name);
                             ok += 1;
@@ -1140,7 +1143,12 @@ pub async fn handle_cli_skills(
                         .unwrap_or_default();
                     let lines = content.lines().count();
                     let has_frontmatter = content.starts_with("---");
-                    println!("Skill '{}': OK", skill_name);
+                    match hermes_skills::check_skill_text(&content) {
+                        Ok(()) => println!("Skill '{}': OK", skill_name),
+                        Err(error) => {
+                            println!("Skill '{}': the agent cannot open it: {}", skill_name, error)
+                        }
+                    }
                     println!("  Path: {}", skill_path.display());
                     println!("  SKILL.md: {} lines", lines);
                     println!(
