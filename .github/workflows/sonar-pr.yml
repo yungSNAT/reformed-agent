@@ -121,7 +121,7 @@ jobs:
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         if: steps.changes.outputs.rust == 'true'
         with:
-          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.150
           fallback: none
       # Restores what main's coverage-half job in ci-ready.yml saves. The key covers the
       # toolchain, RUSTFLAGS and CARGO_* variables, so keep them equal at this

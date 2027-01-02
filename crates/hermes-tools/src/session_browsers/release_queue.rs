@@ -160,7 +160,7 @@ mod tests {
         drop(slot);
         retirer.retire("queued").await.unwrap();
         {
-            let mut blocked = Box::pin(retirer.retire("active"));
+            let mut blocked = std::pin::pin!(retirer.retire("active"));
             assert!(matches!(futures::poll!(blocked.as_mut()), Poll::Pending));
         }
         assert!(active.lock().await.is_ok());

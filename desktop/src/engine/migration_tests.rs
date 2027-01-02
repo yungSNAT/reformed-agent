@@ -296,15 +296,17 @@ fn the_engine_previews_then_copies_once_without_replacing_the_profile() {
     fs::create_dir(&from).expect("source");
     fs::create_dir(&to).expect("destination");
     let exe = std::env::current_exe().expect("test path");
-    let engine = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("test target")
-        .join(format!("reformed{}", std::env::consts::EXE_SUFFIX));
-    if !engine.is_file() {
+    let name = format!("reformed{}", std::env::consts::EXE_SUFFIX);
+    let Some(engine) = exe
+        .ancestors()
+        .skip(1)
+        .take(6)
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
+    else {
         assert!(std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none());
         return;
-    }
+    };
     let mut config = Config::new(engine, to.clone());
     for key in [
         "HOME",
@@ -338,4 +340,51 @@ fn the_engine_previews_then_copies_once_without_replacing_the_profile() {
         "keep this"
     );
     assert!(migration.apply("one").is_err());
+}
+
+#[test]
+fn concurrent_and_aborted_migration_calls_fail_cleanly() {
+    let from = tempfile::tempdir().expect("source");
+    let to = tempfile::tempdir().expect("destination");
+    let migration = Migration::default();
+    let _busy = migration.0.lock().expect("lock migration");
+    assert_eq!(
+        migration
+            .preview(
+                engine(to.path(), "ready"),
+                from.path().to_owned(),
+                "one".to_owned(),
+            )
+            .expect_err("busy preview"),
+        "Another migration is in progress."
+    );
+    assert_eq!(
+        migration.apply("one").expect_err("busy apply"),
+        "Another migration is in progress."
+    );
+    drop(_busy);
+
+    let bare = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("bare mock app");
+    let app = bare.handle().clone();
+    tauri::async_runtime::block_on(async {
+        assert_eq!(
+            plan_with_discovery(app.clone(), Preview { from: None }, Config::discover)
+                .await
+                .expect_err("missing state fails preview"),
+            FAILED
+        );
+        assert_eq!(
+            super::apply(
+                app,
+                Apply {
+                    plan_id: "one".to_owned(),
+                },
+            )
+            .await
+            .expect_err("missing state fails apply"),
+            FAILED
+        );
+    });
 }

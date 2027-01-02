@@ -116,7 +116,7 @@ impl<'de> serde::de::Visitor<'de> for YamlVisitor {
         Ok(Py::Int(v))
     }
     fn visit_u128<E>(self, v: u128) -> Result<Py, E> {
-        Ok(i128::try_from(v).map_or_else(|_| Py::Float(v as f64), Py::Int))
+        Ok(i128::try_from(v).map_or(Py::Float(v as f64), Py::Int))
     }
     fn visit_f64<E>(self, v: f64) -> Result<Py, E> {
         Ok(Py::Float(v))

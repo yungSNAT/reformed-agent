@@ -38,10 +38,12 @@ use reformed_desktop_tauri::state::AppState;
 
 pub fn built_engine() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let debug = exe.parent()?.parent()?;
-    let suffix = std::env::consts::EXE_SUFFIX;
-    let candidate = debug.join(format!("reformed{suffix}"));
-    candidate.is_file().then_some(candidate)
+    let name = format!("reformed{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .skip(1)
+        .take(6)
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
 }
 
 pub fn require_or_skip_engine() -> Option<PathBuf> {

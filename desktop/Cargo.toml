@@ -4,7 +4,7 @@
 name = "reformed-desktop-tauri"
 version = "1.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101.0"
 license = "MIT"
 repository = "https://github.com/yungSNAT/reformed-agent"
 description = "Reformed Agent Desktop: Tauri v2 desktop shell for Reformed Agent"

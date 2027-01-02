@@ -116,9 +116,10 @@ fn stamp_inputs(from: &Path, to: &Path, digest: &mut Sha256) -> io::Result<()> {
 }
 
 fn sorted_entries(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut entries = fs::read_dir(folder)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<Vec<_>>>()?;
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        entries.push(entry?.path());
+    }
     entries.sort();
     Ok(entries)
 }

@@ -134,10 +134,7 @@ fn apply_repo_review_tool_profile_narrowing(
             filtered_focus += 1;
             should_filter = true;
         }
-        if should_filter {
-            return false;
-        }
-        true
+        !should_filter
     });
     let filtered = filtered_messaging + filtered_non_repo + filtered_focus;
     if filtered == 0 {
