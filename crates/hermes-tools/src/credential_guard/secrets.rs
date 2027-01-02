@@ -64,8 +64,8 @@ static HARMLESS_VALUE: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?:await\s+)?(?:[A-Za-z_]+(?:\.|::))*[A-Za-z_]+\([^()"'`]*\)\??"#.to_string(),
     ]
     .join("|");
-    // An operator at the start of the next line continues the value.
-    let end = r"[ \t\r]*(?:[;,)}\]]|\z|\n\s*(?:\z|[^\s|?+.&:]))";
+    // An operator or `or` at the start of the next line continues the value.
+    let end = r"[ \t\r]*(?:[;,)}\]]|\z|\n\s*(?:\z|[^\s|?+.&:=o]|o[^r]|or\S))";
     Regex::new(&format!(r"^(?:{types}\s*=\s*)?(?:{values}){end}")).unwrap()
 });
 
@@ -135,6 +135,8 @@ mod tests {
             "password: Optional[str] = None",
             "password: str",
             "password: str\r\nemail: str\r\n",
+            "password: str\norder: int\nowner: str",
+            "password: str\nowner: str",
             "const token = localStorage.getItem('session');",
             "const secret = process.env.JWT_SECRET;",
             "password = os.environ[\"DB_PASSWORD\"]",
@@ -171,6 +173,8 @@ mod tests {
             "password = os.getenv(\"DB_PASSWORD\") or \"hunter2\"",
             "password = getenv(\"DB_PASSWORD\")\n  || \"hunter2\"",
             "password = env(\"DB_PASSWORD\")\n    .unwrap_or(\"hunter2\")",
+            "connect(\n    password=os.getenv(\"DB_PASSWORD\")\n    or \"hunter2\",\n)",
+            "let password: &str\n    = \"hunter2\";",
             "password = get_password_hash(\"hunter2\")",
             "let token = String::from(\"abcd1234efgh\");",
             "password = decode(hunter2) + \"hunter2\"",
