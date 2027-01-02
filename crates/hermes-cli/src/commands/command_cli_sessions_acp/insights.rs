@@ -21,7 +21,8 @@ pub(super) struct InsightTotals {
 
 impl InsightTotals {
     /// Adds one `sessions/<name>.json`. Files saved before usage was recorded
-    /// count without tokens.
+    /// count without tokens. Files with `usage` at the top level name the
+    /// tokens differently and give the cost in cents.
     pub(super) fn add(&mut self, data: &Value) {
         self.sessions += 1;
         self.messages += data["messages"].as_array().map_or(0, |all| all.len() as u64);
@@ -30,6 +31,11 @@ impl InsightTotals {
             self.input_tokens += usage.prompt_tokens;
             self.output_tokens += usage.completion_tokens;
             self.cost_usd += usage.estimated_cost.unwrap_or(0.0);
+        } else {
+            let usage = &data["usage"];
+            self.input_tokens += usage["input_tokens"].as_u64().unwrap_or(0);
+            self.output_tokens += usage["output_tokens"].as_u64().unwrap_or(0);
+            self.cost_usd += usage["cost"].as_f64().unwrap_or(0.0) / 100.0;
         }
         if let Some(model) = info["model"].as_str().or_else(|| data["model"].as_str()) {
             *self.models.entry(model.to_string()).or_insert(0) += 1;
