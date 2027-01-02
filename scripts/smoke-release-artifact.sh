@@ -26,7 +26,8 @@ Checks:
   - installs reformed into a temporary bin directory
   - leaves an existing hermes command untouched unless legacy alias is opted in
   - verifies version, setup help, auth status, memory status, route health,
-    systems release/status, and one-true-harness tool registry entries
+    systems release/status, one-true-harness tool registry entries, and MCP
+    initialize in an empty home
 
 Environment:
   HERMES_SMOKE_COMMAND_TIMEOUT_SECONDS
@@ -105,21 +106,29 @@ assert_not_contains() {
   fi
 }
 
-run_capture() (
-  local label="$1"
-  shift
+run_capture_with() (
+  local label="$1" home="$2" stdin_file="$3"
+  shift 3
   local out="${TMP_ROOT}/${label}.out"
   echo "[release-smoke] ${label}: $*" >&2
 
   if [[ "${HERMES_SMOKE_COMMAND_TIMEOUT_SECONDS}" == "0" ]]; then
-    HERMES_HOME="${HERMES_HOME_SMOKE}" "$@" >"${out}" 2>&1
+    if [[ -n "${stdin_file}" ]]; then
+      HERMES_HOME="${home}" "$@" <"${stdin_file}" >"${out}" 2>&1
+    else
+      HERMES_HOME="${home}" "$@" >"${out}" 2>&1
+    fi
     echo "${out}"
     return
   fi
 
   # Give this command and its foreground descendants their own process group.
   set -m
-  HERMES_HOME="${HERMES_HOME_SMOKE}" "$@" >"${out}" 2>&1 &
+  if [[ -n "${stdin_file}" ]]; then
+    HERMES_HOME="${home}" "$@" <"${stdin_file}" >"${out}" 2>&1 &
+  else
+    HERMES_HOME="${home}" "$@" >"${out}" 2>&1 &
+  fi
   local pid="$!"
   local elapsed=0
   local status=0
@@ -148,6 +157,12 @@ run_capture() (
   fi
   echo "${out}"
 )
+
+run_capture() {
+  local label="$1"
+  shift
+  run_capture_with "${label}" "${HERMES_HOME_SMOKE}" "" "$@"
+}
 
 staged_asset_url() (
   # Encode bytes, including curl glob characters, whilst keeping path separators.
@@ -309,6 +324,15 @@ TOOLS_OUT="$(run_capture tools-list "${BIN_DIR}/reformed" tools list)"
 for surface in harness_cockpit tool_policy_simulate objective_snapshot ops_snapshot integrations_snapshot auth_snapshot skills_list skill_view; do
   assert_contains "${TOOLS_OUT}" "${surface}"
 done
+
+SMOKE_PHASE=mcp-initialize
+MCP_HOME="${TMP_ROOT}/mcp-empty-home"
+mkdir -p "${MCP_HOME}"
+MCP_INIT="${TMP_ROOT}/mcp-initialize.json"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-smoke","version":"1"}}}' >"${MCP_INIT}"
+MCP_OUT="$(run_capture_with mcp-initialize "" "${MCP_INIT}" env -u HERMES_HOME -u REFORMED_AGENT_HOME -u HERMES_AGENT_ULTRA_HOME "HOME=${MCP_HOME}" "USERPROFILE=${MCP_HOME}" "${BIN_DIR}/reformed" mcp serve)"
+assert_contains "${MCP_OUT}" '"protocolVersion"'
+assert_contains "${MCP_OUT}" '"serverInfo"'
 
 SMOKE_PHASE=report
 INSTALL_SHA="$(sha256_file "${INSTALLER}")"

@@ -87,7 +87,11 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    if hermes_config::paths::needs_profile_choice() {
+    if hermes_config::paths::needs_profile_choice()
+        && !hermes_config::paths::select_sole_default_home(
+            &hermes_config::paths::default_upstream_home(),
+        )
+    {
         eprintln!("{}", hermes_config::paths::profile_choice_message());
         return ExitCode::from(2);
     }

@@ -306,27 +306,37 @@ fn a_child_gateway_stops_cleanly_when_its_parents_pipe_closes() {
     );
 }
 
-/// Like the CLI, it serves no unchosen profile: with no home variable set and nothing
-/// configured in the default home (an upgraded install whose profile is still in its old
-/// home), it asks for a choice instead of serving an empty profile.
+/// Like the CLI, it serves the default home when it is the only home the user could
+/// mean, and asks for a choice when another home sits beside the empty default.
 #[test]
-fn an_unchosen_default_profile_is_refused_until_it_is_set_up() {
-    let user = tempfile::tempdir().unwrap();
-    let start = || {
+fn a_sole_default_profile_is_served_but_one_beside_another_home_is_refused() {
+    let start = |home: &std::path::Path| {
         Command::new(BIN)
             .args(["--port", "0"])
             .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
-            .env("HOME", user.path())
-            .env("USERPROFILE", user.path())
+            .env("HOME", home)
+            .env("USERPROFILE", home)
+            .env_remove("LOCALAPPDATA")
             .env_remove("HERMES_HOME")
             .env_remove("REFORMED_AGENT_HOME")
+            .env_remove("HERMES_AGENT_ULTRA_HOME")
             .env_remove("HERMES_MANAGED_DIR")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let mut child = start();
+    let user = tempfile::tempdir().unwrap();
+    let mut child = start(user.path());
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first = lines.next().unwrap().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(first.starts_with("HERMES_BACKEND_READY port="), "{first}");
+
+    let beside = tempfile::tempdir().unwrap();
+    std::fs::create_dir(beside.path().join(".hermes")).unwrap();
+    let mut child = start(beside.path());
     let status = wait_exit(&mut child);
     let mut stderr = String::new();
     child
@@ -338,15 +348,15 @@ fn an_unchosen_default_profile_is_refused_until_it_is_set_up() {
     assert_eq!(status.and_then(|s| s.code()), Some(2), "{stderr}");
     assert!(stderr.contains("Choose a profile"), "{stderr}");
     assert!(
-        !user.path().join(".reformed-agent").exists(),
+        !beside.path().join(".reformed-agent").exists(),
         "nothing was written"
     );
 
     // Once the default profile is set up, it is served.
-    let own = user.path().join(".reformed-agent");
+    let own = beside.path().join(".reformed-agent");
     std::fs::create_dir(&own).unwrap();
     std::fs::write(own.join("config.yaml"), "model:\n  default: m\n").unwrap();
-    let mut child = start();
+    let mut child = start(beside.path());
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let first = lines.next().unwrap().unwrap();
     child.kill().unwrap();

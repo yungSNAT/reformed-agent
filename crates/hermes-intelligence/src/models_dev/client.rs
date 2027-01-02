@@ -272,8 +272,8 @@ impl ModelsDevClient {
         }
     }
 
-    /// Model IDs suitable for agentic use: `tool_call=true` AND not matching
-    /// the noise patterns (see [`noise_re`]).
+    /// Model IDs suitable for agentic use: `tool_call=true`, not matching the
+    /// noise patterns (see [`noise_re`]), and not marked `deprecated`.
     pub fn list_agentic_models(&self, provider: &str) -> Vec<String> {
         let Some(models) = self.provider_models_map(provider) else {
             return Vec::new();
@@ -286,6 +286,7 @@ impl ModelsDevClient {
                     .map(|o| o.get("tool_call").and_then(Value::as_bool).unwrap_or(false))
                     .unwrap_or(false)
                     && !noise_re().is_match(mid)
+                    && !is_deprecated(entry)
             })
             .map(|(mid, _)| mid.clone())
             .collect()
@@ -412,6 +413,13 @@ impl Default for ModelsDevClient {
 // Free helpers
 // ---------------------------------------------------------------------------
 
+fn is_deprecated(entry: &Value) -> bool {
+    entry
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.eq_ignore_ascii_case("deprecated"))
+}
+
 fn find_entry_case_insensitive<'a>(
     models: &'a Map<String, Value>,
     model: &str,
@@ -522,6 +530,23 @@ mod tests {
         // test; tests don't actually touch disk.
         std::mem::forget(dir);
         c
+    }
+
+    #[test]
+    fn list_agentic_models_skips_retired_models() {
+        let c = client_with_fixture();
+        let mut registry = fixture();
+        registry["anthropic"]["models"]["claude-3-5-sonnet"] =
+            json!({"tool_call": true, "status": "deprecated"});
+        registry["anthropic"]["models"]["claude-beta"] =
+            json!({"tool_call": true, "status": "beta"});
+        c.seed_cache(registry);
+        let mut models = c.list_agentic_models("anthropic");
+        models.sort();
+        assert_eq!(
+            models,
+            vec!["claude-beta", "claude-haiku-3-5", "claude-sonnet-4-5"]
+        );
     }
 
     #[test]

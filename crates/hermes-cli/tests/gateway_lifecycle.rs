@@ -62,30 +62,9 @@ fn an_upgraded_install_keeps_its_earlier_home_and_is_told_how_to_move_it() {
 }
 
 #[test]
-fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
+fn a_clean_default_home_starts_whilst_help_and_diagnostics_create_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    // `serve` and `gateway run` alone may start on the sole default home: see first_run_server.rs.
-    let commands: [&[&str]; 9] = [
-        &[],
-        &["chat"],
-        &["acp"],
-        &["acp", "start"],
-        &["mcp", "serve"],
-        &["gateway", "start"],
-        &["dashboard", "--no-open"],
-        &["-z", "hi", "serve"],
-        &["-z", "hi", "gateway", "run"],
-    ];
-    for args in commands {
-        let refused = hermes(home)
-            .env_remove("HERMES_HOME")
-            .args(args)
-            .assert()
-            .code(2);
-        assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("Choose a profile"));
-        assert!(!home.join(".reformed-agent").exists());
-    }
     let diagnostic = hermes(home)
         .env_remove("HERMES_HOME")
         .args(["acp", "--check"])
@@ -93,9 +72,34 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
         .success();
     assert!(stdout(&diagnostic).contains("ACP check OK"));
     assert!(!home.join(".reformed-agent").exists());
-    let selected = home.join("selected profile");
-    fs::create_dir(&selected).unwrap();
+    hermes(home)
+        .env_remove("HERMES_HOME")
+        .arg("--help")
+        .assert()
+        .success();
+    assert!(!home.join(".reformed-agent").exists());
+
     let started = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["acp", "start"])
+        .write_stdin("")
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&started.get_output().stderr).contains("Starting ACP server"));
+    assert!(home.join(".reformed-agent/cron").is_dir());
+    let served = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["mcp", "serve"])
+        .write_stdin("")
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&served.get_output().stderr).contains("as MCP server"));
+
+    let explicit = tempfile::tempdir().unwrap();
+    let explicit_home = explicit.path();
+    let selected = explicit_home.join("selected profile");
+    fs::create_dir(&selected).unwrap();
+    let started = hermes(explicit_home)
         .env_remove("HERMES_HOME")
         .arg("--config-dir")
         .arg(&selected)
@@ -105,8 +109,7 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
         .success();
     assert!(String::from_utf8_lossy(&started.get_output().stderr).contains("Starting ACP server"));
     assert!(selected.join("cron").is_dir());
-    assert!(!home.join(".reformed-agent").exists());
-    let served = hermes(home)
+    let served = hermes(explicit_home)
         .env_remove("HERMES_HOME")
         .arg("--config-dir")
         .arg(&selected)
@@ -115,13 +118,7 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
         .assert()
         .success();
     assert!(String::from_utf8_lossy(&served.get_output().stderr).contains("as MCP server"));
-    assert!(!home.join(".reformed-agent").exists());
-    hermes(home)
-        .env_remove("HERMES_HOME")
-        .arg("--help")
-        .assert()
-        .success();
-    assert!(!home.join(".reformed-agent").exists());
+    assert!(!explicit_home.join(".reformed-agent").exists());
 }
 
 #[cfg(all(windows, feature = "legacy-cli"))]

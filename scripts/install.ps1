@@ -139,6 +139,49 @@ function Resolve-ProfileHome {
     return $Current
 }
 
+function Test-EntryPresent {
+    param([string]$Path)
+    $parent = Split-Path -Parent $Path
+    $leaf = Split-Path -Leaf $Path
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { return $false }
+    try {
+        return @(Get-ChildItem -LiteralPath $parent -Force -ErrorAction Stop |
+            Where-Object { $_.Name -ieq $leaf }).Count -gt 0
+    } catch {
+        return $true
+    }
+}
+
+function Test-SoleDefaultHome {
+    param([string]$HomeRoot, [string]$Current)
+    if ([string]::IsNullOrWhiteSpace($HomeRoot)) { return $false }
+    if (-not (Test-Path -LiteralPath $HomeRoot -PathType Container)) { return $false }
+    $suffix = if ($env:HERMES_DATA_DIR_SUFFIX) { $env:HERMES_DATA_DIR_SUFFIX } else { '' }
+    $upstreamBase = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { Join-Path (Join-Path $HomeRoot 'AppData') 'Local' }
+    if (Test-EntryPresent -Path (Join-Path $upstreamBase "hermes$suffix")) { return $false }
+    if (Test-EntryPresent -Path $Current) {
+        $currentItem = Get-Item -LiteralPath $Current -Force -ErrorAction SilentlyContinue
+        $isLink = $null -ne $currentItem -and (($currentItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+        if ($null -eq $currentItem -or -not $currentItem.PSIsContainer -or $isLink) { return $false }
+    }
+    try {
+        $entries = @(Get-ChildItem -LiteralPath $HomeRoot -Force -ErrorAction Stop)
+    } catch {
+        return $false
+    }
+    foreach ($entry in $entries) {
+        $lower = $entry.Name.ToLowerInvariant()
+        if (-not ($lower.StartsWith('.hermes') -or $lower.StartsWith('.reformed-agent'))) { continue }
+        if ($entry.Name -ceq '.reformed-agent') { continue }
+        $isLink = ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+        if ($entry.PSIsContainer -or $isLink) { return $false }
+    }
+    foreach ($marker in $script:ProfileFiles + @('.env', 'profiles')) {
+        if (Test-EntryPresent -Path (Join-Path $Current $marker)) { return $false }
+    }
+    return $true
+}
+
 function Invoke-VerifiedWebRequest {
     param(
         [Parameter(Mandatory = $true)][string]$Url,
@@ -624,6 +667,9 @@ if ($MyInvocation.InvocationName -ne '.') {
                     $profileSelected = $true
                     break
                 }
+            }
+            if (-not $profileSelected -and -not $explicitHome -and (Test-SoleDefaultHome -HomeRoot $homeRoot -Current $newHome)) {
+                $profileSelected = $true
             }
         }
         if (-not $profileSelected) {

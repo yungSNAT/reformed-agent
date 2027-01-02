@@ -15,7 +15,7 @@ fn print_model_provider_catalog(entries: &[hermes_cli::model_switch::ProviderCat
     println!("\nAvailable providers:");
     if entries.is_empty() {
         println!("  openai       — OpenAI (gpt-5.5, gpt-5.5-pro, ...)");
-        println!("  anthropic    — Anthropic (claude-3-5-sonnet, claude-3-opus, ...)");
+        println!("  anthropic    — Anthropic (claude-opus-4-6, claude-sonnet-4-6, ...)");
         println!("  openrouter   — OpenRouter (multi-provider routing)");
         println!("  stepfun      — Step Plan / StepFun (step-3.5-flash, ...)");
         return;
