@@ -496,11 +496,20 @@ fn git_bash_paths_are_judged_and_written_where_the_shell_has_them() {
     ];
     with_env(&env, || {
         let backend = std::sync::Arc::new(hermes_environments::LocalBackend::new(30, 100_000));
-        let handler = crate::tools::file::WriteFileHandler::new(backend);
+        let handler = crate::tools::file::WriteFileHandler::new(backend.clone());
+        let reader = crate::tools::file::ReadFileHandler::new(backend);
+        let searcher = crate::tools::file::SearchFilesHandler::new(std::sync::Arc::new(
+            crate::backends::file::LocalSearchBackend::new(),
+        ));
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let write = |path: &str| {
             let call = serde_json::json!({"path": path, "content": "hello"});
             runtime.block_on(handler.execute(call))
+        };
+        let read = |path: &str| runtime.block_on(reader.execute(serde_json::json!({"path": path})));
+        let search = |path: &str| {
+            let call = serde_json::json!({"pattern": "hello", "path": path});
+            runtime.block_on(searcher.execute(call))
         };
         for (path, file) in [
             (format!("{bash_home}/drive.txt"), home.join("drive.txt")),
@@ -510,6 +519,13 @@ fn git_bash_paths_are_judged_and_written_where_the_shell_has_them() {
             assert_eq!(local_write_path(Path::new(&path)).as_ref(), Some(&file));
             write(&path).expect("write");
             assert_eq!(std::fs::read_to_string(&file).expect(&path), "hello");
+            assert_eq!(read(&path).expect("read"), "hello");
+            assert!(search(&path).expect("search").contains("\"total\":1"));
+        }
+        std::fs::write(home.join(".ssh").join("key"), "hello").expect("key");
+        for path in [format!("{bash_home}/.ssh/key"), r"~\.ssh\key".into()] {
+            read(&path).expect_err(&path);
+            search(&path).expect_err(&path);
         }
         for path in [format!("{bash_home}/.ssh/config"), r"~\.ssh\config".into()] {
             assert!(is_write_denied(Path::new(&path)), "{path}");
