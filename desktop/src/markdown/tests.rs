@@ -230,6 +230,48 @@ fn emphasis_ends_at_its_own_marker() {
 }
 
 #[test]
+fn a_table_directly_after_text_is_still_a_table() {
+    let doc = render_markdown("Use a | b:\nlike so\n| Tool | Speed |\n|---|---|\n| rg | fast |\n");
+    assert_eq!(
+        doc.html,
+        concat!(
+            "<p>Use a | b: like so</p>\n",
+            "<table><thead><tr><th>Tool</th><th>Speed</th></tr></thead>",
+            "<tbody><tr><td>rg</td><td>fast</td></tr></tbody></table>",
+        )
+    );
+}
+
+#[test]
+fn a_table_separator_needs_one_dash_in_each_cell() {
+    let header = "<table><thead><tr><th>A</th><th>B</th></tr></thead>";
+    for separator in ["|-|-|", "|:--|--:|", "|:-:|-|"] {
+        let html = render_markdown(&format!("| A | B |\n{separator}\n")).html;
+        assert!(html.starts_with(header), "{separator}: {html}");
+    }
+    for separator in ["|-||", "|:|-|", "|-|x|"] {
+        let html = render_markdown(&format!("| A | B |\n{separator}\n")).html;
+        assert!(html.starts_with("<p>"), "{separator}: {html}");
+    }
+    assert_eq!(render_markdown("A\n|-|\n").html, "<p>A |-|</p>");
+}
+
+#[test]
+fn an_escaped_pipe_stays_inside_its_table_cell() {
+    for (row, cells) in [
+        (
+            r"| `a \| b` | pipe |",
+            "<td><code>a | b</code></td><td>pipe</td>",
+        ),
+        (r"| \|\| | x\y |", r"<td>||</td><td>x\y</td>"),
+        (r"a | b \|", "<td>a</td><td>b |</td>"),
+    ] {
+        let html = render_markdown(&format!("| A | B |\n|---|---|\n{row}\n")).html;
+        assert!(html.contains(&format!("<tr>{cells}</tr>")), "{row}: {html}");
+    }
+}
+
+#[test]
 fn handles_malformed_inline_delimiters_and_non_table_pipes_safely() {
     let edge = "`` **** empty **unclosed *em [not-a-link] [broken](nope | solo pipe\nnot sep\n#notheading\n--";
     let doc = render_markdown(edge);

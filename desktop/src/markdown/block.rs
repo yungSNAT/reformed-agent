@@ -130,15 +130,10 @@ fn strip_blockquote_prefix(line: &str) -> Option<&str> {
 }
 
 fn try_parse_table(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)> {
-    if idx + 1 >= lines.len() {
+    if !is_table_start(lines, idx) {
         return None;
     }
-    let header_line = lines[idx];
-    let sep_line = lines[idx + 1];
-    if !header_line.contains('|') || !is_table_separator(sep_line) {
-        return None;
-    }
-    let headers = parse_table_row(header_line);
+    let headers = parse_table_row(lines[idx]);
     let mut rows = Vec::new();
     let mut cursor = idx + 2;
     while cursor < lines.len() && is_table_body_row(lines[cursor]) {
@@ -146,6 +141,13 @@ fn try_parse_table(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)>
         cursor += 1;
     }
     Some((MarkdownBlock::Table { headers, rows }, cursor))
+}
+
+fn is_table_start(lines: &[&str], idx: usize) -> bool {
+    lines[idx].contains('|')
+        && lines
+            .get(idx + 1)
+            .is_some_and(|line| is_table_separator(line))
 }
 
 fn is_table_separator(line: &str) -> bool {
@@ -158,24 +160,39 @@ fn is_table_separator(line: &str) -> bool {
 
 fn is_separator_cell(cell: &str) -> bool {
     let stripped = cell.trim().trim_start_matches(':').trim_end_matches(':');
-    stripped.len() >= 3 && stripped.bytes().all(|byte| byte == b'-')
+    !stripped.is_empty() && stripped.bytes().all(|byte| byte == b'-')
 }
 
 fn is_table_body_row(line: &str) -> bool {
     !line.trim().is_empty() && line.contains('|')
 }
 
-fn split_table_cells(line: &str) -> Vec<&str> {
+/// The cells of a table row. As in GFM, `\|` is a pipe in the text, also inside inline code.
+fn split_table_cells(line: &str) -> Vec<String> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(str::trim).collect()
+    let inner = inner
+        .strip_suffix('|')
+        .filter(|rest| !rest.ends_with('\\'))
+        .unwrap_or(inner);
+    let mut cells: Vec<String> = Vec::new();
+    for part in inner.split('|') {
+        match cells.last_mut().filter(|cell| cell.ends_with('\\')) {
+            Some(cell) => {
+                cell.pop();
+                cell.push('|');
+                cell.push_str(part);
+            }
+            None => cells.push(part.to_owned()),
+        }
+    }
+    cells
 }
 
 fn parse_table_row(line: &str) -> Vec<Vec<InlineNode>> {
     split_table_cells(line)
-        .into_iter()
-        .map(parse_inline)
+        .iter()
+        .map(|cell| parse_inline(cell.trim()))
         .collect()
 }
 
@@ -262,4 +279,5 @@ fn is_block_boundary(lines: &[&str], idx: usize) -> bool {
         || strip_blockquote_prefix(line).is_some()
         || strip_unordered_marker(line).is_some()
         || strip_ordered_marker(line).is_some()
+        || is_table_start(lines, idx)
 }
