@@ -7,14 +7,16 @@
 //! `` `MEDIA:/x.pdf` ``, `MEDIA:**/x.pdf**`), handles quoted and spaced Unicode paths, preserves
 //! underscore suffixes after extensions (`report.pdf_backup`), separates multiple `MEDIA:`
 //! markers on the same line and stops before the closing bracket of a surrounding container, so
-//! brackets in a filename stay intact. Text without a marker or directive is returned unchanged.
+//! brackets in a filename stay intact. Text without a marker or directive is returned unchanged,
+//! and so is everything in a fenced code block.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use super::MediaMarkerRef;
+use crate::markdown_split::{code_range_at, fenced_code_ranges};
 
 const VOICE_DIRECTIVE: &str = "[[audio_as_voice]]";
 const MEDIA_PREFIX: &str = "MEDIA:";
@@ -341,8 +343,35 @@ fn parse_marker_payload(
 }
 
 /// Leaves at most one blank line between paragraphs, so a removed marker or image leaves no hole.
+/// Code blocks keep theirs.
 pub(super) fn collapse_blank_lines(text: &str) -> Cow<'_, str> {
-    BLANK_LINES_RE.replace_all(text, "\n\n")
+    let code = fenced_code_ranges(text);
+    BLANK_LINES_RE.replace_all(text, |caps: &Captures| {
+        let blank = caps.get_match();
+        if code_range_at(&code, blank.start()).is_some() {
+            blank.as_str().to_string()
+        } else {
+            "\n\n".to_string()
+        }
+    })
+}
+
+/// Removes the voice directives outside code, and says whether there was one.
+fn strip_voice_directives(text: &str) -> (Cow<'_, str>, bool) {
+    let code = fenced_code_ranges(text);
+    let mut stripped = String::new();
+    let mut copied = 0;
+    for (pos, directive) in text.match_indices(VOICE_DIRECTIVE) {
+        if code_range_at(&code, pos).is_none() {
+            stripped.push_str(&text[copied..pos]);
+            copied = pos + directive.len();
+        }
+    }
+    if copied == 0 {
+        return (Cow::Borrowed(text), false);
+    }
+    stripped.push_str(&text[copied..]);
+    (Cow::Owned(stripped), true)
 }
 
 fn tidy_remaining_text(cleaned: &str, marker_removed: bool) -> String {
@@ -356,12 +385,8 @@ fn tidy_remaining_text(cleaned: &str, marker_removed: bool) -> String {
 
 /// Extracts `MEDIA:<path>` markers and `[[audio_as_voice]]` directives from `text`.
 pub(super) fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>) {
-    let as_voice = text.contains(VOICE_DIRECTIVE);
-    let without_voice: Cow<'_, str> = if as_voice {
-        Cow::Owned(text.replace(VOICE_DIRECTIVE, ""))
-    } else {
-        Cow::Borrowed(text)
-    };
+    let (without_voice, as_voice) = strip_voice_directives(text);
+    let code = fenced_code_ranges(&without_voice);
     let mut cleaned = String::with_capacity(without_voice.len());
     let mut media = Vec::new();
     let mut cursor = 0;
@@ -370,6 +395,11 @@ pub(super) fn extract_media_markers(text: &str) -> (String, Vec<MediaMarkerRef>)
 
     while let Some(rel_pos) = without_voice[cursor..].find(MEDIA_PREFIX) {
         let media_pos = cursor + rel_pos;
+        if let Some(block) = code_range_at(&code, media_pos) {
+            cleaned.push_str(&without_voice[cursor..block.end]);
+            cursor = block.end;
+            continue;
+        }
         let wrap_start = leading_wrapper_start(&without_voice, cursor, media_pos);
         let leading = &without_voice[wrap_start..media_pos];
         let after_prefix = media_pos.saturating_add(MEDIA_PREFIX.len());

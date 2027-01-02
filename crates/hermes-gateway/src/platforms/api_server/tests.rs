@@ -277,6 +277,25 @@ fn bind_guard_requires_token_only_for_network_accessible_hosts() {
     assert!(validate_bind_auth_token("127.0.0.1", Some(&"a".repeat(513))).is_err());
 }
 
+#[tokio::test]
+async fn a_reply_keeps_its_images_and_files_in_the_text() {
+    let adapter = Arc::new(ApiServerAdapter::new(ApiServerConfig::default()));
+    let (reply_tx, mut reply_rx) = mpsc::channel(1);
+    let mut mailbox = adapter.mailbox.write().await;
+    mailbox.pending.insert("api-session".to_string(), reply_tx);
+    drop(mailbox);
+    let sessions = crate::SessionManager::new(hermes_config::SessionConfig::default());
+    let gateway = crate::Gateway::with_defaults(Arc::new(sessions), Default::default());
+    gateway.register_adapter("api-server", adapter).await;
+
+    let reply = "Your chart:\n\n![chart](https://example.com/a.png)\n\nMEDIA:/tmp/a.pdf";
+    gateway
+        .send_message("api-server", "api-session", reply, None)
+        .await
+        .unwrap();
+    assert_eq!(reply_rx.try_recv().unwrap(), reply);
+}
+
 #[test]
 fn image_marker_message_with_caption() {
     let marker = image_marker_message("https://cdn.example.com/a.png", Some("Diagram"));
