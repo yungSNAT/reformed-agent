@@ -185,6 +185,18 @@ async fn crlf_memory_files_keep_their_other_entries_on_unscoped_edits() {
 }
 
 #[tokio::test]
+async fn an_entry_as_long_as_the_limit_is_not_external_drift() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("MEMORY.md");
+    let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
+    let longest = "m".repeat(MEMORY_CHAR_LIMIT);
+
+    std::fs::write(&path, &longest).unwrap();
+    backend.remove("memory", &longest).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+}
+
+#[tokio::test]
 async fn add_refuses_external_memory_drift_and_preserves_file() {
     let temp = tempfile::tempdir().unwrap();
     let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
