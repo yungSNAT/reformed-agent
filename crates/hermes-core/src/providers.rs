@@ -321,7 +321,9 @@ pub fn replace_provider<S: AsRef<str>>(
 /// Whether `prefix:tag` is a name such as `mistral:7b`, whose family Ollama lists
 /// under the name of a hosted provider.
 fn is_ollama_tag<S: AsRef<str>>(prefix: &str, tag: &str, configured_providers: &[S]) -> bool {
-    ["mistral", "qwen", "solar"].contains(&prefix)
+    ["mistral", "qwen", "solar"]
+        .into_iter()
+        .any(|family| family.eq_ignore_ascii_case(prefix))
         && (tag == "latest" || tag.starts_with(|first: char| first.is_ascii_digit()))
         && !configured_providers
             .iter()
@@ -704,6 +706,7 @@ mod tests {
             ("openai", "llama3:8b", "openai:llama3:8b"),
             // An Ollama tag is not a provider for a local server.
             ("ollama", "mistral:7b", "ollama:mistral:7b"),
+            ("ollama", "Mistral:7b", "ollama:Mistral:7b"),
             ("openai", "mistral:7b", "openai:7b"),
         ] {
             let replaced =
