@@ -1011,6 +1011,10 @@ impl LlmProvider for AnthropicProvider {
                 };
 
                 match event_type.as_str() {
+                    "error" => {
+                        yield Err(failed_reply_error(&json, &api_key));
+                        return;
+                    }
                     "content_block_start" => {
                         let block = json.get("content_block").unwrap_or(&json);
                         let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");

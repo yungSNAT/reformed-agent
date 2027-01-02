@@ -463,6 +463,82 @@ async fn generic_sse_stream_propagates_request_status_and_midstream_errors() {
     );
 }
 
+/// The text of a reply up to its error, and that error.
+async fn failed_stream(events: &[&str]) -> (String, String) {
+    let body: String = events.concat();
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    let url = spawn_raw_sse_server([head.as_bytes(), body.as_bytes()].concat()).await;
+    let provider = GenericProvider::new(url, "test-key", "test-model");
+    let mut stream =
+        provider.chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None);
+    let mut text = String::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) => text.extend(chunk.delta.and_then(|delta| delta.content)),
+            Err(error) => {
+                assert!(stream.next().await.is_none(), "the error ends the stream");
+                return (text, error.to_string());
+            }
+        }
+    }
+    panic!("the stream ended without an error after {text:?}");
+}
+
+#[tokio::test]
+async fn an_error_event_ends_the_stream_with_that_error() {
+    const TEXT: &str = "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"Back up\"}}]}\n\n";
+    const MORE: &str = "data: {\"choices\":[{\"delta\":{\"content\":\" more\"}}]}\n\n";
+    for (event, expected) in [
+        (
+            r#"{"error":{"code":502,"message":"Provider gone, test-key"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}"#,
+            "API error 502 part-way through the reply: Provider gone, ***",
+        ),
+        (
+            r#"{"choices":[{"delta":{},"error":{"code":"429","message":"Slow down"}}]}"#,
+            "API error 429 part-way through the reply: Slow down",
+        ),
+        (
+            r#"{"error":"model crashed"}"#,
+            "API error part-way through the reply: model crashed",
+        ),
+        (
+            r#"{"error":{"reason":"unknown"}}"#,
+            r#"API error part-way through the reply: {"reason":"unknown"}"#,
+        ),
+        (
+            r#"{"choices":[{"delta":{"content":""},"finish_reason":"error"}]}"#,
+            "API error part-way through the reply: the provider gave no reason",
+        ),
+    ] {
+        let event = format!("data: {event}\n\n");
+        for (events, text) in [
+            (vec![TEXT, &event, MORE, "data: [DONE]\n\n"], "Back up"),
+            (vec![&event], ""),
+            // The stream ends without a blank line.
+            (vec![TEXT, event.trim_end()], "Back up"),
+        ] {
+            let (shown, error) = failed_stream(&events).await;
+            assert_eq!(shown, text, "{event}");
+            assert!(error.ends_with(expected), "{event}: {error}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_only_mentions_an_error_is_whole() {
+    let events = [
+        r#"{"error":"","choices":[{"delta":{"content":"\"error\""}}]}"#,
+        r#"{"error":null,"choices":[{"delta":{"content":" is a word"},"finish_reason":"stop"}]}"#,
+    ];
+    let events = events.map(|event| format!("data: {event}\n\n")).to_vec();
+    let (summary, _) = stream_events(events).await;
+    assert_eq!(summary.content, "\"error\" is a word");
+    assert_eq!(summary.finish_reason.as_deref(), Some("stop"));
+}
+
 #[test]
 fn typed_sse_tool_call_delta_coalesces_call_id_and_drops_blank_ids() {
     let raw_call_id = concat!(

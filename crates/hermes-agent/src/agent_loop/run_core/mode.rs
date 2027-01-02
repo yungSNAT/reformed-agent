@@ -301,6 +301,16 @@ impl RunMode {
     }
 }
 
+/// Whether a chunk holds any of the reply, not only a token count, an end reason or the empty text
+/// that some servers open a stream with.
+fn chunk_carries_reply(chunk: &StreamChunk) -> bool {
+    chunk.delta.as_ref().is_some_and(|delta| {
+        delta.content.as_ref().is_some_and(|text| !text.is_empty())
+            || delta.tool_calls.as_ref().is_some_and(|c| !c.is_empty())
+            || delta.extra.is_some()
+    })
+}
+
 fn record_stream_delta(seen: &mut (String, bool), delta: &hermes_core::StreamDelta) {
     if let Some(text) = delta.content.as_deref() {
         if text == STREAM_RECONNECT_MARKER {

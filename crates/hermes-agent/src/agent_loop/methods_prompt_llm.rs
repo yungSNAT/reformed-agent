@@ -1221,8 +1221,8 @@ impl AgentLoop {
             let mut last_usage: Option<UsageStats> = None;
             let mut finish_reason: Option<String> = None;
             let mut deltas_were_sent = false;
-            // Any chunk, thinking and tool-call deltas included, may already
-            // have reached the caller: after one, a 401 is not replayed.
+            // Any part of the reply, thinking and tool-call deltas included, may
+            // already have reached the caller: after one, a 401 is not replayed.
             let mut chunk_received = false;
             let mut stream_scrubber = StreamingContextScrubber::new();
 
@@ -1272,7 +1272,7 @@ impl AgentLoop {
 
                 let chunk = match chunk_result {
                     Ok(chunk) => {
-                        chunk_received = true;
+                        chunk_received |= chunk_carries_reply(&chunk);
                         chunk
                     }
                     Err(err) => {

@@ -385,11 +385,63 @@ fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, Agent
 /// request has started. A 404 is left out: it can mean that no endpoint takes the tools, and the
 /// retry without tools answers that.
 fn error_code_status(json: &Value) -> Option<i64> {
-    let code = json.get("error")?.get("code")?;
+    status_of_error(json.get("error")?)
+}
+
+fn status_of_error(error: &Value) -> Option<i64> {
+    let code = error.get("code")?;
     let code = code
         .as_i64()
         .or_else(|| code.as_str()?.trim().parse().ok())?;
     ((400..600).contains(&code) && code != 404).then_some(code)
+}
+
+/// The error that a streamed event carries, at its top level or in its first choice.
+fn error_in_event(event: &Value) -> Option<&Value> {
+    let reported = |holder: &'_ Value| {
+        holder
+            .get("error")
+            .is_some_and(|error| error.is_object() || error.as_str().is_some_and(|e| !e.is_empty()))
+    };
+    [Some(event), event.pointer("/choices/0")]
+        .into_iter()
+        .flatten()
+        .find(|holder| reported(holder))?
+        .get("error")
+}
+
+/// Whether a streamed OpenAI-compatible event says that the reply failed part-way.
+fn reports_failed_reply(event: &Value) -> bool {
+    error_in_event(event).is_some()
+        || event
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            == Some("error")
+}
+
+/// The error for a reply that failed after it started with status 200, with the key the request
+/// sent masked. It is worded as an HTTP error, so the same retry rules apply.
+fn failed_reply_error(event: &Value, api_key: &str) -> AgentError {
+    let error = error_in_event(event);
+    let text = |error: &Value| {
+        let message = error.get("message").and_then(Value::as_str);
+        message
+            .or_else(|| error.as_str())
+            .map_or_else(|| error.to_string(), str::to_string)
+    };
+    let reason = error.map_or_else(|| "the provider gave no reason".to_string(), text);
+    let kind = error.and_then(|e| e.get("type")?.as_str());
+    let status = error.and_then(status_of_error).or(match kind {
+        Some("rate_limit_error") => Some(429),
+        Some("api_error") => Some(500),
+        Some("overloaded_error") => Some(529),
+        _ => None,
+    });
+    let status = status.map_or_else(String::new, |status| format!("{status} "));
+    AgentError::LlmApi(format!(
+        "API error {status}part-way through the reply: {}",
+        mask_with(&reason, api_key)
+    ))
 }
 
 /// `error` with the key the request sent masked, since a reply can quote it.
