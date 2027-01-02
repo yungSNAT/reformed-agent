@@ -88,6 +88,14 @@ fn a_value_in_neither_form_says_what_is_expected() {
     );
 }
 
+/// The loader drops blank settings first, but `doctor` reads the file as written.
+#[test]
+fn a_blank_entry_is_no_servers_in_the_file_as_written() {
+    let config: GatewayConfig = serde_yaml::from_str("mcp_servers:\nmax_turns: 17\n").unwrap();
+    assert!(config.mcp_servers.is_empty());
+    assert_eq!(config.max_turns, 17);
+}
+
 #[test]
 fn both_forms_give_the_same_servers() {
     let named = load("mcp_servers: {a: {url: https://a.example/mcp}, b: {command: b-mcp}}");
