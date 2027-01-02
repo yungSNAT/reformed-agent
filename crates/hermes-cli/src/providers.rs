@@ -2,11 +2,12 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 pub use hermes_core::providers::*;
+use hermes_core::AgentError;
 
 /// Format provider failures only after retry and sign-in decisions have been made.
-pub fn agent_error_message(error: &hermes_core::AgentError) -> String {
+pub fn agent_error_message(error: &AgentError) -> String {
     match error {
-        hermes_core::AgentError::LlmApi(_) => run_error_message(error.to_string()),
+        AgentError::LlmApi(_) | AgentError::AuthFailed(_) => run_error_message(error.to_string()),
         _ => error.to_string(),
     }
 }
@@ -55,4 +56,17 @@ pub(crate) fn run_error_message(error: String) -> String {
         _ => "Check the model name and provider settings.",
     };
     format!("Model provider returned HTTP {code}. {hint}")
+}
+
+#[test]
+fn auth_errors_hide_bedrock_response_text_and_keep_sign_in_instructions() {
+    use hermes_core::AgentError::AuthFailed;
+
+    let denied = AuthFailed("Bedrock authorization failed: <html>denied</html>".into());
+    assert_eq!(
+        agent_error_message(&denied),
+        "Bedrock denied access. Check your credentials and model permissions."
+    );
+    let expired = AuthFailed("Run reformed portal to reconnect.".into());
+    assert_eq!(agent_error_message(&expired), expired.to_string());
 }
