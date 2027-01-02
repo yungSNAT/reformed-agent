@@ -291,7 +291,7 @@ async fn exercise_registry_installs(root: &Path, home: &Path) {
             .expect(1)
             .mount(&server)
             .await;
-        super::handle_cli_plugins_with_registry(
+        let result = super::handle_cli_plugins_with_registry(
             Some("install".into()),
             Some(name.into()),
             git_ref.map(str::to_owned),
@@ -299,12 +299,10 @@ async fn exercise_registry_installs(root: &Path, home: &Path) {
             false,
             &registry_url,
         )
-        .await
-        .unwrap();
-        assert_eq!(
-            plugin_root.join(name).exists(),
-            matches!(name, "field-notes" | "field-notes-warned")
-        );
+        .await;
+        let installs = matches!(name, "field-notes" | "field-notes-warned");
+        assert_eq!(result.is_ok(), installs, "{name}");
+        assert_eq!(plugin_root.join(name).exists(), installs, "{name}");
     }
 
     let manifest = fs::read_to_string(plugin_root.join("field-notes/plugin.yaml")).unwrap();
@@ -336,7 +334,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         Some("https://git-host.example.invalid/coverage-blocked.git"),
     )
     .await
-    .unwrap();
+    .unwrap_err();
     assert!(!plugin_root.exists());
 
     fs::create_dir_all(home).unwrap();
@@ -367,7 +365,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
             .unwrap();
     }
     // A source outside the plain grammar is refused before git runs.
-    plugins("install", Some("gh:example/coverage bad")).await.unwrap();
+    plugins("install", Some("gh:example/coverage bad")).await.unwrap_err();
     assert!(!log.exists());
     assert_eq!(
         fs::read_to_string(existing.join("keep")).unwrap(),
@@ -399,7 +397,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
             let git_ref = (failure == "checkout-fail").then(|| "coverage-missing-ref".to_owned());
             handle_cli_plugins(Some("install".into()), Some(source), git_ref, false, false)
                 .await
-                .unwrap();
+                .unwrap_err();
             assert!(!plugin_root.join(repo).exists());
         }
     }
@@ -428,15 +426,15 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         ("coverage-ref-dash", "-oops"),
         ("coverage-ref-colon", "HEAD:refs/tags/x"),
     ] {
-        handle_cli_plugins(
+        let result = handle_cli_plugins(
             Some("install".into()),
             Some(format!("gh:example/{repo}")),
             Some(git_ref.into()),
             false,
             false,
         )
-        .await
-        .unwrap();
+        .await;
+        assert_eq!(result.is_ok(), repo == "coverage-ref-ok", "{repo}");
         assert_eq!(plugin_root.join(repo).exists(), repo == "coverage-ref-ok");
     }
 

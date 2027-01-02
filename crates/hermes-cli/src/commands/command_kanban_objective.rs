@@ -348,7 +348,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
             let Some(task) = board.tasks.iter().find(|task| {
                 task.id.eq_ignore_ascii_case(task_ref) || task.title.eq_ignore_ascii_case(task_ref)
             }) else {
-                return Ok(format!("Task not found: {task_ref}"));
+                return Err(task_not_found(task_ref));
             };
             if task.attachments.is_empty() {
                 return Ok(format!("No attachments for {}.", task.id));
@@ -465,7 +465,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
                     checkpoint.detail
                 ))
             } else {
-                Ok(format!("Task not found: {task_ref}"))
+                Err(task_not_found(task_ref))
             }
         }
         "claim" => {
@@ -502,7 +502,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
                     task_id, task_ref, checkpoint.detail
                 ))
             } else {
-                Ok(format!("Task not found: {task_ref}"))
+                Err(task_not_found(task_ref))
             }
         }
         "block" => {
@@ -545,7 +545,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
                 );
                 Ok(format!("Blocked {}\n{}", task_id, checkpoint.detail))
             } else {
-                Ok(format!("Task not found: {task_ref}"))
+                Err(task_not_found(task_ref))
             }
         }
         "done" => {
@@ -584,7 +584,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
                 );
                 Ok(format!("Marked done: {}\n{}", task_id, checkpoint.detail))
             } else {
-                Ok(format!("Task not found: {task_ref}"))
+                Err(task_not_found(task_ref))
             }
         }
         "archive-done" | "archive" => {
@@ -685,7 +685,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
                     checkpoint.detail
                 ))
             } else {
-                Ok(format!("Task not found: {task_ref}"))
+                Err(task_not_found(task_ref))
             }
         }
         "sync" => {
@@ -708,6 +708,10 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
         }
         _ => Ok("Unknown kanban action. Use `reformed kanban help`.".to_string()),
     }
+}
+
+fn task_not_found(task_ref: &str) -> AgentError {
+    AgentError::Config(format!("Task not found: {task_ref}"))
 }
 
 async fn handle_kanban_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {

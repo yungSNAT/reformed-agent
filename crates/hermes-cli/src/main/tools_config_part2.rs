@@ -400,7 +400,7 @@ mod tools_config_cov_tests {
             cli.config_dir = Some(tmp.path().to_str().unwrap().to_string());
             cli
         };
-        run_config(make_cli(), Some("get".into()), Some(".".into()), None).unwrap();
+        run_config(make_cli(), Some("get".into()), Some(".".into()), None).unwrap_err();
         run_config(
             make_cli(),
             Some("set".into()),

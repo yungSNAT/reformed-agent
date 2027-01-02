@@ -204,6 +204,54 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
     }
 }
 
+/// Every source is refused before git runs or a folder is made.
+#[tokio::test]
+async fn an_install_that_places_nothing_is_an_error() {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let registry = MockServer::start().await;
+    let token_url = format!("https://{}@github.com/example/x.git", "token");
+    for (name, body) in [
+        ("install-no-url", "{}"),
+        ("install-not-json", "unfinished"),
+        (
+            "install-odd-host",
+            r#"{"git_url": "https://forge.example.invalid/x.git"}"#,
+        ),
+        (
+            "install-with-token",
+            &format!(r#"{{"git_url": "{token_url}"}}"#),
+        ),
+    ] {
+        Mock::given(path(format!("/{name}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&registry)
+            .await;
+    }
+    for source in [
+        "install-unlisted",
+        "install-no-url",
+        "install-not-json",
+        "install-odd-host",
+        "install-with-token",
+        "gh:example/bad name",
+        "https://forge.example.invalid/x.git",
+        &token_url,
+    ] {
+        let result = crate::commands::handle_cli_plugins_with_registry(
+            Some("install".into()),
+            Some(source.into()),
+            None,
+            false,
+            false,
+            &registry.uri(),
+        )
+        .await;
+        assert_config_error(result, "was not installed.");
+    }
+}
+
 #[tokio::test]
 async fn finalize_staged_plugin_install_blocks_high_risk_payload_and_surface_helpers() {
     use crate::commands::{
@@ -248,6 +296,6 @@ async fn finalize_staged_plugin_install_blocks_high_risk_payload_and_surface_hel
         true,
     )
     .await
-    .unwrap();
+    .unwrap_err();
     assert!(!target.exists());
 }

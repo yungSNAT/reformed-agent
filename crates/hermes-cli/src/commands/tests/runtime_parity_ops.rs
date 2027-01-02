@@ -1598,7 +1598,8 @@ async fn cli_sessions_delete_removes_a_conversation_held_only_in_the_store() {
             ..prune_options()
         })
     };
-    delete(id).await.expect("no store yet");
+    let missing = delete(id).await.expect_err("no store yet").to_string();
+    assert!(missing.contains("not found"), "{missing}");
     assert!(!store.db_path().exists(), "a lookup creates no database");
 
     for saved in [id, "other"] {
@@ -1607,7 +1608,9 @@ async fn cli_sessions_delete_removes_a_conversation_held_only_in_the_store() {
             .persist_session(saved, &messages, None, Some("telegram"), None, None)
             .expect("persist");
     }
-    delete("3f0c3f0e").await.expect("a prefix is not an exact ID");
+    delete("3f0c3f0e")
+        .await
+        .expect_err("a prefix is not an exact ID");
     assert_eq!(store.load_session(id).expect("load").len(), 1);
 
     delete(id).await.expect("delete");

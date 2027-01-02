@@ -184,11 +184,14 @@ fn mcp_missing_arguments_and_missing_config() {
 
     for (action, expected) in [
         ("remove", "No MCP config to modify."),
-        ("test", "No MCP config found."),
         ("configure", "No MCP config found. Add a server first"),
     ] {
         expect_ok(sandbox.cli(Some(action)).env(SERVER, "worker"), &[expected]);
     }
+    expect_error(
+        sandbox.cli(Some("test")).env(SERVER, "worker"),
+        "config: No MCP config found.",
+    );
     expect_error(
         sandbox.cli(Some("login")).env(NAME, "worker"),
         "config: No MCP config found at ",
@@ -206,9 +209,9 @@ fn mcp_missing_arguments_and_missing_config() {
 
     sandbox.write_json(SERVERS_FILE, &json!({}));
     expect_ok(&mut sandbox.cli(None), &["No MCP servers configured."]);
-    expect_ok(
+    expect_error(
         sandbox.cli(Some("test")).env(NAME, "worker"),
-        &["Server 'worker' not found in MCP config."],
+        "config: Server 'worker' not found in MCP config.",
     );
     expect_ok(
         sandbox.cli(Some("configure")).env(NAME, "worker"),

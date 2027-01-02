@@ -82,8 +82,11 @@ fn uninstall_removes_the_folder_the_record_names() {
     let message = uninstall_skill(skills, "kit", true).unwrap();
     assert_eq!(message, "Skill 'kit' uninstalled.");
     assert!(!skills.join("kit").exists());
-    let message = uninstall_skill(skills, "kit", true).unwrap();
-    assert_eq!(message, "Skill 'kit' not found.");
+    let error = uninstall_skill(skills, "kit", true).unwrap_err();
+    assert!(
+        error.to_string().ends_with("Skill 'kit' not found."),
+        "{error}"
+    );
 }
 
 #[test]

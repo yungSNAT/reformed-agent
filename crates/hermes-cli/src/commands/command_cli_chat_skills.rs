@@ -760,7 +760,11 @@ fn uninstall_skill(skills_dir: &Path, name: &str, yes: bool) -> Result<String, A
             "Skill '{name}' not found locally, but removed stale lock entry (source={}, id={}).",
             entry.source, entry.identifier
         ),
-        (false, None) => format!("Skill '{name}' not found."),
+        (false, None) => {
+            return Err(AgentError::Config(format!(
+                "Skill '{name}' not found.{warning}"
+            )))
+        }
     };
     Ok(outcome + &warning)
 }

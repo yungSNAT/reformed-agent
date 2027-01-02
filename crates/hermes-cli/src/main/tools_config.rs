@@ -303,10 +303,9 @@ fn run_config(
             let key = key.ok_or_else(|| {
                 AgentError::Config("Missing key. Usage: reformed config get <key>".into())
             })?;
-            match user_config_field_display(&config, &key) {
-                Ok(s) => println!("{}", s),
-                Err(_) => println!("Unknown config key: {}", key),
-            }
+            let shown = user_config_field_display(&config, &key)
+                .map_err(|_| AgentError::Config(format!("Unknown config key: {key}")))?;
+            println!("{shown}");
         }
         Some("set") => {
             let key = key.ok_or_else(|| {
@@ -417,8 +416,9 @@ fn run_config(
             config_cmd::run_config_migrate(&base)?;
         }
         Some(other) => {
-            println!("Unknown config action: '{}'.", other);
-            println!("Available: show, get, set, path, env-path, check, edit, migrate");
+            return Err(AgentError::Config(format!(
+                "Unknown config action: '{other}'. Available: show, get, set, path, env-path, check, edit, migrate"
+            )));
         }
     }
     Ok(())

@@ -225,6 +225,7 @@ async fn invalid_kanban_updates_leave_the_saved_board_unchanged() {
             &["add", "Fixture", "--goal-max-turns", "0"],
             "Expected positive integer",
         ),
+        (&["claim", "K-0001"], "Task not found: K-0001"),
     ] {
         let output = kanban(home, args).await;
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -232,7 +233,6 @@ async fn invalid_kanban_updates_leave_the_saved_board_unchanged() {
         assert!(stderr.contains(error), "{args:?}: {stderr}");
     }
     assert_kanban(home, &["move", "K-0001", "unknown"], "Invalid lane").await;
-    assert_kanban(home, &["claim", "K-0001"], "Task not found: K-0001").await;
     assert_kanban(home, &["block", "K-0001"], "Usage: kanban block").await;
     assert_eq!(std::fs::read(store).unwrap(), before);
 }

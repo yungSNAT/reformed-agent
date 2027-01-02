@@ -126,7 +126,7 @@ async fn handle_cli_plugins_with_registry(
 
             if is_git_url {
                 let Some(plugin_name) = installable(&plugin_name) else {
-                    return Ok(());
+                    return Err(not_installed());
                 };
                 if !plugin_git_host_allowed(&plugin_name, allow_untrusted_git_host) {
                     println!(
@@ -135,7 +135,7 @@ async fn handle_cli_plugins_with_registry(
                     println!(
                         "    Set comma-separated HERMES_PLUGIN_GIT_EXTRA_HOSTS or pass --allow-untrusted-git-host after you trust the source."
                     );
-                    return Ok(());
+                    return Err(not_installed());
                 }
                 // Extract repo name from URL for target directory
                 let repo_name = plugin_name
@@ -181,7 +181,7 @@ async fn handle_cli_plugins_with_registry(
                         Ok(staged) => staged,
                         Err(e) => {
                             println!("  ✗ {}", e);
-                            return Ok(());
+                            return Err(not_installed());
                         }
                     };
 
@@ -189,7 +189,7 @@ async fn handle_cli_plugins_with_registry(
                 let manifest_path = staged.dir.join("plugin.yaml");
                 if !manifest_path.exists() {
                     println!("  ✗ No plugin.yaml found in cloned repository.");
-                    return Ok(());
+                    return Err(not_installed());
                 }
 
                 // Parse and display plugin info
@@ -208,7 +208,7 @@ async fn handle_cli_plugins_with_registry(
                 let repo_path = plugin_name.trim_start_matches("gh:");
                 let Some(git_url) = installable(&format!("https://github.com/{}.git", repo_path))
                 else {
-                    return Ok(());
+                    return Err(not_installed());
                 };
                 let repo_name = repo_path.rsplit('/').next().unwrap_or("unknown-plugin");
                 let target = plugins_dir.join(repo_name);
@@ -226,14 +226,14 @@ async fn handle_cli_plugins_with_registry(
                     Ok(staged) => staged,
                     Err(e) => {
                         println!("  ✗ {}", e);
-                        return Ok(());
+                        return Err(not_installed());
                     }
                 };
 
                 let manifest_path = staged.dir.join("plugin.yaml");
                 if !manifest_path.exists() {
                     println!("  ✗ No plugin.yaml found in cloned repository.");
-                    return Ok(());
+                    return Err(not_installed());
                 }
 
                 finalize_staged_plugin_install(
@@ -274,11 +274,11 @@ async fn handle_cli_plugins_with_registry(
 
                             if let Some(url) = git_url {
                                 let Some(url) = installable(url) else {
-                                    return Ok(());
+                                    return Err(not_installed());
                                 };
                                 if !plugin_git_host_allowed(&url, allow_untrusted_git_host) {
                                     println!("  ✗ Registry git_url host is not allow-listed. Use --allow-untrusted-git-host or HERMES_PLUGIN_GIT_EXTRA_HOSTS.");
-                                    return Ok(());
+                                    return Err(not_installed());
                                 }
                                 tokio::fs::create_dir_all(&plugins_dir)
                                     .await
@@ -291,13 +291,13 @@ async fn handle_cli_plugins_with_registry(
                                         Ok(staged) => staged,
                                         Err(e) => {
                                             println!("  ✗ {}", e);
-                                            return Ok(());
+                                            return Err(not_installed());
                                         }
                                     };
                                 let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
                                 if hard_block && !allow_untrusted_git_host {
                                     println!("  ✗ High-risk patterns — removed clone.");
-                                    return Ok(());
+                                    return Err(not_installed());
                                 }
                                 if !suspicious.is_empty() {
                                     println!("  ⚠ Security warnings: {}", suspicious.len());
@@ -325,7 +325,11 @@ async fn handle_cli_plugins_with_registry(
                                 );
                             } else {
                                 println!("  No git_url in registry response. Cannot install.");
+                                return Err(not_installed());
                             }
+                        } else {
+                            println!("  ✗ The registry's answer could not be read.");
+                            return Err(not_installed());
                         }
                     }
                     _ => {
@@ -333,6 +337,7 @@ async fn handle_cli_plugins_with_registry(
                         println!("  Try installing from a URL or GitHub repo instead:");
                         println!("    reformed plugins install https://github.com/user/repo");
                         println!("    reformed plugins install gh:user/repo");
+                        return Err(not_installed());
                     }
                 }
             }
@@ -701,6 +706,12 @@ async fn handle_cli_plugins_with_registry(
     Ok(())
 }
 
+/// The error of an install whose reason is already printed. It leaves the source out, which may
+/// hold a token.
+fn not_installed() -> hermes_core::AgentError {
+    hermes_core::AgentError::Config("The plugin was not installed.".into())
+}
+
 async fn finalize_staged_plugin_install(
     staged: &StagedPlugin,
     target: &Path,
@@ -737,7 +748,7 @@ async fn finalize_staged_plugin_install(
         .unwrap_or("");
 
     if !check_staged_plugin_security(&staged.dir, allow_untrusted_git_host) {
-        return Ok(());
+        return Err(not_installed());
     }
 
     let commit = staged_commit(&staged.dir).await.ok();

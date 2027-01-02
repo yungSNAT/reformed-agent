@@ -363,6 +363,15 @@ async fn deleting_a_renamed_chat_names_the_command_that_removes_its_messages() {
         .await
         .expect("the named command");
     assert!(!stored(&store, "a1"));
+    for action in ["delete", "export"] {
+        let error = sessions(action, "a1", None)
+            .await
+            .expect_err("nothing of that name is left");
+        assert!(
+            error.to_string().contains("Session 'a1' not found."),
+            "{error}"
+        );
+    }
     let said = kept_messages(&home, &store, &renamed).expect("look for kept messages");
     assert!(said.is_empty(), "{said:?}");
 }
