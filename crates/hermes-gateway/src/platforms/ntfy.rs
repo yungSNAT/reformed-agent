@@ -32,7 +32,10 @@ pub const MAX_MESSAGE_LENGTH: usize = 4096;
 
 const DEDUP_WINDOW: Duration = Duration::from_secs(300);
 const DEDUP_MAX: usize = 1000;
+/// Silence after which a stream counts as dead. A healthy server sends keepalives.
 const STREAM_TIMEOUT_SECONDS: u64 = 90;
+/// A stream that lived this long starts the reconnect delays again.
+const HEALTHY_STREAM: Duration = Duration::from_secs(60);
 const RECONNECT_SECS: &[u64] = &[2, 5, 10, 30, 60];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +165,22 @@ pub struct NtfyAdapter {
     run_task: RwLock<Option<tokio::task::JoinHandle<()>>>,
 }
 
+/// What a subscription leaves for the one after it.
+#[derive(Debug, Default)]
+struct StreamProgress {
+    opened_at: Option<Instant>,
+    /// Server time of the last event. The next subscription asks for the messages since then.
+    last_event_time: Option<i64>,
+}
+
+fn reconnect_step(step: usize, alive: Duration) -> usize {
+    if alive >= HEALTHY_STREAM {
+        0
+    } else {
+        step
+    }
+}
+
 impl NtfyAdapter {
     pub fn new(config: NtfyConfig) -> Result<Self, GatewayError> {
         if config.topic.trim().is_empty() {
@@ -285,11 +304,14 @@ impl NtfyAdapter {
 
     async fn run_stream(inner: Arc<NtfyInner>) {
         let mut backoff_idx = 0;
+        let mut progress = StreamProgress::default();
         while inner.base.is_running() {
-            match Self::consume_stream(inner.clone()).await {
+            match Self::consume_stream(inner.clone(), &mut progress).await {
                 Ok(()) => backoff_idx = 0,
                 Err(e) => {
                     warn!("ntfy stream error: {}", e);
+                    let alive = progress.opened_at.map(|at| at.elapsed());
+                    backoff_idx = reconnect_step(backoff_idx, alive.unwrap_or_default());
                     let delay = RECONNECT_SECS
                         .get(backoff_idx)
                         .copied()
@@ -304,21 +326,34 @@ impl NtfyAdapter {
         }
     }
 
-    async fn consume_stream(inner: Arc<NtfyInner>) -> Result<(), GatewayError> {
+    async fn consume_stream(
+        inner: Arc<NtfyInner>,
+        progress: &mut StreamProgress,
+    ) -> Result<(), GatewayError> {
+        progress.opened_at = None;
+        let silence_limit = Duration::from_secs(inner.config.stream_timeout_secs);
+        let went_silent = |_| {
+            let limit = silence_limit.as_secs();
+            GatewayError::ConnectionFailed(format!("ntfy stream: nothing received for {limit} s"))
+        };
         let url = format!(
             "{}/{}/json",
             inner.config.server.trim_end_matches('/'),
             inner.config.topic
         );
         let headers = build_headers(inner.config.token.as_deref(), false, false)?;
-        let response = inner
+        let mut request = inner
             .client
             .get(&url)
             .headers(headers)
-            .query(&[("poll", "false")])
-            .timeout(Duration::from_secs(inner.config.stream_timeout_secs))
-            .send()
+            .query(&[("poll", "false")]);
+        if let Some(time) = progress.last_event_time {
+            // Messages sent in the gap. One received before is a duplicate and is skipped.
+            request = request.query(&[("since", time)]);
+        }
+        let response = tokio::time::timeout(silence_limit, request.send())
             .await
+            .map_err(went_silent)?
             .map_err(|e| GatewayError::ConnectionFailed(format!("ntfy stream connect: {e}")))?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -338,9 +373,13 @@ impl NtfyAdapter {
             )));
         }
 
+        progress.opened_at = Some(Instant::now());
         let mut stream = response.bytes_stream();
         let mut buffer = Vec::new();
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = tokio::time::timeout(silence_limit, stream.next())
+            .await
+            .map_err(went_silent)?
+        {
             if !inner.base.is_running() {
                 break;
             }
@@ -358,6 +397,7 @@ impl NtfyAdapter {
                 }
                 match serde_json::from_str::<NtfyEvent>(line) {
                     Ok(event) => {
+                        progress.last_event_time = event.time.or(progress.last_event_time);
                         if let Err(e) = Self::process_event(inner.clone(), event).await {
                             warn!("ntfy event dispatch failed: {}", e);
                         }
@@ -791,7 +831,7 @@ mod tests {
 
         let adapter = NtfyAdapter::new(test_config(server.uri())).unwrap();
         adapter.inner.base.mark_stopped();
-        NtfyAdapter::consume_stream(adapter.inner.clone())
+        NtfyAdapter::consume_stream(adapter.inner.clone(), &mut StreamProgress::default())
             .await
             .unwrap();
 
@@ -799,7 +839,7 @@ mod tests {
         drop(rx);
         adapter.set_inbound_sender(tx).await;
         adapter.inner.base.mark_running();
-        NtfyAdapter::consume_stream(adapter.inner.clone())
+        NtfyAdapter::consume_stream(adapter.inner.clone(), &mut StreamProgress::default())
             .await
             .unwrap();
     }
