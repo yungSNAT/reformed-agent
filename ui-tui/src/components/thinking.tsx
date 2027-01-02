@@ -584,10 +584,114 @@ function SubagentAccordion({
 
 // ── Thinking ─────────────────────────────────────────────────────────
 
+const THINKING_CACHE_LIMIT = 32
+
+interface ThinkingCacheEntry {
+  cleaned: string
+  prefix: string
+  prefixCleaned: string
+}
+
+const thinkingCache = new Map<string, ThinkingCacheEntry>()
+let lastThinkingEntry: (ThinkingCacheEntry & { raw: string }) | null = null
+
+const cleanThinkingChunk = (text: string) => (text ? thinkingPreview(text, 'full', THINKING_COT_MAX) : '')
+
+const joinCleanedThinking = (head: string, tail: string) => (head && tail ? `${head}\n${tail}` : head || tail)
+
+const storeThinkingCache = (raw: string, entry: ThinkingCacheEntry) => {
+  if (lastThinkingEntry && raw.startsWith(lastThinkingEntry.raw)) {
+    thinkingCache.delete(lastThinkingEntry.raw)
+  }
+
+  thinkingCache.set(raw, entry)
+
+  if (thinkingCache.size > THINKING_CACHE_LIMIT) {
+    thinkingCache.delete(thinkingCache.keys().next().value!)
+  }
+
+  lastThinkingEntry = { ...entry, raw }
+}
+
+export const resetThinkingPreviewCache = () => {
+  thinkingCache.clear()
+  lastThinkingEntry = null
+}
+
+// `cleanThinkingText` operates independently per line, so completed lines
+// before the last newline can be reused verbatim as reasoning streams in.
+export const resolveThinkingFull = (reasoning: string): string => {
+  if (!reasoning) {
+    return ''
+  }
+
+  const cached = thinkingCache.get(reasoning)
+
+  if (cached) {
+    thinkingCache.delete(reasoning)
+    thinkingCache.set(reasoning, cached)
+    lastThinkingEntry = { ...cached, raw: reasoning }
+
+    return cached.cleaned
+  }
+
+  const prev = lastThinkingEntry
+
+  if (
+    prev &&
+    prev.prefix.length > 0 &&
+    reasoning.length > prev.prefix.length &&
+    reasoning.charCodeAt(prev.prefix.length) === 10 &&
+    reasoning.startsWith(prev.prefix)
+  ) {
+    const suffix = reasoning.slice(prev.prefix.length + 1)
+    const suffixNl = suffix.lastIndexOf('\n')
+
+    if (suffixNl >= 0) {
+      const midClean = cleanThinkingChunk(suffix.slice(0, suffixNl))
+      const tailClean = cleanThinkingChunk(suffix.slice(suffixNl + 1))
+      const prefix = reasoning.slice(0, prev.prefix.length + 1 + suffixNl)
+      const prefixCleaned = joinCleanedThinking(prev.prefixCleaned, midClean)
+      const cleaned = joinCleanedThinking(prefixCleaned, tailClean)
+
+      storeThinkingCache(reasoning, { cleaned, prefix, prefixCleaned })
+
+      return cleaned
+    }
+
+    const tailClean = cleanThinkingChunk(suffix)
+    const cleaned = joinCleanedThinking(prev.prefixCleaned, tailClean)
+
+    storeThinkingCache(reasoning, { cleaned, prefix: prev.prefix, prefixCleaned: prev.prefixCleaned })
+
+    return cleaned
+  }
+
+  const lastNl = reasoning.lastIndexOf('\n')
+
+  if (lastNl > 0) {
+    const prefix = reasoning.slice(0, lastNl)
+    const prefixCleaned = cleanThinkingChunk(prefix)
+    const tailClean = cleanThinkingChunk(reasoning.slice(lastNl + 1))
+    const cleaned = joinCleanedThinking(prefixCleaned, tailClean)
+
+    storeThinkingCache(reasoning, { cleaned, prefix, prefixCleaned })
+
+    return cleaned
+  }
+
+  const cleaned = cleanThinkingChunk(reasoning)
+
+  storeThinkingCache(reasoning, { cleaned, prefix: '', prefixCleaned: '' })
+
+  return cleaned
+}
+
 export const Thinking = memo(function Thinking({
   active = false,
   branch = 'last',
   mode = 'truncated',
+  precleaned = false,
   rails = [],
   reasoning,
   streaming = false,
@@ -596,16 +700,25 @@ export const Thinking = memo(function Thinking({
   active?: boolean
   branch?: TreeBranch
   mode?: ThinkingMode
+  precleaned?: boolean
   rails?: TreeRails
   reasoning: string
   streaming?: boolean
   t: Theme
 }) {
   const preview = useMemo(() => {
-    const raw = thinkingPreview(reasoning, mode, THINKING_COT_MAX)
+    if (mode === 'collapsed' || !reasoning) {
+      return ''
+    }
 
-    return mode === 'full' ? boundedLiveRenderText(raw) : raw
-  }, [mode, reasoning])
+    const raw = precleaned ? reasoning : resolveThinkingFull(reasoning)
+
+    if (!raw) {
+      return ''
+    }
+
+    return mode === 'full' ? boundedLiveRenderText(raw) : compactPreview(raw, THINKING_COT_MAX)
+  }, [mode, precleaned, reasoning])
 
   const lines = useMemo(() => preview.split('\n').map(line => line.replace(/\t/g, '  ')), [preview])
 
@@ -613,7 +726,7 @@ export const Thinking = memo(function Thinking({
     return null
   }
 
-  const cursor = active ? (streaming ? <StreamCursor /> : ' ') : null
+  const cursor = active ? streaming ? <StreamCursor /> : ' ' : null
 
   return (
     <TreeRow branch={branch} rails={rails} t={t}>
@@ -724,7 +837,10 @@ export const ToolTrail = memo(function ToolTrail({
     setOpenMeta(visible.activity === 'expanded')
   }, [visible])
 
-  const cot = useMemo(() => thinkingPreview(reasoning, 'full', THINKING_COT_MAX), [reasoning])
+  const cot = useMemo(
+    () => (visible.thinking === 'hidden' ? '' : resolveThinkingFull(reasoning)),
+    [reasoning, visible.thinking]
+  )
 
   // Spawn-tree derivations must live above any early return so React's
   // rules-of-hooks sees a stable call order.  Cheap O(N) builds memoised
@@ -993,8 +1109,9 @@ export const ToolTrail = memo(function ToolTrail({
           active={reasoningActive}
           branch="last"
           mode="full"
+          precleaned
           rails={rails}
-          reasoning={busy ? reasoning : cot}
+          reasoning={cot}
           streaming={busy && reasoningStreaming}
           t={t}
         />

@@ -29,6 +29,11 @@ import { getUiState, patchUiState } from './uiStore.js'
 const INTERRUPT_COOLDOWN_MS = 1500
 const ACTIVITY_LIMIT = 8
 const TRAIL_LIMIT = 8
+const REASONING_MAX_CHARS = 80_000
+const REASONING_TRIM_CHARS = 60_000
+const REASONING_PULSE_REFRESH_MS = 100
+
+const capReasoning = (text: string) => (text.length > REASONING_MAX_CHARS ? text.slice(-REASONING_TRIM_CHARS) : text)
 
 // Extracts the raw patch from a diff-only segment produced by
 // pushInlineDiffSegment. Used at message.complete to dedupe against final
@@ -126,6 +131,8 @@ class TurnController {
 
   private activeTools: ActiveTool[] = []
   private activeReasoningText = ''
+  private reasoningDirty = false
+  private reasoningPulseAt = 0
   private reasoningSegmentIndex: null | number = null
   private activityId = 0
   private reasoningStreamingTimer: Timer = null
@@ -148,6 +155,7 @@ class TurnController {
 
   clearReasoning() {
     this.reasoningTimer = clear(this.reasoningTimer)
+    this.reasoningDirty = false
     this.activeReasoningText = ''
     this.reasoningSegmentIndex = null
     this.reasoningText = ''
@@ -161,13 +169,20 @@ class TurnController {
 
   endReasoningPhase() {
     this.reasoningStreamingTimer = clear(this.reasoningStreamingTimer)
-    patchTurnState({ reasoningActive: false, reasoningStreaming: false })
+    this.reasoningPulseAt = 0
+
+    const state = getTurnState()
+
+    if (state.reasoningActive || state.reasoningStreaming) {
+      patchTurnState({ reasoningActive: false, reasoningStreaming: false })
+    }
   }
 
   idle() {
     this.endReasoningPhase()
     this.activeTools = []
     this.streamTimer = clear(this.streamTimer)
+    this.toolProgressTimer = clear(this.toolProgressTimer)
     this.bufRef = ''
     this.pendingSegmentTools = []
     this.segmentMessages = []
@@ -188,7 +203,7 @@ class TurnController {
     this.interrupted = true
     gw.request<SessionInterruptResponse>('session.interrupt', { session_id: sid }).catch(() => {})
 
-    this.closeReasoningSegment()
+    this.closeReasoningSegment(false)
 
     const segments = this.segmentMessages
     const partial = this.bufRef.trimStart()
@@ -230,19 +245,22 @@ class TurnController {
   }
 
   pruneTransient() {
-    this.turnTools = this.turnTools.filter(line => !isTransientTrailLine(line))
-    patchTurnState(state => {
-      const next = state.turnTrail.filter(line => !isTransientTrailLine(line))
+    if (this.turnTools.some(isTransientTrailLine)) {
+      this.turnTools = this.turnTools.filter(line => !isTransientTrailLine(line))
+    }
 
-      return next.length === state.turnTrail.length ? state : { ...state, turnTrail: next }
-    })
+    const { turnTrail } = getTurnState()
+
+    if (turnTrail.some(isTransientTrailLine)) {
+      patchTurnState({ turnTrail: turnTrail.filter(line => !isTransientTrailLine(line)) })
+    }
   }
 
-  private syncReasoningSegment() {
+  private syncReasoningSegmentState(): boolean {
     const thinking = this.activeReasoningText.trim()
 
     if (!thinking) {
-      return
+      return false
     }
 
     const msg: Msg = {
@@ -261,11 +279,30 @@ class TurnController {
       this.segmentMessages = this.segmentMessages.map((item, i) => (i === this.reasoningSegmentIndex ? msg : item))
     }
 
-    patchTurnState({ streamSegments: this.segmentMessages })
+    return true
   }
 
-  private closeReasoningSegment() {
-    this.syncReasoningSegment()
+  private flushReasoning(publish = true) {
+    this.reasoningTimer = clear(this.reasoningTimer)
+
+    if (!this.reasoningDirty) {
+      return
+    }
+
+    this.reasoningDirty = false
+    const synced = this.syncReasoningSegmentState()
+
+    if (publish) {
+      patchTurnState({
+        reasoning: this.reasoningText,
+        reasoningTokens: estimateTokensRough(this.reasoningText),
+        ...(synced && { streamSegments: this.segmentMessages })
+      })
+    }
+  }
+
+  private closeReasoningSegment(publish = true) {
+    this.flushReasoning(publish)
     this.activeReasoningText = ''
     this.reasoningSegmentIndex = null
   }
@@ -275,6 +312,8 @@ class TurnController {
   }
 
   flushStreamingSegment() {
+    this.flushReasoning()
+
     const raw = this.bufRef.trimStart()
 
     const split = raw
@@ -284,10 +323,13 @@ class TurnController {
       : { reasoning: '', text: '' }
 
     if (split.reasoning && !this.reasoningText.trim()) {
-      this.reasoningText = split.reasoning
-      this.activeReasoningText = split.reasoning
+      const capped = capReasoning(split.reasoning)
+      this.reasoningText = capped
+      this.activeReasoningText = capped
+      this.reasoningDirty = false
+      this.reasoningTimer = clear(this.reasoningTimer)
+      this.syncReasoningSegmentState()
       patchTurnState({ reasoning: this.reasoningText, reasoningTokens: estimateTokensRough(this.reasoningText) })
-      this.syncReasoningSegment()
     }
 
     const msg: Msg = {
@@ -310,12 +352,20 @@ class TurnController {
 
   pulseReasoningStreaming() {
     this.reasoningStreamingTimer = clear(this.reasoningStreamingTimer)
+    this.reasoningPulseAt = Date.now()
     patchTurnState({ reasoningActive: true, reasoningStreaming: true })
 
     this.reasoningStreamingTimer = setTimeout(() => {
       this.reasoningStreamingTimer = null
+      this.reasoningPulseAt = 0
       patchTurnState({ reasoningStreaming: false })
     }, REASONING_PULSE_MS)
+  }
+
+  private refreshReasoningPulse() {
+    if (!this.reasoningStreamingTimer || Math.abs(Date.now() - this.reasoningPulseAt) >= REASONING_PULSE_REFRESH_MS) {
+      this.pulseReasoningStreaming()
+    }
   }
 
   recordTodos(value: unknown) {
@@ -432,7 +482,7 @@ class TurnController {
   }
 
   recordMessageComplete(payload: { rendered?: string; reasoning?: string; text?: string }) {
-    this.closeReasoningSegment()
+    this.closeReasoningSegment(false)
 
     // Ink renders markdown via <Md>; the gateway's Rich-rendered ANSI
     // (`payload.rendered`) is for terminals that can't.  Prioritising
@@ -530,6 +580,7 @@ class TurnController {
       return
     }
 
+    this.flushReasoning()
     this.pruneTransient()
     this.endReasoningPhase()
 
@@ -556,11 +607,12 @@ class TurnController {
       return
     }
 
-    this.reasoningText = incoming
-    this.activeReasoningText = incoming
+    const capped = capReasoning(incoming)
+    this.reasoningText = capped
+    this.activeReasoningText = capped
+    this.reasoningDirty = true
     this.scheduleReasoning()
-    this.syncReasoningSegment()
-    this.pulseReasoningStreaming()
+    this.refreshReasoningPulse()
   }
 
   recordReasoningDelta(text: string) {
@@ -568,20 +620,16 @@ class TurnController {
       return
     }
 
-    if (!this.activeReasoningText.trim() && this.pendingSegmentTools.length) {
+    if (this.pendingSegmentTools.length && !this.activeReasoningText.trim()) {
       this.flushStreamingSegment()
     }
 
-    this.reasoningText += text
-    this.activeReasoningText += text
-
-    if (this.reasoningText.length > 80_000) {
-      this.reasoningText = this.reasoningText.slice(-60_000)
-    }
+    this.reasoningText = capReasoning(this.reasoningText + text)
+    this.activeReasoningText = capReasoning(this.activeReasoningText + text)
+    this.reasoningDirty = true
 
     this.scheduleReasoning()
-    this.syncReasoningSegment()
-    this.pulseReasoningStreaming()
+    this.refreshReasoningPulse()
   }
 
   recordToolComplete(
@@ -596,6 +644,7 @@ class TurnController {
       return
     }
 
+    this.flushReasoning()
     this.recordTodos(todos)
     const line = this.completeTool(toolId, fallbackName, error, summary, duration)
 
@@ -726,10 +775,7 @@ class TurnController {
 
     this.reasoningTimer = setTimeout(() => {
       this.reasoningTimer = null
-      patchTurnState({
-        reasoning: this.reasoningText,
-        reasoningTokens: estimateTokensRough(this.reasoningText)
-      })
+      this.flushReasoning()
     }, STREAM_BATCH_MS)
   }
 
@@ -749,6 +795,8 @@ class TurnController {
   startMessage() {
     this.endReasoningPhase()
     this.clearReasoning()
+    this.streamTimer = clear(this.streamTimer)
+    this.toolProgressTimer = clear(this.toolProgressTimer)
     this.activeTools = []
     this.activeReasoningText = ''
     this.reasoningSegmentIndex = null

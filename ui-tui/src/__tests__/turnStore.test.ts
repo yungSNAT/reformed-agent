@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  $turnState,
   archiveDoneTodos,
   archiveTodosAtTurnEnd,
   getTurnState,
@@ -65,5 +66,36 @@ describe('turnStore live progress helpers', () => {
 
     toggleTodoCollapsed()
     expect(getTurnState().todoCollapsed).toBe(false)
+  })
+
+  it('skips state allocations and subscriber notifications on no-op patches', () => {
+    const listener = vi.fn()
+    const unsub = $turnState.listen(listener)
+
+    try {
+      const before = getTurnState()
+
+      patchTurnState({})
+      patchTurnState({ reasoningActive: false, reasoningStreaming: false })
+      patchTurnState(state => state)
+
+      expect(getTurnState()).toBe(before)
+      expect(listener).not.toHaveBeenCalled()
+
+      patchTurnState({ reasoningActive: true })
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(getTurnState().reasoningActive).toBe(true)
+
+      const activeSnapshot = getTurnState()
+      patchTurnState({ reasoningActive: true })
+      expect(getTurnState()).toBe(activeSnapshot)
+      expect(listener).toHaveBeenCalledTimes(1)
+
+      patchTurnState(state => ({ ...state, outcome: 'done' }))
+      expect(listener).toHaveBeenCalledTimes(2)
+      expect(getTurnState().outcome).toBe('done')
+    } finally {
+      unsub()
+    }
   })
 })

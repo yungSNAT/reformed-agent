@@ -38,8 +38,35 @@ export const useTurnSelector = <T>(selector: (state: TurnState) => T): T =>
     () => selector($turnState.get())
   )
 
-export const patchTurnState = (next: Partial<TurnState> | ((state: TurnState) => TurnState)) =>
-  $turnState.set(typeof next === 'function' ? next($turnState.get()) : { ...$turnState.get(), ...next })
+export const patchTurnState = (next: Partial<TurnState> | ((state: TurnState) => TurnState)) => {
+  const current = $turnState.get()
+
+  if (typeof next === 'function') {
+    const updated = next(current)
+
+    if (updated !== current) {
+      $turnState.set(updated)
+    }
+
+    return
+  }
+
+  let changed = false
+
+  for (const key of Object.keys(next) as (keyof TurnState)[]) {
+    if (!Object.is(current[key], next[key])) {
+      changed = true
+
+      break
+    }
+  }
+
+  if (!changed) {
+    return
+  }
+
+  $turnState.set({ ...current, ...next })
+}
 
 export const toggleTodoCollapsed = () => patchTurnState(state => ({ ...state, todoCollapsed: !state.todoCollapsed }))
 
