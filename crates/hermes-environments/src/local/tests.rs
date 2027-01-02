@@ -1673,6 +1673,23 @@ async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
     assert_eq!(*cut.lock().unwrap(), "");
 }
 
+#[tokio::test]
+async fn background_output_keeps_characters_split_between_reads() {
+    let read = |bytes: Vec<u8>| async move {
+        let output = Arc::new(Mutex::new(String::new()));
+        LocalBackend::read_stream_to_buffer(&bytes[..], output.clone(), 200_000).await;
+        let text = output.lock().unwrap().clone();
+        text
+    };
+    // Every 4096-byte read ends inside a character of 3 or 4 bytes.
+    for character in ["漢", "🦀"] {
+        let text = format!("x{}\n", character.repeat(3000));
+        assert!(read(text.clone().into_bytes()).await == text, "{character}");
+    }
+    // Bytes that are not UTF-8 are replaced at once, a cut character at the end.
+    assert_eq!(read(b"a\xffb\xe6\xbc".to_vec()).await, "a\u{fffd}b\u{fffd}");
+}
+
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
 /// surrogate on Windows.
 fn not_utf8(prefix: &str) -> std::ffi::OsString {

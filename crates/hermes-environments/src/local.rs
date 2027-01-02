@@ -28,7 +28,9 @@ use hermes_core::{
 mod macos_pty;
 pub mod piped;
 pub mod process_tree;
+mod whole_characters;
 use process_tree::ProcessTree;
+use whole_characters::WholeCharacters;
 
 const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
 const PROCESS_LOG_DEFAULT_LINES: usize = 200;
@@ -325,11 +327,15 @@ impl LocalBackend {
         R: AsyncRead + Unpin,
     {
         let mut chunk = [0_u8; 4096];
+        let mut characters = WholeCharacters::default();
         loop {
             match stream.read(&mut chunk).await {
-                Ok(0) => break,
+                Ok(0) => {
+                    Self::append_output(&output, &characters.finish(), max_output_chars);
+                    break;
+                }
                 Ok(read) => {
-                    let text = String::from_utf8_lossy(&chunk[..read]).to_string();
+                    let text = characters.push(&chunk[..read]);
                     Self::append_output(&output, &text, max_output_chars);
                 }
                 Err(err) => {
@@ -541,8 +547,9 @@ impl LocalBackend {
         #[cfg(target_os = "macos")]
         if pty {
             let output_sink = output.clone();
+            let mut characters = WholeCharacters::default();
             let (child, tree, stdout_task, pty_stdin) = macos_pty::spawn(cmd, true, move |chunk| {
-                let text = String::from_utf8_lossy(chunk);
+                let text = characters.push(chunk);
                 Self::append_output(&output_sink, &text, max_output_chars);
             })
             .map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
