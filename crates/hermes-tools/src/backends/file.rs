@@ -664,6 +664,7 @@ async fn unlinked_is_dir(entry: &tokio::fs::DirEntry) -> Option<bool> {
 }
 
 struct ContentSearchCtx<'a> {
+    root: &'a std::path::Path,
     re: &'a Regex,
     file_glob: Option<&'a Regex>,
     context: usize,
@@ -673,6 +674,7 @@ struct ContentSearchCtx<'a> {
 }
 
 struct NameSearchCtx<'a> {
+    root: &'a std::path::Path,
     pattern: &'a Regex,
     guard: &'a CredentialGuard,
     safety: &'a hermes_config::file_safety::ReadSafetyGuard,
@@ -751,7 +753,9 @@ impl LocalSearchBackend {
         found: &mut ContentMatches,
     ) {
         if let Ok(glob) = file_glob.map(Self::compile_glob).transpose() {
+            let root = dir.parent().filter(|_| !is_dir).unwrap_or(dir);
             let ctx = ContentSearchCtx {
+                root,
                 re,
                 file_glob: glob.as_ref(),
                 context,
@@ -780,6 +784,7 @@ impl LocalSearchBackend {
         let guard = CredentialGuard::new();
         let safety = hermes_config::file_safety::ReadSafetyGuard::new();
         let ctx = ContentSearchCtx {
+            root: dir,
             re,
             file_glob,
             context,
@@ -838,8 +843,8 @@ impl LocalSearchBackend {
         real: &std::path::Path,
         found: &mut ContentMatches,
     ) {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if ctx.file_glob.is_some_and(|glob| !glob.is_match(name)) {
+        let name = Self::glob_path(ctx.root, path);
+        if ctx.file_glob.is_some_and(|glob| !glob.is_match(&name)) {
             return;
         }
         let size = tokio::fs::symlink_metadata(real)
@@ -888,6 +893,7 @@ impl LocalSearchBackend {
         let mut budget =
             hermes_config::file_safety::ReadChainBudget::new(SEARCH_MAX_HOPS, SEARCH_MAX_PROBES);
         let mut ctx = NameSearchCtx {
+            root: dir,
             pattern,
             guard: &guard,
             safety: &safety,
@@ -913,6 +919,7 @@ impl LocalSearchBackend {
                 SEARCH_MAX_PROBES,
             );
             let mut ctx = NameSearchCtx {
+                root: base,
                 pattern: glob,
                 guard,
                 safety,
@@ -932,14 +939,14 @@ impl LocalSearchBackend {
     }
 
     fn record_name_entry(
-        pattern: &Regex,
+        ctx: &NameSearchCtx<'_>,
         path: &std::path::Path,
         name: &str,
         is_dir: bool,
         is_link: bool,
         found: &mut NameMatches,
     ) {
-        if pattern.is_match(name) {
+        if ctx.pattern.is_match(&Self::glob_path(ctx.root, path)) {
             let mut file = json!({
                 "path": path.display().to_string(),
                 "name": name,
@@ -985,7 +992,7 @@ impl LocalSearchBackend {
                 continue;
             }
             let path = dir.join(entry.file_name());
-            Self::record_name_entry(ctx.pattern, &path, name, is_dir, is_link, found);
+            Self::record_name_entry(ctx, &path, name, is_dir, is_link, found);
             if is_dir {
                 let next =
                     Self::search_dir_names_depth_guarded(ctx, &path, &real, found, depth + 1);
@@ -995,12 +1002,89 @@ impl LocalSearchBackend {
     }
 
     fn compile_glob(pattern: &str) -> Result<Regex, regex::Error> {
-        // Simple glob matching: * matches any sequence, ? matches single char
-        let re_pattern = pattern
-            .replace('.', "\\.")
-            .replace('*', ".*")
-            .replace('?', ".");
-        Regex::new(&format!("^{}$", re_pattern))
+        // As in ripgrep, a glob without `/` names an entry at any depth, and one
+        // with it a whole path below the search root.
+        let folders = if pattern.contains('/') {
+            ""
+        } else {
+            "(?:.*/)?"
+        };
+        let literal = regex::escape(pattern);
+        let glob = Self::glob_source(pattern);
+        // The spelled name matches too: `[id].tsx` is also an ordinary file name.
+        // It is all that is left of a glob that is not valid, such as `{a`.
+        Regex::new(&format!("^{folders}(?:{glob}|{literal})$"))
+            .or_else(|_| Regex::new(&format!("^{folders}{literal}$")))
+    }
+
+    /// `pattern` as a regular expression: `*` and `?` stay within one folder,
+    /// `**` crosses folders, `{a,b}` is a choice and `[a-z]` or `[!a-z]` a class.
+    fn glob_source(pattern: &str) -> String {
+        let mut source = String::new();
+        let mut open_groups = 0_usize;
+        let mut rest = pattern;
+        while let Some(next) = rest.chars().next() {
+            let mut after = &rest[next.len_utf8()..];
+            match next {
+                '*' if rest.starts_with("**/") => {
+                    source.push_str("(?:.*/)?");
+                    after = &rest[3..];
+                }
+                '*' if rest.starts_with("**") => {
+                    source.push_str(".*");
+                    after = &rest[2..];
+                }
+                '*' => source.push_str("[^/]*"),
+                '?' => source.push_str("[^/]"),
+                '{' => {
+                    source.push_str("(?:");
+                    open_groups += 1;
+                }
+                ',' if open_groups > 0 => source.push('|'),
+                '}' if open_groups > 0 => {
+                    source.push(')');
+                    open_groups -= 1;
+                }
+                '[' => {
+                    let (class, left) =
+                        Self::glob_class(after).unwrap_or_else(|| (r"\[".to_string(), after));
+                    source.push_str(&class);
+                    after = left;
+                }
+                _ => source.push_str(&regex::escape(next.encode_utf8(&mut [0; 4]))),
+            }
+            rest = after;
+        }
+        source
+    }
+
+    /// The class that `inner`, the text after a `[`, holds as a regular
+    /// expression, and the text after the class. The first member may be a `]`
+    /// or a `-`, which then stands for itself.
+    fn glob_class(inner: &str) -> Option<(String, &str)> {
+        let (opening, members) = match inner.strip_prefix(['!', '^']) {
+            Some(members) => ("[^/", members),
+            None => ("[", inner),
+        };
+        let first = members.chars().next()?;
+        let (others, left) = members[first.len_utf8()..].split_once(']')?;
+        let mut class = String::from(opening);
+        class.push_str(&regex::escape(first.encode_utf8(&mut [0; 4])));
+        for member in others.chars() {
+            if matches!(member, '\\' | '[' | '&' | '~') {
+                class.push('\\');
+            }
+            class.push(member);
+        }
+        class.push(']');
+        Some((class, left))
+    }
+
+    /// The path of an entry below `root` as a glob spells it, with `/`.
+    fn glob_path(root: &std::path::Path, entry: &std::path::Path) -> String {
+        let below = entry.strip_prefix(root).unwrap_or(entry);
+        let parts: Vec<_> = below.iter().map(|part| part.to_string_lossy()).collect();
+        parts.join("/")
     }
 }
 
@@ -1354,6 +1438,64 @@ mod tests {
         let result: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(result["total"], 201);
         assert_eq!(result["matches"][0]["content"], "a");
+    }
+
+    #[tokio::test]
+    async fn common_globs_find_their_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir_all(tmp.path().join("src/deep"))
+            .await
+            .unwrap();
+        for file in [
+            "a.ts",
+            "b.tsx",
+            "[id].tsx",
+            "file (1).txt",
+            "{x.md",
+            "-.md",
+            "src/c.rs",
+            "src/deep/m.rs",
+        ] {
+            tokio::fs::write(tmp.path().join(file), "needle")
+                .await
+                .unwrap();
+        }
+        for (glob, expected) in [
+            ("*.{ts,tsx}", vec!["[id].tsx", "a.ts", "b.tsx"]),
+            ("{a,src/c}.*", vec!["a.ts", "c.rs"]),
+            ("**/*.rs", vec!["c.rs", "m.rs"]),
+            ("src/*.rs", vec!["c.rs"]),
+            ("src/**/*.rs", vec!["c.rs", "m.rs"]),
+            ("src/**.rs", vec!["c.rs", "m.rs"]),
+            ("deep/m.rs", vec![]),
+            ("src?c.rs", vec![]),
+            ("?.rs", vec!["c.rs", "m.rs"]),
+            // A class, and the file whose name is spelled that way.
+            ("[id].tsx", vec!["[id].tsx"]),
+            ("[a-c].*", vec!["a.ts", "b.tsx", "c.rs"]),
+            ("[!a-b].*", vec!["-.md", "c.rs", "m.rs"]),
+            ("[^a-b].*", vec!["-.md", "c.rs", "m.rs"]),
+            ("[!-a].*", vec!["b.tsx", "c.rs", "m.rs"]),
+            ("[-a].*", vec!["-.md", "a.ts"]),
+            ("[][]id[]].tsx", vec!["[id].tsx"]),
+            ("file (1).txt", vec!["file (1).txt"]),
+            ("{a.ts},x", vec![]),
+            ("*s}", vec![]),
+            // Left open, a brace or a bracket is an ordinary character.
+            ("{x.md", vec!["{x.md"]),
+            ("[id*", vec!["[id].tsx"]),
+        ] {
+            let [content, names] = search_both(tmp.path(), glob).await.unwrap();
+            assert_eq!(content.0, expected, "{glob}");
+            assert_eq!(names.0, expected, "{glob}");
+        }
+
+        // A search of one file compares its name.
+        let file = tmp.path().join("a.ts");
+        for (glob, expected) in [("*.{ts,tsx}", vec!["a.ts"]), ("src/*.ts", vec![])] {
+            let [content, names] = search_both(&file, glob).await.unwrap();
+            assert_eq!([content.0, names.0], [expected.clone(), expected], "{glob}");
+        }
     }
 
     #[tokio::test]
