@@ -99,7 +99,7 @@ fn try_parse_special(
     cursors: &mut Cursors,
 ) -> Option<(InlineNode, usize)> {
     if rest.starts_with('`') {
-        return parse_code_span(rest);
+        return Some(parse_code_span(rest));
     }
     if rest.starts_with("**") {
         return parse_delimited(rest, "**", None, |children| InlineNode::Strong { children });
@@ -115,16 +115,38 @@ fn try_parse_special(
     None
 }
 
-fn parse_code_span(rest: &str) -> Option<(InlineNode, usize)> {
-    let after_open = &rest[1..];
-    let close = after_open.find('`')?;
-    if close == 0 {
-        return None;
+/// The number of backticks at the start of `text`.
+pub(super) fn leading_backticks(text: &str) -> usize {
+    text.bytes().take_while(|byte| *byte == b'`').count()
+}
+
+/// Parses a code span, which ends at the next run of as many backticks as opened it. Without one,
+/// the whole opening run is text.
+fn parse_code_span(rest: &str) -> (InlineNode, usize) {
+    let length = leading_backticks(rest);
+    let (marker, body) = rest.split_at(length);
+    let mut end = 0;
+    while let Some(next) = body[end..].find('`') {
+        end += next;
+        let run = leading_backticks(&body[end..]);
+        if run == length {
+            let node = InlineNode::Code {
+                text: trim_code_span(&body[..end]).to_owned(),
+            };
+            return (node, length + end + length);
+        }
+        end += run;
     }
-    let node = InlineNode::Code {
-        text: after_open[..close].to_owned(),
-    };
-    Some((node, close + 2))
+    let text = marker.to_owned();
+    (InlineNode::Text { text }, length)
+}
+
+/// Drops the one space on each side that sets off code which starts or ends with a backtick.
+fn trim_code_span(code: &str) -> &str {
+    code.strip_prefix(' ')
+        .and_then(|code| code.strip_suffix(' '))
+        .filter(|inner| !inner.trim().is_empty())
+        .unwrap_or(code)
 }
 
 fn parse_delimited<F>(
