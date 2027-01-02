@@ -15,15 +15,22 @@ use std::path::Path;
 const MIN_SIMILARITY: f64 = 0.5;
 /// Bound the optional scan while a file edit is waiting on this result.
 const MAX_INPUT_BYTES: usize = 131_072;
+/// Direct lookup table size for ASCII `(prev, curr)` character bigrams.
+const ASCII_SLOTS: usize = 128 * 128;
+/// Sentinel marking an ASCII bigram absent from the search needle.
+const MISSING_GRAM_ID: u32 = u32::MAX;
 
-type Counts = HashMap<(char, char), u64>;
+#[derive(Clone, Copy)]
+struct GramSlot {
+    want: u32,
+    have: [u32; 3],
+}
 
-fn line_bigrams(line: &str) -> Vec<(char, char)> {
-    let mut bigrams = Vec::new();
+fn for_each_line_bigram(line: &str, mut visit: impl FnMut((char, char))) {
     let mut prev: Option<char> = None;
     let mut push = |ch: char| {
         if let Some(p) = prev {
-            bigrams.push((p, ch));
+            visit((p, ch));
         }
         prev = Some(ch);
     };
@@ -34,9 +41,121 @@ fn line_bigrams(line: &str) -> Vec<(char, char)> {
         word.chars().for_each(&mut push);
     }
     if let Some(p) = prev {
-        bigrams.push((p, '\n'));
+        visit((p, '\n'));
     }
-    bigrams
+}
+
+#[inline(always)]
+fn push_ascii_gram(lut: &[u32], a: usize, b: usize, out: &mut Vec<u32>) {
+    let id = lut[(a << 7) | b];
+    if id != MISSING_GRAM_ID {
+        out.push(id);
+    }
+}
+
+fn encode_ascii_line(bytes: &[u8], lut: &[u32], out: &mut Vec<u32>) -> u64 {
+    let mut total = 0u64;
+    let mut prev: Option<usize> = None;
+    let mut saw_space = false;
+    for &byte in bytes {
+        if byte == b' ' || (0x09..=0x0d).contains(&byte) {
+            saw_space = true;
+            continue;
+        }
+        let curr = byte as usize;
+        if let Some(p) = prev {
+            if saw_space {
+                total += 2;
+                push_ascii_gram(lut, p, b' ' as usize, out);
+                push_ascii_gram(lut, b' ' as usize, curr, out);
+            } else {
+                total += 1;
+                push_ascii_gram(lut, p, curr, out);
+            }
+        }
+        saw_space = false;
+        prev = Some(curr);
+    }
+    if let Some(p) = prev {
+        total += 1;
+        push_ascii_gram(lut, p, b'\n' as usize, out);
+    }
+    total
+}
+
+struct NeedleIndex {
+    ascii_lut: Vec<u32>,
+    non_ascii: HashMap<(char, char), u32>,
+    slots: Vec<GramSlot>,
+    wanted_total: u64,
+    needle_lines: usize,
+}
+
+impl NeedleIndex {
+    fn build(needle: &str, needle_lines: usize) -> Self {
+        let mut index = Self {
+            ascii_lut: vec![MISSING_GRAM_ID; ASCII_SLOTS],
+            non_ascii: HashMap::new(),
+            slots: Vec::new(),
+            wanted_total: 0,
+            needle_lines,
+        };
+        for line in needle.lines() {
+            for_each_line_bigram(line, |gram| index.insert(gram));
+        }
+        index
+    }
+
+    fn insert(&mut self, gram: (char, char)) {
+        let id = if gram.0.is_ascii() && gram.1.is_ascii() {
+            let slot = &mut self.ascii_lut[((gram.0 as usize) << 7) | (gram.1 as usize)];
+            if *slot == MISSING_GRAM_ID {
+                *slot = self.slots.len() as u32;
+                self.slots.push(GramSlot {
+                    want: 0,
+                    have: [0; 3],
+                });
+            }
+            *slot
+        } else {
+            *self.non_ascii.entry(gram).or_insert_with(|| {
+                let id = self.slots.len() as u32;
+                self.slots.push(GramSlot {
+                    want: 0,
+                    have: [0; 3],
+                });
+                id
+            })
+        };
+        self.slots[id as usize].want += 1;
+        self.wanted_total += 1;
+    }
+
+    #[inline(always)]
+    fn lookup(&self, gram: (char, char)) -> Option<u32> {
+        if gram.0.is_ascii() && gram.1.is_ascii() {
+            let id = self.ascii_lut[((gram.0 as usize) << 7) | (gram.1 as usize)];
+            (id != MISSING_GRAM_ID).then_some(id)
+        } else if self.non_ascii.is_empty() {
+            None
+        } else {
+            self.non_ascii.get(&gram).copied()
+        }
+    }
+
+    fn encode_line(&self, line: &str, out: &mut Vec<u32>) -> u64 {
+        if line.is_ascii() {
+            return encode_ascii_line(line.as_bytes(), &self.ascii_lut, out);
+        }
+        let mut total = 0u64;
+        for_each_line_bigram(line, |gram| {
+            total += 1;
+            if let Some(id) = self.lookup(gram) {
+                out.push(id);
+            }
+        });
+        total
+    }
 }
 
 /// Compare candidate `(start, height, score)` against current best:
@@ -58,42 +177,95 @@ fn is_better(
     }
 }
 
-fn slide_height(
-    grams: &[Vec<(char, char)>],
-    wanted: &Counts,
-    wanted_total: u64,
-    height: usize,
-    needle_lines: usize,
-    best: &mut Option<(usize, usize, f64)>,
-) {
-    let (mut window, mut shared, mut total) = (Counts::new(), 0u64, 0u64);
-    for (end, added) in grams.iter().enumerate() {
-        for gram in added {
-            let have = window.entry(*gram).or_default();
-            if *have < wanted.get(gram).copied().unwrap_or(0) {
-                shared += 1;
+#[inline(always)]
+fn add_to_windows(ids: &[u32], slots: &mut [GramSlot], num_heights: usize, shared: &mut [u64; 3]) {
+    for &id in ids {
+        let slot = &mut slots[id as usize];
+        let want = slot.want;
+        for (have, shared_count) in slot.have[..num_heights]
+            .iter_mut()
+            .zip(&mut shared[..num_heights])
+        {
+            if *have < want {
+                *shared_count += 1;
             }
             *have += 1;
-            total += 1;
         }
-        if end >= height {
-            for gram in &grams[end - height] {
-                let have = window.get_mut(gram).expect("gram counted on entry");
-                *have -= 1;
-                if *have < wanted.get(gram).copied().unwrap_or(0) {
-                    shared -= 1;
-                }
-                total -= 1;
+    }
+}
+
+#[inline(always)]
+fn remove_from_window(ids: &[u32], slots: &mut [GramSlot], h_idx: usize, shared: &mut u64) {
+    for &id in ids {
+        let slot = &mut slots[id as usize];
+        slot.have[h_idx] -= 1;
+        if slot.have[h_idx] < slot.want {
+            *shared -= 1;
+        }
+    }
+}
+
+struct WindowRing {
+    lines: Vec<Vec<u32>>,
+    line_totals: Vec<u64>,
+    shared: [u64; 3],
+    totals: [u64; 3],
+    min_height: usize,
+    num_heights: usize,
+    best: Option<(usize, usize, f64)>,
+}
+
+impl WindowRing {
+    fn new(min_height: usize, max_height: usize) -> Self {
+        let ring_cap = max_height + 1;
+        Self {
+            lines: (0..ring_cap).map(|_| Vec::new()).collect(),
+            line_totals: vec![0u64; ring_cap],
+            shared: [0u64; 3],
+            totals: [0u64; 3],
+            min_height,
+            num_heights: max_height - min_height + 1,
+            best: None,
+        }
+    }
+
+    fn advance(&mut self, end: usize, line: &str, index: &mut NeedleIndex) {
+        let ring_cap = self.lines.len();
+        let cur = end % ring_cap;
+        self.lines[cur].clear();
+        let line_total = index.encode_line(line, &mut self.lines[cur]);
+        self.line_totals[cur] = line_total;
+        for total in &mut self.totals[..self.num_heights] {
+            *total += line_total;
+        }
+        add_to_windows(
+            &self.lines[cur],
+            &mut index.slots,
+            self.num_heights,
+            &mut self.shared,
+        );
+        for h_idx in 0..self.num_heights {
+            let height = self.min_height + h_idx;
+            if end >= height {
+                let old = (end - height) % ring_cap;
+                self.totals[h_idx] -= self.line_totals[old];
+                remove_from_window(
+                    &self.lines[old],
+                    &mut index.slots,
+                    h_idx,
+                    &mut self.shared[h_idx],
+                );
             }
-        }
-        if end + 1 >= height {
-            let candidate = (
-                end + 1 - height,
-                height,
-                2.0 * shared as f64 / (total + wanted_total) as f64,
-            );
-            if is_better(candidate, *best, needle_lines) {
-                *best = Some(candidate);
+            if end + 1 >= height {
+                let candidate = (
+                    end + 1 - height,
+                    height,
+                    2.0 * self.shared[h_idx] as f64
+                        / (self.totals[h_idx] + index.wanted_total) as f64,
+                );
+                if is_better(candidate, self.best, index.needle_lines) {
+                    self.best = Some(candidate);
+                }
             }
         }
     }
@@ -102,31 +274,21 @@ fn slide_height(
 /// Highest-scoring window as (start line index, line count, similarity).
 /// Ties prefer the height closest to the search line count, then earliest start.
 fn best_window(lines: &[&str], needle: &str) -> Option<(usize, usize, f64)> {
-    let mut wanted = Counts::new();
-    let mut wanted_total = 0u64;
     let needle_lines = needle.lines().count().max(1);
-    for gram in needle.lines().flat_map(line_bigrams) {
-        *wanted.entry(gram).or_default() += 1;
-        wanted_total += 1;
-    }
-    if wanted_total == 0 {
-        return None;
-    }
-    let grams: Vec<Vec<(char, char)>> = lines.iter().map(|l| line_bigrams(l)).collect();
-    let mut best: Option<(usize, usize, f64)> = None;
     let min_height = needle_lines.saturating_sub(1).max(1);
     let max_height = (needle_lines + 1).min(lines.len());
-    for height in min_height..=max_height {
-        slide_height(
-            &grams,
-            &wanted,
-            wanted_total,
-            height,
-            needle_lines,
-            &mut best,
-        );
+    if min_height > max_height {
+        return None;
     }
-    best.filter(|(_, _, score)| *score >= MIN_SIMILARITY)
+    let mut index = NeedleIndex::build(needle, needle_lines);
+    if index.wanted_total == 0 {
+        return None;
+    }
+    let mut ring = WindowRing::new(min_height, max_height);
+    for (end, line) in lines.iter().enumerate() {
+        ring.advance(end, line, &mut index);
+    }
+    ring.best.filter(|(_, _, score)| *score >= MIN_SIMILARITY)
 }
 
 /// Location and character overlap of the closest candidate. Read the text
@@ -174,149 +336,5 @@ pub(super) async fn readable_span_hint(path: &Path, content: &str, needle: &str)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FILE: &str = "fn main() {\n    let total = compute(1, 2);\n    println!(\"{total}\");\n}\n\nfn compute(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
-
-    #[test]
-    fn one_changed_word_points_at_the_right_lines() {
-        let hint = closest_span_hint(FILE, "fn compute(a: i64, b: i32) -> i32 {\n    a + b\n}");
-        assert!(hint.contains("Closest match (lines 6-8,"), "{hint}");
-        assert!(hint.contains("Use read_file"), "{hint}");
-    }
-
-    #[test]
-    fn whitespace_difference_points_at_the_right_line() {
-        let hint = closest_span_hint(FILE, "let  total =  compute(1,2);");
-        assert!(hint.contains("Closest match (lines 2-2,"), "{hint}");
-    }
-
-    #[test]
-    fn unrelated_search_returns_no_span() {
-        assert_eq!(
-            closest_span_hint(FILE, "SELECT * FROM users WHERE id = 7;"),
-            ""
-        );
-        assert_eq!(closest_span_hint("", "anything"), "");
-        assert_eq!(closest_span_hint(FILE, "  \n"), "");
-    }
-
-    #[test]
-    fn crlf_and_lf_produce_the_same_hint() {
-        let needle = "let total = compute(2, 2);";
-        let hint = closest_span_hint(FILE, needle);
-        assert!(!hint.is_empty());
-        assert_eq!(closest_span_hint(&FILE.replace('\n', "\r\n"), needle), hint);
-    }
-
-    #[tokio::test]
-    async fn hints_require_read_permission_and_fit_the_scan_budget() {
-        let tmp = tempfile::tempdir().unwrap();
-        let blocked = tmp.path().join(".envrc");
-        let ordinary = tmp.path().join("main.rs");
-        let needle = "let total = compute(2, 2);";
-        assert_eq!(readable_span_hint(&blocked, FILE, needle).await, "");
-        let mut content = FILE.to_owned();
-        content.push_str(&"x".repeat(MAX_INPUT_BYTES - content.len() - needle.len()));
-        std::fs::write(&ordinary, &content).unwrap();
-        let hint = readable_span_hint(&ordinary, &content, needle).await;
-        assert!(hint.contains("Closest match (lines 2-2,"), "{hint}");
-        content.push('x');
-        std::fs::write(&ordinary, &content).unwrap();
-        assert_eq!(readable_span_hint(&ordinary, &content, needle).await, "");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn non_utf8_path_gets_no_hint() {
-        use std::os::unix::ffi::OsStrExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp
-            .path()
-            .join(std::ffi::OsStr::from_bytes(b"main-\xff.rs"));
-        std::fs::write(&path, FILE).unwrap();
-        assert_eq!(
-            readable_span_hint(&path, FILE, "let total = compute(2, 2);").await,
-            ""
-        );
-    }
-
-    #[test]
-    fn equally_close_windows_pick_the_first() {
-        let content = "alpha\nlet value = 1;\nbeta\nlet value = 1;\n";
-        let hint = closest_span_hint(content, "let value = 2;");
-        assert!(hint.contains("Closest match (lines 2-2,"), "{hint}");
-    }
-
-    #[tokio::test]
-    async fn patch_not_found_error_names_the_closest_span_without_echoing_it() {
-        use crate::tools::file::PatchBackend;
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("main.rs");
-        std::fs::write(&path, FILE).expect("write file");
-        let backend = super::super::LocalPatchBackend::new();
-        let path = path.to_str().unwrap();
-        for replace_all in [false, true] {
-            let err = backend
-                .patch_file(
-                    path,
-                    "let sum = add(1, 2);\n    println!(\"{sum}\");",
-                    "x",
-                    replace_all,
-                )
-                .await
-                .expect_err("no match");
-            let message = err.to_string();
-            assert!(message.contains("Closest match (lines 2-3,"), "{message}");
-            assert!(message.contains("Use read_file"), "{message}");
-            assert!(!message.contains("compute(1, 2)"), "{message}");
-            assert!(!message.contains("{total}"), "{message}");
-        }
-        assert_eq!(std::fs::read_to_string(path).unwrap(), FILE);
-    }
-
-    #[test]
-    fn helpers_and_boundary_conditions_are_exact() {
-        // line_bigrams inserts spaces only between words (idx > 0).
-        assert_eq!(
-            line_bigrams("ab cd ef"),
-            vec![
-                ('a', 'b'),
-                ('b', ' '),
-                (' ', 'c'),
-                ('c', 'd'),
-                ('d', ' '),
-                (' ', 'e'),
-                ('e', 'f'),
-                ('f', '\n'),
-            ]
-        );
-
-        // is_better tie-breaking: identical candidate is not better; earlier start / closer height wins.
-        assert!(!is_better((1, 2, 0.8), Some((1, 2, 0.8)), 2));
-        assert!(is_better((0, 2, 0.8), Some((1, 2, 0.8)), 2));
-        assert!(!is_better((2, 2, 0.8), Some((1, 2, 0.8)), 2));
-        assert!(is_better((5, 2, 0.8), Some((0, 3, 0.8)), 2));
-
-        // best_window rejects either empty lines or empty needle.
-        assert_eq!(best_window(&[], "hello world"), None);
-        assert_eq!(best_window(&["hello world"], ""), None);
-
-        // best_window tries both needle_lines - 1 and needle_lines + 1.
-        let shorter = best_window(
-            &["fn alpha_one()", "fn beta_two()"],
-            "fn alpha_one()\nfn beta_two()\nfn gamma_three()",
-        )
-        .expect("shorter window matches");
-        assert_eq!((shorter.0, shorter.1), (0, 2));
-
-        let taller = best_window(
-            &["fn alpha_one()", "x", "fn beta_two()"],
-            "fn alpha_one()\nfn beta_two()",
-        )
-        .expect("taller window matches");
-        assert_eq!((taller.0, taller.1), (0, 3));
-    }
-}
+#[path = "nearest_tests.rs"]
+mod tests;

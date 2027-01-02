@@ -6,13 +6,16 @@
 //! Terminal commands record bounded results here after execution. Consumers can
 //! query the best known status for a workspace/session without running checks.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 const MAX_OUTPUT_PREVIEW_BYTES: usize = 4_000;
+const REVERSE_READ_CHUNK_BYTES: usize = 8_192;
 const LEDGER_RELATIVE_PATH: &[&str] = &["verification", "terminal_evidence.jsonl"];
 
 const PROJECT_MARKERS: &[&str] = &[
@@ -102,8 +105,7 @@ fn canonical_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn workspace_root_from_within(start: &Path, bound: Option<&Path>) -> Option<PathBuf> {
-    let start = canonical_path(start);
+fn workspace_root_from_canonical(start: &Path, bound: Option<&Path>) -> Option<PathBuf> {
     if bound.is_some_and(|b| !start.starts_with(b)) {
         return None;
     }
@@ -116,6 +118,11 @@ fn workspace_root_from_within(start: &Path, bound: Option<&Path>) -> Option<Path
                 .any(|marker| candidate.join(marker).exists())
                 .then(|| candidate.to_path_buf())
         })
+}
+
+fn workspace_root_from_within(start: &Path, bound: Option<&Path>) -> Option<PathBuf> {
+    let start = canonical_path(start);
+    workspace_root_from_canonical(&start, bound)
 }
 
 fn cwd_or_current(cwd: Option<&Path>) -> PathBuf {
@@ -169,49 +176,26 @@ pub fn verification_status_within(
     verification_status_impl(session_id, cwd, Some(&bound))
 }
 
-fn verification_status_impl(
-    session_id: Option<&str>,
-    cwd: Option<&Path>,
-    bound: Option<&Path>,
-) -> VerificationStatus {
-    let cwd = cwd_or_current(cwd);
-    let Some(root) = workspace_root_from_within(&cwd, bound) else {
-        return VerificationStatus {
-            status: "not_applicable".to_string(),
-            evidence: None,
-        };
-    };
-    let query_session = session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
+#[derive(Deserialize)]
+struct BorrowedStr<'a>(#[serde(borrow)] Cow<'a, str>);
 
-    let path = verification_ledger_path();
-    let Ok(file) = std::fs::File::open(path) else {
-        return VerificationStatus {
-            status: "unknown".to_string(),
-            evidence: None,
-        };
-    };
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EvidenceFilter<'a> {
+    #[serde(borrow)]
+    cwd: Cow<'a, str>,
+    #[serde(default, borrow)]
+    session_id: Option<BorrowedStr<'a>>,
+}
 
-    let mut best = None;
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let Ok(evidence) = serde_json::from_str::<VerificationEvidence>(&line) else {
-            continue;
-        };
-        let evidence_cwd = PathBuf::from(&evidence.cwd);
-        if workspace_root_from_within(&evidence_cwd, bound).as_deref() != Some(root.as_path()) {
-            continue;
-        }
-        if let Some(query_session) = query_session.as_deref() {
-            if evidence.session_id.as_deref() != Some(query_session) {
-                continue;
-            }
-        }
-        best = Some(evidence);
-    }
+struct StatusQuery<'a> {
+    root: &'a Path,
+    bound: Option<&'a Path>,
+    session_id: Option<&'a str>,
+}
 
-    match best {
+fn status_from_evidence(evidence: Option<VerificationEvidence>) -> VerificationStatus {
+    match evidence {
         Some(evidence) => VerificationStatus {
             status: if evidence.exit_code == 0 {
                 "passed".to_string()
@@ -227,151 +211,131 @@ fn verification_status_impl(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_env::lock_env;
-
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<String>,
+fn parse_matching_evidence(
+    raw_line: &[u8],
+    query: &StatusQuery<'_>,
+    cwd_matches: &mut HashMap<String, bool>,
+) -> Option<VerificationEvidence> {
+    let line = std::str::from_utf8(raw_line).ok()?;
+    let trimmed = line.strip_suffix('\r').unwrap_or(line);
+    if trimmed.is_empty() {
+        return None;
     }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let old = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, old }
+    let filter = serde_json::from_str::<EvidenceFilter<'_>>(trimmed).ok()?;
+    if let Some(expected) = query.session_id {
+        if filter.session_id.as_ref().map(|value| value.0.as_ref()) != Some(expected) {
+            return None;
         }
     }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.old {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
+    let matches_root = if let Some(&cached) = cwd_matches.get(filter.cwd.as_ref()) {
+        cached
+    } else {
+        let found = workspace_root_from_within(Path::new(filter.cwd.as_ref()), query.bound)
+            .as_deref()
+            == Some(query.root);
+        cwd_matches.insert(filter.cwd.into_owned(), found);
+        found
+    };
+    if !matches_root {
+        return None;
     }
-
-    #[test]
-    fn records_and_reads_passive_verification_status() {
-        let _global = hermes_config::managed_gateway::test_lock::lock();
-        let _guard = lock_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let repo = tmp.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        std::fs::write(
-            repo.join("Cargo.toml"),
-            "[package]\nname='x'\nversion='0.1.0'\n",
-        )
-        .unwrap();
-        let _home = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
-
-        let evidence =
-            record_terminal_result(" cargo   test ", Some(&repo), Some("sid"), 0, "green").unwrap();
-
-        assert_eq!(evidence.canonical_command, "cargo test");
-        assert_eq!(evidence.scope, "full");
-
-        let status = verification_status(Some("sid"), Some(&repo));
-        assert_eq!(status.status, "passed");
-        assert_eq!(
-            status
-                .evidence
-                .as_ref()
-                .map(|ev| ev.output_preview.as_str()),
-            Some("green")
-        );
-    }
-
-    /// A temporary folder in no workspace: `TMPDIR` can sit inside a project
-    /// whose marker would make every folder below it one.
-    fn tempdir_outside_workspaces() -> tempfile::TempDir {
-        [std::env::temp_dir(), PathBuf::from("/tmp")]
-            .into_iter()
-            .find(|base| workspace_root_from_within(base, None).is_none())
-            .map(|base| tempfile::tempdir_in(base).unwrap())
-            .expect("no temporary folder outside a workspace")
-    }
-
-    #[test]
-    fn reports_not_applicable_outside_workspace() {
-        let _global = hermes_config::managed_gateway::test_lock::lock();
-        let _guard = lock_env();
-        let tmp = tempdir_outside_workspaces();
-        let home = tmp.path().join("home");
-        let plain = tmp.path().join("plain");
-        std::fs::create_dir_all(&plain).unwrap();
-        let _home = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
-
-        let status = verification_status(Some("sid"), Some(&plain));
-
-        assert_eq!(status.status, "not_applicable");
-        assert!(status.evidence.is_none());
-    }
-
-    #[test]
-    fn covers_truncation_filters_failure_and_unknown_status() {
-        let _global = hermes_config::managed_gateway::test_lock::lock();
-        let _guard = lock_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let repo_a = tmp.path().join("repo_a");
-        let repo_b = tmp.path().join("repo_b");
-        for repo in [&repo_a, &repo_b] {
-            std::fs::create_dir_all(repo).unwrap();
-            std::fs::write(
-                repo.join("Cargo.toml"),
-                "[package]\nname='x'\nversion='0.1.0'\n",
-            )
-            .unwrap();
-        }
-        let _outer = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
-        let _inner = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
-
-        // Multi-byte truncation in output_preview (forces char-boundary walk).
-        let long_utf8 = format!("a{}", "é".repeat(MAX_OUTPUT_PREVIEW_BYTES));
-        let ev =
-            record_terminal_result("echo hi", Some(&repo_a), Some("s1"), 1, &long_utf8).unwrap();
-        assert!(ev.output_preview.ends_with("...(truncated)"));
-        assert_eq!(ev.scope, "targeted");
-
-        // Record in another repo and append a corrupt line to the ledger.
-        record_terminal_result("echo b", Some(&repo_b), Some("s2"), 0, "ok").unwrap();
-        let mut ledger = OpenOptions::new()
-            .append(true)
-            .open(verification_ledger_path())
-            .unwrap();
-        writeln!(ledger, "not-json").unwrap();
-
-        // Matching repo + matching session -> failed (exit_code == 1).
-        assert_eq!(
-            verification_status(Some("s1"), Some(&repo_a)).status,
-            "failed"
-        );
-        // Matching repo + no session filter -> failed.
-        assert_eq!(verification_status(None, Some(&repo_a)).status, "failed");
-        // Matching repo + non-matching session -> unknown.
-        let unknown = verification_status(Some("other"), Some(&repo_a));
-        assert_eq!(unknown.status, "unknown");
-        assert!(unknown.evidence.is_none());
-
-        // Ancestor walk bounded to a markerless subdir does not escape to parent repo_a.
-        let sub = repo_a.join("nested");
-        fs::create_dir_all(&sub).unwrap();
-        assert_eq!(
-            verification_status_within(Some("s1"), Some(&sub), &sub).status,
-            "not_applicable"
-        );
-        assert_eq!(
-            verification_status_within(Some("s1"), Some(&repo_b), &sub).status,
-            "not_applicable"
-        );
-        assert_eq!(
-            verification_status_within(Some("s1"), Some(&sub), &repo_a).status,
-            "failed"
-        );
-    }
+    serde_json::from_str::<VerificationEvidence>(trimmed).ok()
 }
+
+fn scan_chunk_reverse(
+    chunk: &[u8],
+    carry_rev: &mut Vec<u8>,
+    query: &StatusQuery<'_>,
+    cwd_matches: &mut HashMap<String, bool>,
+) -> Option<VerificationEvidence> {
+    let mut end = chunk.len();
+    while let Some(nl) = chunk[..end].iter().rposition(|&b| b == b'\n') {
+        let segment = &chunk[nl + 1..end];
+        let found = if carry_rev.is_empty() {
+            parse_matching_evidence(segment, query, cwd_matches)
+        } else {
+            carry_rev.extend(segment.iter().rev().copied());
+            carry_rev.reverse();
+            let parsed = parse_matching_evidence(carry_rev, query, cwd_matches);
+            carry_rev.clear();
+            parsed
+        };
+        if found.is_some() {
+            return found;
+        }
+        end = nl;
+    }
+    carry_rev.extend(chunk[..end].iter().rev().copied());
+    None
+}
+
+fn find_latest_evidence_with_chunk_size(
+    file: &mut fs::File,
+    query: &StatusQuery<'_>,
+    cwd_matches: &mut HashMap<String, bool>,
+    chunk_size: usize,
+) -> std::io::Result<Option<VerificationEvidence>> {
+    let mut pos = file.seek(SeekFrom::End(0))?;
+    let mut chunk = vec![0u8; pos.min(chunk_size as u64) as usize];
+    let mut carry_rev: Vec<u8> = Vec::new();
+    while pos > 0 {
+        let read_len = pos.min(chunk.len() as u64) as usize;
+        pos -= read_len as u64;
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut chunk[..read_len])?;
+        if let Some(found) =
+            scan_chunk_reverse(&chunk[..read_len], &mut carry_rev, query, cwd_matches)
+        {
+            return Ok(Some(found));
+        }
+    }
+    if !carry_rev.is_empty() {
+        carry_rev.reverse();
+        return Ok(parse_matching_evidence(&carry_rev, query, cwd_matches));
+    }
+    Ok(None)
+}
+
+fn verification_status_impl(
+    session_id: Option<&str>,
+    cwd: Option<&Path>,
+    bound: Option<&Path>,
+) -> VerificationStatus {
+    let canonical_cwd = canonical_path(&cwd_or_current(cwd));
+    let Some(root) = workspace_root_from_canonical(&canonical_cwd, bound) else {
+        return VerificationStatus {
+            status: "not_applicable".to_string(),
+            evidence: None,
+        };
+    };
+    let query_session = session_id.map(str::trim).filter(|value| !value.is_empty());
+
+    let path = verification_ledger_path();
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return status_from_evidence(None);
+    };
+
+    let query = StatusQuery {
+        root: &root,
+        bound,
+        session_id: query_session,
+    };
+    let mut cwd_matches = HashMap::new();
+    if let Some(key) = canonical_cwd.to_str() {
+        cwd_matches.insert(key.to_owned(), true);
+    }
+
+    let best = find_latest_evidence_with_chunk_size(
+        &mut file,
+        &query,
+        &mut cwd_matches,
+        REVERSE_READ_CHUNK_BYTES,
+    )
+    .ok()
+    .flatten();
+    status_from_evidence(best)
+}
+
+#[cfg(test)]
+#[path = "verification_evidence_tests.rs"]
+mod tests;
