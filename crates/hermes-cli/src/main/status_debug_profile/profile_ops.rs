@@ -184,14 +184,30 @@ impl ProfileCtx {
         }
     }
 
-    fn load_cloned_yaml(
+    /// The settings `profile use` would overwrite in `config.yaml`.
+    fn current_settings(&self) -> Result<YamlValue, AgentError> {
+        let (disk, _) = hermes_config::UserConfigEdit::open(&self.config_dir.join("config.yaml"))
+            .map_err(|e| cfg_err(format!("config.yaml: {e}")))?;
+        let mut map = serde_yaml::Mapping::new();
+        map.insert(ystr("max_turns"), disk.max_turns.into());
+        for (key, value) in [("model", disk.model), ("personality", disk.personality)] {
+            if let Some(value) = value {
+                map.insert(ystr(key), YamlValue::String(value));
+            }
+        }
+        Ok(YamlValue::Mapping(map))
+    }
+
+    /// The profile a new one starts from, and whether all of it is copied.
+    /// With no clone option, that is the current settings.
+    fn load_source_yaml(
         &self,
         aliases: &ProfileAliases,
         args: &ProfileArgs,
-    ) -> Result<(Option<YamlValue>, bool), AgentError> {
+    ) -> Result<(YamlValue, bool), AgentError> {
         let from = non_empty(args.clone_from.clone());
         if !(args.clone || args.clone_all || from.is_some()) {
-            return Ok((None, false));
+            return Ok((self.current_settings()?, false));
         }
         let src = from
             .map(|s| resolve_profile_name(&s, aliases))
@@ -200,7 +216,7 @@ impl ProfileCtx {
                 cfg_err("profile create --clone/--clone-all/--clone-from requires a source profile")
             })?;
         let path = self.find_profile(&src, "clone source profile")?;
-        Ok((Some(load_profile_yaml(&path)?), args.clone_all))
+        Ok((load_profile_yaml(&path)?, args.clone_all))
     }
 
     pub(crate) async fn create(&self, args: ProfileArgs) -> Result<(), AgentError> {
@@ -219,8 +235,8 @@ impl ProfileCtx {
                 path.display()
             )));
         }
-        let (source, full) = self.load_cloned_yaml(&aliases, &args)?;
-        let yaml = build_created_yaml(&name, source, full, args.no_skills);
+        let (source, full) = self.load_source_yaml(&aliases, &args)?;
+        let yaml = build_created_yaml(&name, &source, full, args.no_skills);
         save_profile_yaml(&path, &yaml)?;
         println!("Created profile '{name}' at {}", path.display());
         self.maybe_bind_alias(&mut aliases, &args, &name)

@@ -323,6 +323,53 @@ async fn profile_create_clone_from_implies_config_clone() {
     );
 }
 
+#[tokio::test]
+async fn profile_create_starts_from_the_current_settings() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("config.yaml");
+    let settings = || {
+        let (config, _) = hermes_config::UserConfigEdit::open(&config_path).expect("open config");
+        (config.model, config.personality, config.max_turns)
+    };
+    let run = |action: &'static str, name: &'static str| {
+        run_profile(
+            cli_for_temp_state_root(tmp.path()),
+            profile_args(action, name),
+        )
+    };
+    std::fs::write(
+        &config_path,
+        "model: custom:mock-model\npersonality: pirate\nmax_turns: 12\n",
+    )
+    .expect("write config");
+    let original = (
+        Some("custom:mock-model".to_owned()),
+        Some("pirate".to_owned()),
+        12,
+    );
+    assert_eq!(settings(), original);
+
+    run("create", "work").await.expect("create profile");
+    run("use", "work").await.expect("use profile");
+    assert_eq!(settings(), original);
+
+    // The saved values are the way back after the settings change.
+    std::fs::write(
+        &config_path,
+        "model: openai:gpt-4o\npersonality: brief\nmax_turns: 3\n",
+    )
+    .expect("change config");
+    run("use", "work").await.expect("switch back");
+    assert_eq!(settings(), original);
+
+    std::fs::write(&config_path, "model: [\n").expect("break config");
+    let err = run("create", "other")
+        .await
+        .expect_err("unreadable settings");
+    assert!(err.to_string().contains("config.yaml"), "{err}");
+    assert!(!tmp.path().join("profiles").join("other.yaml").exists());
+}
+
 #[test]
 fn validate_profile_name_rejects_paths() {
     let err = validate_profile_name("../danger").expect_err("should reject traversal");

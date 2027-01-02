@@ -339,7 +339,7 @@ $HERMES_HOME/skills/        Installed skills
 Your Git checkout           Source code (if built locally)
 ```
 
-`--profile NAME` uses `~/.reformed-agent/profiles/<name>/` with the same layout. `reformed profile create NAME` saves its settings in `~/.reformed-agent/profiles/<name>.yaml`.
+`--profile NAME` uses `~/.reformed-agent/profiles/<name>/` with the same layout. `reformed profile create NAME` saves the current model, personality and max turns in `~/.reformed-agent/profiles/<name>.yaml`, so `reformed profile use NAME` can bring them back later.
 
 ### Config Sections
 
