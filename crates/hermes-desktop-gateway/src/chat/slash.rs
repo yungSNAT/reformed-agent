@@ -21,16 +21,18 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_tools::skill_commands::{
-    installed_skill_slash_command_snapshot, render_skill_slash_command_snapshot,
-    resolve_installed_skill_slash_command, SkillCommandResolverConfig,
+    render_skill_slash_command_snapshot, resolve_installed_skill_slash_command,
+    SkillCommandResolverConfig, SkillSlashCommandSnapshot,
 };
 use serde_json::{json, Map, Value};
 
 use super::{Chat, Handler, Request, RpcError, INVALID_PARAMS, SESSION_NOT_FOUND};
 
+mod cache;
 mod catalog;
 
 pub(super) const METHODS: &[(&str, Handler)] = &[
@@ -48,10 +50,10 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
     ("paste.collapse", |r| Box::pin(blocking(r, paste_collapse))),
 ];
 
-/// `skills.reload {}`: `{output}`, the installed skills now. Skills are read from disk whenever
-/// a name is resolved, so nothing is cached to clear; the terminal reads the catalogue after this.
+/// `skills.reload {}`: `{output}`, the installed skills now. Invalidates and refreshes the
+/// live-disk-validated skill snapshot cache; the terminal reads the catalogue after this.
 fn skills_reload(chat: &Chat, _: &Map<String, Value>) -> Result<Value, RpcError> {
-    let snapshot = installed_skill_slash_command_snapshot(&skill_config(chat));
+    let snapshot = cache::reload_snapshot(&skill_config(chat));
     Ok(json!({"output": render_skill_slash_command_snapshot(&snapshot)}))
 }
 
@@ -92,9 +94,9 @@ fn slash_exec(chat: &Chat, params: &Map<String, Value>) -> Result<Value, RpcErro
         return Err((EMPTY, "empty command".into()));
     }
     let output = match name.as_str() {
-        "skills" if matches!(arg, "" | "list") => render_skill_slash_command_snapshot(
-            &installed_skill_slash_command_snapshot(&skill_config(chat)),
-        ),
+        "skills" if matches!(arg, "" | "list") => {
+            render_skill_slash_command_snapshot(&skill_snapshot(chat))
+        }
         "tools" if arg.is_empty() || arg == "list" => super::tools::listing(
             &super::tools::offered_by_toolset(chat.gateway_tools(), &chat.config),
         ),
@@ -184,13 +186,18 @@ fn skill(chat: &Chat, name: &str, arg: &str) -> Result<Option<(String, String)>,
         .map_err(|refusal| (DISPATCH_FAILED, refusal))
 }
 
+/// Cached, live-disk-validated skill snapshot for this gateway's profile.
+fn skill_snapshot(chat: &Chat) -> Arc<SkillSlashCommandSnapshot> {
+    cache::snapshot(&skill_config(chat))
+}
+
 /// Skills come from this gateway's home only, filtered by its config.
 fn skill_config(chat: &Chat) -> SkillCommandResolverConfig {
     SkillCommandResolverConfig {
         roots: vec![chat.skills_root()],
         enabled: chat.config.skills.enabled.clone(),
         disabled: chat.config.skills.disabled.clone(),
-        ..SkillCommandResolverConfig::default()
+        platform: Some(std::env::consts::OS.to_string()),
     }
 }
 

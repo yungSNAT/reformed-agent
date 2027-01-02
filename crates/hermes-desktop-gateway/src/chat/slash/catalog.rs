@@ -25,10 +25,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use hermes_tools::skill_commands::installed_skill_slash_command_snapshot;
 use serde_json::{json, Map, Value};
 
-use super::{quick_alias, skill_config, split, string, Chat, RpcError, INVALID_PARAMS};
+use super::{quick_alias, skill_snapshot, split, string, Chat, RpcError, INVALID_PARAMS};
 
 /// Longer input is not completed: the composer's line is short, and this bounds the work.
 const MAX_TEXT: usize = 4096;
@@ -85,8 +84,7 @@ const SESSION: &[(&str, &str, &str)] = &[
 /// check blocks; and every name dispatch answers but the list leaves out, blocked skills included.
 type Found = (Vec<Command>, Vec<String>, Vec<String>);
 
-/// What the catalogue holds for this client: see [`Found`].
-fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError> {
+fn parse_local_names(params: &Map<String, Value>) -> Result<HashSet<String>, RpcError> {
     let mut local_names = HashSet::new();
     if let Some(names) = params.get("local_names") {
         let invalid = || {
@@ -99,19 +97,13 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
             local_names.insert(name.as_str().ok_or_else(invalid)?.to_lowercase());
         }
     }
-    let is_local = |name: &str| local_names.contains(&name.trim_start_matches('/').to_lowercase());
-    let mut list: Vec<Command> = Vec::new();
-    let mut claimed = HashSet::new();
-    for &(name, usage, about, sub) in BACKEND {
-        claimed.insert(name.to_string());
-        list.push(Command {
-            name: name.into(),
-            usage: usage.into(),
-            about: about.into(),
-            category: Some("Backend"),
-            sub,
-        });
-    }
+    Ok(local_names)
+}
+
+fn collect_quick_commands<'a>(
+    chat: &'a Chat,
+    claimed: &mut HashSet<String>,
+) -> (Vec<(String, &'a str)>, Vec<String>) {
     let mut aliases = Vec::new();
     let mut keys = Vec::new();
     for (key, quick) in &chat.config.quick_commands {
@@ -132,12 +124,21 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
             }
         }
     }
-    let snapshot = installed_skill_slash_command_snapshot(&skill_config(chat));
-    for skill in snapshot.available {
+    (aliases, keys)
+}
+
+fn append_skill_commands(
+    chat: &Chat,
+    claimed: &mut HashSet<String>,
+    list: &mut Vec<Command>,
+    is_local: &impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let snapshot = skill_snapshot(chat);
+    for skill in &snapshot.available {
         if claimed.insert(skill.command.clone()) {
             list.push(Command {
                 usage: skill.command.clone(),
-                name: skill.command,
+                name: skill.command.clone(),
                 about: one_line(&skill.description),
                 category: None,
                 sub: &[],
@@ -146,11 +147,65 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
     }
     let blocked: Vec<_> = snapshot
         .blocked
-        .into_iter()
-        .map(|skill| skill.command)
+        .iter()
+        .map(|skill| skill.command.clone())
         .filter(|name| !is_local(name))
         .collect();
     claimed.extend(blocked.iter().cloned());
+    blocked
+}
+
+fn alias_reaches_served(
+    chat: &Chat,
+    target: &str,
+    served: &HashSet<String>,
+    is_local: &impl Fn(&str) -> bool,
+) -> bool {
+    let mut next = target;
+    let mut seen = HashSet::new();
+    let mut fixed_args = Vec::new();
+    loop {
+        let (word, arg) = split(next);
+        if is_local(&word) {
+            return true;
+        }
+        if !arg.is_empty() {
+            fixed_args.push(arg);
+        }
+        if served.contains(&format!("/{word}")) {
+            // Both listings accept only no arguments or a single literal "list".
+            return match word.as_str() {
+                "skills" | "tools" => matches!(fixed_args.as_slice(), [] | ["list"]),
+                "version" => fixed_args.is_empty(),
+                _ => true,
+            };
+        }
+        if !seen.insert(word.clone()) {
+            return false;
+        }
+        let Some(alias) = chat.config.quick_commands.get(&word).and_then(quick_alias) else {
+            return false;
+        };
+        next = alias;
+    }
+}
+
+fn backend_commands(claimed: &mut HashSet<String>) -> Vec<Command> {
+    let mut list = Vec::with_capacity(BACKEND.len());
+    for &(name, usage, about, sub) in BACKEND {
+        claimed.insert(name.to_string());
+        list.push(Command {
+            name: name.into(),
+            usage: usage.into(),
+            about: about.into(),
+            category: Some("Backend"),
+            sub,
+        });
+    }
+    list
+}
+
+fn append_session_commands(claimed: &mut HashSet<String>, list: &mut Vec<Command>) {
     for &(name, usage, about) in SESSION {
         if claimed.insert(name.to_string()) {
             list.push(Command {
@@ -162,39 +217,22 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
             });
         }
     }
+}
+
+/// What the catalogue holds for this client: see [`Found`].
+fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError> {
+    let local_names = parse_local_names(params)?;
+    let is_local = |name: &str| local_names.contains(&name.trim_start_matches('/').to_lowercase());
+    let mut claimed = HashSet::new();
+    let mut list = backend_commands(&mut claimed);
+    let (aliases, keys) = collect_quick_commands(chat, &mut claimed);
+    let blocked = append_skill_commands(chat, &mut claimed, &mut list, &is_local);
+    append_session_commands(&mut claimed, &mut list);
     // An alias can chain through other aliases. Offer it only when it reaches a backend
     // command or one the client runs itself.
     let served: HashSet<_> = list.iter().map(|command| command.name.clone()).collect();
     let quick_commands = aliases.into_iter().filter_map(|(name, target)| {
-        let mut next = target;
-        let mut seen = HashSet::new();
-        let mut fixed_args = Vec::new();
-        loop {
-            let (word, arg) = split(next);
-            if is_local(&word) {
-                break;
-            }
-            if !arg.is_empty() {
-                fixed_args.push(arg);
-            }
-            if served.contains(&format!("/{word}")) {
-                // Both listings accept only no arguments or a single literal "list".
-                let accepts_args = match word.as_str() {
-                    "skills" | "tools" => matches!(fixed_args.as_slice(), [] | ["list"]),
-                    "version" => fixed_args.is_empty(),
-                    _ => true,
-                };
-                if !accepts_args {
-                    return None;
-                }
-                break;
-            }
-            if !seen.insert(word.clone()) {
-                return None;
-            }
-            next = quick_alias(chat.config.quick_commands.get(&word)?)?;
-        }
-        Some(Command {
+        alias_reaches_served(chat, target, &served, &is_local).then(|| Command {
             usage: name.clone(),
             name,
             about: format!("Alias for /{}", one_line(target)),
