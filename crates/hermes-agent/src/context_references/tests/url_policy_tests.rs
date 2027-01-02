@@ -410,7 +410,8 @@ fn sanitize_html_keeps_unquoted_values_literal_and_ends_bogus_comments_at_first_
         ("</ a=\">ok", "ok"),
         ("</>ok", "ok"),
         ("kept<!", "kept"),
-        ("kept </", "kept"),
+        ("kept </1", "kept"),
+        ("kept </", "kept </"),
     ] {
         assert_eq!(sanitize_html_to_text(html), expected, "input: {html}");
     }

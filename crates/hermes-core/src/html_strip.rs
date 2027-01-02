@@ -271,6 +271,9 @@ enum MarkupKind {
 }
 
 fn classify_markup(after_lt: &[u8]) -> Option<MarkupKind> {
+    if after_lt == b"/" {
+        return None;
+    }
     if after_lt.starts_with(b"!--") {
         Some(MarkupKind::Comment)
     } else if is_bogus_comment_start(after_lt) {
@@ -392,6 +395,13 @@ mod tests {
             "Read the docs café guide"
         );
         assert_eq!(strip_html_to_normalized_text("<style>hidden</style>"), "");
+    }
+
+    #[test]
+    fn preserves_literal_end_tag_opener_at_eof() {
+        assert_eq!(strip_html_to_text("café</"), "café</");
+        assert_eq!(strip_html_to_normalized_text("</"), "</");
+        assert_eq!(strip_html_to_normalized_text("a</1>b</i>c"), "a bc");
     }
 
     #[test]
