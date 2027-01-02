@@ -973,8 +973,12 @@ impl CronRunner {
                 command.env("TERMINAL_CWD", workdir);
             }
             command
-                .kill_on_drop(true)
-                .output()
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // A timeout or a cancelled run ends every process the script
+            // started, not only the script.
+            crate::script_tree::run(command)
                 .await
                 .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))
         };
@@ -1883,6 +1887,115 @@ tools_config:
                 format!(r#"printf '%s\n' 'report' '{{"wakeAgent":{flag},"batch":1234567890}}'"#);
             assert_eq!(run_local_script(&script).unwrap(), expected);
         }
+    }
+
+    /// SIGKILLs the recorded processes on drop, so a failed assertion does not
+    /// leave a test's `sleep 300` behind.
+    #[cfg(target_os = "linux")]
+    struct KillOnDrop(Vec<i32>);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            for &pid in &self.0 {
+                if process_runs(pid) {
+                    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+                        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `pid` runs. A killed process stays a zombie until it is
+    /// reaped, so the state is read instead of probing with signal 0.
+    #[cfg(target_os = "linux")]
+    fn process_runs(pid: i32) -> bool {
+        let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(") ").next().and_then(|r| r.chars().next()));
+        !matches!(state, None | Some('Z'))
+    }
+
+    /// Runs `script` with a one-second timeout and checks that it timed out
+    /// and that every process whose pid it wrote to one of `pid_files` (named
+    /// in the script as `{0}`, `{1}`, ...) has been killed.
+    #[cfg(target_os = "linux")]
+    fn assert_timeout_kills(script: &str, pid_files: usize) {
+        let _lock = crate::test_env_lock();
+        let _timeout = EnvGuard::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+        let mut registry = ToolRegistry::new();
+        register_test_tool(&mut registry, "terminal");
+        let runner = CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry));
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = (0..pid_files)
+            .map(|i| dir.path().join(format!("{i}.pid")))
+            .collect();
+        let mut script = script.to_string();
+        for (i, file) in files.iter().enumerate() {
+            script = script.replace(&format!("{{{i}}}"), &file.display().to_string());
+        }
+
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
+        job.no_agent = true;
+        job.script_shell = Some("/bin/sh".into());
+        job.script_timeout_seconds = Some(1);
+        job.script = Some(script);
+        let result = block_on(runner.run_job(&job));
+
+        let mut started = KillOnDrop(Vec::new());
+        for file in &files {
+            if let Some(pid) = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                started.0.push(pid);
+            }
+        }
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains("script timed out"), "{err}");
+        assert_eq!(started.0.len(), files.len(), "a pid file was not written");
+        for &pid in &started.0 {
+            let alive = (0..50).all(|_| {
+                let alive = process_runs(pid);
+                if alive {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                alive
+            });
+            assert!(!alive, "process {pid} of the timed-out script still runs");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_script_timeout_kills_descendant_processes() {
+        // The second child leaves the script's process group and session.
+        assert_timeout_kills(
+            "sleep 300 &\necho $! > '{0}'\nsetsid sh -c 'echo $$ > \"{1}\"; exec sleep 300' &\nwait",
+            2,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_script_timeout_kills_a_process_left_by_exec_setsid() {
+        // As a group leader the script makes `setsid` fork: the parent exits
+        // at once and its child, reparented, keeps the output pipe open.
+        assert_timeout_kills("exec setsid sh -c 'echo $$ > \"{0}\"; exec sleep 300'", 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_script_timeout_kills_a_session_left_by_a_script_that_exited() {
+        // The script exits at once; its escaped child is no longer below it
+        // and is found by the output pipe it holds.
+        assert_timeout_kills(
+            "setsid sh -c 'echo $$ > \"{0}\"; exec sleep 300' &\nsleep 0.2",
+            1,
+        );
     }
 
     #[test]

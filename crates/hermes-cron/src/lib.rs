@@ -22,6 +22,7 @@ pub mod owner;
 pub mod persistence;
 pub mod runner;
 pub mod scheduler;
+mod script_tree;
 pub mod silent;
 pub mod suggestions;
 
