@@ -4,13 +4,17 @@
 use super::*;
 use crate::config::GatewayConfig;
 use crate::i18n::tests::with_logs;
-use crate::loader::{load_config_files, UserConfigEdit};
+use crate::loader::{load_config_files, ConfigError, UserConfigEdit};
 
-/// What `yaml` loads as in `config.yaml`, which must not be skipped.
-fn load(yaml: &str) -> GatewayConfig {
+/// What `yaml` loads as in `config.yaml`, or why the file would be skipped.
+fn try_load(yaml: &str) -> Result<GatewayConfig, ConfigError> {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
-    load_config_files(home.path(), |_, err| Err(err)).unwrap()
+    load_config_files(home.path(), |_, err| Err(err))
+}
+
+fn load(yaml: &str) -> GatewayConfig {
+    try_load(yaml).unwrap()
 }
 
 /// The entry for a remote server with `settings`, or why it is left out.
@@ -73,6 +77,15 @@ mcp_servers:
         "{logs}"
     );
     assert!(!logs.contains("synthetic"), "{logs}");
+}
+
+#[test]
+fn a_value_in_neither_form_says_what_is_expected() {
+    let error = try_load("mcp_servers: npx").unwrap_err().to_string();
+    assert!(
+        error.contains("mcp_servers: expected a list or a mapping of servers"),
+        "{error}"
+    );
 }
 
 #[test]
