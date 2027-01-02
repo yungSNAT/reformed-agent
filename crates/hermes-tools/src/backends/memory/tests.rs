@@ -128,6 +128,75 @@ async fn invalid_memory_edits_and_size_limits_leave_user_notes_unchanged() {
 }
 
 #[tokio::test]
+async fn crlf_memory_files_keep_their_other_entries_on_remove_and_replace() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("MEMORY.md");
+    let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
+    let seed = "User prefers tabs\r\n§\r\nServer notes\r\nport 8080\r\n§\r\nDog is named Rex";
+    let rex = MemorySelector {
+        old_text: Some("Dog is named Rex"),
+        ..MemorySelector::default()
+    };
+    let removed = "User prefers tabs\n§\nServer notes\nport 8080";
+    let replaced = format!("{removed}\n§\nDog is named Max");
+
+    tokio::fs::write(&path, seed).await.unwrap();
+    backend
+        .remove_scoped(MemoryScope::Personal, "memory", &rex)
+        .await
+        .unwrap();
+    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), removed);
+
+    tokio::fs::write(&path, seed).await.unwrap();
+    backend
+        .replace_scoped(
+            MemoryScope::Personal,
+            "memory",
+            &rex,
+            "Dog is named Max",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), replaced);
+}
+
+#[tokio::test]
+async fn crlf_memory_files_keep_their_other_entries_on_unscoped_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("MEMORY.md");
+    let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
+    let seed = "User prefers tabs\r\n§\r\nServer notes\r\nport 8080\r\n§\r\nDog is named Rex\r\n";
+    let removed = "User prefers tabs\n§\nServer notes\nport 8080";
+
+    tokio::fs::write(&path, seed).await.unwrap();
+    backend.remove("memory", "Dog is named Rex").await.unwrap();
+    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), removed);
+
+    tokio::fs::write(&path, seed).await.unwrap();
+    backend
+        .replace("memory", "Dog is named Rex", "Dog is named Max")
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::fs::read_to_string(&path).await.unwrap(),
+        format!("{removed}\n§\nDog is named Max")
+    );
+}
+
+#[tokio::test]
+async fn an_entry_as_long_as_the_limit_is_not_external_drift() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("MEMORY.md");
+    let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
+    let longest = "m".repeat(MEMORY_CHAR_LIMIT);
+
+    tokio::fs::write(&path, &longest).await.unwrap();
+    backend.remove("memory", &longest).await.unwrap();
+    assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), "");
+}
+
+#[tokio::test]
 async fn add_refuses_external_memory_drift_and_preserves_file() {
     let temp = tempfile::tempdir().unwrap();
     let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());

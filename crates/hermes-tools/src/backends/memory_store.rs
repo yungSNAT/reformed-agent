@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use hermes_core::ToolError;
 use serde_json::json;
 
-use super::memory::{ENTRY_DELIMITER, MEMORY_CHAR_LIMIT};
+use super::memory::{split_entries, ENTRY_DELIMITER, MEMORY_CHAR_LIMIT};
 use super::memory_guard::scan_memory_content;
 use super::memory_scope::{
     acquire_store_lock, ensure_private_project_memory_dir, read_regular_file_nofollow,
@@ -75,12 +75,7 @@ fn char_limit(target: &str) -> usize {
 
 pub(super) fn read_entries(path: &Path) -> Result<Vec<String>, ToolError> {
     match read_regular_file_nofollow(path)? {
-        Some(raw) => Ok(raw
-            .split(ENTRY_DELIMITER)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect()),
+        Some(raw) => Ok(split_entries(&raw)),
         None => Ok(Vec::new()),
     }
 }

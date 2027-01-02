@@ -27,6 +27,22 @@ const USER_CHAR_LIMIT: usize = 1375;
 
 mod io;
 
+/// Memory text with LF line endings: an editor that saves CRLF would otherwise
+/// hide every [`ENTRY_DELIMITER`] and turn the file into one entry.
+fn with_lf_endings(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+}
+
+/// The entries of a memory file, trimmed, without the blank ones.
+pub(super) fn split_entries(raw: &str) -> Vec<String> {
+    with_lf_endings(raw)
+        .split(ENTRY_DELIMITER)
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Real memory backend that stores entries in `memories/MEMORY.md` and
 /// `USER.md` under the home directory.
 pub struct FileMemoryBackend {
@@ -100,18 +116,6 @@ impl FileMemoryBackend {
     #[cfg(test)]
     async fn write_file(&self, path: &std::path::Path, content: &str) -> Result<(), ToolError> {
         self.write_file_sync(path, content)
-    }
-
-    fn parse_entries(content: &str) -> Vec<String> {
-        if content.trim().is_empty() {
-            return Vec::new();
-        }
-        content
-            .split(ENTRY_DELIMITER)
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(ToString::to_string)
-            .collect()
     }
 
     fn format_entries(entries: &[String]) -> String {
@@ -201,15 +205,15 @@ impl FileMemoryBackend {
             return Ok(None);
         }
 
-        let parsed = Self::parse_entries(raw);
+        let parsed = split_entries(raw);
         let roundtrip = Self::format_entries(&parsed);
         let max_entry_len = parsed
             .iter()
             .map(|entry| entry.chars().count())
             .max()
             .unwrap_or(0);
-        let drift_detected =
-            raw.trim() != roundtrip || max_entry_len > Self::char_limit_for(target);
+        let drift_detected = with_lf_endings(raw).trim() != roundtrip
+            || max_entry_len > Self::char_limit_for(target);
         if !drift_detected {
             return Ok(None);
         }
@@ -240,7 +244,7 @@ impl FileMemoryBackend {
         if let Some(bak) = self.detect_external_drift_sync(target, path, &content)? {
             return Err(Self::drift_error(path, &bak));
         }
-        Ok(Self::dedupe_entries(Self::parse_entries(&content)))
+        Ok(Self::dedupe_entries(split_entries(&content)))
     }
 
     fn select_unique_match(entries: &[String], old_text: &str) -> Result<usize, ToolError> {
