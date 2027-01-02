@@ -11,8 +11,30 @@ use super::super::mcp_auth::{
     with_mcp_auth_remove_lock_in, with_mcp_config_lock_in, McpAuthLookup, MAX_MCP_AUTH_BYTES,
     MCP_AUTH_FILENAME,
 };
-use super::super::{handle_mcp_add, remove_mcp_server};
+use super::super::{handle_mcp_add, handle_mcp_sentrux_action, remove_mcp_server};
 use super::{add_url_args, dynamic_token, read_json};
+
+#[tokio::test]
+async fn remove_leaves_named_servers_and_their_records_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let files = [
+        ("config.yaml", "mcp_servers: {sentrux: {command: npx, args: [x]}}\n"),
+        ("mcp_servers.json", r#"{"sentrux": {"command": "npx"}}"#),
+    ];
+    for (name, text) in files {
+        fs::write(dir.path().join(name), text).expect("write settings");
+    }
+
+    let by_name = remove_mcp_server(dir.path(), Some("sentrux".into())).await;
+    let preset = handle_mcp_sentrux_action("sentrux-remove", dir.path());
+
+    for error in [by_name.map(drop).unwrap_err(), preset.unwrap_err()] {
+        assert!(error.to_string().contains("is a mapping"), "{error}");
+    }
+    for (name, text) in files {
+        assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), text);
+    }
+}
 
 #[tokio::test]
 async fn mcp_remove_supports_servers_array_and_cleans_yaml_and_auth() {

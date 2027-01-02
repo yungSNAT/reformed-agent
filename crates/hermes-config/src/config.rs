@@ -180,8 +180,8 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub tools_config: ToolsSettings,
 
-    /// MCP server connection configuration.
-    #[serde(default)]
+    /// MCP server connection configuration: a list, or a mapping from each name to its settings.
+    #[serde(default, deserialize_with = "mcp_servers::deserialize")]
     pub mcp_servers: Vec<McpServerEntry>,
 
     /// Whether the model sees each MCP tool or one `mcp` gateway tool.
@@ -1024,6 +1024,7 @@ pub fn default_platform_toolsets() -> HashMap<String, Vec<String>> {
     map
 }
 
+mod mcp_servers;
 include!("config/agent_loop_behavior.rs");
 include!("config/prompt_caching.rs");
 include!("config/gateway_hosting.rs");

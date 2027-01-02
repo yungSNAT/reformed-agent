@@ -85,6 +85,15 @@ pub fn import_agent(request: &AgentImportRequest<'_>) -> AgentImportReport {
     import_with(request, default_save_config)
 }
 
+/// Whether the file's `mcp_servers` is a mapping. Saving writes back only the servers that loaded,
+/// and a named one that could not run as written did not.
+pub(crate) fn has_named_servers(config: &Path) -> bool {
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+        .is_some_and(|root| root["mcp_servers"].is_mapping())
+}
+
 fn default_save_config(path: &Path, config: &hermes_config::GatewayConfig) -> Result<(), String> {
     hermes_config::save_config_yaml(path, config).map_err(|err| err.to_string())
 }
@@ -634,6 +643,16 @@ impl Importer<'_> {
                 self.record(Status::Error, "MCP servers", err);
                 return;
             }
+        }
+        if has_named_servers(&config_path) {
+            self.record(
+                Status::Error,
+                "MCP servers",
+                "config.yaml is left unchanged because its mcp_servers is a mapping; \
+                 write it as a list first"
+                    .to_string(),
+            );
+            return;
         }
         let mut config = match hermes_config::load_user_config_file(&config_path) {
             Ok(config) => config,
