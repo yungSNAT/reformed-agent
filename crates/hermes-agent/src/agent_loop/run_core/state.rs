@@ -53,6 +53,7 @@ struct RunLoopState {
     /// A text reply cut at the output limit whilst its rest is asked for. The last 2 history
     /// rows are then this reply and that request.
     cut_reply: Option<LlmResponse>,
+    repeated_calls: RepeatedCallTracker,
 }
 
 struct RunLoopInit {
@@ -124,6 +125,7 @@ impl RunLoopState {
             finalizer_repo_research_plan_retries: 0,
             governor_window_limit: governor_window_size(),
             cut_reply: None,
+            repeated_calls: RepeatedCallTracker::new(),
         }
     }
 

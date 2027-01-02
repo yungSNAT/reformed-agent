@@ -489,6 +489,7 @@ impl AgentLoop {
             &self.config.budget,
             self.config.session_id.as_deref(),
         );
+        Self::note_repeated_tool_results(state, active_calls, &mut results);
         self.apply_budget_pressure_to_tool_results(state.total_turns, &mut results);
         let stop_after =
             self.append_tool_results_to_context(state, assistant_idx, active_calls, results);
