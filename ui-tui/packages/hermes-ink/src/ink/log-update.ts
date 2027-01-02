@@ -13,6 +13,7 @@ import {
   CellWidth,
   charInCellAt,
   diffEach,
+  type DiffRowBounds,
   type Hyperlink,
   isEmptyCellAt,
   type Screen,
@@ -242,13 +243,16 @@ export class LogUpdate {
       const scrollbackRows = viewportY + 1
 
       let scrollbackChangeY = -1
-      diffEach(prev.screen, next.screen, (_x, y) => {
-        if (y < scrollbackRows) {
+      diffEach(
+        prev.screen,
+        next.screen,
+        (_x, y) => {
           scrollbackChangeY = y
 
           return true // early exit
-        }
-      })
+        },
+        { maxY: scrollbackRows }
+      )
 
       if (scrollbackChangeY >= 0) {
         const prevLine = readLine(prev.screen, scrollbackChangeY)
@@ -309,15 +313,16 @@ export class LogUpdate {
     let currentStyleId = stylePool.none
     let currentHyperlink: Hyperlink = undefined
 
-    // First pass: render changes to existing rows (rows < prev.screen.height)
+    // First pass: render changes to existing rows (rows < prev.screen.height).
+    // In main-screen mode, scrollback rows (y < viewportY) are already in the
+    // terminal's scrollback buffer and unreachable, so clamp minY to viewportY
+    // instead of scanning all scrollback rows every frame. When growing, clamp
+    // maxY to prev.screen.height because new rows are rendered directly after.
     let needsFullReset = false
     let resetTriggerY = -1
-    diffEach(prev.screen, next.screen, (x, y, removed, added) => {
-      // Skip new rows - we'll render them directly after
-      if (growing && y >= prev.screen.height) {
-        return
-      }
+    const diffBounds = diffBoundsForPass(altScreen, growing, viewportY, prev.screen.height)
 
+    const onDiff = (x: number, y: number, removed: Cell | undefined, added: Cell | undefined): boolean | void => {
       // Skip spacers during rendering because the terminal will automatically
       // advance 2 columns when we write the wide character itself.
       // SpacerTail: Second cell of a wide character
@@ -338,16 +343,10 @@ export class LogUpdate {
         return
       }
 
-      // If the cell outside the viewport range has changed, we need to reset
-      // because we can't move the cursor there to draw. In main-screen mode,
-      // those rows are already in terminal scrollback and invisible; resetting
-      // on every scrollback-only update can loop when a resize changes the
-      // physical buffer. Shrink-to-visible cases are handled above.
+      // Alt-screen only (main-screen clamps minY = viewportY above):
+      // if a cell outside the viewport range has changed, we need to reset
+      // because we can't move the cursor there to draw.
       if (y < viewportY) {
-        if (!altScreen) {
-          return
-        }
-
         needsFullReset = true
         resetTriggerY = y
 
@@ -382,7 +381,9 @@ export class LogUpdate {
           return [patches, { dx: 1, dy: 0 }]
         })
       }
-    })
+    }
+
+    diffEach(prev.screen, next.screen, onDiff, diffBounds)
 
     if (needsFullReset) {
       return fullResetSequence_CAUSES_FLICKER(next, 'offscreen', stylePool, {
@@ -460,6 +461,13 @@ export class LogUpdate {
     }
 
     return scrollPatch.length > 0 ? [...scrollPatch, ...screen.diff] : screen.diff
+  }
+}
+
+function diffBoundsForPass(altScreen: boolean, growing: boolean, viewportY: number, prevHeight: number): DiffRowBounds {
+  return {
+    minY: altScreen ? undefined : viewportY,
+    maxY: growing ? prevHeight : undefined
   }
 }
 

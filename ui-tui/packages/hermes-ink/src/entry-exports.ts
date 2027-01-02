@@ -30,4 +30,3 @@ export { scrollFastPathStats, type ScrollFastPathStats } from './ink/render-node
 export { createRoot, forceRedraw, default as render, renderSync } from './ink/root.js'
 export { stringWidth } from './ink/stringWidth.js'
 export { isXtermJs } from './ink/terminal.js'
-export { default as TextInput, UncontrolledTextInput } from 'ink-text-input'

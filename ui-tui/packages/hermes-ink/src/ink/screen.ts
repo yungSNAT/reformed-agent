@@ -1244,63 +1244,91 @@ export function diff(prev: Screen, next: Screen): [point: Point, removed: Cell |
 
 type DiffCallback = (x: number, y: number, removed: Cell | undefined, added: Cell | undefined) => boolean | void
 
+export type DiffRowBounds = {
+  readonly minY?: number
+  readonly maxY?: number
+}
+
+function computeBaseDamage(prev: Screen, next: Screen): Rectangle {
+  if (prev.width === 0 && prev.height === 0) {
+    return { x: 0, y: 0, width: next.width, height: next.height }
+  }
+
+  if (!next.damage) {
+    return prev.damage ? prev.damage : { x: 0, y: 0, width: 0, height: 0 }
+  }
+
+  return prev.damage ? unionRect(next.damage, prev.damage) : next.damage
+}
+
+function computeDiffRegion(prev: Screen, next: Screen): Rectangle {
+  let region = computeBaseDamage(prev, next)
+
+  if (prev.height > next.height) {
+    region = unionRect(region, {
+      x: 0,
+      y: next.height,
+      width: prev.width,
+      height: prev.height - next.height
+    })
+  }
+
+  if (prev.width > next.width) {
+    region = unionRect(region, {
+      x: next.width,
+      y: 0,
+      width: prev.width - next.width,
+      height: prev.height
+    })
+  }
+
+  return region
+}
+
+function resolveStartY(regionY: number, bounds: DiffRowBounds | undefined): number {
+  if (bounds !== undefined && bounds.minY !== undefined) {
+    return Math.max(0, regionY, bounds.minY)
+  }
+
+  return Math.max(0, regionY)
+}
+
+function resolveEndY(regionEndY: number, maxHeight: number, bounds: DiffRowBounds | undefined): number {
+  if (bounds !== undefined && bounds.maxY !== undefined) {
+    return Math.min(regionEndY, maxHeight, bounds.maxY)
+  }
+
+  return Math.min(regionEndY, maxHeight)
+}
+
 /**
  * Like diff(), but calls a callback for each change instead of building an array.
  * Reuses two Cell objects to avoid per-change allocations. The callback must not
  * retain references to the Cell objects — their contents are overwritten each call.
  *
+ * Optional `bounds` clamps the scanned row range `[minY, maxY)` so callers can
+ * skip unreachable rows (such as main-screen scrollback above the viewport)
+ * without iterating their cells.
+ *
  * Returns true if the callback ever returned true (early exit signal).
  */
-export function diffEach(prev: Screen, next: Screen, cb: DiffCallback): boolean {
-  const prevWidth = prev.width
-  const nextWidth = next.width
-  const prevHeight = prev.height
-  const nextHeight = next.height
-
-  let region: Rectangle
-
-  if (prevWidth === 0 && prevHeight === 0) {
-    region = { x: 0, y: 0, width: nextWidth, height: nextHeight }
-  } else if (next.damage) {
-    region = next.damage
-
-    if (prev.damage) {
-      region = unionRect(region, prev.damage)
-    }
-  } else if (prev.damage) {
-    region = prev.damage
-  } else {
-    region = { x: 0, y: 0, width: 0, height: 0 }
-  }
-
-  if (prevHeight > nextHeight) {
-    region = unionRect(region, {
-      x: 0,
-      y: nextHeight,
-      width: prevWidth,
-      height: prevHeight - nextHeight
-    })
-  }
-
-  if (prevWidth > nextWidth) {
-    region = unionRect(region, {
-      x: nextWidth,
-      y: 0,
-      width: prevWidth - nextWidth,
-      height: prevHeight
-    })
-  }
-
-  const maxHeight = Math.max(prevHeight, nextHeight)
-  const maxWidth = Math.max(prevWidth, nextWidth)
-  const endY = Math.min(region.y + region.height, maxHeight)
+export function diffEach(prev: Screen, next: Screen, cb: DiffCallback, bounds?: DiffRowBounds): boolean {
+  const region = computeDiffRegion(prev, next)
+  const maxHeight = Math.max(prev.height, next.height)
+  const maxWidth = Math.max(prev.width, next.width)
+  const startY = resolveStartY(region.y, bounds)
+  const endY = resolveEndY(region.y + region.height, maxHeight, bounds)
   const endX = Math.min(region.x + region.width, maxWidth)
 
-  if (prevWidth === nextWidth) {
-    return diffSameWidth(prev, next, region.x, endX, region.y, endY, cb)
+  if (startY >= endY || region.x >= endX) {
+    return false
   }
 
-  return diffDifferentWidth(prev, next, region.x, endX, region.y, endY, cb)
+  if (prev.width === next.width) {
+    return diffSameWidth(prev, next, region.x, endX, startY, endY, cb)
+  }
+
+  return diffDifferentWidth(prev, next, region.x, endX, startY, endY, cb)
 }
 
 /**
