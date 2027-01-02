@@ -511,7 +511,11 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     }
 
     let replaced = std::mem::replace(&mut app.messages, compressed);
-    app.move_ui_to_current_messages();
+    // The newest messages are kept, so each display line stays as far from the end as it was.
+    let dropped = msg_count - app.messages.len();
+    for line in &mut app.ui_messages {
+        line.insert_at = line.insert_at.saturating_sub(dropped);
+    }
     // Compacted by hand: lift any automatic-compaction pause.
     app.agent.refill_watch().reset();
     let after_count = app.messages.len();
