@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex};
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -23,14 +23,30 @@ struct ReadOnlyGuard {
 impl ReadOnlyGuard {
     fn lock(path: &Path) -> Self {
         let original = fs::metadata(path).expect("db metadata").permissions();
-        let mut readonly = original.clone();
-        readonly.set_readonly(true);
+        let readonly = readonly_permissions(&original);
         fs::set_permissions(path, readonly).expect("set db readonly");
         Self {
             path: path.to_path_buf(),
             original,
         }
     }
+
+    fn is_enforced(&self) -> bool {
+        fs::OpenOptions::new().write(true).open(&self.path).is_err()
+    }
+}
+
+#[cfg(unix)]
+fn readonly_permissions(_original: &fs::Permissions) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    fs::Permissions::from_mode(0o400)
+}
+
+#[cfg(not(unix))]
+fn readonly_permissions(original: &fs::Permissions) -> fs::Permissions {
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    readonly
 }
 
 impl Drop for ReadOnlyGuard {
@@ -41,7 +57,7 @@ impl Drop for ReadOnlyGuard {
 
 fn spawn_holding_writer(
     path: PathBuf,
-    writer_ready: Arc<(Mutex<bool>, Condvar)>,
+    writer_ready: mpsc::Sender<()>,
     reader_done: Arc<(Mutex<bool>, Condvar)>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -54,16 +70,31 @@ fn spawn_holding_writer(
             [],
         )
         .expect("writer update");
-        *writer_ready.0.lock().expect("lock ready") = true;
-        writer_ready.1.notify_all();
+        writer_ready.send(()).expect("signal writer ready");
         let guard = reader_done.0.lock().expect("lock done");
-        let (done, _) = reader_done
+        let done = *reader_done
             .1
             .wait_timeout_while(guard, Duration::from_secs(2), |done| !*done)
-            .expect("wait reader");
-        assert!(*done, "reader open must not block on active writer lock");
+            .expect("wait reader")
+            .0;
+        assert!(done, "reader open must not block on active writer lock");
         tx.rollback().expect("rollback uncommitted edit");
     })
+}
+
+struct ReleaseOnDrop {
+    reader_done: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        *self
+            .reader_done
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.reader_done.1.notify_all();
+    }
 }
 
 #[test]
@@ -77,21 +108,16 @@ fn reopen_does_not_block_on_active_writer_lock() {
         .expect("seed");
     drop(seed);
 
-    let writer_ready = Arc::new((Mutex::new(false), Condvar::new()));
+    let (ready_tx, ready_rx) = mpsc::channel();
     let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
-    let writer = spawn_holding_writer(
-        db_path.clone(),
-        Arc::clone(&writer_ready),
-        Arc::clone(&reader_done),
-    );
+    let writer = spawn_holding_writer(db_path.clone(), ready_tx, Arc::clone(&reader_done));
+    let release = ReleaseOnDrop {
+        reader_done: Arc::clone(&reader_done),
+    };
 
-    let guard = writer_ready.0.lock().expect("lock ready");
-    drop(
-        writer_ready
-            .1
-            .wait_while(guard, |ready| !*ready)
-            .expect("wait writer"),
-    );
+    ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("writer ready");
     let reader = CronInboxStore::open(&db_path, InboxLimits::default())
         .expect("open must skip write lock when schema is current");
     assert_eq!(
@@ -102,9 +128,8 @@ fn reopen_does_not_block_on_active_writer_lock() {
     assert_eq!(reader.unread_count_for_owner(&scope).expect("unread"), 1);
     let items = reader.list_for_owner(&scope, 5).expect("list");
     assert_eq!(items[0].preview, "committed");
-    *reader_done.0.lock().expect("lock done") = true;
-    reader_done.1.notify_all();
-    writer.join().expect("writer join");
+    drop(release);
+    writer.join().expect("writer exits cleanly");
 }
 
 #[test]
@@ -130,9 +155,25 @@ fn concurrent_legacy_db_upgrade_succeeds_across_threads() {
     assert_wal_and_integrity(&legacy_path);
 }
 
-fn assert_readonly_current_reads_work_and_writes_fail(path: &Path, scope: &InboxOwnerScope) {
-    let _ro = ReadOnlyGuard::lock(path);
-    let mut ro_store = CronInboxStore::open(path, InboxLimits::default()).expect("open readonly");
+fn seed_current_db(path: &Path, scope: &InboxOwnerScope, preview: &str) -> PathBuf {
+    let mut seed = CronInboxStore::open(path, InboxLimits::default()).expect("seed db");
+    seed.record_delivery(scope, &req("j1", "r1", preview))
+        .expect("insert");
+    path.to_path_buf()
+}
+
+fn seed_delete_mode_db(path: &Path, scope: &InboxOwnerScope) -> PathBuf {
+    seed_current_db(path, scope, "del");
+    let raw = Connection::open(path).expect("raw del");
+    raw.pragma_update(None, "journal_mode", "DELETE")
+        .expect("DELETE mode");
+    path.to_path_buf()
+}
+
+fn assert_readonly_store_reads_and_blocks_writes(
+    mut ro_store: CronInboxStore,
+    scope: &InboxOwnerScope,
+) {
     assert_eq!(ro_store.unread_count_for_owner(scope).expect("unread"), 1);
     assert_eq!(ro_store.list_for_owner(scope, 5).expect("list").len(), 1);
     assert!(matches!(
@@ -141,37 +182,57 @@ fn assert_readonly_current_reads_work_and_writes_fail(path: &Path, scope: &Inbox
     ));
 }
 
+fn assert_readonly_fs_behavior(path: &Path, scope: &InboxOwnerScope) {
+    let ro = ReadOnlyGuard::lock(path);
+    if ro.is_enforced() {
+        let store = CronInboxStore::open(path, InboxLimits::default()).expect("open readonly");
+        assert_readonly_store_reads_and_blocks_writes(store, scope);
+    }
+}
+
 #[test]
 fn readonly_current_and_legacy_dbs_enforce_permissions_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let scope = InboxOwnerScope::from_validated_owner("p1", &CronJobOwner::local_cli(vec![]))
         .expect("scope");
 
-    let wal_path = dir.path().join("ro-wal.db");
-    let mut wal_seed = CronInboxStore::open(&wal_path, InboxLimits::default()).expect("seed wal");
-    wal_seed
-        .record_delivery(&scope, &req("j1", "r1", "readable"))
-        .expect("insert");
-    drop(wal_seed);
-    assert_readonly_current_reads_work_and_writes_fail(&wal_path, &scope);
+    let wal_path = seed_current_db(&dir.path().join("ro-wal.db"), &scope, "readable");
+    assert_readonly_fs_behavior(&wal_path, &scope);
 
-    let del_path = dir.path().join("ro-delete.db");
-    let mut del_seed = CronInboxStore::open(&del_path, InboxLimits::default()).expect("seed del");
-    del_seed
-        .record_delivery(&scope, &req("j1", "r1", "del"))
-        .expect("insert");
-    drop(del_seed);
-    let raw = Connection::open(&del_path).expect("raw del");
-    raw.pragma_update(None, "journal_mode", "DELETE")
-        .expect("DELETE mode");
-    drop(raw);
-    assert_readonly_current_reads_work_and_writes_fail(&del_path, &scope);
+    let del_path = seed_delete_mode_db(&dir.path().join("ro-delete.db"), &scope);
+    assert_readonly_fs_behavior(&del_path, &scope);
 
     let legacy_path = dir.path().join("ro-legacy.db");
     seed_legacy_db(&legacy_path);
-    let _ro = ReadOnlyGuard::lock(&legacy_path);
+    let ro = ReadOnlyGuard::lock(&legacy_path);
+    if ro.is_enforced() {
+        assert!(matches!(
+            CronInboxStore::open(&legacy_path, InboxLimits::default()),
+            Err(InboxError::Sqlite(_))
+        ));
+    }
+}
+
+#[test]
+fn readonly_sqlite_connection_enforces_mode_without_fs_permissions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let scope = InboxOwnerScope::from_validated_owner("p1", &CronJobOwner::local_cli(vec![]))
+        .expect("scope");
+
+    let wal_path = seed_current_db(&dir.path().join("flag-wal.db"), &scope, "readable");
+    let wal_store = CronInboxStore::open_read_only(&wal_path, InboxLimits::default())
+        .expect("open readonly WAL");
+    assert_readonly_store_reads_and_blocks_writes(wal_store, &scope);
+
+    let del_path = seed_delete_mode_db(&dir.path().join("flag-delete.db"), &scope);
+    let del_store = CronInboxStore::open_read_only(&del_path, InboxLimits::default())
+        .expect("open readonly DELETE");
+    assert_readonly_store_reads_and_blocks_writes(del_store, &scope);
+
+    let legacy_path = dir.path().join("flag-legacy.db");
+    seed_legacy_db(&legacy_path);
     assert!(matches!(
-        CronInboxStore::open(&legacy_path, InboxLimits::default()),
+        CronInboxStore::open_read_only(&legacy_path, InboxLimits::default()),
         Err(InboxError::Sqlite(_))
     ));
 }

@@ -26,51 +26,43 @@ const SQL_SEED_ROW: &str = "INSERT INTO cron_inbox (
 const PLAN_CHECKS: [(&str, &str, usize, &str); 7] = [
     (
         "SQL_PROFILE_USAGE",
-        "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0) FROM cron_inbox \
-         WHERE profile_id = ?1",
+        store::SQL_PROFILE_USAGE,
         1,
         "USING COVERING INDEX idx_cron_inbox_profile_bytes",
     ),
     (
         "SQL_OWNER_USAGE",
-        "SELECT COUNT(*), COALESCE(SUM(payload_bytes), 0) FROM cron_inbox \
-         WHERE profile_id = ?1 AND owner_key = ?2",
+        store::SQL_OWNER_USAGE,
         2,
         "USING COVERING INDEX idx_cron_inbox_profile_bytes",
     ),
     (
         "SQL_UNREAD_COUNT",
-        "SELECT COUNT(*) FROM cron_inbox \
-         WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'published' AND unread = 1",
+        store::SQL_UNREAD_COUNT,
         2,
         "USING COVERING INDEX idx_cron_inbox_unread",
     ),
     (
         "SQL_PENDING_OWNERS_BY_PROFILE",
-        "SELECT owner_key FROM cron_inbox WHERE profile_id = ?1 AND status = 'pending' \
-         GROUP BY owner_key ORDER BY MIN(seq) ASC",
+        store::SQL_PENDING_OWNERS_BY_PROFILE,
         1,
         "USING COVERING INDEX idx_cron_inbox_pending",
     ),
     (
         "SQL_PENDING_BY_OWNER",
-        "SELECT id FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 \
-         AND status = 'pending' ORDER BY seq ASC",
+        store::SQL_PENDING_BY_OWNER,
         2,
         "USING INDEX idx_cron_inbox_pending",
     ),
     (
         "SQL_PAGE_ROWS",
-        "SELECT id FROM cron_inbox WHERE profile_id = ?1 AND owner_key = ?2 \
-         AND status != 'pending' AND (?3 IS NULL OR seq < ?3) ORDER BY seq DESC LIMIT ?4",
+        store::SQL_PAGE_ROWS,
         4,
         "USING INDEX idx_cron_inbox_owner_seq",
     ),
     (
         "SQL_DELETE_OLDEST_OWNER",
-        "DELETE FROM cron_inbox WHERE seq = (SELECT seq FROM cron_inbox \
-         WHERE profile_id = ?1 AND owner_key = ?2 AND status = 'published' \
-         ORDER BY seq ASC LIMIT 1)",
+        store::SQL_DELETE_OLDEST_OWNER,
         2,
         "USING INDEX idx_cron_inbox_owner_seq",
     ),
@@ -366,4 +358,33 @@ fn huge_inbox_at_default_limits_enforces_quotas_pruning_unread_and_pending() {
     ));
     drop(store);
     assert_wal_and_integrity(&db_path);
+}
+
+#[test]
+fn pending_only_owner_at_quota_stops_without_eviction() {
+    let limits = InboxLimits {
+        max_rows_per_owner: 2,
+        max_rows_per_profile: 4,
+        ..InboxLimits::default()
+    };
+    let mut store = CronInboxStore::open_in_memory(limits).expect("open");
+    let scope =
+        InboxOwnerScope::from_validated_owner("p1", &tg_owner("c1", "alice")).expect("scope");
+    let p1 = store
+        .begin_pending_publication(&scope, &req("j1", "r1", "first"))
+        .expect("p1");
+    let p2 = store
+        .begin_pending_publication(&scope, &req("j1", "r2", "second"))
+        .expect("p2");
+
+    assert!(matches!(
+        store.record_delivery(&scope, &req("j1", "r3", "overflow")),
+        Err(InboxError::ProfileQuotaExceeded)
+    ));
+    let pending = store
+        .pending_publications_for_owner(&scope)
+        .expect("pending");
+    let ids: Vec<&str> = pending.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec![p1.id.as_str(), p2.id.as_str()]);
+    assert!(store.list_for_owner(&scope, 10).expect("list").is_empty());
 }
