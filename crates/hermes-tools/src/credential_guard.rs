@@ -211,10 +211,13 @@ pub(crate) fn is_link_target_write_denied_allowing_cron_output(
 /// `path` as an absolute path where the local backend writes it
 /// (`resolve_path` in hermes-environments): `~` is `HOME`, else
 /// `USERPROFILE`, skipping an empty value, and another relative path sits
-/// under a non-empty `TERMINAL_CWD`, else under the process folder. A tool
+/// under a non-empty `TERMINAL_CWD`, else under the process folder. On Windows
+/// a Git Bash path (`/c/x`, `/tmp/x`) is the file that shell finds there. A tool
 /// that writes a file itself takes its path from here, so it judges and
 /// writes one file. None for a `~user` path, which `is_write_denied` refuses.
 pub fn local_write_path(path: &Path) -> Option<PathBuf> {
+    let named = path.to_str().map(hermes_core::windows_shell::host_path);
+    let path = named.as_deref().map_or(path, Path::new);
     let terminal_cwd = std::env::var_os("TERMINAL_CWD").filter(|cwd| !cwd.is_empty());
     let path = match terminal_cwd {
         Some(cwd) if path.is_relative() && !path.to_string_lossy().starts_with('~') => {

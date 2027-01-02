@@ -272,7 +272,7 @@ pub(super) fn expand_candidate_path(candidate: &str) -> Option<PathBuf> {
         return None;
     }
     #[cfg(windows)]
-    if let Some(path) = git_bash_path(candidate) {
+    if let Some(path) = hermes_core::windows_shell::git_bash_path(candidate) {
         return Some(path);
     }
     Some(match candidate.strip_prefix('~') {
@@ -282,29 +282,6 @@ pub(super) fn expand_candidate_path(candidate: &str) -> Option<PathBuf> {
         }
         _ => PathBuf::from(candidate),
     })
-}
-
-/// Git Bash's reading of an MSYS path (`/tmp/x`, `/c/x`), or `None` for any other path. Built on
-/// every platform so its tests run everywhere; only Windows uses it.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn git_bash_path(candidate: &str) -> Option<PathBuf> {
-    if let Some(rest) = candidate
-        .strip_prefix("/tmp")
-        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-    {
-        return Some(std::env::temp_dir().join(rest.trim_start_matches('/')));
-    }
-    let (drive, rest) = candidate
-        .strip_prefix('/')
-        .and_then(|path| path.split_at_checked(1))
-        .filter(|(drive, rest)| {
-            drive.as_bytes()[0].is_ascii_alphabetic() && (rest.is_empty() || rest.starts_with('/'))
-        })?;
-    Some(PathBuf::from(format!(
-        "{}:/{}",
-        drive.to_ascii_uppercase(),
-        rest.trim_start_matches('/')
-    )))
 }
 
 /// `(script, by_shell)` for the script the token at `index` runs, if any. `by_shell` is true when

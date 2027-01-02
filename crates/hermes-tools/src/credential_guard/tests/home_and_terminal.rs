@@ -473,3 +473,64 @@ fn covers_credential_guard_edge_helpers() {
         ));
     }
 }
+
+/// The terminal tool runs Git Bash on Windows, so a file tool must write, and
+/// the guard must judge, the file which that shell finds at the same path.
+#[cfg(windows)]
+#[test]
+fn git_bash_paths_are_judged_and_written_where_the_shell_has_them() {
+    use hermes_core::ToolHandler;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(home.join(".ssh")).expect("home");
+    let native = home.to_str().expect("UTF-8 path").replace('\\', "/");
+    // `tempdir` makes its folder in the one that Git Bash calls `/tmp`.
+    let name = tmp.path().file_name().expect("name").to_string_lossy();
+    let bash_home = format!("/{}{}", native[..1].to_lowercase(), &native[2..]);
+    let env = [
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("TERMINAL_CWD", Some(home.as_path())),
+        ("HERMES_WRITE_SAFE_ROOT", None),
+    ];
+    with_env(&env, || {
+        let backend = std::sync::Arc::new(hermes_environments::LocalBackend::new(30, 100_000));
+        let handler = crate::tools::file::WriteFileHandler::new(backend.clone());
+        let reader = crate::tools::file::ReadFileHandler::new(backend);
+        let searcher = crate::tools::file::SearchFilesHandler::new(std::sync::Arc::new(
+            crate::backends::file::LocalSearchBackend::new(),
+        ));
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let write = |path: &str| {
+            let call = serde_json::json!({"path": path, "content": "hello"});
+            runtime.block_on(handler.execute(call))
+        };
+        let read = |path: &str| runtime.block_on(reader.execute(serde_json::json!({"path": path})));
+        let search = |path: &str| {
+            let call = serde_json::json!({"pattern": "hello", "path": path});
+            runtime.block_on(searcher.execute(call))
+        };
+        for (path, file) in [
+            (format!("{bash_home}/drive.txt"), home.join("drive.txt")),
+            (format!("/tmp/{name}/note.txt"), tmp.path().join("note.txt")),
+            (r"~\tilde.txt".into(), home.join("tilde.txt")),
+        ] {
+            assert_eq!(local_write_path(Path::new(&path)).as_ref(), Some(&file));
+            write(&path).expect("write");
+            assert_eq!(std::fs::read_to_string(&file).expect(&path), "hello");
+            assert_eq!(read(&path).expect("read"), "hello");
+            assert!(search(&path).expect("search").contains("\"total\":1"));
+        }
+        std::fs::write(home.join(".ssh").join("key"), "hello").expect("key");
+        for path in [format!("{bash_home}/.ssh/key"), r"~\.ssh\key".into()] {
+            read(&path).expect_err(&path);
+            search(&path).expect_err(&path);
+        }
+        for path in [format!("{bash_home}/.ssh/config"), r"~\.ssh\config".into()] {
+            assert!(is_write_denied(Path::new(&path)), "{path}");
+            write(&path).expect_err(&path);
+        }
+        assert!(!home.join(".ssh").join("config").exists());
+    });
+}

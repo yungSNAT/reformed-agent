@@ -1,29 +1,12 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Git Bash path reading and the tokenizer's comment and quoted-newline handling.
-
-use std::path::PathBuf;
+//! The tokenizer's comment and quoted-newline handling.
 
 use super::*;
 
 fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
-}
-
-#[test]
-fn git_bash_paths_name_the_drive_or_the_temporary_directory() {
-    let temp = std::env::temp_dir();
-    assert_eq!(git_bash_path("/tmp/x.sh"), Some(temp.join("x.sh")));
-    assert_eq!(git_bash_path("/tmp"), Some(temp.join("")));
-    assert_eq!(
-        git_bash_path("/c/Users/me/x.sh"),
-        Some(PathBuf::from("C:/Users/me/x.sh"))
-    );
-    assert_eq!(git_bash_path("/d"), Some(PathBuf::from("D:/")));
-    for other in ["/tmpx", "/cd/x", "/1/x", "/", "c/x", ""] {
-        assert_eq!(git_bash_path(other), None, "{other}");
-    }
 }
 
 #[test]
