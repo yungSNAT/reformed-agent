@@ -395,6 +395,40 @@ fn the_call_shape_comes_from_the_arguments() {
 }
 
 #[test]
+fn blank_lines_sent_without_a_prefix_stay_in_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (notes, added) = (tmp.path().join("notes.md"), tmp.path().join("new.md"));
+    std::fs::write(&notes, "# Title\n\nFirst.\n\nSecond: 10 items\n\n\nEnd.\n").unwrap();
+    v4a(&[
+        &header("Update", &notes),
+        "@@ First. @@",
+        "",
+        " First.",
+        "",
+        "-Second: 10 items",
+        "+Second: 12 items",
+        "",
+        "+Third.",
+        "",
+        "",
+        " End.",
+        "",
+        &header("Add", &added),
+        "",
+        "+# Hi",
+        "",
+        "+para one",
+        "",
+    ])
+    .unwrap();
+    assert_eq!(
+        read(&notes),
+        "# Title\n\nFirst.\n\nSecond: 12 items\n\nThird.\n\n\nEnd.\n"
+    );
+    assert_eq!(read(&added), "# Hi\n\npara one");
+}
+
+#[test]
 fn a_path_that_cannot_be_read_refuses_the_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("folder");
