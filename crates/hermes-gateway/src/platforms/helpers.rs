@@ -8,6 +8,7 @@
 use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
+use crate::markdown_split::{code_range_at, fenced_code_ranges};
 
 #[path = "media_markers.rs"]
 mod media_markers;
@@ -366,6 +367,7 @@ pub async fn download_media_url_with_limit(
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
 /// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
 /// The rest keeps its line breaks and indentation, and text without an image is returned as is.
+/// An image in a fenced code block is part of the code and stays.
 fn inline_image_gap(before: &str, after: &str) -> String {
     if before.is_empty() { after } else { before }.to_string()
 }
@@ -374,10 +376,12 @@ fn strip_html_inline_images(text: &str, images: &mut Vec<InlineImageRef>) -> Str
     let html_re =
         Regex::new(r#"([ \t]*)<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>([ \t]*)"#)
             .expect("valid regex");
+    let code = fenced_code_ranges(text);
     html_re
         .replace_all(text, |caps: &regex::Captures| {
             let url = &caps[2];
-            if looks_like_image_url(url) {
+            let in_code = code_range_at(&code, caps.get_match().start()).is_some();
+            if !in_code && looks_like_image_url(url) {
                 images.push(InlineImageRef {
                     url: url.to_string(),
                     alt_text: None,
@@ -394,10 +398,12 @@ pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
     let md_re =
         Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex");
     let mut images: Vec<InlineImageRef> = Vec::new();
+    let code = fenced_code_ranges(text);
     let without_md = md_re
         .replace_all(text, |caps: &regex::Captures| {
             let url = &caps[3];
-            if looks_like_image_url(url) {
+            let in_code = code_range_at(&code, caps.get_match().start()).is_some();
+            if !in_code && looks_like_image_url(url) {
                 let alt = caps[2].trim();
                 images.push(InlineImageRef {
                     url: url.to_string(),
@@ -784,6 +790,21 @@ mod tests {
         // Text without an image comes back untouched.
         let plain = "  One  two\n\n\n![doc](https://example.com/not-image)\tthree \n";
         assert_eq!(extract_inline_images(plain), (plain.to_string(), vec![]));
+    }
+
+    #[test]
+    fn an_image_in_a_code_block_is_part_of_the_code() {
+        let code = "```html\n<img src=\"https://example.com/logo.png\">\n\n\n![a](https://example.com/a.png)\n```";
+        assert_eq!(extract_inline_images(code), (code.to_string(), vec![]));
+
+        let text = format!("![chart](https://example.com/b.png)\n{code}\n\n\n<img src=\"https://example.com/c.png\">\n\nDone");
+        let (cleaned, images) = extract_inline_images(&text);
+        assert_eq!(cleaned, format!("{code}\n\nDone"));
+        let urls: Vec<_> = images.iter().map(|image| image.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            ["https://example.com/b.png", "https://example.com/c.png"]
+        );
     }
 
     #[test]

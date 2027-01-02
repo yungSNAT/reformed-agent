@@ -335,3 +335,21 @@ fn drops_punctuation_left_alone_by_a_marker_but_keeps_a_short_reply() {
         assert!(!media.is_empty(), "{text}");
     }
 }
+
+#[test]
+fn a_code_block_keeps_its_markers_and_blank_lines() {
+    let code = "```text\n[[audio_as_voice]]\nMEDIA:/tmp/example.pdf\n\n\nMEDIA:/tmp/other.pdf\n```";
+    assert_eq!(extract_media_markers(code), (code.to_string(), Vec::new()));
+
+    let text = format!("(MEDIA:/tmp/a.png)\n{code}\n\n\nMEDIA:/tmp/b.png\nDone");
+    let (cleaned, media) = extract_media_markers(&text);
+    assert_eq!(cleaned, format!("()\n{code}\n\nDone"));
+    assert_eq!(paths(&media), ["/tmp/a.png", "/tmp/b.png"]);
+    assert!(media.iter().all(|marker| !marker.as_voice));
+
+    let spoken = format!("[[audio_as_voice]]\n{code}\nMEDIA:/tmp/c.ogg[[audio_as_voice]]");
+    let (cleaned, media) = extract_media_markers(&spoken);
+    assert_eq!(cleaned, code);
+    assert_eq!(paths(&media), ["/tmp/c.ogg"]);
+    assert!(media[0].as_voice);
+}

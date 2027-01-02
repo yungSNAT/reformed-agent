@@ -560,7 +560,7 @@ In your frontend, add separate connections for `http://127.0.0.1:8643/v1` and `h
 
 ## Limitations
 
-- **Text only**: the server ignores images and files in requests.
+- **Text only**: the server ignores images and files in requests. An answer is text too: image links and `MEDIA:` paths stay in it as the model wrote them.
 - **One at a time**: the gateway answers one request at a time, so other requests and runs wait.
 - **120 seconds**: the gateway waits up to 120 seconds for an answer, including time in the queue. A request then returns `504` with the message `Gateway response timeout`, and a run becomes `failed`. The agent may keep working, so check what it did before you send the request again.
 - **Approvals**: API clients cannot approve commands, so the terminal tool refuses those that need approval. This is not a sandbox. Anyone who can use the API can have the agent run code and change files with the gateway's permissions.

@@ -3,6 +3,8 @@
 
 //! Lexical markdown state scanner for `markdown_split`.
 
+use std::ops::Range;
+
 pub(super) struct CodeFence {
     pub ch: char,
     pub len: usize,
@@ -179,6 +181,36 @@ pub(super) fn parse_opening_fence(
 pub(super) fn is_closing_fence(line: &str, open: &CodeFence) -> bool {
     parse_fence_run(line)
         .is_some_and(|(ch, len, rest)| ch == open.ch && len >= open.len && rest.trim().is_empty())
+}
+
+/// Byte ranges of the fenced code blocks in `text`, each with its fence lines but without the
+/// newline that ends it. A block may be indented, as in a list. An unclosed one reaches the end.
+pub(crate) fn fenced_code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut open: Option<(CodeFence, usize)> = None;
+    let mut offset = 0;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let start = offset;
+        offset += raw_line.len();
+        let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if let Some((fence, indent)) = &open {
+            if is_closing_fence(&line[blanks.min(*indent)..], fence) {
+                ranges.push(fence.start..start + line.len());
+                open = None;
+            }
+        } else if let Some(fence) = parse_opening_fence(&line[blanks..], start, offset) {
+            open = Some((fence, blanks));
+        }
+    }
+    ranges.extend(open.map(|(fence, _)| fence.start..text.len()));
+    ranges
+}
+
+/// The range of `ranges`, which are in order, that holds the byte at `pos`.
+pub(crate) fn code_range_at(ranges: &[Range<usize>], pos: usize) -> Option<&Range<usize>> {
+    let next = ranges.partition_point(|range| range.end <= pos);
+    ranges.get(next).filter(|range| range.contains(&pos))
 }
 
 pub(super) fn is_gfm_table_row(line: &str) -> bool {

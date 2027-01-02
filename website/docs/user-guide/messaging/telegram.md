@@ -146,7 +146,7 @@ list. YAML duplicate keys silently override earlier ones.
 
 ### Supported `MEDIA:` file extensions
 
-The gateway extracts `MEDIA:/path/to/file` tags from agent replies and ships the referenced file as a platform-native attachment. Supported extensions across all gateway platforms:
+The gateway extracts `MEDIA:/path/to/file` tags from agent replies and ships the referenced file as a platform-native attachment. A tag or an image inside a fenced code block is part of the code: it stays in the text and is not sent. Supported extensions across all gateway platforms:
 
 | Category | Extensions |
 |---|---|

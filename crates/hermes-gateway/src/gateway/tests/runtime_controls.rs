@@ -2407,7 +2407,7 @@ async fn a_status_note_reaches_the_chat_with_its_media_markers_intact() {
         GatewayConfig::default(),
     );
     gw.register_adapter("test", adapter).await;
-    let text = "```\necho hi MEDIA:/tmp/x; rm -rf ~/y\n\n\n\n![a](https://h/x.png)\n```";
+    let text = "echo hi MEDIA:/tmp/x; rm -rf ~/y\n\n\n\n![a](https://h/x.png)";
 
     gw.send_non_conversational_threaded("test", "chat-note", text, None)
         .await

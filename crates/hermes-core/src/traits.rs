@@ -377,6 +377,13 @@ pub trait PlatformAdapter: Send + Sync {
         false
     }
 
+    /// Whether the files and images that a reply names go out as messages of their own.
+    ///
+    /// The gateway leaves the text of a reply as it is for an adapter without this.
+    fn sends_attachments(&self) -> bool {
+        true
+    }
+
     /// Return the name of this platform (e.g. "telegram", "discord").
     fn platform_name(&self) -> &str;
 }
@@ -691,6 +698,7 @@ mod tests {
         assert!(!adapter.delete_message("chat-1", "m-1").await.unwrap());
         assert!(!adapter.rename_thread("topic-1", "Title").await.unwrap());
         assert!(!adapter.splits_long_messages());
+        assert!(adapter.sends_attachments());
         adapter.stop().await.unwrap();
         assert_eq!(
             *stub.sent.lock().unwrap(),

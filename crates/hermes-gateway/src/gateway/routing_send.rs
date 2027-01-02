@@ -1046,7 +1046,7 @@ impl Gateway {
     ) -> Result<(), GatewayError> {
         // Tool previews can quote attachment syntax. Keep them in the status path, since
         // native media sends bypass the adapter's non-conversational handling.
-        if options.non_conversational {
+        if options.non_conversational || !adapter.sends_attachments() {
             return Self::send_adapter_text_with_options(
                 adapter, chat_id, text, parse_mode, options,
             )

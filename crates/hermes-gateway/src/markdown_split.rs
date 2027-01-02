@@ -24,6 +24,8 @@ use scan::{
     CodeFence, MarkdownState, TableHeader,
 };
 
+pub(crate) use scan::{code_range_at, fenced_code_ranges};
+
 static LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid link regex"));
 static CODE_BLOCK_RE: LazyLock<Regex> =

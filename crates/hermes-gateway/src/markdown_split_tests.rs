@@ -518,3 +518,41 @@ fn link_scan_fast_path_skips_plain_paragraphs_and_preserves_link_matches() {
         assert_eq!(find_crossing_link_start(text, pos), expected, "{text:?}");
     }
 }
+
+#[test]
+fn fenced_code_ranges_cover_whole_blocks() {
+    for (text, expected) in [
+        ("no code, `inline` only", vec![]),
+        ("a\n```rs\nx\n```\nb", vec!["```rs\nx\n```"]),
+        (
+            "~~~\n```\n~~~\r\nb\n```\nc\n```",
+            vec!["~~~\n```\n~~~", "```\nc\n```"],
+        ),
+        (
+            "````\n```\nx\n```\n````\ny",
+            vec!["````\n```\nx\n```\n````"],
+        ),
+        // In a list, and a deeper fence that is part of the code.
+        (
+            "1. a\n     ```\n     x\n     ```\ny",
+            vec!["     ```\n     x\n     ```"],
+        ),
+        ("- a\n\t```\nx\n```\ny", vec!["\t```\nx\n```"]),
+        ("```\n    ```\nx\n```\ny", vec!["```\n    ```\nx\n```"]),
+        ("a\n```\nnever closed\n", vec!["```\nnever closed\n"]),
+    ] {
+        let ranges = fenced_code_ranges(text);
+        let blocks: Vec<_> = ranges.iter().map(|range| &text[range.clone()]).collect();
+        assert_eq!(blocks, expected, "{text:?}");
+    }
+}
+
+#[test]
+fn code_range_at_finds_the_block_that_holds_a_byte() {
+    let ranges = [2..5, 7..9];
+    let found: Vec<_> = (0..10)
+        .map(|pos| code_range_at(&ranges, pos).map(|range| range.start))
+        .collect();
+    let (a, b) = (Some(2), Some(7));
+    assert_eq!(found, [None, None, a, a, a, None, None, b, b, None]);
+}

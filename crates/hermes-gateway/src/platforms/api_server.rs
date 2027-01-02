@@ -620,6 +620,11 @@ impl PlatformAdapter for ApiServerAdapter {
         self.send_message(chat_id, text, None).await
     }
 
+    /// A request gets one message, so an image or file has to stay in the text.
+    fn sends_attachments(&self) -> bool {
+        false
+    }
+
     async fn send_file(
         &self,
         chat_id: &str,
