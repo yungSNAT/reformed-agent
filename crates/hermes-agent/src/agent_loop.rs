@@ -130,6 +130,10 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
+#[path = "agent_loop/tests/failed_tools_keep_history.rs"]
+mod failed_tools_keep_history_tests;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/governor_loop_contract.rs"]
 mod guard_contract_tests;
 

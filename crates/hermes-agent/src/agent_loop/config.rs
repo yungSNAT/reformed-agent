@@ -497,8 +497,9 @@ pub struct AgentConfig {
     pub checkpoint_interval_turns: u32,
 
     /// If a single turn generates at least this many tool errors, rollback
-    /// to the latest checkpoint and continue. `0` disables rollback.
-    #[serde(default = "default_rollback_on_tool_error_threshold")]
+    /// to the latest checkpoint and continue. `0`, the default, disables rollback:
+    /// it also removes successful calls, which the model may then repeat.
+    #[serde(default)]
     pub rollback_on_tool_error_threshold: u32,
 
     /// External process / ACP command (Python primary `command` in `resolve_turn_route` signature).
@@ -696,10 +697,6 @@ fn default_checkpoint_interval_turns() -> u32 {
     3
 }
 
-fn default_rollback_on_tool_error_threshold() -> u32 {
-    3
-}
-
 fn default_memory_nudge_interval() -> u32 {
     10
 }
@@ -831,7 +828,7 @@ impl Default for AgentConfig {
             prompt_cost_per_million_usd: None,
             completion_cost_per_million_usd: None,
             checkpoint_interval_turns: default_checkpoint_interval_turns(),
-            rollback_on_tool_error_threshold: default_rollback_on_tool_error_threshold(),
+            rollback_on_tool_error_threshold: 0,
             acp_command: None,
             acp_args: Vec::new(),
             memory_nudge_interval: default_memory_nudge_interval(),

@@ -738,9 +738,9 @@ fn steer_outlived_the_rollback(
         || interrupt.take_steer().is_some()
 }
 
-// A steer delivered into a tool result, then an auto-rollback (defaults:
-// checkpoint every 3 turns, rollback at 3 failed calls in one batch) restores
-// a snapshot taken before delivery. From the fresh-context review.
+// A steer delivered into a tool result, then an auto-rollback (checkpoint every
+// 3 turns, rollback at 3 failed calls in one batch) restores a snapshot taken
+// before delivery. From the fresh-context review.
 #[tokio::test]
 async fn a_steer_delivered_before_a_rollback_is_not_lost() {
     use futures::stream::BoxStream;
@@ -819,10 +819,10 @@ async fn a_steer_delivered_before_a_rollback_is_not_lost() {
     let config = AgentConfig {
         skip_memory: true,
         skip_context_files: true,
+        rollback_on_tool_error_threshold: 3,
         ..AgentConfig::default()
     };
     assert_eq!(config.checkpoint_interval_turns, 3);
-    assert_eq!(config.rollback_on_tool_error_threshold, 3);
     let agent = AgentLoop::with_interrupt(
         config,
         Arc::new(rollback_registry()),
@@ -938,10 +938,10 @@ async fn a_streamed_steer_delivered_before_a_rollback_is_not_lost() {
     let config = AgentConfig {
         skip_memory: true,
         skip_context_files: true,
+        rollback_on_tool_error_threshold: 3,
         ..AgentConfig::default()
     };
     assert_eq!(config.checkpoint_interval_turns, 3);
-    assert_eq!(config.rollback_on_tool_error_threshold, 3);
     let agent = AgentLoop::with_interrupt(
         config,
         Arc::new(rollback_registry()),
