@@ -142,6 +142,10 @@ mod read_file_focus;
 mod unified_run_parity_tests;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/sub_agent_spend.rs"]
+mod sub_agent_spend_tests;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/next_turn_history.rs"]
 mod next_turn_history_tests;
 

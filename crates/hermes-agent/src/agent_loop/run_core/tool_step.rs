@@ -358,6 +358,7 @@ impl AgentLoop {
                 &mut state.tool_errors,
             )
             .await;
+        self.charge_sub_agent_spend();
         let tool_elapsed = tool_start.elapsed().as_millis() as u64;
         let err_count = self.record_tool_batch_metrics(
             state,
@@ -494,6 +495,9 @@ impl AgentLoop {
             self.append_tool_results_to_context(state, assistant_idx, active_calls, results);
         if stop_after {
             return ToolStepOutcome::Return(Ok(state.graceful_interrupt(self)));
+        }
+        if self.spend_cap_reached(state) {
+            return ToolStepOutcome::Return(Ok(self.cost_capped_result(state)));
         }
         if should_trip_tool_loop_guard(
             state.governor_consecutive_error_turns,

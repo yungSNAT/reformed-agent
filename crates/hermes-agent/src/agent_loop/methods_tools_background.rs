@@ -982,7 +982,9 @@ impl AgentLoop {
                         .map(str::to_string),
                     child_depth: current_delegate_depth + 1,
                     max_depth: max_delegate_depth,
-                    parent_budget_remaining_usd,
+                    // Less what the earlier calls of this reply have spent.
+                    parent_budget_remaining_usd: parent_budget_remaining_usd
+                        .map(|usd| (usd - orch.spend().uncharged()).max(0.0)),
                     background,
                 };
                 // Orchestrator internally runs the child on its own

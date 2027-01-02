@@ -44,6 +44,7 @@ use crate::provider_profiles::{drop_reasoning_off, normalize_runtime_provider_na
 
 pub mod continuation;
 mod recovery;
+pub(crate) mod spend;
 pub(crate) mod summary_budget;
 
 /// Boxed `Send` future type alias used to short-circuit async-recursion
@@ -167,6 +168,8 @@ pub struct SubAgentOrchestrator {
     /// Parent runs that carried recovered results and failed, since one
     /// that carried them last finished.
     failed_recoveries: AtomicU32,
+    /// What the sub-agents have spent, for the parent's cost guard.
+    spend: Arc<spend::SharedSpend>,
 }
 
 /// Failed parent runs carrying recovered results after which this process
@@ -180,6 +183,7 @@ impl SubAgentOrchestrator {
             handed: Mutex::default(),
             recovering: AtomicBool::new(false),
             failed_recoveries: AtomicU32::new(0),
+            spend: Arc::default(),
         }
     }
 
@@ -209,7 +213,12 @@ impl SubAgentOrchestrator {
             handed: Mutex::default(),
             recovering: AtomicBool::new(false),
             failed_recoveries: AtomicU32::new(0),
+            spend: Arc::default(),
         }
+    }
+
+    pub(crate) fn spend(&self) -> &Arc<spend::SharedSpend> {
+        &self.spend
     }
 
     /// Execute a `delegate_task` request synchronously from the perspective of
@@ -392,6 +401,7 @@ impl SubAgentOrchestrator {
         };
         let initial = initial_messages(&req.task, req.context.as_deref());
         let code_index = self.cfg.code_index.clone();
+        let spend_share = spend::SpendShare::new(&self.spend);
 
         // Run the child on its own tokio task so that its `impl Future` type is
         // fully erased behind a `JoinHandle`, breaking async recursion with the
@@ -408,6 +418,7 @@ impl SubAgentOrchestrator {
             )
             .with_delegate_depth(child_depth);
             child_agent.code_index = code_index;
+            child_agent.spend_share = Some(spend_share);
             // A pending provider call may never reach the next interrupt check.
             // Signal descendants before dropping the child on parent cancellation.
             tokio::select! {

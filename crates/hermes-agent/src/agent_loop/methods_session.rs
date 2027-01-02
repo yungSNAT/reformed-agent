@@ -405,6 +405,25 @@ impl AgentLoop {
         })
     }
 
+    /// Charges what this agent's sub-agents have spent since the last call as its own spend.
+    fn charge_sub_agent_spend(&self) {
+        let Some(usd) = self
+            .sub_agent_orchestrator
+            .as_ref()
+            .and_then(|orchestrator| orchestrator.spend().take_uncharged())
+        else {
+            return;
+        };
+        self.set_session_spent_usd(self.session_spent_usd() + usd);
+        let saved = self.session_budget().map_or(Ok(()), |(store, id)| {
+            store.begin_budget_request(id)?;
+            store.charge_session(id, usd)
+        });
+        if let Err(error) = saved {
+            tracing::warn!("could not save what the sub-agents spent (${usd:.4}): {error}");
+        }
+    }
+
     fn charge_session_budget(&self, usd: f64) -> Result<f64, AgentError> {
         if let Some((store, id)) = self.session_budget() {
             store.charge_session(id, usd)?;
@@ -495,6 +514,7 @@ impl AgentLoop {
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             last_run_cost_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
+            spend_share: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
             compaction_refill_watch: Mutex::default(),
@@ -551,6 +571,7 @@ impl AgentLoop {
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             last_run_cost_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
+            spend_share: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
             compaction_refill_watch: Mutex::default(),
@@ -842,6 +863,7 @@ impl AgentLoop {
             ),
             last_run_cost_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: self.session_budget_root.clone(),
+            spend_share: self.spend_share.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
             // The CLI narrows tools mid-conversation: keep any pause.

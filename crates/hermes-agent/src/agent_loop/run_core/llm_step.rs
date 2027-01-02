@@ -292,6 +292,9 @@ impl AgentLoop {
             .and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config))
             .unwrap_or(0.0);
         state.session_cost_usd += cost;
+        if let Some(share) = &self.spend_share {
+            self.set_session_spent_usd(share.add(cost, state.session_cost_usd));
+        }
         if let Some(ref u) = r.usage {
             llm_span.observe_usage(r.model.as_str(), u);
             *turn_usage_acc = Some(merge_usage(turn_usage_acc.take(), u));
@@ -465,6 +468,7 @@ impl AgentLoop {
         state: &mut RunLoopState,
         reply_message: &Message,
     ) -> Option<AgentResult> {
+        self.charge_sub_agent_spend();
         let limit = self.config.max_cost_usd?;
         let total_spent = self.session_spent_usd() + state.session_cost_usd;
         if !state.cost_warned && total_spent >= limit * self.config.cost_guard_degrade_at_ratio {
@@ -490,26 +494,18 @@ impl AgentLoop {
             return None;
         }
         Self::keep_capped_reply(&mut state.ctx, reply_message);
+        Some(self.cost_capped_result(state))
+    }
+
+    /// The result of a run that stops because its spend reached the cap.
+    fn cost_capped_result(&self, state: &mut RunLoopState) -> AgentResult {
+        let total_spent = self.session_spent_usd() + state.session_cost_usd;
+        let limit = self.config.max_cost_usd.unwrap_or_default();
         state.ctx.add_message(Message::system(format!(
             "Cost guard tripped: session spend ${:.4} exceeded max_cost_usd ${:.4}. Stopping loop.",
             total_spent, limit
         )));
         self.memory_on_session_end(state.ctx.get_messages());
-        Some(AgentResult {
-            messages: self.messages_for_persisted_result(
-                &state.ctx,
-                state.persist_user_idx,
-                state.prefill_range.clone(),
-            ),
-            finished_naturally: false,
-            total_turns: state.total_turns,
-            tool_errors: std::mem::take(&mut state.tool_errors),
-            usage: state.accumulated_usage.take(),
-            interrupted: false,
-            reply_cut_off: false,
-            session_cost_usd: Some(total_spent - state.spent_before_run_usd),
-            session_started_hooks_fired: state.session_started_hooks_fired,
-            compressed_transcripts: state.ctx.take_compressed_transcripts(),
-        })
+        self.stopped_result(state)
     }
 }
