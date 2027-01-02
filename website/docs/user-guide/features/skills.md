@@ -589,6 +589,8 @@ hermes skills sync
 
 `hermes skills reset <category>/<name>` does not restore anything. It deletes the skill's folder, including your edits, and leaves a placeholder `SKILL.md`.
 
+`uninstall` also takes the name that `skills list` shows, without the category, if only one skill has it. `reset` needs the folder.
+
 `uninstall` and `reset` ask before they delete a folder. In chat and in scripts there is no terminal to ask on, so they delete nothing unless you add `--yes`:
 
 ```text
