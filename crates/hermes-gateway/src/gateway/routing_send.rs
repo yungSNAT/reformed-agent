@@ -821,15 +821,20 @@ impl Gateway {
         Ok(true)
     }
 
-    fn dedup_key(incoming: &IncomingMessage) -> Option<String> {
-        let message_id = incoming.message_id.as_deref()?.trim();
+    pub(super) fn dedup_key(incoming: &IncomingMessage) -> Option<String> {
+        let message_id = incoming.message_id.as_deref()?;
+        Self::message_key(&incoming.platform, &incoming.chat_id, message_id)
+    }
+
+    pub(super) fn message_key(platform: &str, chat_id: &str, message_id: &str) -> Option<String> {
+        let message_id = message_id.trim();
         if message_id.is_empty() {
             return None;
         }
         Some(format!(
             "{}:{}:{}",
-            incoming.platform.trim().to_ascii_lowercase(),
-            incoming.chat_id.trim(),
+            platform.trim().to_ascii_lowercase(),
+            chat_id.trim(),
             message_id
         ))
     }

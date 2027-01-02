@@ -45,6 +45,7 @@ impl Gateway {
             message_deduplicator: RwLock::new(MessageDeduplicator::default()),
             busy_sessions: Arc::new(RwLock::new(BusySessionCoordinator::default())),
             reply_records: std::sync::OnceLock::new(),
+            cut_off_messages: std::sync::OnceLock::new(),
         }
     }
 

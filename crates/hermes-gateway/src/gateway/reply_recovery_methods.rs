@@ -70,7 +70,24 @@ impl Gateway {
             if moved > 0 {
                 tracing::info!(moved, "taking over replies a gateway restart cut off");
             }
+            let keys = crate::reply_recovery::recovering(&dir)
+                .iter()
+                .filter_map(|(_, record)| {
+                    let message_id = record.message_id.as_deref()?;
+                    Self::message_key(&record.platform, &record.chat_id, message_id)
+                })
+                .collect();
+            self.cut_off_messages.get_or_init(|| keys);
         }
+    }
+
+    /// Whether an earlier process stopped during the turn of `incoming`. Its sender gets the
+    /// reply or the notice, so a platform that delivers the message again must not run it again.
+    pub(crate) fn was_cut_off(&self, incoming: &IncomingMessage) -> bool {
+        self.cut_off_messages
+            .get()
+            .zip(Self::dedup_key(incoming))
+            .is_some_and(|(keys, key)| keys.contains(&key))
     }
 
     pub(super) async fn reply_begin(
@@ -87,6 +104,7 @@ impl Gateway {
             platform: incoming.platform.clone(),
             chat_id: incoming.chat_id.clone(),
             thread_id: Self::reply_thread_id(incoming).map(str::to_string),
+            message_id: incoming.message_id.clone(),
             process: crate::reply_recovery::this_process(),
             reply: None,
             attempts: 0,
