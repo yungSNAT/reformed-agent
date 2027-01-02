@@ -200,6 +200,33 @@ fn a_v4a_patch_refuses_system_and_pseudo_filesystem_paths() {
 }
 
 #[test]
+fn an_anchor_without_its_closing_mark_still_places_the_addition() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("svc.py");
+    let original = "def main():\n    run()\n\ndef stop():\n    halt()\n";
+    std::fs::write(&file, original).unwrap();
+
+    let error = v4a(&[
+        &header("Update", &file),
+        "@@ def missing():",
+        "+    setup()",
+    ])
+    .unwrap_err();
+    assert!(error.to_string().contains("'def missing():' not found"));
+    assert_eq!(read(&file), original);
+
+    v4a(&[&header("Update", &file), "@@ def main():", "+    setup()"]).unwrap();
+    assert_eq!(
+        read(&file),
+        "def main():\n    setup()\n    run()\n\ndef stop():\n    halt()\n"
+    );
+
+    // No anchor at all: the addition goes to the end.
+    v4a(&[&header("Update", &file), "@@", "+# one", "@@ @@", "+# two"]).unwrap();
+    assert!(read(&file).ends_with("    halt()\n# one\n# two\n"));
+}
+
+#[test]
 fn entries_are_checked_against_what_the_patch_leaves() {
     let tmp = tempfile::tempdir().unwrap();
     let (exists, other) = (tmp.path().join("exists.py"), tmp.path().join("other.py"));

@@ -140,7 +140,6 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     let add_re = Regex::new(r"^\*\*\*\s*Add\s+File:\s*(.+)").unwrap();
     let delete_re = Regex::new(r"^\*\*\*\s*Delete\s+File:\s*(.+)").unwrap();
     let move_re = Regex::new(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)").unwrap();
-    let hint_re = Regex::new(r"@@\s*(.+?)\s*@@").unwrap();
 
     let mut operations: Vec<PatchOperation> = Vec::new();
     let mut current_op: Option<PatchOperation> = None;
@@ -196,7 +195,13 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
                         op.hunks.push(hunk);
                     }
                 }
-                let hint = hint_re.captures(line).map(|c| c[1].to_string());
+                // Codex-style patches leave out the closing mark: `@@ def main():`.
+                let hint = line
+                    .split("@@")
+                    .nth(1)
+                    .map(str::trim)
+                    .filter(|hint| !hint.is_empty())
+                    .map(str::to_owned);
                 current_hunk = Some(Hunk {
                     context_hint: hint,
                     lines: Vec::new(),
